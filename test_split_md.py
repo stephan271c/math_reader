@@ -119,9 +119,19 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertEqual(sections[1].heading, "real heading")
         self.assertEqual(sections[1].text, "body")
 
-    def test_opening_fence_accepts_leading_whitespace(self) -> None:
+    def test_opening_fence_accepts_up_to_three_leading_spaces_only(self) -> None:
         self.assertEqual(split_md._opening_fence("   ```python"), ("`", 3))
-        self.assertEqual(split_md._opening_fence("\t~~~"), ("~", 3))
+        self.assertIsNone(split_md._opening_fence("\t~~~"))
+        self.assertIsNone(split_md._opening_fence("   \t~~~"))
+        self.assertIsNone(split_md._opening_fence("    ```python"))
+
+    def test_opening_backtick_fence_rejects_backtick_in_info_string(self) -> None:
+        self.assertIsNone(split_md._opening_fence("```lang`oops"))
+        self.assertEqual(split_md._opening_fence("```python"), ("`", 3))
+
+    def test_closing_fence_rejects_more_than_three_leading_spaces(self) -> None:
+        self.assertTrue(split_md._is_closing_fence("   ```", "`", 3))
+        self.assertFalse(split_md._is_closing_fence("    ```", "`", 3))
 
     def test_split_paragraphs_fence_markers_must_match(self) -> None:
         text = "\n".join(
@@ -153,6 +163,22 @@ class SplitMarkdownTests(unittest.TestCase):
         text = "line with hard break  \nnext line"
         paragraphs = split_md._split_paragraphs(text)
         self.assertEqual(paragraphs, ["line with hard break  \nnext line"])
+
+    def test_split_paragraphs_splits_at_fence_without_blank_line(self) -> None:
+        text = "\n".join(
+            [
+                "This is a paragraph.",
+                "```python",
+                "print('x')",
+                "```",
+                "Next paragraph.",
+            ]
+        )
+        paragraphs = split_md._split_paragraphs(text)
+        self.assertEqual(len(paragraphs), 3)
+        self.assertEqual(paragraphs[0], "This is a paragraph.")
+        self.assertEqual(paragraphs[1], "```python\nprint('x')\n```")
+        self.assertEqual(paragraphs[2], "Next paragraph.")
 
     def test_build_logical_blocks_keeps_theorem_and_proof_together(self) -> None:
         text = "\n\n".join(
@@ -201,26 +227,44 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertEqual(blocks[-1], ("Tail paragraph.", False))
 
     def test_build_logical_blocks_flushes_stuck_protected_buffer_by_count(self) -> None:
-        text = "\n\n".join(
-            [
-                "Lemma 1. Something.",
-                "support 1",
-                "support 2",
-                "support 3",
-                "support 4",
-                "support 5",
-                "support 6",
-                "support 7",
-                "support 8",
-                "Tail paragraph.",
-            ]
-        )
+        supports = [f"support {i}" for i in range(split_md.PROTECTED_BLOCK_MAX_PARAGRAPHS + 1)]
+        text = "\n\n".join(["Lemma 1. Something.", *supports, "Tail paragraph."])
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
             blocks = split_md._build_logical_blocks(text, limit=500)
         self.assertIn("flushing", "\n".join(cm.output))
         self.assertTrue(blocks[0][1])
         self.assertNotIn("Tail paragraph.", blocks[0][0])
         self.assertIn(("Tail paragraph.", False), blocks)
+
+    def test_build_logical_blocks_keeps_standalone_proof_and_case_together(self) -> None:
+        text = "\n\n".join(
+            [
+                "Proof. First part.",
+                "Case 1: branch.",
+                "Case 2: branch.",
+                "Done. \u220e",
+                "Outside paragraph.",
+            ]
+        )
+        blocks = split_md._build_logical_blocks(text, limit=1000)
+        self.assertTrue(blocks[0][1])
+        self.assertIn("Case 1: branch.", blocks[0][0])
+        self.assertIn("Case 2: branch.", blocks[0][0])
+        self.assertEqual(blocks[1], ("Outside paragraph.", False))
+
+    def test_build_logical_blocks_proof_without_qed_can_continue_until_boundary(self) -> None:
+        text = "\n\n".join(
+            [
+                "Proof. First paragraph.",
+                "Continuation detail.",
+                "This should be outside proof.",
+            ]
+        )
+        blocks = split_md._build_logical_blocks(text, limit=1000)
+        self.assertEqual(len(blocks), 1)
+        self.assertTrue(blocks[0][1])
+        self.assertIn("Continuation detail.", blocks[0][0])
+        self.assertIn("This should be outside proof.", blocks[0][0])
 
     def test_oversized_protected_block_logs_warning(self) -> None:
         text = "Theorem 1. " + ("a" * 60)
@@ -353,14 +397,14 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertIn("ERROR: Path does not exist:", proc.stderr)
 
     def test_output_dir_default_and_explicit(self) -> None:
-        """Test that output directory defaults to <stem>_chunks and respects explicit override."""
+        """Test that output directory defaults to split/ and respects explicit override."""
         with tempfile.TemporaryDirectory() as tmpdir:
             input_path = Path(tmpdir) / "paper.md"
             input_path.write_text("# Title\n\nContent\n", encoding="utf-8")
             
             # Test default output dir
             written = split_md.split_markdown_file_to_files(input_path)
-            self.assertEqual(written[0].parent, input_path.parent / "paper_chunks")
+            self.assertEqual(written[0].parent, input_path.parent / "split")
             
             # Test explicit output dir
             explicit_dir = Path(tmpdir) / "custom_out"
@@ -371,6 +415,8 @@ class SplitMarkdownTests(unittest.TestCase):
         """Test that 4+ space indentation doesn't create a fence (CommonMark compliance)."""
         # 4 spaces before ``` should be an indented code block, not a fence
         self.assertIsNone(split_md._opening_fence("    ```python"))
+        self.assertIsNone(split_md._opening_fence("     ```python"))
+        self.assertIsNone(split_md._opening_fence("      ```python"))
         # 3 spaces is fine
         self.assertIsNotNone(split_md._opening_fence("   ```python"))
 

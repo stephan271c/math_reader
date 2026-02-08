@@ -66,34 +66,53 @@ def _opening_fence(line: str) -> Optional[Tuple[str, int]]:
     Per CommonMark spec, fences are recognized with 0-3 leading spaces only.
     Lines with 4+ spaces are indented code blocks, not fences.
     """
-    stripped = line.lstrip(" ")
-    indent = len(line) - len(stripped)
+    indent = 0
+    while indent < len(line) and line[indent] == " ":
+        indent += 1
     if indent > 3:
-        return None  # 4+ spaces = indented code block, not a fence
-    stripped = stripped.lstrip()  # Now strip other whitespace (e.g., tabs)
-    if len(stripped) < 3 or stripped[0] not in ("`", "~"):
+        return None  # 4+ spaces = indented code block, not fences
+    # Only spaces are allowed for indentation; tabs before marker are invalid.
+    if indent < len(line) and line[indent] == "\t":
         return None
-    marker_char = stripped[0]
-    marker_len = len(stripped) - len(stripped.lstrip(marker_char))
-    return (marker_char, marker_len) if marker_len >= 3 else None
+    if indent >= len(line) or line[indent] not in ("`", "~"):
+        return None
+
+    marker_char = line[indent]
+    marker_len = 0
+    while indent + marker_len < len(line) and line[indent + marker_len] == marker_char:
+        marker_len += 1
+    if marker_len < 3:
+        return None
+
+    rest = line[indent + marker_len :]
+    # CommonMark: backtick fence info string may not contain backticks.
+    if marker_char == "`" and "`" in rest:
+        return None
+    return (marker_char, marker_len)
 
 
 def _is_closing_fence(line: str, marker_char: str, marker_len: int) -> bool:
-    line = line.lstrip()
-    if not line.startswith(marker_char * marker_len):
+    indent = 0
+    while indent < len(line) and line[indent] == " ":
+        indent += 1
+    if indent > 3:
         return False
-    rest = line.lstrip(marker_char)
+    if indent < len(line) and line[indent] == "\t":
+        return False
+
+    marker_run = 0
+    while indent + marker_run < len(line) and line[indent + marker_run] == marker_char:
+        marker_run += 1
+    if marker_run < marker_len:
+        return False
+    rest = line[indent + marker_run :]
     return not rest.strip()
 
 
 def _normalize_fence_probe(line: str) -> str:
-    """Normalize a line for fence detection, stripping blockquote prefixes and up to 3 spaces."""
+    """Normalize a line for fence detection, stripping blockquote prefixes only."""
     line = BLOCKQUOTE_PREFIX_RE.sub("", line)
-    # Strip at most 3 leading spaces (CommonMark compliance)
-    i = 0
-    while i < len(line) and i < 3 and line[i] == " ":
-        i += 1
-    return line[i:]
+    return line
 
 
 def _first_non_empty_line(text: str) -> str:
@@ -232,11 +251,23 @@ def _split_paragraphs(text: str) -> List[str]:
     fence_tracker = _FenceTracker()
 
     for line in text.splitlines():
-        if fence_tracker.consume(line):
+        was_inside_fence = fence_tracker.inside_fence
+        is_fence_scoped = fence_tracker.consume(line)
+        now_inside_fence = fence_tracker.inside_fence
+
+        if is_fence_scoped:
+            # Opening fences start a new block, even without a preceding blank line.
+            if not was_inside_fence and now_inside_fence and current:
+                paragraphs.append("\n".join(current))
+                current = []
             current.append(line)
+            # Closing fences terminate a fence block immediately.
+            if was_inside_fence and not now_inside_fence:
+                paragraphs.append("\n".join(current))
+                current = []
             continue
 
-        if not fence_tracker.inside_fence and not line.strip():
+        if not line.strip():
             if current:
                 paragraphs.append("\n".join(current))
                 current = []
@@ -282,10 +313,10 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
             return False
         projected_len = protected_len + (2 + next_para_len if next_para_len else 0)
         projected_count = len(protected_buffer) + (1 if next_para_len else 0)
-        
+
         if projected_len <= size_limit and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS:
             return False
-            
+
         logger.warning(
             "Protected block starting with %r reached %d chars across %d paragraphs; flushing.",
             protected_buffer[0].replace("\n", " ")[:80], protected_len, len(protected_buffer),
@@ -296,31 +327,35 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
     for paragraph in paragraphs:
         info = _analyze_paragraph(paragraph)
 
-        # Thematic breaks and headers always break the flow
+        # Thematic breaks and headers always break the flow.
         if info.is_thematic_break or info.is_header:
             flush_protected()
             blocks.append((paragraph, False))
             continue
 
-        # Fenced blocks are protected but standalone
+        # Fenced blocks are protected but standalone.
         if info.is_fenced:
             flush_protected()
             blocks.append((paragraph, True))
             continue
 
-        # Handle protected block starts
+        # Handle protected block starts and keyword-based continuation.
         if info.keyword:
-            # Keep theorem + proof + case together
-            if protected_buffer and protected_start_keyword in THEOREM_LIKE_KEYWORDS:
-                # Allow "proof" to continue a theorem-like block
-                # Allow "case" to continue a proof (part of multi-case proofs)
-                if info.keyword == "proof" or info.keyword in PROOF_CONTINUATION_KEYWORDS:
-                    if not check_limits_and_flush(len(paragraph)):
-                        append_protected(paragraph)
-                        check_limits_and_flush()
-                        if _ends_proof(paragraph):
-                            flush_protected()
-                        continue
+            can_continue = False
+            if protected_buffer:
+                # Keep theorem-like statement + proof + case together.
+                if protected_start_keyword in THEOREM_LIKE_KEYWORDS:
+                    if info.keyword == "proof" or info.keyword in PROOF_CONTINUATION_KEYWORDS:
+                        can_continue = True
+                # Standalone proof blocks also continue with case paragraphs.
+                if protected_start_keyword == "proof" and info.keyword in PROOF_CONTINUATION_KEYWORDS:
+                    can_continue = True
+
+            if can_continue and not check_limits_and_flush(len(paragraph)):
+                append_protected(paragraph)
+                if _ends_proof(paragraph):
+                    flush_protected()
+                continue
 
             flush_protected()
             protected_start_keyword = info.keyword
@@ -329,13 +364,12 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
                 flush_protected()
             continue
 
-        # Continue protected block or emit regular paragraph
+        # Continue protected block or emit regular paragraph.
         if protected_buffer:
             if check_limits_and_flush(len(paragraph)):
                 blocks.append((paragraph, False))
             else:
                 append_protected(paragraph)
-                check_limits_and_flush()
                 if _ends_proof(paragraph):
                     flush_protected()
         else:
@@ -473,7 +507,7 @@ def split_markdown_file_to_files(
     input_path = Path(input_file)
     sections = parse_markdown(input_path)
     chunks = split_sections_to_chunks(sections, limit=limit)
-    target_dir = Path(output_dir) if output_dir else input_path.parent / f"{input_path.stem}_chunks"
+    target_dir = Path(output_dir) if output_dir else input_path.parent / "split"
     return write_markdown_chunks(chunks, target_dir, input_path.stem)
 
 
