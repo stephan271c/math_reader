@@ -1,0 +1,365 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import split_md
+
+
+class SplitMarkdownTests(unittest.TestCase):
+    def test_parse_markdown_text_matches_file_parser(self) -> None:
+        content = "\n".join(["Intro", "# One", "Body1", "## Two", "Body2", ""])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text(content, encoding="utf-8")
+            from_file = split_md.parse_markdown(path)
+        from_text = split_md.parse_markdown_text(content)
+        self.assertEqual(from_text, from_file)
+
+    def test_parse_atx_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text("Intro\n# One\nBody1\n## Two\nBody2\n", encoding="utf-8")
+            sections = split_md.parse_markdown(path)
+
+        self.assertEqual(len(sections), 3)
+        self.assertEqual(sections[1].heading, "One")
+        self.assertEqual(sections[1].level, 1)
+        self.assertEqual(sections[1].text, "Body1")
+        self.assertEqual(sections[2].heading, "Two")
+        self.assertEqual(sections[2].level, 2)
+        self.assertEqual(sections[2].text, "Body2")
+
+    def test_parse_atx_heading_with_leading_spaces(self) -> None:
+        sections = split_md.parse_markdown_text("   # Heading\nBody\n")
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0].heading, "Heading")
+        self.assertEqual(sections[0].level, 1)
+        self.assertEqual(sections[0].text, "Body")
+
+    def test_parse_atx_heading_trims_optional_closing_hashes(self) -> None:
+        sections = split_md.parse_markdown_text("### Title ###\nBody\n")
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0].heading, "Title")
+        self.assertEqual(sections[0].level, 3)
+        self.assertEqual(sections[0].text, "Body")
+
+    def test_parse_setext_headings(self) -> None:
+        content = "\n".join(
+            [
+                "Preface",
+                "",
+                "Main Title",
+                "==========",
+                "Body1",
+                "",
+                "Sub Title",
+                "----------",
+                "Body2",
+                "",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text(content, encoding="utf-8")
+            sections = split_md.parse_markdown(path)
+
+        self.assertEqual(len(sections), 3)
+        self.assertEqual(sections[1].heading, "Main Title")
+        self.assertEqual(sections[1].level, 1)
+        self.assertEqual(sections[2].heading, "Sub Title")
+        self.assertEqual(sections[2].level, 2)
+
+    def test_parse_keeps_yaml_front_matter(self) -> None:
+        content = "\n".join(["---", "title: Test", "---", "# Heading", "Body", ""])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text(content, encoding="utf-8")
+            sections = split_md.parse_markdown(path)
+
+        self.assertEqual(sections[0].heading, "")
+        self.assertTrue(sections[0].text.startswith("---\ntitle: Test\n---"))
+        self.assertEqual(sections[1].heading, "Heading")
+
+    def test_parse_ignores_setext_inside_fence(self) -> None:
+        content = "\n".join(["```", "Not a heading", "=============", "```", ""])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text(content, encoding="utf-8")
+            sections = split_md.parse_markdown(path)
+
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0].heading, "")
+        self.assertIn("Not a heading", sections[0].text)
+        self.assertIn("=============", sections[0].text)
+
+    def test_parse_ignores_atx_inside_fence(self) -> None:
+        content = "\n".join(["```", "# not heading", "```", "# real heading", "body", ""])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text(content, encoding="utf-8")
+            sections = split_md.parse_markdown(path)
+
+        self.assertEqual(len(sections), 2)
+        self.assertEqual(sections[0].heading, "")
+        self.assertIn("# not heading", sections[0].text)
+        self.assertEqual(sections[1].heading, "real heading")
+
+    def test_parse_ignores_atx_inside_lazy_blockquote_fence(self) -> None:
+        content = "\n".join([" > ```", "# fake heading", "> ```", "# real heading", "body", ""])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "doc.md"
+            path.write_text(content, encoding="utf-8")
+            sections = split_md.parse_markdown(path)
+
+        self.assertEqual(len(sections), 2)
+        self.assertEqual(sections[0].heading, "")
+        self.assertIn("# fake heading", sections[0].text)
+        self.assertEqual(sections[1].heading, "real heading")
+        self.assertEqual(sections[1].text, "body")
+
+    def test_opening_fence_accepts_leading_whitespace(self) -> None:
+        self.assertEqual(split_md._opening_fence("   ```python"), ("`", 3))
+        self.assertEqual(split_md._opening_fence("\t~~~"), ("~", 3))
+
+    def test_split_paragraphs_fence_markers_must_match(self) -> None:
+        text = "\n".join(
+            [
+                "```python",
+                "x = 1",
+                "",
+                "~~~",
+                "inside",
+                "~~~",
+                "```",
+                "",
+                "outside",
+            ]
+        )
+        paragraphs = split_md._split_paragraphs(text)
+        self.assertEqual(len(paragraphs), 2)
+        self.assertIn("inside", paragraphs[0])
+        self.assertEqual(paragraphs[1], "outside")
+
+    def test_split_paragraphs_does_not_close_with_info_string(self) -> None:
+        text = "\n".join(["```", "line1", "```python", "line2", "```", "", "outside"])
+        paragraphs = split_md._split_paragraphs(text)
+        self.assertEqual(len(paragraphs), 2)
+        self.assertIn("```python", paragraphs[0])
+        self.assertEqual(paragraphs[1], "outside")
+
+    def test_split_paragraphs_preserves_trailing_spaces(self) -> None:
+        text = "line with hard break  \nnext line"
+        paragraphs = split_md._split_paragraphs(text)
+        self.assertEqual(paragraphs, ["line with hard break  \nnext line"])
+
+    def test_build_logical_blocks_keeps_theorem_and_proof_together(self) -> None:
+        text = "\n\n".join(
+            [
+                "Theorem 1. Statement.",
+                "Proof. Work.\nMore work. \u220e",
+                "Unrelated paragraph.",
+            ]
+        )
+        blocks = split_md._build_logical_blocks(text, limit=1000)
+        self.assertEqual(len(blocks), 2)
+        self.assertTrue(blocks[0][1])
+        self.assertIn("Theorem 1. Statement.", blocks[0][0])
+        self.assertIn("Proof. Work.", blocks[0][0])
+        self.assertFalse(blocks[1][1])
+        self.assertEqual(blocks[1][0], "Unrelated paragraph.")
+
+    def test_build_logical_blocks_flushes_before_thematic_break(self) -> None:
+        text = "\n\n".join(
+            [
+                "Lemma 1. Something.",
+                "Support paragraph.",
+                "---",
+                "Next paragraph.",
+            ]
+        )
+        blocks = split_md._build_logical_blocks(text, limit=1000)
+        self.assertEqual(len(blocks), 3)
+        self.assertTrue(blocks[0][1])
+        self.assertEqual(blocks[1], ("---", False))
+        self.assertEqual(blocks[2], ("Next paragraph.", False))
+
+    def test_build_logical_blocks_flushes_stuck_protected_buffer_by_char_size(self) -> None:
+        text = "\n\n".join(
+            [
+                "Theorem 1. Something.",
+                "x" * 90,
+                "Tail paragraph.",
+            ]
+        )
+        with self.assertLogs(split_md.logger, level="WARNING") as cm:
+            blocks = split_md._build_logical_blocks(text, limit=20)
+        self.assertIn("without proof end", "\n".join(cm.output))
+        self.assertTrue(blocks[0][1])
+        self.assertNotIn("Tail paragraph.", blocks[0][0])
+        self.assertEqual(blocks[-1], ("Tail paragraph.", False))
+
+    def test_build_logical_blocks_flushes_stuck_protected_buffer_by_count(self) -> None:
+        text = "\n\n".join(
+            [
+                "Lemma 1. Something.",
+                "support 1",
+                "support 2",
+                "support 3",
+                "support 4",
+                "support 5",
+                "support 6",
+                "support 7",
+                "support 8",
+                "Tail paragraph.",
+            ]
+        )
+        with self.assertLogs(split_md.logger, level="WARNING") as cm:
+            blocks = split_md._build_logical_blocks(text, limit=500)
+        self.assertIn("without proof end", "\n".join(cm.output))
+        self.assertTrue(blocks[0][1])
+        self.assertNotIn("Tail paragraph.", blocks[0][0])
+        self.assertIn(("Tail paragraph.", False), blocks)
+
+    def test_oversized_protected_block_logs_warning(self) -> None:
+        text = "Theorem 1. " + ("a" * 60)
+        with self.assertLogs(split_md.logger, level="WARNING") as cm:
+            chunks = split_md._split_text_with_protected_blocks(text, limit=20)
+        self.assertEqual(chunks, [text])
+        self.assertIn("exceeds limit", "\n".join(cm.output))
+
+    def test_theorem_and_proof_not_split_across_chunks(self) -> None:
+        theorem_and_proof = "\n\n".join(
+            [
+                "Theorem 1. " + ("a" * 30),
+                "Proof. " + ("b" * 30) + " \u220e",
+            ]
+        )
+        chunks = split_md._split_text_with_protected_blocks(theorem_and_proof, limit=70)
+        self.assertEqual(chunks, [theorem_and_proof])
+
+    def test_oversized_fenced_block_not_split(self) -> None:
+        fenced = "```\n" + ("x" * 50) + "\n```"
+        with self.assertLogs(split_md.logger, level="WARNING") as cm:
+            chunks = split_md._split_text_with_protected_blocks(fenced, limit=20)
+        self.assertEqual(chunks, [fenced])
+        self.assertIn("exceeds limit", "\n".join(cm.output))
+
+    def test_blockquote_fenced_block_not_split(self) -> None:
+        fenced = "> ```\n> " + ("x" * 50) + "\n> ```"
+        with self.assertLogs(split_md.logger, level="WARNING") as cm:
+            chunks = split_md._split_text_with_protected_blocks(fenced, limit=20)
+        self.assertEqual(chunks, [fenced])
+        self.assertIn("exceeds limit", "\n".join(cm.output))
+
+    def test_oversized_non_protected_block_not_split(self) -> None:
+        paragraph = "A " + ("longword " * 20)
+        paragraph = paragraph.strip()
+        with self.assertLogs(split_md.logger, level="WARNING") as cm:
+            chunks = split_md._split_text_with_protected_blocks(paragraph, limit=20)
+        self.assertEqual(chunks, [paragraph])
+        self.assertIn("Non-protected block", "\n".join(cm.output))
+
+    def test_split_sections_heading_overhead_matches_rendering(self) -> None:
+        section = split_md.Section(
+            heading="Heading",
+            level=2,
+            text="\n\n".join(["aa", "bb", "cc"]),
+        )
+        prefix = "## Heading"
+        limit = len(prefix) + 2 + 2
+        chunks = split_md.split_sections_to_chunks([section], limit=limit)
+        self.assertEqual(
+            chunks,
+            [
+                f"{prefix}\n\naa",
+                f"{prefix}\n\nbb",
+                f"{prefix}\n\ncc",
+            ],
+        )
+        self.assertTrue(all(len(chunk) <= limit for chunk in chunks))
+
+    def test_write_markdown_chunks_preserves_final_line_trailing_spaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = Path(tmpdir) / "out"
+            chunk = "line with hard break  "
+            paths = split_md.write_markdown_chunks([chunk], output_dir, "doc")
+            self.assertEqual(len(paths), 1)
+            contents = paths[0].read_text(encoding="utf-8")
+        self.assertEqual(contents, "line with hard break  \n")
+
+    def test_cli_dry_run_does_not_write_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            input_path = tmp_path / "input.md"
+            output_dir = tmp_path / "out"
+            input_path.write_text("# H\n\ntext\n", encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "split_md.py",
+                    str(input_path),
+                    "--limit",
+                    "10",
+                    "--output-dir",
+                    str(output_dir),
+                    "--dry-run",
+                ],
+                cwd=Path(__file__).parent,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Dry run:", proc.stdout)
+        self.assertIn("chars raw", proc.stdout)
+        self.assertIn("chars written", proc.stdout)
+        self.assertFalse(output_dir.exists())
+
+    def test_cli_missing_file_exits_nonzero(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "split_md.py", "does_not_exist.md"],
+            cwd=Path(__file__).parent,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        combined_output = proc.stdout + proc.stderr
+        self.assertIn("File not found", combined_output)
+
+    def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "split_md.py", "does_not_exist.md"],
+            cwd=Path(__file__).parent,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ERROR: File not found:", proc.stderr)
+
+    def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "split_md.py", "--verbose", "does_not_exist.md"],
+            cwd=Path(__file__).parent,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ERROR: File not found:", proc.stderr)
+
+    def test_resolve_output_dir_matches_default_and_explicit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            input_path = Path(tmpdir) / "paper.md"
+            explicit_dir = Path(tmpdir) / "custom_out"
+            default_dir = split_md._resolve_output_dir(input_path, None)
+            self.assertEqual(default_dir, input_path.parent / "paper_chunks")
+            self.assertEqual(split_md._resolve_output_dir(input_path, explicit_dir), explicit_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()
