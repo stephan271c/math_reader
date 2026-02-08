@@ -28,7 +28,7 @@ THEOREM_LIKE_KEYWORDS = frozenset(
 PROOF_CONTINUATION_KEYWORDS = frozenset({"case"})
 DEFAULT_CHUNK_LIMIT: int = 30_000
 PROTECTED_BLOCK_MAX_MULTIPLIER: int = 3
-PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 12
+PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 20
 
 _keyword_pattern = "|".join(re.escape(k) for k in PROTECTED_BLOCK_KEYWORDS)
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
@@ -292,15 +292,16 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
     protected_buffer: List[str] = []
     protected_len = 0
     protected_start_keyword: Optional[str] = None
+    in_proof: bool = False  # Track if we're inside a proof block
     size_limit = limit * PROTECTED_BLOCK_MAX_MULTIPLIER
 
     def flush_protected() -> None:
-        nonlocal protected_buffer, protected_len, protected_start_keyword
+        nonlocal protected_buffer, protected_len, protected_start_keyword, in_proof
         if protected_buffer:
             logger.debug("Flushing protected buffer (%d paragraphs, %d chars).",
                         len(protected_buffer), protected_len)
             blocks.append(("\n\n".join(protected_buffer), True))
-            protected_buffer, protected_len, protected_start_keyword = [], 0, None
+            protected_buffer, protected_len, protected_start_keyword, in_proof = [], 0, None, False
 
     def append_protected(paragraph: str) -> None:
         nonlocal protected_len
@@ -308,14 +309,23 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
         protected_buffer.append(paragraph)
 
     def check_limits_and_flush(next_para_len: int = 0) -> bool:
-        """Returns True if buffer was flushed due to exceeding limits."""
+        """Returns True if buffer was flushed due to exceeding limits.
+        
+        When inside a proof block, only enforce the character size limit,
+        not the paragraph count limit. Proofs can legitimately span many paragraphs.
+        """
         if not protected_buffer:
             return False
         projected_len = protected_len + (2 + next_para_len if next_para_len else 0)
         projected_count = len(protected_buffer) + (1 if next_para_len else 0)
 
-        if projected_len <= size_limit and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS:
-            return False
+        # Inside proof: only enforce size limit, not paragraph count
+        if in_proof:
+            if projected_len <= size_limit:
+                return False
+        else:
+            if projected_len <= size_limit and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS:
+                return False
 
         logger.warning(
             "Protected block starting with %r reached %d chars across %d paragraphs; flushing.",
@@ -352,6 +362,9 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
                     can_continue = True
 
             if can_continue and not check_limits_and_flush(len(paragraph)):
+                # Mark that we're now inside a proof
+                if info.keyword == "proof":
+                    in_proof = True
                 append_protected(paragraph)
                 if _ends_proof(paragraph):
                     flush_protected()
@@ -359,6 +372,8 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
 
             flush_protected()
             protected_start_keyword = info.keyword
+            # Set in_proof if starting a proof block
+            in_proof = (info.keyword == "proof")
             append_protected(paragraph)
             if _ends_proof(paragraph):
                 flush_protected()
