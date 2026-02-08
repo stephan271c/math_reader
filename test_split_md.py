@@ -195,7 +195,7 @@ class SplitMarkdownTests(unittest.TestCase):
         )
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
             blocks = split_md._build_logical_blocks(text, limit=20)
-        self.assertIn("without proof end", "\n".join(cm.output))
+        self.assertIn("flushing", "\n".join(cm.output))
         self.assertTrue(blocks[0][1])
         self.assertNotIn("Tail paragraph.", blocks[0][0])
         self.assertEqual(blocks[-1], ("Tail paragraph.", False))
@@ -217,7 +217,7 @@ class SplitMarkdownTests(unittest.TestCase):
         )
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
             blocks = split_md._build_logical_blocks(text, limit=500)
-        self.assertIn("without proof end", "\n".join(cm.output))
+        self.assertIn("flushing", "\n".join(cm.output))
         self.assertTrue(blocks[0][1])
         self.assertNotIn("Tail paragraph.", blocks[0][0])
         self.assertIn(("Tail paragraph.", False), blocks)
@@ -352,13 +352,51 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("ERROR: File not found:", proc.stderr)
 
-    def test_resolve_output_dir_matches_default_and_explicit(self) -> None:
+    def test_output_dir_default_and_explicit(self) -> None:
+        """Test that output directory defaults to <stem>_chunks and respects explicit override."""
         with tempfile.TemporaryDirectory() as tmpdir:
             input_path = Path(tmpdir) / "paper.md"
+            input_path.write_text("# Title\n\nContent\n", encoding="utf-8")
+            
+            # Test default output dir
+            written = split_md.split_markdown_file_to_files(input_path)
+            self.assertEqual(written[0].parent, input_path.parent / "paper_chunks")
+            
+            # Test explicit output dir
             explicit_dir = Path(tmpdir) / "custom_out"
-            default_dir = split_md._resolve_output_dir(input_path, None)
-            self.assertEqual(default_dir, input_path.parent / "paper_chunks")
-            self.assertEqual(split_md._resolve_output_dir(input_path, explicit_dir), explicit_dir)
+            written = split_md.split_markdown_file_to_files(input_path, output_dir=explicit_dir)
+            self.assertEqual(written[0].parent, explicit_dir)
+
+    def test_fence_with_4_spaces_is_not_recognized(self) -> None:
+        """Test that 4+ space indentation doesn't create a fence (CommonMark compliance)."""
+        # 4 spaces before ``` should be an indented code block, not a fence
+        self.assertIsNone(split_md._opening_fence("    ```python"))
+        # 3 spaces is fine
+        self.assertIsNotNone(split_md._opening_fence("   ```python"))
+
+    def test_nested_blockquote_keyword_recognized(self) -> None:
+        """Test that >> **Theorem** is recognized as protected."""
+        text = ">> **Theorem 1.** Statement."
+        info = split_md._analyze_paragraph(text)
+        self.assertEqual(info.keyword, "theorem")
+
+    def test_proof_end_false_positive_avoided(self) -> None:
+        """Test that 'QED' in middle of sentence doesn't end proof."""
+        # This SHOULD end a proof (QED at end)
+        self.assertTrue(split_md._ends_proof("This completes the proof. QED"))
+        self.assertTrue(split_md._ends_proof("Done. Q.E.D."))
+        # This should NOT end a proof (QED in middle)
+        self.assertFalse(split_md._ends_proof("where QED is defined as..."))
+        self.assertFalse(split_md._ends_proof("The QED symbol means done"))
+
+    def test_split_paragraphs_empty_returns_empty_list(self) -> None:
+        """Test that empty input returns [] not ['']."""
+        self.assertEqual(split_md._split_paragraphs(""), [])
+        self.assertEqual(split_md._split_paragraphs("   "), [])
+
+    def test_split_text_protected_blocks_empty_returns_empty_list(self) -> None:
+        """Test that empty input returns [] not ['']."""
+        self.assertEqual(split_md._split_text_with_protected_blocks("", 100), [])
 
 
 if __name__ == "__main__":

@@ -1,43 +1,41 @@
+"""Split markdown files into chunks while preserving theorem/lemma/proof blocks.
+
+Limitations:
+- Link reference definitions may be separated from their references when split
+- Footnotes may be separated from their definitions when split  
+- Does not handle HTML blocks, tables, or complex list structures
+- Setext headings after list items may be misidentified (rare edge case)
+"""
 import argparse
 from dataclasses import dataclass
 import logging
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import List, NamedTuple, Optional, Tuple, Union
 
 
 PROTECTED_BLOCK_KEYWORDS: Tuple[str, ...] = (
-    "Definition",
-    "Example",
-    "Remark",
-    "Lemma",
-    "Proposition",
-    "Theorem",
-    "Corollary",
-    "Conjecture",
-    "Claim",
-    "Problem",
-    "Exercise",
-    "Proof",
+    "Definition", "Example", "Remark", "Lemma", "Proposition",
+    "Theorem", "Corollary", "Conjecture", "Claim", "Problem", "Exercise", "Proof",
 )
-THEOREM_LIKE_KEYWORDS = frozenset({"lemma", "proposition", "theorem", "corollary", "conjecture", "claim"})
+# Derive from PROTECTED_BLOCK_KEYWORDS for consistent casing
+THEOREM_LIKE_KEYWORDS = frozenset(
+    k.lower() for k in ("Lemma", "Proposition", "Theorem", "Corollary", "Conjecture", "Claim")
+)
 DEFAULT_CHUNK_LIMIT: int = 30_000
 PROTECTED_BLOCK_MAX_MULTIPLIER: int = 3
 PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 8
+
 _keyword_pattern = "|".join(re.escape(k) for k in PROTECTED_BLOCK_KEYWORDS)
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
 SETEXT_H1_RE = re.compile(r"^=+\s*$")
 SETEXT_H2_RE = re.compile(r"^-+\s*$")
-PROTECTED_BLOCK_START_RE = re.compile(
-    rf"^\s*(?:[-*+]\s+)?(?:>\s*)?(?:\*\*|__)?(?:\d+(?:\.\d+)*\.?\s+)?(?:{_keyword_pattern})\b",
-    re.IGNORECASE,
-)
 PROTECTED_BLOCK_KEYWORD_RE = re.compile(
-    rf"^\s*(?:[-*+]\s+)?(?:>\s*)?(?:\*\*|__)?(?:\d+(?:\.\d+)*\.?\s+)?(?P<keyword>{_keyword_pattern})\b",
+    rf"^\s*(?:[-*+]\s+)?(?:>\s*)*(?:\*\*|__)?(?:\d+(?:\.\d+)*\.?\s+)?(?P<keyword>{_keyword_pattern})\b",
     re.IGNORECASE,
 )
-PROOF_END_RE = re.compile(r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)", re.IGNORECASE)
+PROOF_END_RE = re.compile(r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)\s*$", re.IGNORECASE)
 THEMATIC_BREAK_RE = re.compile(r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$")
 BLOCKQUOTE_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
 
@@ -51,95 +49,104 @@ class Section:
     text: str
 
 
-class _FenceTracker:
-    """Tracks fenced code block state across lines."""
-
-    def __init__(self) -> None:
-        self._marker_char: Optional[str] = None
-        self._marker_len: int = 0
-
-    @property
-    def inside_fence(self) -> bool:
-        return self._marker_char is not None
-
-    def consume(self, probe_line: str) -> bool:
-        """Updates fence state for one line and reports if line is fence-scoped."""
-        if self._marker_char is not None:
-            if _is_closing_fence(probe_line, self._marker_char, self._marker_len):
-                self._marker_char = None
-                self._marker_len = 0
-            return True
-
-        opening = _opening_fence(probe_line)
-        if opening is None:
-            return False
-        self._marker_char, self._marker_len = opening
-        return True
+class ParagraphInfo(NamedTuple):
+    """Pre-computed analysis of a paragraph's first line."""
+    keyword: Optional[str]  # Protected block keyword if any
+    is_header: bool
+    is_fenced: bool
+    is_thematic_break: bool
 
 
 def _opening_fence(line: str) -> Optional[Tuple[str, int]]:
-    line = line.lstrip()
-    if len(line) < 3:
+    """Returns (marker_char, marker_len) if line opens a fence, else None.
+    
+    Per CommonMark spec, fences are recognized with 0-3 leading spaces only.
+    Lines with 4+ spaces are indented code blocks, not fences.
+    """
+    stripped = line.lstrip(" ")
+    indent = len(line) - len(stripped)
+    if indent > 3:
+        return None  # 4+ spaces = indented code block, not a fence
+    stripped = stripped.lstrip()  # Now strip other whitespace (e.g., tabs)
+    if len(stripped) < 3 or stripped[0] not in ("`", "~"):
         return None
-
-    marker_char = line[0]
-    if marker_char not in ("`", "~"):
-        return None
-
-    marker_len = 0
-    for char in line:
-        if char != marker_char:
-            break
-        marker_len += 1
-
-    if marker_len < 3:
-        return None
-    return marker_char, marker_len
-
-
-def _normalize_fence_probe(line: str) -> str:
-    return BLOCKQUOTE_PREFIX_RE.sub("", line).lstrip()
-
-
-def _first_non_empty_line(paragraph: str) -> str:
-    return next((line for line in paragraph.splitlines() if line.strip()), "")
-
-
-def _match_atx_heading(line: str) -> Optional[re.Match[str]]:
-    return _ATX_HEADING_RE.match(line)
-
-
-def _parse_atx_heading(line: str) -> Optional[Tuple[int, str]]:
-    match = _match_atx_heading(line)
-    if not match:
-        return None
-    return len(match.group(1)), match.group(2).strip()
-
-
-def _protected_block_keyword_from_line(line: str) -> Optional[str]:
-    match = PROTECTED_BLOCK_KEYWORD_RE.match(line)
-    if not match:
-        return None
-    return match.group("keyword").lower()
+    marker_char = stripped[0]
+    marker_len = len(stripped) - len(stripped.lstrip(marker_char))
+    return (marker_char, marker_len) if marker_len >= 3 else None
 
 
 def _is_closing_fence(line: str, marker_char: str, marker_len: int) -> bool:
     line = line.lstrip()
-    if len(line) < marker_len:
-        return False
     if not line.startswith(marker_char * marker_len):
         return False
+    rest = line.lstrip(marker_char)
+    return not rest.strip()
 
-    closing_len = 0
-    for char in line:
-        if char == marker_char:
-            closing_len += 1
-        else:
-            break
 
-    if closing_len < marker_len:
+def _normalize_fence_probe(line: str) -> str:
+    """Normalize a line for fence detection, stripping blockquote prefixes and up to 3 spaces."""
+    line = BLOCKQUOTE_PREFIX_RE.sub("", line)
+    # Strip at most 3 leading spaces (CommonMark compliance)
+    i = 0
+    while i < len(line) and i < 3 and line[i] == " ":
+        i += 1
+    return line[i:]
+
+
+def _first_non_empty_line(text: str) -> str:
+    return next((line for line in text.splitlines() if line.strip()), "")
+
+
+def _analyze_paragraph(paragraph: str) -> ParagraphInfo:
+    """Analyze a paragraph's first line for all relevant properties at once."""
+    first_line = _first_non_empty_line(paragraph)
+    probe = _normalize_fence_probe(first_line)
+    
+    keyword_match = PROTECTED_BLOCK_KEYWORD_RE.match(first_line)
+    keyword = keyword_match.group("keyword").lower() if keyword_match else None
+    
+    return ParagraphInfo(
+        keyword=keyword,
+        is_header=_ATX_HEADING_RE.match(first_line) is not None,
+        is_fenced=_opening_fence(probe) is not None,
+        is_thematic_break=THEMATIC_BREAK_RE.match(first_line) is not None,
+    )
+
+
+def _ends_proof(paragraph: str) -> bool:
+    last_line = next((line for line in reversed(paragraph.splitlines()) if line.strip()), "")
+    return bool(PROOF_END_RE.search(last_line))
+
+
+class _FenceTracker:
+    """Tracks fenced code block state across lines."""
+
+    def __init__(self) -> None:
+        self._marker: Optional[Tuple[str, int]] = None
+
+    @property
+    def inside_fence(self) -> bool:
+        return self._marker is not None
+
+    def consume(self, line: str) -> bool:
+        """Updates fence state for one line; returns True if line is fence-scoped."""
+        probe = _normalize_fence_probe(line)
+        
+        if self._marker is not None:
+            if _is_closing_fence(probe, self._marker[0], self._marker[1]):
+                self._marker = None
+            return True
+
+        opening = _opening_fence(probe)
+        if opening:
+            self._marker = opening
+            return True
         return False
-    return not line[closing_len:].strip()
+
+
+def _parse_atx_heading(line: str) -> Optional[Tuple[int, str]]:
+    match = _ATX_HEADING_RE.match(line)
+    return (len(match.group(1)), match.group(2).strip()) if match else None
 
 
 def parse_markdown_text(text: str) -> List[Section]:
@@ -148,66 +155,54 @@ def parse_markdown_text(text: str) -> List[Section]:
     current_level = 1
     current_text_lines: List[str] = []
 
-    def process_chunk(heading: Optional[str], level: int, text_lines: List[str]) -> None:
-        text_body = "\n".join(text_lines).strip("\n")
-        if not heading and not text_body:
-            return
-        sections.append(
-            Section(
-                heading=heading.strip() if heading else "",
-                level=max(1, min(level, 6)),
+    def flush_section() -> None:
+        text_body = "\n".join(current_text_lines).strip("\n")
+        if current_heading or text_body:
+            sections.append(Section(
+                heading=(current_heading or "").strip(),
+                level=max(1, min(current_level, 6)),
                 text=text_body,
-            )
-        )
+            ))
 
     lines = text.splitlines()
     index = 0
 
-    # Preserve YAML front matter in the pre-heading text chunk.
+    # Preserve YAML front matter
     if lines and lines[0].strip() == "---":
-        end_index = None
         for idx in range(1, len(lines)):
             if lines[idx].strip() in ("---", "..."):
-                end_index = idx
+                current_text_lines.extend(lines[: idx + 1])
+                index = idx + 1
                 break
-        if end_index is not None:
-            current_text_lines.extend(lines[: end_index + 1])
-            index = end_index + 1
+        else:
+            # No closing delimiter found
+            logger.warning("Unclosed YAML front matter; treating as regular content.")
 
     fence_tracker = _FenceTracker()
 
     while index < len(lines):
         line = lines[index]
-        stripped = line.strip()
-        fence_probe = _normalize_fence_probe(line)
 
-        if fence_tracker.consume(fence_probe):
+        if fence_tracker.consume(line):
             current_text_lines.append(line)
             index += 1
             continue
 
         atx_heading = _parse_atx_heading(line)
         if atx_heading:
-            process_chunk(current_heading, current_level, current_text_lines)
+            flush_section()
             current_level, current_heading = atx_heading
             current_text_lines = []
             index += 1
             continue
 
+        # Check for setext headings
         if index + 1 < len(lines) and line.strip():
             next_line = lines[index + 1]
-            # Intentionally prioritize setext parsing over thematic-break detection
-            # at this stage because this routine is responsible for section extraction.
-            if SETEXT_H1_RE.match(next_line):
-                process_chunk(current_heading, current_level, current_text_lines)
-                current_level = 1
-                current_heading = line.strip()
-                current_text_lines = []
-                index += 2
-                continue
-            if SETEXT_H2_RE.match(next_line):
-                process_chunk(current_heading, current_level, current_text_lines)
-                current_level = 2
+            setext_level = 1 if SETEXT_H1_RE.match(next_line) else (2 if SETEXT_H2_RE.match(next_line) else 0)
+            if setext_level:
+                flush_section()
+                current_level = setext_level
                 current_heading = line.strip()
                 current_text_lines = []
                 index += 2
@@ -216,34 +211,29 @@ def parse_markdown_text(text: str) -> List[Section]:
         current_text_lines.append(line)
         index += 1
 
-    process_chunk(current_heading, current_level, current_text_lines)
+    flush_section()
     return sections
 
 
 def parse_markdown(file_path: Union[str, Path]) -> List[Section]:
-    text = Path(file_path).read_text(encoding="utf-8")
-    return parse_markdown_text(text)
+    return parse_markdown_text(Path(file_path).read_text(encoding="utf-8"))
 
 
 def _split_paragraphs(text: str) -> List[str]:
     text = text.strip("\n")
     if not text:
-        return [""]
+        return []
 
     paragraphs: List[str] = []
     current: List[str] = []
     fence_tracker = _FenceTracker()
 
-    for raw_line in text.splitlines():
-        line = raw_line
-        stripped = line.strip()
-        fence_probe = _normalize_fence_probe(line)
-
-        if fence_tracker.consume(fence_probe):
+    for line in text.splitlines():
+        if fence_tracker.consume(line):
             current.append(line)
             continue
 
-        if not fence_tracker.inside_fence and not stripped:
+        if not fence_tracker.inside_fence and not line.strip():
             if current:
                 paragraphs.append("\n".join(current))
                 current = []
@@ -253,177 +243,109 @@ def _split_paragraphs(text: str) -> List[str]:
 
     if current:
         paragraphs.append("\n".join(current))
-
-    return paragraphs if paragraphs else [""]
-
-
-def _starts_protected_block(paragraph: str) -> bool:
-    first_non_empty_line = _first_non_empty_line(paragraph)
-    return bool(PROTECTED_BLOCK_START_RE.match(first_non_empty_line))
-
-
-def _protected_block_keyword(paragraph: str) -> Optional[str]:
-    first_non_empty_line = _first_non_empty_line(paragraph)
-    return _protected_block_keyword_from_line(first_non_empty_line)
-
-
-def _starts_header(paragraph: str) -> bool:
-    first_non_empty_line = _first_non_empty_line(paragraph)
-    return _parse_atx_heading(first_non_empty_line) is not None
-
-
-def _ends_proof(paragraph: str) -> bool:
-    last_non_empty_line = next((line for line in reversed(paragraph.splitlines()) if line.strip()), "")
-    return bool(PROOF_END_RE.search(last_non_empty_line))
-
-
-def _is_thematic_break(paragraph: str) -> bool:
-    first_non_empty_line = _first_non_empty_line(paragraph)
-    return bool(THEMATIC_BREAK_RE.match(first_non_empty_line))
-
-
-def _is_fenced_block(paragraph: str) -> bool:
-    first_non_empty_line = _first_non_empty_line(paragraph)
-    probe = _normalize_fence_probe(first_non_empty_line)
-    return _opening_fence(probe) is not None
-
+    return paragraphs
 
 def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
+    """Build logical blocks from text, marking protected blocks.
+    
+    Returns list of (block_text, is_protected) tuples.
+    """
     paragraphs = [p for p in _split_paragraphs(text) if p]
     if not paragraphs:
         return []
 
     blocks: List[Tuple[str, bool]] = []
     protected_buffer: List[str] = []
-    protected_buffer_len = 0
-    protected_buffer_start_keyword: Optional[str] = None
+    protected_len = 0
+    protected_start_keyword: Optional[str] = None
+    size_limit = limit * PROTECTED_BLOCK_MAX_MULTIPLIER
 
-    def flush_protected_buffer() -> None:
-        nonlocal protected_buffer, protected_buffer_len, protected_buffer_start_keyword
+    def flush_protected() -> None:
+        nonlocal protected_buffer, protected_len, protected_start_keyword
         if protected_buffer:
-            logger.debug(
-                "Flushing protected buffer (%d paragraphs, %d chars).",
-                len(protected_buffer),
-                protected_buffer_len,
-            )
+            logger.debug("Flushing protected buffer (%d paragraphs, %d chars).",
+                        len(protected_buffer), protected_len)
             blocks.append(("\n\n".join(protected_buffer), True))
-            protected_buffer = []
-            protected_buffer_len = 0
-            protected_buffer_start_keyword = None
+            protected_buffer, protected_len, protected_start_keyword = [], 0, None
 
-    def append_protected_paragraph(paragraph: str) -> None:
-        nonlocal protected_buffer_len
-        if protected_buffer:
-            protected_buffer_len += 2 + len(paragraph)
-        else:
-            protected_buffer_len = len(paragraph)
+    def append_protected(paragraph: str) -> None:
+        nonlocal protected_len
+        protected_len += (2 + len(paragraph)) if protected_buffer else len(paragraph)
         protected_buffer.append(paragraph)
 
-    def flush_if_protected_buffer_stuck(reason: str) -> None:
-        if not protected_buffer:
-            return
-
-        accumulated = protected_buffer_len
-        paragraph_count = len(protected_buffer)
-        size_limit = limit * PROTECTED_BLOCK_MAX_MULTIPLIER
-        if accumulated <= size_limit and paragraph_count < PROTECTED_BLOCK_MAX_PARAGRAPHS:
-            return
-
-        preview = protected_buffer[0].replace("\n", " ")[:80]
-        logger.warning(
-            (
-                "Protected block starting with %r reached %d chars across %d paragraphs "
-                "without proof end; flushing (%s)."
-            ),
-            preview,
-            accumulated,
-            paragraph_count,
-            reason,
-        )
-        flush_protected_buffer()
-
-    def would_exceed_protected_limits(next_paragraph: str) -> bool:
+    def check_limits_and_flush(next_para_len: int = 0) -> bool:
+        """Returns True if buffer was flushed due to exceeding limits."""
         if not protected_buffer:
             return False
-        size_limit = limit * PROTECTED_BLOCK_MAX_MULTIPLIER
-        projected_chars = protected_buffer_len + 2 + len(next_paragraph)
-        projected_paragraphs = len(protected_buffer) + 1
-        return (
-            projected_chars > size_limit
-            or projected_paragraphs > PROTECTED_BLOCK_MAX_PARAGRAPHS
+        projected_len = protected_len + (2 + next_para_len if next_para_len else 0)
+        projected_count = len(protected_buffer) + (1 if next_para_len else 0)
+        
+        if projected_len <= size_limit and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS:
+            return False
+            
+        logger.warning(
+            "Protected block starting with %r reached %d chars across %d paragraphs; flushing.",
+            protected_buffer[0].replace("\n", " ")[:80], protected_len, len(protected_buffer),
         )
+        flush_protected()
+        return True
 
     for paragraph in paragraphs:
-        first_non_empty_line = _first_non_empty_line(paragraph)
-        paragraph_keyword = _protected_block_keyword_from_line(first_non_empty_line)
-        is_protected_start = paragraph_keyword is not None
-        is_header = _parse_atx_heading(first_non_empty_line) is not None
-        is_fenced = _opening_fence(_normalize_fence_probe(first_non_empty_line)) is not None
-        is_thematic_break = bool(THEMATIC_BREAK_RE.match(first_non_empty_line))
+        info = _analyze_paragraph(paragraph)
 
-        if is_thematic_break:
-            flush_protected_buffer()
+        # Thematic breaks and headers always break the flow
+        if info.is_thematic_break or info.is_header:
+            flush_protected()
             blocks.append((paragraph, False))
             continue
 
-        if is_header:
-            flush_protected_buffer()
-            blocks.append((paragraph, False))
-            continue
-
-        if is_fenced:
-            flush_protected_buffer()
+        # Fenced blocks are protected but standalone
+        if info.is_fenced:
+            flush_protected()
             blocks.append((paragraph, True))
             continue
 
-        if is_protected_start:
-            # Keep theorem-like statements and their following proof in one atomic block.
-            if (
-                protected_buffer
-                and paragraph_keyword == "proof"
-                and protected_buffer_start_keyword in THEOREM_LIKE_KEYWORDS
-            ):
-                if would_exceed_protected_limits(paragraph):
-                    flush_if_protected_buffer_stuck("prospective size/count threshold")
-                append_protected_paragraph(paragraph)
-                flush_if_protected_buffer_stuck("post-append size/count threshold")
-                if _ends_proof(paragraph):
-                    flush_protected_buffer()
-                continue
-
-            flush_protected_buffer()
-            protected_buffer_start_keyword = paragraph_keyword
-            append_protected_paragraph(paragraph)
-            if _ends_proof(paragraph):
-                flush_protected_buffer()
-            continue
-
-        if protected_buffer:
-            if would_exceed_protected_limits(paragraph):
-                flush_if_protected_buffer_stuck("prospective size/count threshold")
-                if not protected_buffer:
-                    blocks.append((paragraph, False))
+        # Handle protected block starts
+        if info.keyword:
+            # Keep theorem + proof together
+            if (protected_buffer and info.keyword == "proof" 
+                    and protected_start_keyword in THEOREM_LIKE_KEYWORDS):
+                if not check_limits_and_flush(len(paragraph)):
+                    append_protected(paragraph)
+                    check_limits_and_flush()
+                    if _ends_proof(paragraph):
+                        flush_protected()
                     continue
 
-            append_protected_paragraph(paragraph)
-            flush_if_protected_buffer_stuck("post-append size/count threshold")
+            flush_protected()
+            protected_start_keyword = info.keyword
+            append_protected(paragraph)
             if _ends_proof(paragraph):
-                flush_protected_buffer()
+                flush_protected()
             continue
 
-        blocks.append((paragraph, False))
+        # Continue protected block or emit regular paragraph
+        if protected_buffer:
+            if check_limits_and_flush(len(paragraph)):
+                blocks.append((paragraph, False))
+            else:
+                append_protected(paragraph)
+                check_limits_and_flush()
+                if _ends_proof(paragraph):
+                    flush_protected()
+        else:
+            blocks.append((paragraph, False))
 
-    flush_protected_buffer()
+    flush_protected()
     return blocks
 
 
 def _split_text_with_protected_blocks(text: str, limit: int) -> List[str]:
     text = text.strip("\n")
     if not text:
-        return [""]
+        return []
 
     blocks = _build_logical_blocks(text, limit)
-
     chunks: List[str] = []
     current_parts: List[str] = []
     current_len = 0
@@ -431,114 +353,97 @@ def _split_text_with_protected_blocks(text: str, limit: int) -> List[str]:
     for block_text, is_protected in blocks:
         block_len = len(block_text)
 
+        # Oversized blocks stay atomic
         if block_len > limit:
-            block_kind = "Protected" if is_protected else "Non-protected"
-            logger.debug(
-                (
-                    "Oversized %s block encountered (%d > %d). "
-                    "Keeping it atomic to preserve block boundaries."
-                ),
-                block_kind.lower(),
-                block_len,
-                limit,
-            )
             logger.warning(
-                (
-                    "%s block (%d chars) exceeds limit (%d); "
-                    "emitting oversized chunk to preserve block boundaries."
-                ),
-                block_kind,
-                block_len,
-                limit,
+                "%s block (%d chars) exceeds limit (%d); emitting oversized chunk.",
+                "Protected" if is_protected else "Non-protected", block_len, limit,
             )
             if current_parts:
                 chunks.append("\n\n".join(current_parts))
-                current_parts = []
-                current_len = 0
+                current_parts, current_len = [], 0
             chunks.append(block_text)
             continue
 
-        if not current_parts:
-            current_parts = [block_text]
-            current_len = block_len
-            continue
-
-        if current_len + 2 + block_len <= limit:
+        # Try to fit in current chunk
+        if current_parts and current_len + 2 + block_len <= limit:
             current_parts.append(block_text)
             current_len += 2 + block_len
-            continue
-
-        chunks.append("\n\n".join(current_parts))
-        current_parts = [block_text]
-        current_len = block_len
+        else:
+            if current_parts:
+                chunks.append("\n\n".join(current_parts))
+            current_parts = [block_text]
+            current_len = block_len
 
     if current_parts:
         chunks.append("\n\n".join(current_parts))
-    return chunks if chunks else [""]
-
-
-def _render_section(section: Section, body_override: Optional[str] = None) -> str:
-    heading_prefix = _section_heading_prefix(section)
-    body = body_override if body_override is not None else section.text
-
-    if heading_prefix and body:
-        return f"{heading_prefix}\n\n{body}"
-    if heading_prefix:
-        return heading_prefix
-    return body
+    return chunks or [""]
 
 
 def _section_heading_prefix(section: Section) -> str:
     heading = section.heading.strip()
     if not heading:
         return ""
-    level = max(1, min(section.level, 6))
-    return f"{'#' * level} {heading}"
+    return f"{'#' * max(1, min(section.level, 6))} {heading}"
+
+
+def _render_section(section: Section, body_override: Optional[str] = None) -> str:
+    heading = _section_heading_prefix(section)
+    body = body_override if body_override is not None else section.text
+    if heading and body:
+        return f"{heading}\n\n{body}"
+    return heading or body
 
 
 def split_sections_to_chunks(sections: List[Section], limit: int = DEFAULT_CHUNK_LIMIT) -> List[str]:
     if limit <= 0:
         raise ValueError("limit must be positive")
 
-    normalized_sections: List[str] = []
+    final_chunks: List[str] = []
+    current_parts: List[str] = []
+    current_len = 0
+
+    def flush_current() -> None:
+        nonlocal current_parts, current_len
+        if current_parts:
+            final_chunks.append("\n\n".join(current_parts))
+            current_parts = []
+            current_len = 0
+
+    def add_to_current(text: str) -> None:
+        nonlocal current_len
+        text_len = len(text)
+        if current_parts and current_len + 2 + text_len <= limit:
+            current_parts.append(text)
+            current_len += 2 + text_len
+        else:
+            flush_current()
+            current_parts.append(text)
+            current_len = text_len
+
     for section in sections:
         rendered = _render_section(section)
+        
+        # Section fits in limit - try to combine with current chunk
         if len(rendered) <= limit:
-            normalized_sections.append(rendered)
+            add_to_current(rendered)
             continue
 
-        heading_prefix = _section_heading_prefix(section)
-        overhead = len(heading_prefix) + 2 if heading_prefix else 0
+        # Section too large - split its body
+        heading = _section_heading_prefix(section)
+        overhead = len(heading) + 2 if heading else 0
         body_limit = limit - overhead
         if body_limit <= 0:
             raise ValueError("Heading is longer than chunk limit; increase --limit.")
 
-        logger.debug(
-            "Splitting section %r (rendered chars=%d) with body limit=%d.",
-            section.heading,
-            len(rendered),
-            body_limit,
-        )
-        body_chunks = _split_text_with_protected_blocks(section.text, body_limit)
-        for body_chunk in body_chunks:
-            normalized_sections.append(_render_section(section, body_override=body_chunk))
+        logger.debug("Splitting section %r (chars=%d) with body limit=%d.",
+                    section.heading, len(rendered), body_limit)
+        
+        for body_chunk in _split_text_with_protected_blocks(section.text, body_limit):
+            section_text = _render_section(section, body_override=body_chunk)
+            add_to_current(section_text)
 
-    final_chunks: List[str] = []
-    current = ""
-    for section_text in normalized_sections:
-        if not section_text:
-            continue
-        if not current:
-            current = section_text
-            continue
-        if len(current) + 2 + len(section_text) <= limit:
-            current = f"{current}\n\n{section_text}"
-        else:
-            final_chunks.append(current)
-            current = section_text
-
-    if current:
-        final_chunks.append(current)
+    flush_current()
     return final_chunks
 
 
@@ -548,18 +453,11 @@ def write_markdown_chunks(chunks: List[str], output_dir: Union[str, Path], stem:
     written: List[Path] = []
 
     for idx, chunk in enumerate(chunks, start=1):
-        # Width 3 keeps names compact; indices beyond 999 still serialize uniquely.
         file_path = output_path / f"{stem}_part_{idx:03d}.md"
-        output = chunk
-        if not output.endswith("\n"):
-            output += "\n"
+        output = chunk if chunk.endswith("\n") else chunk + "\n"
         file_path.write_text(output, encoding="utf-8")
         written.append(file_path)
     return written
-
-
-def _resolve_output_dir(input_path: Path, output_dir: Optional[Union[str, Path]]) -> Path:
-    return Path(output_dir) if output_dir else input_path.parent / f"{input_path.stem}_chunks"
 
 
 def split_markdown_file_to_files(
@@ -570,69 +468,101 @@ def split_markdown_file_to_files(
     input_path = Path(input_file)
     sections = parse_markdown(input_path)
     chunks = split_sections_to_chunks(sections, limit=limit)
-    target_dir = _resolve_output_dir(input_path, output_dir)
+    target_dir = Path(output_dir) if output_dir else input_path.parent / f"{input_path.stem}_chunks"
     return write_markdown_chunks(chunks, target_dir, input_path.stem)
+
+
+def _process_single_file(
+    input_path: Path,
+    output_dir: Optional[Path],
+    limit: int,
+    dry_run: bool,
+) -> Tuple[int, int]:
+    """Process a single markdown file. Returns (files_written, errors)."""
+    try:
+        sections = parse_markdown(input_path)
+        chunks = split_sections_to_chunks(sections, limit=limit)
+        target_dir = output_dir if output_dir else input_path.parent / "split"
+
+        if dry_run:
+            print(f"Dry run: {len(chunks)} files would be written to {target_dir}")
+            for idx, chunk in enumerate(chunks, start=1):
+                path = target_dir / f"{input_path.stem}_part_{idx:03d}.md"
+                written_len = len(chunk) if chunk.endswith("\n") else len(chunk) + 1
+                print(f"  {path} ({len(chunk)} chars raw, {written_len} chars written)")
+            return len(chunks), 0
+
+        written_files = write_markdown_chunks(chunks, target_dir, input_path.stem)
+        print(f"Wrote {len(written_files)} files to {target_dir}")
+        return len(written_files), 0
+    except FileNotFoundError:
+        logger.error("File not found: %s", input_path)
+    except ValueError as exc:
+        logger.error("%s: %s", input_path, exc)
+    except Exception:
+        logger.exception("Failed to split markdown: %s", input_path)
+    return 0, 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description=(
-            "Split a markdown file into chunked markdown files without splitting theorem/lemma/proof-style blocks."
-        )
+        description="Split a markdown file into chunks without splitting theorem/lemma/proof-style blocks."
     )
-    parser.add_argument("input_file", help="Path to input .md file")
+    parser.add_argument("input_path", help="Path to input .md file or directory")
     parser.add_argument(
-        "--limit",
-        type=int,
-        default=DEFAULT_CHUNK_LIMIT,
-        help=(
-            "Maximum characters per output file. Oversized protected/fenced blocks "
-            f"stay atomic and may exceed this limit (default: {DEFAULT_CHUNK_LIMIT})"
-        ),
+        "--limit", type=int, default=DEFAULT_CHUNK_LIMIT,
+        help=f"Maximum characters per output file (default: {DEFAULT_CHUNK_LIMIT})",
     )
     parser.add_argument(
-        "--output-dir",
-        default=None,
-        help="Directory for output chunks (default: <input_stem>_chunks next to input)",
+        "--output-dir", default=None,
+        help="Directory for output chunks (default: 'split' subdirectory next to each input file)",
     )
     parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Show planned chunk sizes without writing output files",
+        "--recursive", "-r", action="store_true",
+        help="Recursively process all .md files in directory",
     )
+    parser.add_argument("--dry-run", action="store_true", help="Show planned chunks without writing")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
     args = parser.parse_args()
+    
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",
     )
 
-    input_path = Path(args.input_file)
-    try:
-        sections = parse_markdown(input_path)
-        chunks = split_sections_to_chunks(sections, limit=args.limit)
-        target_dir = _resolve_output_dir(input_path, args.output_dir)
+    input_path = Path(args.input_path)
+    output_dir = Path(args.output_dir) if args.output_dir else None
+    
+    # Collect files to process
+    if input_path.is_dir():
+        if not args.recursive:
+            logger.error("Input is a directory. Use --recursive to process all .md files.")
+            return 1
+        md_files = sorted(input_path.rglob("*.md"))
+        if not md_files:
+            logger.error("No .md files found in %s", input_path)
+            return 1
+        print(f"Found {len(md_files)} markdown files to process.")
+    elif input_path.is_file():
+        md_files = [input_path]
+    else:
+        logger.error("Path does not exist: %s", input_path)
+        return 1
 
-        if args.dry_run:
-            print(f"Dry run: {len(chunks)} files would be written to {target_dir}")
-            for idx, chunk in enumerate(chunks, start=1):
-                path = target_dir / f"{input_path.stem}_part_{idx:03d}.md"
-                written_len = len(chunk) if chunk.endswith("\n") else len(chunk) + 1
-                print(f"{path} ({len(chunk)} chars raw, {written_len} chars written)")
-            return 0
+    total_written = 0
+    total_errors = 0
+    
+    for md_file in md_files:
+        # For recursive mode, output to split/ next to each file unless --output-dir specified
+        file_output_dir = output_dir if output_dir else None
+        written, errors = _process_single_file(md_file, file_output_dir, args.limit, args.dry_run)
+        total_written += written
+        total_errors += errors
 
-        written_files = write_markdown_chunks(chunks, target_dir, input_path.stem)
-        print(f"Wrote {len(written_files)} files.")
-        for path in written_files:
-            print(path)
-        return 0
-    except FileNotFoundError:
-        logger.error("File not found: %s", input_path)
-    except ValueError as exc:
-        logger.error("%s", exc)
-    except Exception:
-        logger.exception("Failed to split markdown")
-    return 1
+    if len(md_files) > 1:
+        print(f"\nTotal: {total_written} files written, {total_errors} errors.")
+    
+    return 1 if total_errors > 0 else 0
 
 
 if __name__ == "__main__":
