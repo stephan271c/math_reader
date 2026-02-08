@@ -16,16 +16,19 @@ from typing import List, NamedTuple, Optional, Tuple, Union
 
 
 PROTECTED_BLOCK_KEYWORDS: Tuple[str, ...] = (
-    "Definition", "Example", "Remark", "Lemma", "Proposition",
-    "Theorem", "Corollary", "Conjecture", "Claim", "Problem", "Exercise", "Proof",
+    "Definition", "Notation", "Algorithm", "Example", "Remark", "Assumption",
+    "Observation", "Lemma", "Proposition", "Theorem", "Corollary", "Conjecture",
+    "Claim", "Problem", "Exercise", "Proof", "Case",
 )
 # Derive from PROTECTED_BLOCK_KEYWORDS for consistent casing
 THEOREM_LIKE_KEYWORDS = frozenset(
     k.lower() for k in ("Lemma", "Proposition", "Theorem", "Corollary", "Conjecture", "Claim")
 )
+# Keywords that can continue a proof block (e.g., "Case 1:", "Case 2:")
+PROOF_CONTINUATION_KEYWORDS = frozenset({"case"})
 DEFAULT_CHUNK_LIMIT: int = 30_000
 PROTECTED_BLOCK_MAX_MULTIPLIER: int = 3
-PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 8
+PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 12
 
 _keyword_pattern = "|".join(re.escape(k) for k in PROTECTED_BLOCK_KEYWORDS)
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
@@ -307,15 +310,17 @@ def _build_logical_blocks(text: str, limit: int) -> List[Tuple[str, bool]]:
 
         # Handle protected block starts
         if info.keyword:
-            # Keep theorem + proof together
-            if (protected_buffer and info.keyword == "proof" 
-                    and protected_start_keyword in THEOREM_LIKE_KEYWORDS):
-                if not check_limits_and_flush(len(paragraph)):
-                    append_protected(paragraph)
-                    check_limits_and_flush()
-                    if _ends_proof(paragraph):
-                        flush_protected()
-                    continue
+            # Keep theorem + proof + case together
+            if protected_buffer and protected_start_keyword in THEOREM_LIKE_KEYWORDS:
+                # Allow "proof" to continue a theorem-like block
+                # Allow "case" to continue a proof (part of multi-case proofs)
+                if info.keyword == "proof" or info.keyword in PROOF_CONTINUATION_KEYWORDS:
+                    if not check_limits_and_flush(len(paragraph)):
+                        append_protected(paragraph)
+                        check_limits_and_flush()
+                        if _ends_proof(paragraph):
+                            flush_protected()
+                        continue
 
             flush_protected()
             protected_start_keyword = info.keyword

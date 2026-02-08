@@ -328,7 +328,7 @@ class SplitMarkdownTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1)
         combined_output = proc.stdout + proc.stderr
-        self.assertIn("File not found", combined_output)
+        self.assertIn("Path does not exist", combined_output)
 
     def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
@@ -339,7 +339,7 @@ class SplitMarkdownTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("ERROR: File not found:", proc.stderr)
+        self.assertIn("ERROR: Path does not exist:", proc.stderr)
 
     def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
@@ -350,7 +350,7 @@ class SplitMarkdownTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("ERROR: File not found:", proc.stderr)
+        self.assertIn("ERROR: Path does not exist:", proc.stderr)
 
     def test_output_dir_default_and_explicit(self) -> None:
         """Test that output directory defaults to <stem>_chunks and respects explicit override."""
