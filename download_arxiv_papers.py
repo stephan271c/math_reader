@@ -55,8 +55,12 @@ def load_progress(progress_path: str) -> dict:
     """Load download progress from JSON file."""
     if os.path.exists(progress_path):
         with open(progress_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {"completed": [], "failed": []}
+            data = json.load(f)
+            # Ensure skipped list exists for backwards compatibility
+            if "skipped" not in data:
+                data["skipped"] = []
+            return data
+    return {"completed": [], "failed": [], "skipped": []}
 
 
 def save_progress(progress_path: str, progress: dict):
@@ -65,12 +69,13 @@ def save_progress(progress_path: str, progress: dict):
         json.dump(progress, f, indent=2)
 
 
-def download_file(url: str, output_path: str, session: requests.Session) -> tuple[bool, str]:
+def download_file(url: str, output_path: str, session: requests.Session) -> tuple[bool, str, bool]:
     """
     Download a file from a URL.
     
     Returns:
-        Tuple of (success: bool, message: str)
+        Tuple of (success: bool, message: str, is_permanent_failure: bool)
+        is_permanent_failure is True for 404 errors (retracted/unavailable papers)
     """
     try:
         response = session.get(url, timeout=REQUEST_TIMEOUT, stream=True)
@@ -81,20 +86,20 @@ def download_file(url: str, output_path: str, session: requests.Session) -> tupl
             
             # Check for withdrawal/error pages (HTML content when expecting binary)
             if "text/html" in content_type.lower():
-                return False, f"Paper may be withdrawn or unavailable (received HTML instead of file)"
+                return False, "Paper may be withdrawn or unavailable (received HTML instead of file)", True
             
             with open(output_path, "wb") as f:
                 for chunk in response.iter_content(chunk_size=8192):
                     f.write(chunk)
-            return True, "Success"
+            return True, "Success", False
         elif response.status_code == 404:
-            return False, f"Not found (404)"
+            return False, "Not found (404)", True  # Permanent failure - paper retracted/unavailable
         else:
-            return False, f"HTTP {response.status_code}"
+            return False, f"HTTP {response.status_code}", False
     except requests.exceptions.Timeout:
-        return False, "Request timed out"
+        return False, "Request timed out", False
     except requests.exceptions.RequestException as e:
-        return False, f"Request error: {str(e)}"
+        return False, f"Request error: {str(e)}", False
 
 
 def get_bucket_name(paper_index: int) -> str:
@@ -117,7 +122,7 @@ def download_paper(
     paper_index: int,
     data_dir: str,
     session: requests.Session
-) -> tuple[bool, dict]:
+) -> tuple[bool, dict, bool]:
     """
     Download PDF and source files for a paper.
     
@@ -128,7 +133,8 @@ def download_paper(
         session: Requests session for connection pooling
     
     Returns:
-        Tuple of (success: bool, result: dict with details)
+        Tuple of (success: bool, result: dict with details, is_permanent_failure: bool)
+        is_permanent_failure is True if the paper is retracted/unavailable (404 on BOTH)
     """
     # Create nested folder structure: data_dir/bucket/paper_id
     bucket_name = get_bucket_name(paper_index)
@@ -137,8 +143,8 @@ def download_paper(
     
     result = {
         "id": paper_id,
-        "pdf": {"success": False, "message": ""},
-        "src": {"success": False, "message": ""}
+        "pdf": {"success": False, "message": "", "permanent": False},
+        "src": {"success": False, "message": "", "permanent": False}
     }
     
     # Download PDF
@@ -146,10 +152,10 @@ def download_paper(
     pdf_path = paper_dir / f"{paper_id.replace('/', '_')}.pdf"
     
     if pdf_path.exists():
-        result["pdf"] = {"success": True, "message": "Already exists"}
+        result["pdf"] = {"success": True, "message": "Already exists", "permanent": False}
     else:
-        success, message = download_file(pdf_url, str(pdf_path), session)
-        result["pdf"] = {"success": success, "message": message}
+        success, message, is_permanent = download_file(pdf_url, str(pdf_path), session)
+        result["pdf"] = {"success": success, "message": message, "permanent": is_permanent}
         if not success and pdf_path.exists():
             # Remove partially downloaded file
             pdf_path.unlink()
@@ -159,18 +165,25 @@ def download_paper(
     src_path = paper_dir / f"{paper_id.replace('/', '_')}_source.tar.gz"
     
     if src_path.exists():
-        result["src"] = {"success": True, "message": "Already exists"}
+        result["src"] = {"success": True, "message": "Already exists", "permanent": False}
     else:
-        success, message = download_file(src_url, str(src_path), session)
-        result["src"] = {"success": success, "message": message}
+        success, message, is_permanent = download_file(src_url, str(src_path), session)
+        result["src"] = {"success": success, "message": message, "permanent": is_permanent}
         if not success and src_path.exists():
             # Remove partially downloaded file
             src_path.unlink()
     
-    # Consider paper successfully downloaded if at least PDF was downloaded
-    overall_success = result["pdf"]["success"]
+    # Consider paper successfully downloaded if BOTH PDF and source were downloaded
+    overall_success = result["pdf"]["success"] and result["src"]["success"]
     
-    return overall_success, result
+    # Paper is permanently unavailable if BOTH PDF and source failed with permanent errors
+    # (e.g., both returned 404 - paper was retracted)
+    is_permanent_failure = (
+        not result["pdf"]["success"] and result["pdf"]["permanent"] and
+        not result["src"]["success"] and result["src"]["permanent"]
+    )
+    
+    return overall_success, result, is_permanent_failure
 
 
 def main():
@@ -209,16 +222,18 @@ def main():
     
     progress = load_progress(str(progress_path))
     completed_ids = set(progress["completed"])
+    skipped_ids = set(progress["skipped"])  # Permanently unavailable papers
     # Failed papers are always retried automatically
     
     print(f"Previously completed: {len(completed_ids)}")
+    print(f"Previously skipped (unavailable/retracted): {len(skipped_ids)}")
     print(f"Previously failed (will retry): {len(progress['failed'])}")
     
-    # Filter papers to download (completed papers are skipped, failed papers are retried)
+    # Filter papers to download (completed and skipped papers are not retried, failed papers are)
     papers_to_download = []
     for paper in papers:
         paper_id = paper["id"]
-        if paper_id not in completed_ids:
+        if paper_id not in completed_ids and paper_id not in skipped_ids:
             papers_to_download.append(paper)
     
     if args.limit:
@@ -249,7 +264,7 @@ def main():
             bucket_name = get_bucket_name(paper_index)
             print(f"\n[{i+1}/{len(papers_to_download)}] Downloading {paper_id} -> {bucket_name}/...")
             
-            success, result = download_paper(paper_id, paper_index, str(data_dir), session)
+            success, result, is_permanent_failure = download_paper(paper_id, paper_index, str(data_dir), session)
             
             # Count requests made (2 per paper: PDF + source)
             request_count += 2
@@ -265,6 +280,11 @@ def main():
                 progress["completed"].append(paper_id)
                 successful += 1
                 status = "✓"
+            elif is_permanent_failure:
+                # Paper is permanently unavailable (retracted/removed) - skip it
+                progress["skipped"].append(paper_id)
+                failed += 1
+                status = "⊘ (skipped - unavailable)"
             else:
                 progress["failed"].append(paper_id)
                 failed += 1
@@ -275,6 +295,8 @@ def main():
             src_status = "✓" if result["src"]["success"] else f"✗ ({result['src']['message']})"
             print(f"  PDF: {pdf_status}")
             print(f"  Source: {src_status}")
+            if is_permanent_failure:
+                print(f"  → Paper marked as skipped (will not retry)")
             
             # Save progress periodically
             if (i + 1) % 10 == 0:
@@ -295,6 +317,7 @@ def main():
         print(f"Successful: {successful}")
         print(f"Failed: {failed}")
         print(f"Total completed: {len(progress['completed'])}")
+        print(f"Total skipped (unavailable): {len(progress['skipped'])}")
         print(f"Progress saved to: {progress_path}")
 
 
