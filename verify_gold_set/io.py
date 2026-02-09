@@ -56,7 +56,12 @@ def load_gold_statements(path: Path) -> list[GoldStatement]:
     statements: list[GoldStatement] = []
 
     for idx, item in enumerate(data.get("statements", []), start=1):
-        raw = str(item.get("content", ""))
+        # New schema supports separating proof from statement text.
+        # Fall back to legacy `content` when `statement` is unavailable.
+        statement_text = item.get("statement")
+        if not isinstance(statement_text, str) or not statement_text.strip():
+            statement_text = item.get("content", "")
+        raw = str(statement_text or "")
         norm = normalize_statement_text(raw)
         statements.append(
             GoldStatement(

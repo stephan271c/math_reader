@@ -112,6 +112,46 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
 
+    def test_gold_statement_field_is_preferred_over_legacy_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00001a"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "lemma",
+                        "label": "L1",
+                        "content": (
+                            "Lemma statement text. "
+                            "\\begin{proof}This proof text should not be part of matching.\\end{proof}"
+                        ),
+                        "statement": "Lemma statement text.",
+                        "proof": "\\begin{proof}This proof text should not be part of matching.\\end{proof}",
+                        "line_number": 7,
+                    }
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [{"type": "lemma", "statement": "Lemma statement text."}],
+            )
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name="verification_report.json",
+            )
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["summary"]["matched_full"], 1)
+
     def test_truncated_statement_fails_as_truncated_like(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
