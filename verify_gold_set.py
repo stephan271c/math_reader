@@ -2,9 +2,6 @@
 """
 Verify gold statements (data/.../statements.json) against LLM output JSON files.
 
-This script compares each gold statement to the union of statements in:
-processed_output/.../llm_output/*.json
-
 Matching is type-aware and order-aware:
 - Statements are matched in gold order.
 - Candidate stream is ordered by part number and in-file index.
@@ -17,12 +14,13 @@ import argparse
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
 from rapidfuzz import fuzz
 
+# Constants
 
 TYPE_ALIASES: dict[str, str] = {
     "thm": "theorem",
@@ -41,39 +39,29 @@ STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
         "min_token_set": 72.0,
         "min_partial": 86.0,
         "min_len_ratio": 0.60,
+        "cov_min_composite": 84.0,
+        "cov_min_token_set": 88.0,
+        "cov_min_recall": 0.82,
     },
     "strict": {
         "min_composite": 84.0,
         "min_token_set": 78.0,
         "min_partial": 90.0,
         "min_len_ratio": 0.70,
+        "cov_min_composite": 84.0,
+        "cov_min_token_set": 88.0,
+        "cov_min_recall": 0.82,
     },
     "lenient": {
         "min_composite": 72.0,
         "min_token_set": 64.0,
         "min_partial": 78.0,
         "min_len_ratio": 0.50,
+        "cov_min_composite": 84.0,
+        "cov_min_token_set": 88.0,
+        "cov_min_recall": 0.82,
     },
 }
-
-FORMAT_COMMAND_RE = re.compile(
-    r"\\(?:operatorname|mathrm|mathbf|mathit|text|textrm|mathbb|mathcal|mathsf|mathtt|boldsymbol|bm|emph)\s*\{([^{}]*)\}"
-)
-BEGIN_END_RE = re.compile(r"\\(?:begin|end)\{[^}]+\}")
-PART_NUMBER_RE = re.compile(r"_part_(\d+)\.json$")
-SPACED_LETTER_RE = re.compile(r"\b(?:[a-zA-Z]\s+){2,}[a-zA-Z]\b")
-LATEX_COMMENT_RE = re.compile(r"(?<!\\)%.*$")
-LATEX_CITE_RE = re.compile(r"\\cite[a-zA-Z*]*\{[^}]*\}")
-BRACKET_CITE_RE = re.compile(r"\[(?:\s*\d+\s*(?:,\s*\d+\s*)*)\]")
-LATEX_REF_RE = re.compile(r"\\(?:eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref)\{[^}]*\}")
-LEADING_LABEL_RE = re.compile(
-    r"^\s*(?:"
-    r"definition|notation|algorithm|example|remark|assumption|observation|"
-    r"lemma|proposition|theorem|corollary|conjecture|claim|problem|exercise"
-    r")\s+\d+(?:\.\d+)*(?:\s*\([^)]*\))?\.?\s*",
-    re.IGNORECASE,
-)
-LATEX_GENERIC_COMMAND_RE = re.compile(r"\\([a-zA-Z]+)\*?")
 
 LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
     "alpha": "alpha",
@@ -112,17 +100,73 @@ LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
     "geqslant": "ge",
 }
 
-COVERAGE_MIN_COMPOSITE = 84.0
-COVERAGE_MIN_TOKEN_SET = 88.0
-COVERAGE_MIN_RECALL = 0.82
+# Compiled patterns
+
+_RE = {
+    "format_cmd": re.compile(
+        r"\\(?:operatorname|mathrm|mathbf|mathit|text|textrm|mathbb|mathcal"
+        r"|mathsf|mathtt|boldsymbol|bm|emph)\s*\{([^{}]*)\}"
+    ),
+    "begin_end": re.compile(r"\\(?:begin|end)\{[^}]+\}"),
+    "part_number": re.compile(r"_part_(\d+)\.json$"),
+    "spaced_letters": re.compile(r"\b(?:[a-zA-Z]\s+){2,}[a-zA-Z]\b"),
+    "latex_comment": re.compile(r"(?<!\\)%.*$"),
+    "latex_cite": re.compile(r"\\cite[a-zA-Z*]*\{[^}]*\}"),
+    "bracket_cite": re.compile(r"\[(?:\s*\d+\s*(?:,\s*\d+\s*)*)\]"),
+    "latex_ref": re.compile(
+        r"\\(?:eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref)\{[^}]*\}"
+    ),
+    "leading_label": re.compile(
+        r"^\s*(?:definition|notation|algorithm|example|remark|assumption|observation|"
+        r"lemma|proposition|theorem|corollary|conjecture|claim|problem|exercise"
+        r")\s+\d+(?:\.\d+)*(?:\s*\([^)]*\))?\.?\s*",
+        re.IGNORECASE,
+    ),
+    "generic_cmd": re.compile(r"\\([a-zA-Z]+)\*?"),
+}
 
 
 @dataclass
 class ThresholdConfig:
+    # "strict" (full-match) thresholds
     min_composite: float
     min_token_set: float
     min_partial: float
     min_len_ratio: float
+    # "coverage" tier thresholds
+    cov_min_composite: float
+    cov_min_token_set: float
+    cov_min_recall: float
+
+    @classmethod
+    def from_preset(
+        cls,
+        strictness: str = "balanced",
+        **overrides: float | None,
+    ) -> ThresholdConfig:
+        base = STRICTNESS_PRESETS[strictness].copy()
+        for key, val in overrides.items():
+            if val is not None:
+                base[key] = val
+        return cls(**base)
+
+
+@dataclass
+class MatchScores:
+    token_set_ratio: float
+    token_ratio: float
+    partial_ratio: float
+    composite: float
+    len_ratio: float
+    token_recall: float
+    token_precision: float
+
+    def as_dict(self, precision: int = 4) -> dict[str, float]:
+        return {f.name: round(getattr(self, f.name), precision) for f in fields(self)}
+
+    @staticmethod
+    def perfect() -> MatchScores:
+        return MatchScores(100.0, 100.0, 100.0, 100.0, 1.0, 1.0, 1.0)
 
 
 @dataclass
@@ -150,217 +194,204 @@ class Candidate:
 class ScoredCandidate:
     index: int
     candidate: Candidate
-    metrics: dict[str, float]
+    scores: MatchScores
 
 
-def canonicalize_type(statement_type: Any) -> str:
-    value = str(statement_type or "").strip().lower()
+def canonicalize_type(raw: Any) -> str:
+    value = str(raw or "").strip().lower()
     return TYPE_ALIASES.get(value, value)
+
+
+def _replace_latex_command(match: re.Match[str]) -> str:
+    token = LATEX_COMMAND_TOKEN_MAP.get(match.group(1), "")
+    return f" {token} " if token else " "
 
 
 def _join_spaced_letters(match: re.Match[str]) -> str:
     return match.group(0).replace(" ", "")
 
 
-def _normalize_latex_command(match: re.Match[str]) -> str:
-    token = LATEX_COMMAND_TOKEN_MAP.get(match.group(1), "")
-    return f" {token} " if token else " "
+def _strip_comments_and_labels(text: str) -> str:
+    text = "\n".join(_RE["latex_comment"].sub(" ", line) for line in text.splitlines())
+    return _RE["leading_label"].sub("", text)
+
+
+def _strip_citations_and_refs(text: str) -> str:
+    for key in ("latex_cite", "bracket_cite", "latex_ref"):
+        text = _RE[key].sub(" ", text)
+    return text
+
+
+def _strip_latex_delimiters(text: str) -> str:
+    for old, new in [
+        ("$$", " "),
+        ("$", " "),
+        ("\\(", " "),
+        ("\\)", " "),
+        ("\\[", " "),
+        ("\\]", " "),
+        ("\\left", " "),
+        ("\\right", " "),
+    ]:
+        text = text.replace(old, new)
+    text = _RE["begin_end"].sub(" ", text)
+    return text
+
+
+def _normalize_operators(text: str) -> str:
+    return (
+        text.replace(">=", " ge ")
+        .replace("=>", " ge ")
+        .replace("<=", " le ")
+        .replace("=<", " le ")
+    )
+
+
+def _unwrap_format_commands(text: str) -> str:
+    prev = None
+    while prev != text:
+        prev = text
+        text = _RE["format_cmd"].sub(r" \1 ", text)
+    return text
+
+
+def _strip_remaining_latex(text: str) -> str:
+    text = _RE["generic_cmd"].sub(_replace_latex_command, text)
+    text = re.sub(r"\\[,;:!]", " ", text)
+    text = re.sub(r"\\.", " ", text)
+    text = text.replace("_", " ").replace("{", " ").replace("}", " ")
+    return text
 
 
 def normalize_statement_text(text: Any) -> str:
     s = unicodedata.normalize("NFKC", str(text or ""))
-    # Remove LaTeX comments and leading explicit labels before lexical normalization.
-    s = "\n".join(LATEX_COMMENT_RE.sub(" ", line) for line in s.splitlines())
-    s = LEADING_LABEL_RE.sub("", s)
-    s = LATEX_CITE_RE.sub(" ", s)
-    s = BRACKET_CITE_RE.sub(" ", s)
-    s = LATEX_REF_RE.sub(" ", s)
-    s = s.lower()
-    s = s.replace("\n", " ")
-    s = s.replace(">=", " ge ").replace("=>", " ge ")
-    s = s.replace("<=", " le ").replace("=<", " le ")
-    s = s.replace("$$", " ")
-    s = s.replace("$", " ")
-    s = s.replace("\\(", " ").replace("\\)", " ")
-    s = s.replace("\\[", " ").replace("\\]", " ")
-    s = BEGIN_END_RE.sub(" ", s)
-    s = s.replace(r"\left", " ").replace(r"\right", " ")
-
-    # Repeatedly unwrap common formatting commands.
-    prev = None
-    while prev != s:
-        prev = s
-        s = FORMAT_COMMAND_RE.sub(r" \1 ", s)
-
-    # Preserve semantic commands while dropping wrapper-only / unknown command names.
-    s = LATEX_GENERIC_COMMAND_RE.sub(_normalize_latex_command, s)
-    s = re.sub(r"\\[,;:!]", " ", s)
-    s = re.sub(r"\\.", " ", s)
-    s = s.replace("_", " ")
-    s = s.replace("{", " ").replace("}", " ")
-    s = SPACED_LETTER_RE.sub(_join_spaced_letters, s)
+    s = _strip_comments_and_labels(s)
+    s = _strip_citations_and_refs(s)
+    s = s.lower().replace("\n", " ")
+    s = _normalize_operators(s)
+    s = _strip_latex_delimiters(s)
+    s = _unwrap_format_commands(s)
+    s = _strip_remaining_latex(s)
+    s = _RE["spaced_letters"].sub(_join_spaced_letters, s)
     s = re.sub(r"[^a-z0-9_]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
 
-def score_statements(gold_norm: str, pred_norm: str) -> dict[str, float]:
+def score_statements(gold_norm: str, pred_norm: str) -> MatchScores:
     if not gold_norm and not pred_norm:
-        return {
-            "token_set_ratio": 100.0,
-            "token_ratio": 100.0,
-            "partial_ratio": 100.0,
-            "composite": 100.0,
-            "len_ratio": 1.0,
-            "token_recall": 1.0,
-            "token_precision": 1.0,
-        }
+        return MatchScores.perfect()
 
     token_set_ratio = float(fuzz.token_set_ratio(gold_norm, pred_norm))
     token_ratio = float(fuzz.token_ratio(gold_norm, pred_norm))
     partial_ratio = float(fuzz.partial_ratio(gold_norm, pred_norm))
     len_ratio = (len(pred_norm) / len(gold_norm)) if gold_norm else 0.0
-    composite = 0.50 * token_set_ratio + 0.25 * token_ratio + 0.25 * partial_ratio
+
     gold_tokens = set(gold_norm.split())
     pred_tokens = set(pred_norm.split())
     overlap = len(gold_tokens & pred_tokens)
-    token_recall = (overlap / len(gold_tokens)) if gold_tokens else 1.0
-    token_precision = (overlap / len(pred_tokens)) if pred_tokens else 1.0
 
-    return {
-        "token_set_ratio": token_set_ratio,
-        "token_ratio": token_ratio,
-        "partial_ratio": partial_ratio,
-        "composite": composite,
-        "len_ratio": len_ratio,
-        "token_recall": token_recall,
-        "token_precision": token_precision,
-    }
+    return MatchScores(
+        token_set_ratio=token_set_ratio,
+        token_ratio=token_ratio,
+        partial_ratio=partial_ratio,
+        composite=0.50 * token_set_ratio + 0.25 * token_ratio + 0.25 * partial_ratio,
+        len_ratio=len_ratio,
+        token_recall=(overlap / len(gold_tokens)) if gold_tokens else 1.0,
+        token_precision=(overlap / len(pred_tokens)) if pred_tokens else 1.0,
+    )
 
 
-def is_full_match(metrics: dict[str, float], cfg: ThresholdConfig) -> bool:
+def is_full_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:
     return (
-        metrics["composite"] >= cfg.min_composite
-        and metrics["token_set_ratio"] >= cfg.min_token_set
-        and metrics["partial_ratio"] >= cfg.min_partial
-        and metrics["len_ratio"] >= cfg.min_len_ratio
+        scores.composite >= cfg.min_composite
+        and scores.token_set_ratio >= cfg.min_token_set
+        and scores.partial_ratio >= cfg.min_partial
+        and scores.len_ratio >= cfg.min_len_ratio
     )
 
 
-def is_covered_match(metrics: dict[str, float], cfg: ThresholdConfig) -> bool:
+def is_covered_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:
     return (
-        metrics["composite"] >= COVERAGE_MIN_COMPOSITE
-        and metrics["token_set_ratio"] >= COVERAGE_MIN_TOKEN_SET
-        and metrics["token_recall"] >= COVERAGE_MIN_RECALL
-        and metrics["len_ratio"] >= cfg.min_len_ratio
+        scores.composite >= cfg.cov_min_composite
+        and scores.token_set_ratio >= cfg.cov_min_token_set
+        and scores.token_recall >= cfg.cov_min_recall
+        and scores.len_ratio >= cfg.min_len_ratio
     )
 
 
-def is_truncated_like(metrics: dict[str, float], cfg: ThresholdConfig) -> bool:
-    min_partial = max(88.0, cfg.min_partial)
-    return metrics["partial_ratio"] >= min_partial and metrics["len_ratio"] < cfg.min_len_ratio
+def is_truncated_like(scores: MatchScores, cfg: ThresholdConfig) -> bool:
+    return scores.partial_ratio >= max(88.0, cfg.min_partial) and scores.len_ratio < cfg.min_len_ratio
 
 
-def clip_text(text: str, size: int = 220) -> str:
-    compact = " ".join(text.split())
-    return compact if len(compact) <= size else compact[: size - 3] + "..."
-
-
-def get_threshold_config(
-    strictness: str,
-    min_composite: float | None,
-    min_token_set: float | None,
-    min_partial: float | None,
-    min_len_ratio: float | None,
-) -> ThresholdConfig:
-    base = STRICTNESS_PRESETS[strictness]
-    return ThresholdConfig(
-        min_composite=min_composite if min_composite is not None else base["min_composite"],
-        min_token_set=min_token_set if min_token_set is not None else base["min_token_set"],
-        min_partial=min_partial if min_partial is not None else base["min_partial"],
-        min_len_ratio=min_len_ratio if min_len_ratio is not None else base["min_len_ratio"],
-    )
-
-
-def get_part_number(json_path: Path) -> int:
-    match = PART_NUMBER_RE.search(json_path.name)
+def _get_part_number(path: Path) -> int:
+    match = _RE["part_number"].search(path.name)
     return int(match.group(1)) if match else 10**9
 
 
-def find_statements_file(paper_id: str, data_dir: Path) -> Path | None:
-    # 1. Try direct path (e.g. if data_dir is the paper folder or bucket folder)
-    candidate = data_dir / paper_id / "statements.json"
-    if candidate.exists():
-        return candidate
-    
-    # 2. Try generic recursive search for correct file structure
-    #    We look for .../paper_id/statements.json
-    matches = list(data_dir.rglob(f"{paper_id}/statements.json"))
-    if matches:
-        return matches[0]
+def _iter_llm_json_files(llm_output_dir: Path) -> Iterable[Path]:
+    return sorted(
+        (
+            path
+            for path in llm_output_dir.glob("*.json")
+            if not path.name.startswith("verification_report")
+        ),
+        key=lambda path: (_get_part_number(path), path.name),
+    )
 
-    return None
+
+def find_statements_file(paper_id: str, data_dir: Path) -> Path | None:
+    direct = data_dir / paper_id / "statements.json"
+    if direct.exists():
+        return direct
+    matches = list(data_dir.rglob(f"{paper_id}/statements.json"))
+    return matches[0] if matches else None
 
 
 def find_all_statements_files(data_dir: Path) -> list[Path]:
-    # Use rglob to find statements.json at any depth
-    files = sorted(data_dir.rglob("statements.json"))
-    return [path for path in files if path.is_file()]
+    return sorted(path for path in data_dir.rglob("statements.json") if path.is_file())
 
 
 def find_llm_output_dirs(paper_id: str, processed_dir: Path) -> list[Path]:
-    paths = {
-        path
-        for pattern in (
-            f"{paper_id}/{paper_id}/{paper_id}/llm_output",
-            f"*/{paper_id}/{paper_id}/{paper_id}/llm_output",
-        )
-        for path in processed_dir.glob(pattern)
-        if path.is_dir()
-    }
-    return sorted(paths)
-
-
-def load_gold_statements(statements_path: Path) -> list[GoldStatement]:
-    with open(statements_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-
-    results: list[GoldStatement] = []
-    for idx, item in enumerate(data.get("statements", []), start=1):
-        raw_content = str(item.get("content", ""))
-        results.append(
-            GoldStatement(
-                index=idx,
-                statement_type=canonicalize_type(item.get("type", "")),
-                content_raw=raw_content,
-                content_norm=normalize_statement_text(raw_content),
-                label=item.get("label"),
-                line_number=item.get("line_number"),
+    return sorted(
+        {
+            path
+            for pattern in (
+                f"{paper_id}/{paper_id}/{paper_id}/llm_output",
+                f"*/{paper_id}/{paper_id}/{paper_id}/llm_output",
             )
+            for path in processed_dir.glob(pattern)
+            if path.is_dir()
+        }
+    )
+
+
+def load_gold_statements(path: Path) -> list[GoldStatement]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return [
+        GoldStatement(
+            index=idx,
+            statement_type=canonicalize_type(item.get("type", "")),
+            content_raw=(raw := str(item.get("content", ""))),
+            content_norm=normalize_statement_text(raw),
+            label=item.get("label"),
+            line_number=item.get("line_number"),
         )
-    return results
+        for idx, item in enumerate(data.get("statements", []), start=1)
+    ]
 
 
 def load_candidates(llm_output_dirs: list[Path]) -> tuple[list[Candidate], list[dict[str, str]], int]:
+    """Load and sort all candidates. Returns (candidates, parse_errors, file_count)."""
     parse_errors: list[dict[str, str]] = []
     candidates: list[Candidate] = []
-    output_files_count = 0
-    global_index = 0
+    file_count = 0
 
     for llm_output_dir in llm_output_dirs:
-        json_files = sorted(
-            (
-                p
-                for p in llm_output_dir.glob("*.json")
-                if not p.name.startswith("verification_report")
-            ),
-            key=lambda p: (get_part_number(p), p.name),
-        )
-        for json_path in json_files:
-            output_files_count += 1
+        for json_path in _iter_llm_json_files(llm_output_dir):
+            file_count += 1
             try:
-                with open(json_path, "r", encoding="utf-8") as f:
-                    payload = json.load(f)
+                payload = json.loads(json_path.read_text(encoding="utf-8"))
             except Exception as exc:
                 parse_errors.append({"file": str(json_path), "error": f"invalid_json: {exc}"})
                 continue
@@ -370,7 +401,7 @@ def load_candidates(llm_output_dirs: list[Path]) -> tuple[list[Candidate], list[
                 parse_errors.append({"file": str(json_path), "error": "response_not_list"})
                 continue
 
-            part_number = get_part_number(json_path)
+            part_number = _get_part_number(json_path)
             for idx, item in enumerate(response):
                 if not isinstance(item, dict):
                     continue
@@ -378,23 +409,23 @@ def load_candidates(llm_output_dirs: list[Path]) -> tuple[list[Candidate], list[
                 statement_type = item.get("type")
                 if not isinstance(statement, str) or not isinstance(statement_type, str):
                     continue
-                candidate = Candidate(
-                    global_index=global_index,
-                    statement_type=canonicalize_type(statement_type),
-                    statement_raw=statement,
-                    statement_norm=normalize_statement_text(statement),
-                    part_file=json_path.name,
-                    part_number=part_number,
-                    index_in_part=idx,
+                candidates.append(
+                    Candidate(
+                        global_index=0,
+                        statement_type=canonicalize_type(statement_type),
+                        statement_raw=statement,
+                        statement_norm=normalize_statement_text(statement),
+                        part_file=json_path.name,
+                        part_number=part_number,
+                        index_in_part=idx,
+                    )
                 )
-                candidates.append(candidate)
-                global_index += 1
 
     candidates.sort(key=lambda c: (c.part_number, c.part_file, c.index_in_part))
     for idx, candidate in enumerate(candidates):
         candidate.global_index = idx
 
-    return candidates, parse_errors, output_files_count
+    return candidates, parse_errors, file_count
 
 
 class ParseabilityError(RuntimeError):
@@ -403,38 +434,22 @@ class ParseabilityError(RuntimeError):
         super().__init__(f"Found {len(errors)} unparseable llm_output file(s)")
 
 
-def collect_parseability_errors(llm_output_dirs: list[Path]) -> list[dict[str, str]]:
-    errors: list[dict[str, str]] = []
-    for llm_output_dir in llm_output_dirs:
-        json_files = sorted(
-            (
-                p
-                for p in llm_output_dir.glob("*.json")
-                if not p.name.startswith("verification_report")
-            ),
-            key=lambda p: (get_part_number(p), p.name),
-        )
-        for json_path in json_files:
-            try:
-                with open(json_path, "r", encoding="utf-8") as f:
-                    payload = json.load(f)
-            except Exception as exc:
-                errors.append({"file": str(json_path), "error": f"invalid_json: {exc}"})
-                continue
-
-            response = payload.get("response")
-            if not isinstance(response, list):
-                errors.append({"file": str(json_path), "error": "response_not_list"})
-    return errors
-
-
-def choose_best_candidate(
+def select_candidate(
     gold: GoldStatement,
     candidates: list[Candidate],
     indices: Iterable[int],
     predicate: Callable[[Candidate], bool],
     cfg: ThresholdConfig,
+    mode: Literal["best", "earliest"] = "best",
 ) -> tuple[ScoredCandidate | None, ScoredCandidate | None, ScoredCandidate | None]:
+    """
+    Scan indices for candidates matching predicate.
+
+    Returns (best_any, best_strict, best_covered).
+    - mode="best": keeps highest composite in each tier.
+    - mode="earliest": returns the first strict hit immediately;
+      keeps earliest covered as fallback.
+    """
     best_any: ScoredCandidate | None = None
     best_strict: ScoredCandidate | None = None
     best_covered: ScoredCandidate | None = None
@@ -443,50 +458,32 @@ def choose_best_candidate(
         candidate = candidates[idx]
         if not predicate(candidate):
             continue
-        metrics = score_statements(gold.content_norm, candidate.statement_norm)
-        scored = ScoredCandidate(index=idx, candidate=candidate, metrics=metrics)
 
-        if best_any is None or scored.metrics["composite"] > best_any.metrics["composite"]:
+        scores = score_statements(gold.content_norm, candidate.statement_norm)
+        scored = ScoredCandidate(index=idx, candidate=candidate, scores=scores)
+
+        if best_any is None or scores.composite > best_any.scores.composite:
             best_any = scored
 
-        if is_full_match(metrics, cfg):
-            if best_strict is None or scored.metrics["composite"] > best_strict.metrics["composite"]:
+        if is_full_match(scores, cfg):
+            if mode == "earliest":
+                return best_any, scored, best_covered
+            if best_strict is None or scores.composite > best_strict.scores.composite:
                 best_strict = scored
 
-        if is_covered_match(metrics, cfg):
-            if best_covered is None or scored.metrics["composite"] > best_covered.metrics["composite"]:
+        if is_covered_match(scores, cfg):
+            if best_covered is None or (scores.composite > best_covered.scores.composite if mode == "best" else False):
                 best_covered = scored
 
     return best_any, best_strict, best_covered
 
 
-def choose_earliest_acceptable_candidate(
-    gold: GoldStatement,
-    candidates: list[Candidate],
-    indices: Iterable[int],
-    predicate: Callable[[Candidate], bool],
-    cfg: ThresholdConfig,
-) -> tuple[ScoredCandidate | None, ScoredCandidate | None]:
-    first_strict: ScoredCandidate | None = None
-    first_covered: ScoredCandidate | None = None
-
-    for idx in indices:
-        candidate = candidates[idx]
-        if not predicate(candidate):
-            continue
-        metrics = score_statements(gold.content_norm, candidate.statement_norm)
-        scored = ScoredCandidate(index=idx, candidate=candidate, metrics=metrics)
-
-        if first_strict is None and is_full_match(metrics, cfg):
-            first_strict = scored
-            break
-        if first_covered is None and is_covered_match(metrics, cfg):
-            first_covered = scored
-
-    return first_strict, first_covered
+def _clip(text: str, size: int = 220) -> str:
+    compact = " ".join(text.split())
+    return compact if len(compact) <= size else compact[: size - 3] + "..."
 
 
-def scored_to_report(scored: ScoredCandidate | None) -> dict[str, Any] | None:
+def _scored_to_report(scored: ScoredCandidate | None) -> dict[str, Any] | None:
     if scored is None:
         return None
     return {
@@ -495,139 +492,247 @@ def scored_to_report(scored: ScoredCandidate | None) -> dict[str, Any] | None:
         "index_in_part": scored.candidate.index_in_part,
         "global_index": scored.candidate.global_index,
         "type": scored.candidate.statement_type,
-        "excerpt": clip_text(scored.candidate.statement_raw),
-        "metrics": {
-            "composite": round(scored.metrics["composite"], 4),
-            "token_set_ratio": round(scored.metrics["token_set_ratio"], 4),
-            "token_ratio": round(scored.metrics["token_ratio"], 4),
-            "partial_ratio": round(scored.metrics["partial_ratio"], 4),
-            "len_ratio": round(scored.metrics["len_ratio"], 4),
-            "token_recall": round(scored.metrics["token_recall"], 4),
-            "token_precision": round(scored.metrics["token_precision"], 4),
-        },
+        "excerpt": _clip(scored.candidate.statement_raw),
+        "metrics": scored.scores.as_dict(),
     }
 
 
-def _hopcroft_karp_max_matching(
-    adjacency: list[list[int]],
-    right_count: int,
-) -> list[int]:
-    """Return left-to-right matches as right index or -1."""
-    left_count = len(adjacency)
-    pair_left = [-1] * left_count
-    pair_right = [-1] * right_count
-    dist = [0] * left_count
+def _classify_match(scored: ScoredCandidate | None, cfg: ThresholdConfig) -> str:
+    if scored is None:
+        return "none"
+    if is_full_match(scored.scores, cfg):
+        return "strict"
+    if is_covered_match(scored.scores, cfg):
+        return "coverage_tier"
+    return "none"
+
+
+def _match_one_statement(
+    gold: GoldStatement,
+    candidates: list[Candidate],
+    cursor: int,
+    total: int,
+    lookahead: int,
+    cfg: ThresholdConfig,
+    selection_mode: Literal["earliest", "best"],
+) -> tuple[dict[str, Any], int]:
+    """Match a single gold statement. Returns (result_dict, new_cursor)."""
+    window_end = min(total, cursor + max(1, lookahead))
+    same_type: Callable[[Candidate], bool] = lambda c: c.statement_type == gold.statement_type
+    cross_type: Callable[[Candidate], bool] = lambda c: c.statement_type != gold.statement_type
+
+    # In-window search.
+    best_window, strict_window, covered_window = select_candidate(
+        gold,
+        candidates,
+        range(cursor, window_end),
+        same_type,
+        cfg,
+        mode=selection_mode,
+    )
+
+    matched = strict_window or covered_window
+    quality = "exact" if strict_window else ("covered" if covered_window else "none")
+    recovered = False
+
+    # Recovery beyond window.
+    if matched is None:
+        _, strict_far, covered_far = select_candidate(
+            gold,
+            candidates,
+            range(window_end, total),
+            same_type,
+            cfg,
+            mode="best",
+        )
+        if strict_far:
+            matched, quality, recovered = strict_far, "exact", True
+        elif covered_far:
+            matched, quality, recovered = covered_far, "covered", True
+
+    # Diagnostics.
+    best_same_forward, _, _ = select_candidate(
+        gold,
+        candidates,
+        range(cursor, total),
+        same_type,
+        cfg,
+        mode="best",
+    )
+    best_cross_forward, cross_strict_forward, _ = select_candidate(
+        gold,
+        candidates,
+        range(cursor, total),
+        cross_type,
+        cfg,
+        mode="best",
+    )
+
+    if matched is not None:
+        new_cursor = matched.index + 1
+        result = "matched" if quality == "exact" else "covered"
+        reason = (
+            f"{'matched' if quality == 'exact' else 'covered'}"
+            f"_{'in_later_part' if recovered else 'same_type'}"
+        )
+        best_for_report = matched
+    else:
+        new_cursor = cursor
+        best_for_report = best_same_forward or best_window
+        if best_for_report and is_truncated_like(best_for_report.scores, cfg):
+            result, reason = "truncated_like", "high_partial_low_length_ratio"
+        elif cross_strict_forward:
+            result, reason = "type_mismatch", "cross_type_match_without_same_type_match"
+        else:
+            result, reason = "missing", "no_acceptable_same_type_match"
+        quality = "none"
+
+    coverage_metrics: dict[str, Any] | None = None
+    if best_for_report:
+        coverage_metrics = {
+            "token_recall": round(best_for_report.scores.token_recall, 4),
+            "token_precision": round(best_for_report.scores.token_precision, 4),
+            "accepted_by": _classify_match(best_for_report, cfg),
+        }
+
+    entry = {
+        "gold_index": gold.index,
+        "gold_type": gold.statement_type,
+        "gold_label": gold.label,
+        "gold_line_number": gold.line_number,
+        "gold_excerpt": _clip(gold.content_raw),
+        "result": result,
+        "reason": reason,
+        "match_quality": quality,
+        "coverage_metrics": coverage_metrics,
+        "recovered_out_of_window": recovered,
+        "best_same_type_candidate": _scored_to_report(best_for_report),
+        "best_cross_type_candidate": _scored_to_report(best_cross_forward),
+    }
+
+    return entry, new_cursor
+
+
+def _hopcroft_karp(adjacency: list[list[int]], right_n: int) -> list[int]:
+    """Hopcroft-Karp maximum matching; returns left->right map (-1 = unmatched)."""
+    left_n = len(adjacency)
+    pair_left = [-1] * left_n
+    pair_right = [-1] * right_n
+    dist = [0] * left_n
     inf = 10**9
 
     def bfs() -> bool:
         queue: list[int] = []
-        head = 0
-        found_augmenting = False
-        for left in range(left_count):
-            if pair_left[left] == -1:
-                dist[left] = 0
-                queue.append(left)
+        found = False
+        for u in range(left_n):
+            if pair_left[u] == -1:
+                dist[u] = 0
+                queue.append(u)
             else:
-                dist[left] = inf
+                dist[u] = inf
 
+        head = 0
         while head < len(queue):
-            left = queue[head]
+            u = queue[head]
             head += 1
-            for right in adjacency[left]:
-                paired_left = pair_right[right]
-                if paired_left == -1:
-                    found_augmenting = True
-                elif dist[paired_left] == inf:
-                    dist[paired_left] = dist[left] + 1
-                    queue.append(paired_left)
-        return found_augmenting
+            for v in adjacency[u]:
+                w = pair_right[v]
+                if w == -1:
+                    found = True
+                elif dist[w] == inf:
+                    dist[w] = dist[u] + 1
+                    queue.append(w)
+        return found
 
-    def dfs(left: int) -> bool:
-        for right in adjacency[left]:
-            paired_left = pair_right[right]
-            if paired_left == -1 or (dist[paired_left] == dist[left] + 1 and dfs(paired_left)):
-                pair_left[left] = right
-                pair_right[right] = left
+    def dfs(u: int) -> bool:
+        for v in adjacency[u]:
+            w = pair_right[v]
+            if w == -1 or (dist[w] == dist[u] + 1 and dfs(w)):
+                pair_left[u] = v
+                pair_right[v] = u
                 return True
-        dist[left] = inf
+        dist[u] = inf
         return False
 
     while bfs():
-        for left in range(left_count):
-            if pair_left[left] == -1:
-                dfs(left)
+        for u in range(left_n):
+            if pair_left[u] == -1:
+                dfs(u)
+
     return pair_left
 
 
-def apply_second_pass_reorder_recovery(
+def _reorder_recovery(
     results: list[dict[str, Any]],
     gold_statements: list[GoldStatement],
     candidates: list[Candidate],
     cfg: ThresholdConfig,
-    used_candidate_indices: set[int],
+    used: set[int],
 ) -> None:
-    missing_positions = [idx for idx, item in enumerate(results) if item["result"] == "missing"]
+    """Second pass: bipartite matching for remaining missing statements."""
+    missing_positions = [idx for idx, result in enumerate(results) if result["result"] == "missing"]
     if not missing_positions:
         return
 
     gold_by_index = {gold.index: gold for gold in gold_statements}
-    available_candidates = [idx for idx in range(len(candidates)) if idx not in used_candidate_indices]
+    available_candidates = [idx for idx in range(len(candidates)) if idx not in used]
     if not available_candidates:
         return
 
-    candidate_local_index = {candidate_idx: local_idx for local_idx, candidate_idx in enumerate(available_candidates)}
+    local_of = {candidate_idx: local_idx for local_idx, candidate_idx in enumerate(available_candidates)}
     adjacency: list[list[int]] = []
-    scored_edges: list[dict[int, ScoredCandidate]] = []
+    edge_data: list[dict[int, ScoredCandidate]] = []
 
     for position in missing_positions:
-        result = results[position]
-        gold = gold_by_index.get(result["gold_index"])
-        if gold is None:
-            adjacency.append([])
-            scored_edges.append({})
-            continue
-
+        gold = gold_by_index.get(results[position]["gold_index"])
         neighbors: list[int] = []
-        scored_by_local: dict[int, ScoredCandidate] = {}
-        for candidate_idx in available_candidates:
-            candidate = candidates[candidate_idx]
-            if candidate.statement_type != gold.statement_type:
-                continue
-            metrics = score_statements(gold.content_norm, candidate.statement_norm)
-            if not is_full_match(metrics, cfg):
-                continue
-            local_idx = candidate_local_index[candidate_idx]
-            neighbors.append(local_idx)
-            scored_by_local[local_idx] = ScoredCandidate(index=candidate_idx, candidate=candidate, metrics=metrics)
+        edge_map: dict[int, ScoredCandidate] = {}
+
+        if gold:
+            for candidate_idx in available_candidates:
+                candidate = candidates[candidate_idx]
+                if candidate.statement_type != gold.statement_type:
+                    continue
+                scores = score_statements(gold.content_norm, candidate.statement_norm)
+                if not is_full_match(scores, cfg):
+                    continue
+                local_idx = local_of[candidate_idx]
+                neighbors.append(local_idx)
+                edge_map[local_idx] = ScoredCandidate(
+                    index=candidate_idx,
+                    candidate=candidate,
+                    scores=scores,
+                )
 
         neighbors.sort()
         adjacency.append(neighbors)
-        scored_edges.append(scored_by_local)
+        edge_data.append(edge_map)
 
     if not any(adjacency):
         return
 
-    matching = _hopcroft_karp_max_matching(adjacency, len(available_candidates))
-
-    for left_idx, right_local_idx in enumerate(matching):
-        if right_local_idx == -1:
+    matching = _hopcroft_karp(adjacency, len(available_candidates))
+    for left, right in enumerate(matching):
+        if right == -1:
             continue
-        position = missing_positions[left_idx]
-        scored = scored_edges[left_idx].get(right_local_idx)
+        scored = edge_data[left].get(right)
         if scored is None:
             continue
 
-        used_candidate_indices.add(scored.index)
-        results[position]["result"] = "matched"
-        results[position]["reason"] = "matched_second_pass_reorder"
-        results[position]["match_quality"] = "exact"
-        results[position]["recovered_out_of_window"] = False
-        results[position]["best_same_type_candidate"] = scored_to_report(scored)
-        results[position]["coverage_metrics"] = {
-            "token_recall": round(scored.metrics["token_recall"], 4),
-            "token_precision": round(scored.metrics["token_precision"], 4),
-            "accepted_by": "strict",
-        }
+        position = missing_positions[left]
+        used.add(scored.index)
+        results[position].update(
+            result="matched",
+            reason="matched_second_pass_reorder",
+            match_quality="exact",
+            recovered_out_of_window=False,
+            best_same_type_candidate=_scored_to_report(scored),
+            coverage_metrics={
+                "token_recall": round(scored.scores.token_recall, 4),
+                "token_precision": round(scored.scores.token_precision, 4),
+                "accepted_by": "strict",
+            },
+        )
 
 
 def compare_paper(
@@ -635,118 +740,40 @@ def compare_paper(
     candidates: list[Candidate],
     cfg: ThresholdConfig,
     lookahead: int,
-    in_window_selection: Literal["earliest_acceptable", "best_composite"] = "earliest_acceptable",
+    selection: Literal["earliest_acceptable", "best_composite"] = "earliest_acceptable",
     reorder_recovery: bool = False,
 ) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
+    mode: Literal["earliest", "best"] = "earliest" if selection == "earliest_acceptable" else "best"
+    total = len(candidates)
     cursor = 0
-    total_candidates = len(candidates)
-    used_candidate_indices: set[int] = set()
+    used: set[int] = set()
+    results: list[dict[str, Any]] = []
 
     for gold in gold_statements:
-        cursor_start = cursor
-        window_end = min(total_candidates, cursor + max(1, lookahead))
-
-        same_type = lambda c: c.statement_type == gold.statement_type
-        cross_type = lambda c: c.statement_type != gold.statement_type
-
-        best_window_same, strict_window_same, covered_window_same = choose_best_candidate(
-            gold, candidates, range(cursor, window_end), same_type, cfg
+        entry, new_cursor = _match_one_statement(
+            gold,
+            candidates,
+            cursor,
+            total,
+            lookahead,
+            cfg,
+            mode,
         )
-        if in_window_selection == "earliest_acceptable":
-            strict_window_same, covered_window_same = choose_earliest_acceptable_candidate(
-                gold, candidates, range(cursor, window_end), same_type, cfg
-            )
-
-        matched: ScoredCandidate | None = strict_window_same or covered_window_same
-        match_quality = "exact" if strict_window_same is not None else ("covered" if covered_window_same is not None else "none")
-        recovered_out_of_window = False
-
-        if matched is None:
-            _, strict_recovery_same, covered_recovery_same = choose_best_candidate(
-                gold, candidates, range(window_end, total_candidates), same_type, cfg
-            )
-            if strict_recovery_same is not None:
-                matched = strict_recovery_same
-                match_quality = "exact"
-                recovered_out_of_window = True
-            elif covered_recovery_same is not None:
-                matched = covered_recovery_same
-                match_quality = "covered"
-                recovered_out_of_window = True
-
-        best_same_forward, _, _ = choose_best_candidate(
-            gold, candidates, range(cursor_start, total_candidates), same_type, cfg
-        )
-        best_cross_forward, best_cross_strict, _ = choose_best_candidate(
-            gold, candidates, range(cursor_start, total_candidates), cross_type, cfg
-        )
-
-        if matched is not None:
-            result = "matched" if match_quality == "exact" else "covered"
-            reason = "matched_same_type" if match_quality == "exact" else "covered_same_type"
-            if recovered_out_of_window:
-                reason = "matched_in_later_part" if match_quality == "exact" else "covered_in_later_part"
-            cursor = matched.index + 1
-            used_candidate_indices.add(matched.index)
-            best_same_for_report = matched
-        else:
-            best_same_for_report = best_same_forward or best_window_same
-            if best_same_for_report is not None and is_truncated_like(best_same_for_report.metrics, cfg):
-                result = "truncated_like"
-                reason = "high_partial_low_length_ratio"
-            elif best_cross_strict is not None:
-                result = "type_mismatch"
-                reason = "cross_type_match_without_same_type_match"
-            else:
-                result = "missing"
-                reason = "no_acceptable_same_type_match"
-            match_quality = "none"
-
-        coverage_metrics: dict[str, Any] | None = None
-        if best_same_for_report is not None:
-            accepted_by = "none"
-            if is_full_match(best_same_for_report.metrics, cfg):
-                accepted_by = "strict"
-            elif is_covered_match(best_same_for_report.metrics, cfg):
-                accepted_by = "coverage_tier"
-            coverage_metrics = {
-                "token_recall": round(best_same_for_report.metrics["token_recall"], 4),
-                "token_precision": round(best_same_for_report.metrics["token_precision"], 4),
-                "accepted_by": accepted_by,
-            }
-
-        results.append(
-            {
-                "gold_index": gold.index,
-                "gold_type": gold.statement_type,
-                "gold_label": gold.label,
-                "gold_line_number": gold.line_number,
-                "gold_excerpt": clip_text(gold.content_raw),
-                "result": result,
-                "reason": reason,
-                "match_quality": match_quality,
-                "coverage_metrics": coverage_metrics,
-                "recovered_out_of_window": recovered_out_of_window,
-                "best_same_type_candidate": scored_to_report(best_same_for_report),
-                "best_cross_type_candidate": scored_to_report(best_cross_forward),
-            }
-        )
+        if entry["result"] in ("matched", "covered"):
+            scored_report = entry["best_same_type_candidate"]
+            if scored_report:
+                used.add(scored_report["global_index"])
+            cursor = new_cursor
+        results.append(entry)
 
     if reorder_recovery:
-        apply_second_pass_reorder_recovery(
-            results=results,
-            gold_statements=gold_statements,
-            candidates=candidates,
-            cfg=cfg,
-            used_candidate_indices=used_candidate_indices,
-        )
+        _reorder_recovery(results, gold_statements, candidates, cfg, used)
 
     return results
 
 
 def summarize_matches(matches: list[dict[str, Any]]) -> dict[str, int]:
-    summary = {
+    summary: dict[str, int] = {
         "gold_total": len(matches),
         "matched_exact": 0,
         "matched_covered": 0,
@@ -757,26 +784,21 @@ def summarize_matches(matches: list[dict[str, Any]]) -> dict[str, int]:
         "type_mismatch_only": 0,
         "unmatched_total": 0,
     }
+    buckets = {
+        "matched": ["matched_exact", "matched_full", "matched_total"],
+        "covered": ["matched_covered", "matched_total"],
+        "missing": ["missing"],
+        "truncated_like": ["truncated_like"],
+        "type_mismatch": ["type_mismatch_only"],
+    }
     for item in matches:
-        result = item["result"]
-        if result == "matched":
-            summary["matched_exact"] += 1
-            summary["matched_full"] += 1
-            summary["matched_total"] += 1
-        elif result == "covered":
-            summary["matched_covered"] += 1
-            summary["matched_total"] += 1
-        elif result == "missing":
-            summary["missing"] += 1
-        elif result == "truncated_like":
-            summary["truncated_like"] += 1
-        elif result == "type_mismatch":
-            summary["type_mismatch_only"] += 1
+        for key in buckets.get(item["result"], []):
+            summary[key] += 1
     summary["unmatched_total"] = summary["gold_total"] - summary["matched_total"]
     return summary
 
 
-def resolve_report_path(
+def _resolve_report_path(
     paper_id: str,
     statements_path: Path,
     processed_dir: Path,
@@ -784,12 +806,12 @@ def resolve_report_path(
     report_name: str,
 ) -> Path:
     if llm_output_dirs:
-        report_dir = llm_output_dirs[0]
-    else:
-        bucket = statements_path.parent.parent.name
-        report_dir = processed_dir / bucket / paper_id / paper_id / paper_id / "llm_output"
-        report_dir.mkdir(parents=True, exist_ok=True)
-    return report_dir / report_name
+        return llm_output_dirs[0] / report_name
+
+    bucket = statements_path.parent.parent.name
+    output_dir = processed_dir / bucket / paper_id / paper_id / paper_id / "llm_output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir / report_name
 
 
 def verify_paper(
@@ -799,50 +821,37 @@ def verify_paper(
     cfg: ThresholdConfig,
     lookahead: int,
     report_name: str,
-    in_window_selection: Literal["earliest_acceptable", "best_composite"] = "earliest_acceptable",
-    strictness: Literal["balanced", "strict", "lenient"] = "balanced",
+    selection: Literal["earliest_acceptable", "best_composite"] = "earliest_acceptable",
+    strictness: str = "balanced",
     accept_covered: bool | None = None,
     reorder_recovery: bool | None = None,
 ) -> dict[str, Any]:
-    accept_covered_effective = (strictness == "lenient") if accept_covered is None else accept_covered
-    reorder_recovery_effective = (strictness == "lenient") if reorder_recovery is None else reorder_recovery
-    gold_statements = load_gold_statements(statements_path)
+    accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
+    do_reorder = (strictness == "lenient") if reorder_recovery is None else reorder_recovery
+
+    gold = load_gold_statements(statements_path)
     llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
-    parseability_errors = collect_parseability_errors(llm_output_dirs)
-    if parseability_errors:
-        raise ParseabilityError(parseability_errors)
-    candidates, parse_errors, output_files_count = load_candidates(llm_output_dirs)
+    candidates, parse_errors, file_count = load_candidates(llm_output_dirs)
+
+    if parse_errors:
+        raise ParseabilityError(parse_errors)
+
     matches = compare_paper(
-        gold_statements,
+        gold,
         candidates,
         cfg,
         lookahead,
-        in_window_selection=in_window_selection,
-        reorder_recovery=reorder_recovery_effective,
+        selection=selection,
+        reorder_recovery=do_reorder,
     )
     summary = summarize_matches(matches)
-    summary["output_total"] = len(candidates)
-    summary["output_files"] = output_files_count
-    summary["parse_errors"] = len(parse_errors)
+    summary.update(output_total=len(candidates), output_files=file_count, parse_errors=len(parse_errors))
 
-    status_strict = "pass"
-    if (
-        summary["missing"] > 0
-        or summary["truncated_like"] > 0
-        or summary["type_mismatch_only"] > 0
-        or (summary["matched_covered"] > 0 and not accept_covered_effective)
-    ):
-        status_strict = "fail"
+    has_issues = summary["missing"] or summary["truncated_like"] or summary["type_mismatch_only"]
+    status_strict = "fail" if (has_issues or (summary["matched_covered"] and not accept_cov)) else "pass"
+    status_coverage = "fail" if has_issues else "pass"
 
-    status_coverage = "pass"
-    if (
-        summary["missing"] > 0
-        or summary["truncated_like"] > 0
-        or summary["type_mismatch_only"] > 0
-    ):
-        status_coverage = "fail"
-
-    report = {
+    report: dict[str, Any] = {
         "paper_id": paper_id,
         "status": status_strict,
         "status_strict": status_strict,
@@ -856,24 +865,23 @@ def verify_paper(
                 "min_len_ratio": cfg.min_len_ratio,
             },
             "coverage_thresholds": {
-                "min_composite": COVERAGE_MIN_COMPOSITE,
-                "min_token_set": COVERAGE_MIN_TOKEN_SET,
-                "min_token_recall": COVERAGE_MIN_RECALL,
+                "min_composite": cfg.cov_min_composite,
+                "min_token_set": cfg.cov_min_token_set,
+                "min_token_recall": cfg.cov_min_recall,
                 "min_len_ratio": cfg.min_len_ratio,
             },
             "lookahead": lookahead,
-            "in_window_selection": in_window_selection,
+            "in_window_selection": selection,
             "strictness": strictness,
-            "accept_covered": accept_covered_effective,
-            "reorder_recovery": reorder_recovery_effective,
+            "accept_covered": accept_cov,
+            "reorder_recovery": do_reorder,
         },
         "parse_errors": parse_errors,
         "matches": matches,
     }
 
-    report_path = resolve_report_path(paper_id, statements_path, processed_dir, llm_output_dirs, report_name)
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2, ensure_ascii=False)
+    report_path = _resolve_report_path(paper_id, statements_path, processed_dir, llm_output_dirs, report_name)
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     if status_strict == "pass":
         print(
@@ -891,10 +899,8 @@ def verify_paper(
     return report
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Verify statements.json against llm_output JSON statements"
-    )
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Verify statements.json against llm_output JSON statements")
     parser.add_argument("--paper-id", help="Verify a specific paper ID")
     parser.add_argument("--all", action="store_true", help="Verify all papers in data dir")
     parser.add_argument("--data-dir", type=Path, default=Path(__file__).parent / "data")
@@ -910,74 +916,82 @@ def main() -> int:
         "--in-window-selection",
         choices=["earliest_acceptable", "best_composite"],
         default="earliest_acceptable",
-        help=(
-            "How to select among acceptable same-type matches in the in-window range. "
-            "'earliest_acceptable' reduces cursor-jump cascades; "
-            "'best_composite' keeps legacy behavior."
-        ),
     )
     parser.add_argument(
         "--strictness",
         choices=["balanced", "strict", "lenient"],
         default="balanced",
     )
-    parser.add_argument(
-        "--accept-covered",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Treat covered matches as acceptable for overall pass/fail status.",
-    )
-    parser.add_argument(
-        "--reorder-recovery",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable second-pass one-to-one recovery for unresolved missing statements.",
-    )
+    parser.add_argument("--accept-covered", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--reorder-recovery", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--min-composite", type=float, default=None)
     parser.add_argument("--min-token-set", type=float, default=None)
     parser.add_argument("--min-partial", type=float, default=None)
     parser.add_argument("--min-len-ratio", type=float, default=None)
-    args = parser.parse_args()
+    return parser
 
-    if not args.data_dir.exists():
-        print(f"Error: data directory not found: {args.data_dir}")
-        return 1
-    if not args.processed_dir.exists():
-        print(f"Error: processed directory not found: {args.processed_dir}")
-        return 1
+
+def _collect_paper_ids(args: argparse.Namespace) -> list[tuple[str, Path]]:
+    """Return (paper_id, statements_path) pairs to verify."""
+    pairs: list[tuple[str, Path]] = []
+    if args.paper_id:
+        statements_path = find_statements_file(args.paper_id, args.data_dir)
+        if statements_path is None:
+            raise SystemExit(f"Error: statements.json not found for paper {args.paper_id}")
+        pairs.append((args.paper_id, statements_path))
+
+    if args.all:
+        for statements_path in find_all_statements_files(args.data_dir):
+            pairs.append((statements_path.parent.name, statements_path))
+
+    return pairs
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
+
+    for directory, label in ((args.data_dir, "data"), (args.processed_dir, "processed")):
+        if not directory.exists():
+            print(f"Error: {label} directory not found: {directory}")
+            return 1
 
     if not args.paper_id and not args.all:
-        parser.print_help()
+        _build_parser().print_help()
         return 1
 
-    cfg = get_threshold_config(
-        strictness=args.strictness,
+    cfg = ThresholdConfig.from_preset(
+        args.strictness,
         min_composite=args.min_composite,
         min_token_set=args.min_token_set,
         min_partial=args.min_partial,
         min_len_ratio=args.min_len_ratio,
     )
 
-    reports: list[dict[str, Any]] = []
+    common_kwargs: dict[str, Any] = {
+        "processed_dir": args.processed_dir,
+        "cfg": cfg,
+        "lookahead": args.lookahead,
+        "report_name": args.report_name,
+        "selection": args.in_window_selection,
+        "strictness": args.strictness,
+        "accept_covered": args.accept_covered,
+        "reorder_recovery": args.reorder_recovery,
+    }
 
-    if args.paper_id:
-        statements_path = find_statements_file(args.paper_id, args.data_dir)
-        if statements_path is None:
-            print(f"Error: statements.json not found for paper {args.paper_id}")
-            return 1
+    try:
+        papers = _collect_paper_ids(args)
+    except SystemExit as exc:
+        print(exc)
+        return 1
+
+    reports: list[dict[str, Any]] = []
+    for paper_id, statements_path in papers:
         try:
             reports.append(
                 verify_paper(
-                    paper_id=args.paper_id,
+                    paper_id=paper_id,
                     statements_path=statements_path,
-                    processed_dir=args.processed_dir,
-                    cfg=cfg,
-                    strictness=args.strictness,
-                    lookahead=args.lookahead,
-                    report_name=args.report_name,
-                    in_window_selection=args.in_window_selection,
-                    accept_covered=args.accept_covered,
-                    reorder_recovery=args.reorder_recovery,
+                    **common_kwargs,
                 )
             )
         except ParseabilityError as exc:
@@ -989,38 +1003,9 @@ def main() -> int:
             )
             return 1
 
-    if args.all:
-        statements_files = find_all_statements_files(args.data_dir)
-        for statements_path in statements_files:
-            paper_id = statements_path.parent.name
-            try:
-                reports.append(
-                    verify_paper(
-                        paper_id=paper_id,
-                        statements_path=statements_path,
-                        processed_dir=args.processed_dir,
-                        cfg=cfg,
-                        strictness=args.strictness,
-                        lookahead=args.lookahead,
-                        report_name=args.report_name,
-                        in_window_selection=args.in_window_selection,
-                        accept_covered=args.accept_covered,
-                        reorder_recovery=args.reorder_recovery,
-                    )
-                )
-            except ParseabilityError as exc:
-                first = exc.errors[0]
-                print(
-                    "Error: found unparseable llm_output file(s). "
-                    "Run parse_json.py on this processed tree before verify.\n"
-                    f"First issue: {first['file']} -> {first['error']}"
-                )
-                return 1
-
-    pass_count = sum(1 for r in reports if r["status"] == "pass")
-    fail_count = sum(1 for r in reports if r["status"] == "fail")
-    print(f"\nSummary: {pass_count} pass, {fail_count} fail, {len(reports)} total")
-    return 0 if fail_count == 0 else 1
+    passed = sum(report["status"] == "pass" for report in reports)
+    print(f"\nSummary: {passed} pass, {len(reports) - passed} fail, {len(reports)} total")
+    return 0 if passed == len(reports) else 1
 
 
 if __name__ == "__main__":

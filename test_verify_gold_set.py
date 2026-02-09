@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_gold_set import ParseabilityError, get_threshold_config, verify_paper
+from verify_gold_set import ParseabilityError, ThresholdConfig, verify_paper
 
 
 class VerifyGoldSetTests(unittest.TestCase):
@@ -71,7 +71,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -103,7 +103,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -126,7 +126,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -148,7 +148,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -189,7 +189,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=1,
                 report_name="verification_report.json",
             )
@@ -208,7 +208,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -233,7 +233,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -262,7 +262,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     paper_id=paper_id,
                     statements_path=statements_path,
                     processed_dir=processed_dir,
-                    cfg=get_threshold_config("balanced", None, None, None, None),
+                    cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
                     report_name=f"verification_report_{processed_dir.name}.json",
                 )
@@ -287,7 +287,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     paper_id=paper_id,
                     statements_path=statements_path,
                     processed_dir=root / "processed_output",
-                    cfg=get_threshold_config("balanced", None, None, None, None),
+                    cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
                     report_name="verification_report.json",
                 )
@@ -325,7 +325,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -373,7 +373,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("lenient", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("lenient"),
                 strictness="lenient",
                 lookahead=120,
                 report_name="verification_report.json",
@@ -419,7 +419,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("lenient", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("lenient"),
                 strictness="lenient",
                 lookahead=120,
                 report_name="verification_report.json",
@@ -469,7 +469,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -513,7 +513,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report.json",
             )
@@ -537,7 +537,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     paper_id=paper_id,
                     statements_path=statements_path,
                     processed_dir=root / "processed_output",
-                    cfg=get_threshold_config("balanced", None, None, None, None),
+                    cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
                     report_name="verification_report.json",
                 )
@@ -585,19 +585,19 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report_legacy.json",
-                in_window_selection="best_composite",
+                selection="best_composite",
             )
             robust_report = verify_paper(
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
                 report_name="verification_report_robust.json",
-                in_window_selection="earliest_acceptable",
+                selection="earliest_acceptable",
             )
 
             self.assertEqual(legacy_report["summary"]["missing"], 3)
@@ -638,7 +638,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=1,
                 report_name="verification_report_without_reorder.json",
                 reorder_recovery=False,
@@ -647,7 +647,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id=paper_id,
                 statements_path=statements_path,
                 processed_dir=root / "processed_output",
-                cfg=get_threshold_config("balanced", None, None, None, None),
+                cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=1,
                 report_name="verification_report_with_reorder.json",
                 reorder_recovery=True,
