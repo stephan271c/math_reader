@@ -1,0 +1,166 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from repair_llm_output import (
+    build_repair_slice,
+    find_statement_start_offset,
+    is_suspicious_statement,
+    merge_repaired_response,
+    suspicious_indices_from_report,
+)
+
+
+class RepairLlmOutputTests(unittest.TestCase):
+    def test_suspicious_statement_detects_continuation_endings(self) -> None:
+        self.assertTrue(is_suspicious_statement("If f is smooth, then"))
+        self.assertTrue(is_suspicious_statement("Let x be real where"))
+        self.assertFalse(is_suspicious_statement("Every compact set is closed."))
+
+    def test_merge_replaces_incomplete_statement_with_fuller_one(self) -> None:
+        original = [
+            {
+                "type": "Lemma",
+                "author_label": "3.7",
+                "system_number": "3.7",
+                "statement": "If f is smooth, then",
+                "proof": None,
+            }
+        ]
+        repaired = [
+            {
+                "type": "Lemma",
+                "author_label": "3.7",
+                "system_number": "3.7",
+                "statement": "If f is smooth, then f admits the required integral estimate and derivative identity.",
+                "proof": None,
+            }
+        ]
+
+        merged, replaced = merge_repaired_response(original, repaired, suspicious_indices={0})
+        self.assertEqual(replaced, 1)
+        self.assertIn("integral estimate", merged[0]["statement"])
+
+    def test_merge_keeps_non_suspicious_statement_unchanged(self) -> None:
+        original = [
+            {
+                "type": "Theorem",
+                "author_label": "2.1",
+                "system_number": "2.1",
+                "statement": "Every bounded monotone sequence converges.",
+                "proof": None,
+            }
+        ]
+        repaired = [
+            {
+                "type": "Theorem",
+                "author_label": "2.1",
+                "system_number": "2.1",
+                "statement": "Every bounded monotone sequence converges.",
+                "proof": None,
+            }
+        ]
+
+        merged, replaced = merge_repaired_response(original, repaired, suspicious_indices={0})
+        self.assertEqual(replaced, 0)
+        self.assertEqual(merged[0]["statement"], original[0]["statement"])
+
+    def test_find_statement_start_offset_matches_whitespace_variation(self) -> None:
+        markdown = "Header\n\nIf f is smooth,\nthen f vanishes at 0.\n\nFooter"
+        statement = "If f is smooth, then"
+        start = find_statement_start_offset(markdown, statement)
+        self.assertIsNotNone(start)
+        self.assertEqual(markdown[start : start + 2], "If")
+
+    def test_build_repair_slice_starts_from_statement_and_limits_length(self) -> None:
+        markdown = "Prelude\n" + ("x" * 80) + "If f is smooth, then it extends uniquely." + ("z" * 200)
+        statement = "If f is smooth, then"
+        slice_text, start = build_repair_slice(markdown, statement, max_chars=30)
+        self.assertIsNotNone(start)
+        self.assertTrue(slice_text.startswith("If f is smooth, then"))
+        self.assertEqual(len(slice_text), 30)
+
+    def test_build_repair_slice_falls_back_when_statement_not_found(self) -> None:
+        markdown = "abcdefghijklmnopqrstuvwxyz"
+        slice_text, start = build_repair_slice(markdown, "missing statement", max_chars=5)
+        self.assertIsNone(start)
+        self.assertEqual(slice_text, "abcde")
+
+    def test_suspicious_indices_from_report_respects_thresholds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            llm_file = root / "llm_output" / "paper_part_001.json"
+            llm_file.parent.mkdir(parents=True, exist_ok=True)
+            llm_file.write_text("{}", encoding="utf-8")
+            report = {
+                "matches": [
+                    {
+                        "result": "missing",
+                        "best_same_type_candidate": {
+                            "part_file": llm_file.name,
+                            "index_in_part": 2,
+                            "metrics": {"len_ratio": 0.72, "partial_ratio": 75.0},
+                        },
+                    }
+                ]
+            }
+            (llm_file.parent / "verification_report.json").write_text(
+                json.dumps(report), encoding="utf-8"
+            )
+
+            strict_indices = suspicious_indices_from_report(
+                llm_file,
+                hint_max_len_ratio=0.6,
+                hint_min_partial=88.0,
+            )
+            relaxed_indices = suspicious_indices_from_report(
+                llm_file,
+                hint_max_len_ratio=0.8,
+                hint_min_partial=88.0,
+            )
+
+            self.assertEqual(strict_indices, set())
+            self.assertEqual(relaxed_indices, {2})
+
+    def test_suspicious_indices_from_report_can_include_covered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            llm_file = root / "llm_output" / "paper_part_001.json"
+            llm_file.parent.mkdir(parents=True, exist_ok=True)
+            llm_file.write_text("{}", encoding="utf-8")
+            report = {
+                "matches": [
+                    {
+                        "result": "covered",
+                        "best_same_type_candidate": {
+                            "part_file": llm_file.name,
+                            "index_in_part": 5,
+                            "metrics": {"len_ratio": 0.7, "partial_ratio": 83.0},
+                        },
+                    }
+                ]
+            }
+            (llm_file.parent / "verification_report.json").write_text(
+                json.dumps(report), encoding="utf-8"
+            )
+
+            default_indices = suspicious_indices_from_report(
+                llm_file,
+                hint_max_len_ratio=0.8,
+                hint_min_partial=82.0,
+                include_covered_hints=False,
+            )
+            covered_indices = suspicious_indices_from_report(
+                llm_file,
+                hint_max_len_ratio=0.8,
+                hint_min_partial=82.0,
+                include_covered_hints=True,
+            )
+
+            self.assertEqual(default_indices, set())
+            self.assertEqual(covered_indices, {5})
+
+
+if __name__ == "__main__":
+    unittest.main()
