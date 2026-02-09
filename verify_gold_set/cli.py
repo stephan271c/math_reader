@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+from .engine import verify_paper
+from .io import find_all_statements_files, find_statements_file
+from .types import ParseabilityError, ThresholdConfig
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Verify statements.json against llm_output JSON statements")
+    parser.add_argument("--paper-id", help="Verify a specific paper ID")
+    parser.add_argument("--all", action="store_true", help="Verify all papers in data dir")
+    parser.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parent.parent / "data")
+    parser.add_argument(
+        "--processed-dir",
+        type=Path,
+        required=True,
+        help="Path to processed tree containing */<paper>/<paper>/<paper>/llm_output/*.json",
+    )
+    parser.add_argument("--report-name", default="verification_report.json")
+    parser.add_argument("--lookahead", type=int, default=120)
+    parser.add_argument(
+        "--in-window-selection",
+        choices=["earliest_acceptable", "best_composite"],
+        default="earliest_acceptable",
+    )
+    parser.add_argument(
+        "--strictness",
+        choices=["balanced", "strict", "lenient"],
+        default="balanced",
+    )
+    parser.add_argument("--accept-covered", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--reorder-recovery", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--include-diagnostics", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--min-composite", type=float, default=None)
+    parser.add_argument("--min-token-set", type=float, default=None)
+    parser.add_argument("--min-partial", type=float, default=None)
+    parser.add_argument("--min-len-ratio", type=float, default=None)
+    return parser
+
+
+def collect_paper_ids(args: argparse.Namespace) -> list[tuple[str, Path]]:
+    pairs: list[tuple[str, Path]] = []
+    if args.paper_id:
+        statements_path = find_statements_file(args.paper_id, args.data_dir)
+        if statements_path is None:
+            raise SystemExit(f"Error: statements.json not found for paper {args.paper_id}")
+        pairs.append((args.paper_id, statements_path))
+
+    if args.all:
+        for statements_path in find_all_statements_files(args.data_dir):
+            pairs.append((statements_path.parent.name, statements_path))
+
+    return pairs
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+
+    for directory, label in ((args.data_dir, "data"), (args.processed_dir, "processed")):
+        if not directory.exists():
+            print(f"Error: {label} directory not found: {directory}")
+            return 1
+
+    if not args.paper_id and not args.all:
+        build_parser().print_help()
+        return 1
+
+    cfg = ThresholdConfig.from_preset(
+        args.strictness,
+        min_composite=args.min_composite,
+        min_token_set=args.min_token_set,
+        min_partial=args.min_partial,
+        min_len_ratio=args.min_len_ratio,
+    )
+
+    common_kwargs: dict[str, Any] = {
+        "processed_dir": args.processed_dir,
+        "cfg": cfg,
+        "lookahead": args.lookahead,
+        "report_name": args.report_name,
+        "selection": args.in_window_selection,
+        "strictness": args.strictness,
+        "accept_covered": args.accept_covered,
+        "reorder_recovery": args.reorder_recovery,
+        "include_diagnostics": args.include_diagnostics,
+    }
+
+    try:
+        papers = collect_paper_ids(args)
+    except SystemExit as exc:
+        print(exc)
+        return 1
+
+    reports: list[dict[str, Any]] = []
+    for paper_id, statements_path in papers:
+        try:
+            reports.append(
+                verify_paper(
+                    paper_id=paper_id,
+                    statements_path=statements_path,
+                    **common_kwargs,
+                )
+            )
+        except ParseabilityError as exc:
+            first = exc.errors[0]
+            print(
+                "Error: found unparseable llm_output file(s). "
+                "Run parse_json.py on this processed tree before verify.\n"
+                f"First issue: {first['file']} -> {first['error']}"
+            )
+            return 1
+
+    passed = sum(report["status"] == "pass" for report in reports)
+    print(f"\nSummary: {passed} pass, {len(reports) - passed} fail, {len(reports)} total")
+    return 0 if passed == len(reports) else 1

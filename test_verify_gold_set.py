@@ -3,9 +3,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
+from unittest.mock import patch
 
 from verify_gold_set import ParseabilityError, ThresholdConfig, verify_paper
+from verify_gold_set.io import load_candidates
+from verify_gold_set.match import compare_paper
+from verify_gold_set.normalize import normalize_statement_text
+from verify_gold_set.scoring import is_covered_match, is_full_match, score_candidate
+from verify_gold_set.types import Candidate, GoldStatement, tokenize_norm
 
 
 class VerifyGoldSetTests(unittest.TestCase):
@@ -34,6 +41,33 @@ class VerifyGoldSetTests(unittest.TestCase):
         path = llm_output_dir / f"{paper_id}_part_{part_num:03d}.json"
         payload = {"source_file": "dummy.md", "model": "dummy", "reasoning": [], "response": response}
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def _mk_gold(self, idx: int, statement_type: str, text: str) -> GoldStatement:
+        norm = normalize_statement_text(text)
+        return GoldStatement(
+            index=idx,
+            statement_type=statement_type,
+            content_raw=text,
+            content_norm=norm,
+            tokens=tokenize_norm(norm),
+            norm_len=len(norm),
+            label=None,
+            line_number=None,
+        )
+
+    def _mk_candidate(self, idx: int, statement_type: str, text: str) -> Candidate:
+        norm = normalize_statement_text(text)
+        return Candidate(
+            global_index=idx,
+            statement_type=statement_type,
+            statement_raw=text,
+            statement_norm=norm,
+            tokens=tokenize_norm(norm),
+            norm_len=len(norm),
+            part_file="part_001.json",
+            part_number=1,
+            index_in_part=idx,
+        )
 
     def test_equivalent_theorem_formatting_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -661,6 +695,201 @@ class VerifyGoldSetTests(unittest.TestCase):
                 any(match["reason"] == "matched_second_pass_reorder" for match in with_recovery["matches"])
             )
             self.assertTrue(with_recovery["config"]["reorder_recovery"])
+
+    def test_report_json_includes_report_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00018"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [{"type": "theorem", "label": None, "content": "Exact theorem.", "line_number": 1}],
+            )
+            self._write_llm_part(llm_output_dir, paper_id, 1, [{"type": "theorem", "statement": "Exact theorem."}])
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name="verification_report.json",
+            )
+
+            report_path = Path(report["report_path"])
+            self.assertTrue(report_path.exists())
+            written = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["report_path"], str(report_path))
+
+    def test_normalization_maps_arrow_to_implies_not_ge(self) -> None:
+        normalized = normalize_statement_text("If a=>b and c>=d then done.")
+        self.assertIn("implies", normalized)
+        self.assertIn("ge", normalized)
+
+    def test_skipped_candidate_warnings_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00019"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [{"type": "theorem", "label": None, "content": "alpha beta", "line_number": 2}],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [
+                    {"type": "theorem", "statement": "alpha beta"},
+                    {"type": "theorem"},
+                    "not-a-dict",
+                    {"statement": "missing type"},
+                ],
+            )
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name="verification_report.json",
+            )
+
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["summary"]["skipped_candidates"], 3)
+            self.assertEqual(len(report["parse_warnings"]), 3)
+
+    def test_candidate_global_index_is_assigned_immutably(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            llm_output_dir = root / "llm_output"
+            llm_output_dir.mkdir(parents=True, exist_ok=True)
+
+            payload_1 = {"response": [{"type": "theorem", "statement": "zeta"}]}
+            payload_2 = {"response": [{"type": "theorem", "statement": "alpha"}]}
+            (llm_output_dir / "paper_part_002.json").write_text(json.dumps(payload_1), encoding="utf-8")
+            (llm_output_dir / "paper_part_001.json").write_text(json.dumps(payload_2), encoding="utf-8")
+
+            candidates, parse_errors, _, parse_warnings = load_candidates([llm_output_dir])
+            self.assertEqual(parse_errors, [])
+            self.assertEqual(parse_warnings, [])
+            self.assertEqual([candidate.global_index for candidate in candidates], [0, 1])
+            self.assertEqual(candidates[0].statement_raw, "alpha")
+            with self.assertRaises(FrozenInstanceError):
+                candidates[0].global_index = 99
+
+    def test_disable_diagnostics_skips_cross_type_candidate_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00020"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [{"type": "theorem", "label": None, "content": "alpha beta gamma", "line_number": 1}],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [{"type": "proposition", "statement": "alpha beta gamma"}],
+            )
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name="verification_report.json",
+                include_diagnostics=False,
+            )
+
+            self.assertIsNone(report["matches"][0]["best_cross_type_candidate"])
+
+    def test_scoring_call_count_is_lower_than_legacy_scan(self) -> None:
+        gold = self._mk_gold(1, "theorem", "Theorem base statement with alpha beta gamma.")
+        candidates = [
+            self._mk_candidate(0, "theorem", "Theorem base statement with alpha beta gamma."),
+        ]
+        for idx in range(1, 80):
+            if idx % 2 == 0:
+                candidates.append(self._mk_candidate(idx, "theorem", f"unrelated theorem {idx}"))
+            else:
+                candidates.append(self._mk_candidate(idx, "proposition", f"cross type statement {idx}"))
+
+        cfg = ThresholdConfig.from_preset("balanced")
+        lookahead = 120
+        selection = "earliest_acceptable"
+        cursor = 0
+        total = len(candidates)
+        window_end = min(total, cursor + max(1, lookahead))
+
+        legacy_calls = 0
+
+        def legacy_select(indices: range, same_type: bool, mode: str) -> tuple[object, object, object]:
+            nonlocal legacy_calls
+            best_any = None
+            best_strict = None
+            best_covered = None
+
+            for idx in indices:
+                candidate = candidates[idx]
+                if same_type and candidate.statement_type != gold.statement_type:
+                    continue
+                if (not same_type) and candidate.statement_type == gold.statement_type:
+                    continue
+
+                legacy_calls += 1
+                scores = score_candidate(gold, candidate)
+                scored = (idx, scores)
+
+                if best_any is None or scores.composite > best_any[1].composite:
+                    best_any = scored
+
+                if is_full_match(scores, cfg):
+                    if mode == "earliest":
+                        return best_any, scored, best_covered
+                    if best_strict is None or scores.composite > best_strict[1].composite:
+                        best_strict = scored
+
+                if is_covered_match(scores, cfg):
+                    if best_covered is None or (mode == "best" and scores.composite > best_covered[1].composite):
+                        best_covered = scored
+
+            return best_any, best_strict, best_covered
+
+        mode = "earliest" if selection == "earliest_acceptable" else "best"
+        _, strict_window, covered_window = legacy_select(range(cursor, window_end), True, mode)
+        matched = strict_window or covered_window
+        if matched is None:
+            legacy_select(range(window_end, total), True, "best")
+        legacy_select(range(cursor, total), True, "best")
+        legacy_select(range(cursor, total), False, "best")
+
+        new_calls = 0
+        original_score_candidate = score_candidate
+
+        def counted_score_candidate(gold_stmt: GoldStatement, cand: Candidate):
+            nonlocal new_calls
+            new_calls += 1
+            return original_score_candidate(gold_stmt, cand)
+
+        with patch("verify_gold_set.match.score_candidate", side_effect=counted_score_candidate):
+            compare_paper(
+                [gold],
+                candidates,
+                cfg,
+                lookahead=lookahead,
+                selection=selection,
+                reorder_recovery_enabled=False,
+                include_diagnostics=True,
+            )
+
+        self.assertLess(new_calls, legacy_calls)
 
     def test_cli_requires_processed_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
