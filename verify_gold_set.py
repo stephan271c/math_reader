@@ -264,11 +264,16 @@ def find_all_statements_files(data_dir: Path) -> list[Path]:
 
 
 def find_llm_output_dirs(paper_id: str, processed_dir: Path) -> list[Path]:
-    return sorted(
+    paths = {
         path
-        for path in processed_dir.glob(f"*/{paper_id}/{paper_id}/{paper_id}/llm_output")
+        for pattern in (
+            f"{paper_id}/{paper_id}/{paper_id}/llm_output",
+            f"*/{paper_id}/{paper_id}/{paper_id}/llm_output",
+        )
+        for path in processed_dir.glob(pattern)
         if path.is_dir()
-    )
+    }
+    return sorted(paths)
 
 
 def load_gold_statements(statements_path: Path) -> list[GoldStatement]:

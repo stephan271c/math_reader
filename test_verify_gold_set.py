@@ -240,6 +240,35 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["summary"]["missing"], 1)
 
+    def test_processed_dir_accepts_bucket_or_root_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00013"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [{"type": "theorem", "label": None, "content": "Exact theorem statement.", "line_number": 9}],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [{"type": "theorem", "statement": "Exact theorem statement."}],
+            )
+
+            for processed_dir in (root / "processed_output", root / "processed_output" / "1-100"):
+                report = verify_paper(
+                    paper_id=paper_id,
+                    statements_path=statements_path,
+                    processed_dir=processed_dir,
+                    cfg=get_threshold_config("balanced", None, None, None, None),
+                    lookahead=120,
+                    report_name=f"verification_report_{processed_dir.name}.json",
+                )
+                self.assertEqual(report["status"], "pass")
+                self.assertEqual(report["summary"]["matched_exact"], 1)
+
     def test_parse_error_fails_fast_before_scoring(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
