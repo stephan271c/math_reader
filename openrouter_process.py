@@ -1,0 +1,465 @@
+"""Process split markdown files using OpenRouter API with concurrent requests.
+
+This script reads split markdown chunks from arXiv papers and sends them
+to the OpenRouter API for LLM processing (e.g., extraction, summarization).
+
+Features:
+    - Concurrent requests for faster processing
+    - Automatic resume: skips files that already have output
+    - Graceful interruption: Ctrl+C waits for in-flight requests to complete
+
+Usage:
+    python openrouter_process.py processed_data/1-100 --prompt prompt.md
+    python openrouter_process.py processed_data/1-100 --prompt prompt.md --dry-run
+    python openrouter_process.py processed_data/101-200 --prompt prompt.md --concurrency 18
+"""
+import argparse
+import asyncio
+import json
+import logging
+import os
+import signal
+import sys
+from pathlib import Path
+from typing import Iterator, Optional
+
+from dotenv import load_dotenv
+from openai import AsyncOpenAI, APIError, RateLimitError
+
+# Load environment variables
+load_dotenv()
+
+# Default configuration
+DEFAULT_MODEL = "openrouter/pony-alpha"
+DEFAULT_DELAY_SECONDS = 1  # Delay between starting requests (rate limit protection)
+DEFAULT_CONCURRENCY = 5  # Number of concurrent requests
+MAX_RETRIES = 5
+INITIAL_RETRY_DELAY = 1.0  # Seconds
+
+logger = logging.getLogger(__name__)
+
+# Global flag for graceful shutdown
+shutdown_requested = False
+
+
+def get_client() -> AsyncOpenAI:
+    """Create async OpenRouter client using OpenAI SDK."""
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key:
+        raise ValueError(
+            "OPENROUTER_API_KEY not found in environment. "
+            "Please add it to your .env file."
+        )
+    
+    return AsyncOpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=api_key,
+    )
+
+
+def find_split_files(input_path: Path) -> Iterator[Path]:
+    """Find all split markdown files under the given path.
+    
+    Searches for files matching pattern: **/split/*_part_*.md
+    """
+    if input_path.is_file():
+        if "_part_" in input_path.name and input_path.suffix == ".md":
+            yield input_path
+        return
+    
+    # Search for split files in directory structure
+    for split_file in sorted(input_path.rglob("split/*_part_*.md")):
+        yield split_file
+
+
+def get_output_path(split_file: Path) -> Path:
+    """Get the output path for an LLM response.
+    
+    For input: .../split/2012.40044_part_001.md
+    Returns:   .../llm_output/2012.40044_part_001.json
+    """
+    split_dir = split_file.parent
+    paper_dir = split_dir.parent
+    output_dir = paper_dir / "llm_output"
+    return output_dir / f"{split_file.stem}.json"
+
+
+async def send_to_openrouter(
+    client: AsyncOpenAI,
+    content: str,
+    system_prompt: str,
+    model: str,
+) -> dict:
+    """Send a markdown chunk to the OpenRouter API with retry logic.
+    
+    Returns the API response as a dictionary.
+    Uses exponential backoff for rate limit errors.
+    """
+    retry_delay = INITIAL_RETRY_DELAY
+    
+    for attempt in range(MAX_RETRIES):
+        try:
+            completion = await client.chat.completions.create(
+                extra_headers={
+                    "HTTP-Referer": "https://github.com/arxiv-math-processor",
+                    "X-Title": "ArXiv Math Paper Processor",
+                },
+                model=model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": content},
+                ],
+                extra_body={"reasoning": {"enabled": True}},
+            )
+            
+            message = completion.choices[0].message
+            
+            # Extract reasoning details if available
+            reasoning = None
+            if hasattr(message, 'reasoning_details') and message.reasoning_details:
+                reasoning = message.reasoning_details
+            
+            return {
+                "model": completion.model,
+                "content": message.content,
+                "reasoning": reasoning,
+                "usage": {
+                    "prompt_tokens": completion.usage.prompt_tokens,
+                    "completion_tokens": completion.usage.completion_tokens,
+                    "total_tokens": completion.usage.total_tokens,
+                } if completion.usage else None,
+                "finish_reason": completion.choices[0].finish_reason,
+            }
+            
+        except RateLimitError as e:
+            if attempt < MAX_RETRIES - 1:
+                logger.warning(
+                    "Rate limited (attempt %d/%d). Waiting %.1fs...",
+                    attempt + 1, MAX_RETRIES, retry_delay
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay *= 2  # Exponential backoff
+            else:
+                raise
+                
+        except APIError as e:
+            if attempt < MAX_RETRIES - 1 and e.status_code >= 500:
+                logger.warning(
+                    "API error %d (attempt %d/%d). Retrying in %.1fs...",
+                    e.status_code, attempt + 1, MAX_RETRIES, retry_delay
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay *= 2
+            else:
+                raise
+                
+        except Exception as e:
+            if attempt < MAX_RETRIES - 1:
+                logger.warning(
+                    "Unexpected error: %s (attempt %d/%d). Retrying in %.1fs...",
+                    str(e), attempt + 1, MAX_RETRIES, retry_delay
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay *= 2
+            else:
+                raise
+
+
+async def process_single_file(
+    client: AsyncOpenAI,
+    split_file: Path,
+    output_path: Path,
+    system_prompt: str,
+    model: str,
+    idx: int,
+    total: int,
+    semaphore: asyncio.Semaphore,
+) -> tuple[bool, Optional[str]]:
+    """Process a single file. Returns (success, error_message)."""
+    global shutdown_requested
+    
+    async with semaphore:
+        if shutdown_requested:
+            return False, "Shutdown requested"
+        
+        logger.info("[%d/%d] Processing: %s", idx, total, split_file)
+        
+        try:
+            # Read input
+            content = split_file.read_text(encoding="utf-8")
+            
+            # Send to API
+            result = await send_to_openrouter(client, content, system_prompt, model)
+            
+            # Save output
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_data = {
+                "source_file": str(split_file),
+                "model": result["model"],
+                "usage": result["usage"],
+                "finish_reason": result["finish_reason"],
+                "reasoning": result["reasoning"],
+                "response": result["content"],
+            }
+            output_path.write_text(
+                json.dumps(output_data, indent=2, ensure_ascii=False),
+                encoding="utf-8"
+            )
+            
+            logger.info("  -> Saved: %s", output_path)
+            return True, None
+            
+        except Exception as e:
+            logger.error("  -> Error processing %s: %s", split_file.name, e)
+            return False, str(e)
+
+
+async def process_files_async(
+    input_path: Path,
+    prompt_file: Path,
+    model: str = DEFAULT_MODEL,
+    delay: float = DEFAULT_DELAY_SECONDS,
+    concurrency: int = DEFAULT_CONCURRENCY,
+    dry_run: bool = False,
+    skip_existing: bool = True,
+) -> tuple[int, int, int]:
+    """Process all split markdown files with concurrency.
+    
+    Returns (processed_count, skipped_count, error_count).
+    """
+    global shutdown_requested
+    
+    # Read system prompt
+    if not prompt_file.exists():
+        raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
+    
+    system_prompt = prompt_file.read_text(encoding="utf-8").strip()
+    if not system_prompt:
+        raise ValueError(f"Prompt file is empty: {prompt_file}")
+    
+    logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
+    
+    # Find all files to process
+    split_files = list(find_split_files(input_path))
+    if not split_files:
+        logger.error("No split markdown files found under: %s", input_path)
+        return 0, 0, 0
+    
+    logger.info("Found %d split files to check", len(split_files))
+    
+    # Filter to files that need processing
+    files_to_process: list[tuple[int, Path, Path]] = []
+    skipped = 0
+    
+    for idx, split_file in enumerate(split_files, 1):
+        output_path = get_output_path(split_file)
+        
+        if skip_existing and output_path.exists():
+            logger.debug("Skipping (output exists): %s", split_file)
+            skipped += 1
+        else:
+            files_to_process.append((idx, split_file, output_path))
+    
+    logger.info("Files to process: %d (skipping %d existing)", len(files_to_process), skipped)
+    
+    if dry_run:
+        print(f"\n=== DRY RUN ===")
+        print(f"Total files found: {len(split_files)}")
+        print(f"Already processed: {skipped}")
+        print(f"Would process: {len(files_to_process)}")
+        print(f"Concurrency: {concurrency}")
+        print()
+        for idx, split_file, output_path in files_to_process[:20]:
+            print(f"  [{idx}] {split_file}")
+        if len(files_to_process) > 20:
+            print(f"  ... and {len(files_to_process) - 20} more")
+        return len(files_to_process), skipped, 0
+    
+    if not files_to_process:
+        logger.info("All files already processed!")
+        return 0, skipped, 0
+    
+    # Initialize client
+    client = get_client()
+    
+    # Create semaphore for concurrency control
+    semaphore = asyncio.Semaphore(concurrency)
+    
+    # Process files with controlled concurrency
+    processed = 0
+    errors = 0
+    total = len(split_files)
+    
+    # Create tasks with staggered start to avoid burst
+    tasks: list[asyncio.Task] = []
+    
+    for i, (idx, split_file, output_path) in enumerate(files_to_process):
+        if shutdown_requested:
+            logger.info("Shutdown requested, stopping new task creation...")
+            break
+        
+        task = asyncio.create_task(
+            process_single_file(
+                client, split_file, output_path, system_prompt,
+                model, idx, total, semaphore
+            )
+        )
+        tasks.append(task)
+        
+        # Stagger task creation to avoid rate limit burst
+        if i < len(files_to_process) - 1 and delay > 0:
+            await asyncio.sleep(delay)
+    
+    # Wait for all tasks to complete
+    if tasks:
+        logger.info("Waiting for %d tasks to complete...", len(tasks))
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        
+        for result in results:
+            if isinstance(result, Exception):
+                errors += 1
+                logger.error("Task failed with exception: %s", result)
+            elif isinstance(result, tuple):
+                success, error_msg = result
+                if success:
+                    processed += 1
+                elif error_msg != "Shutdown requested":
+                    errors += 1
+    
+    return processed, skipped, errors
+
+
+def setup_signal_handlers():
+    """Setup graceful shutdown on SIGINT/SIGTERM."""
+    global shutdown_requested
+    
+    def signal_handler(signum, frame):
+        global shutdown_requested
+        if shutdown_requested:
+            logger.warning("Force quit! (press Ctrl+C again for immediate exit)")
+            sys.exit(1)
+        logger.info("\nShutdown requested. Waiting for in-flight requests to complete...")
+        logger.info("(Press Ctrl+C again to force quit)")
+        shutdown_requested = True
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Process split markdown files using OpenRouter API.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+    # Process all papers with concurrent requests
+    python openrouter_process.py processed_data/1-100 --prompt prompt.md
+    
+    # Use 10 concurrent requests
+    python openrouter_process.py processed_data/1-100 --prompt prompt.md -c 10
+    
+    # Dry run to see what would be processed
+    python openrouter_process.py processed_data/1-100 --prompt prompt.md --dry-run
+    
+    # Process single paper directory
+    python openrouter_process.py processed_data/1-100/2012.40044 --prompt prompt.md
+    
+    # Use different model with verbose output
+    python openrouter_process.py processed_data/1-100 --prompt prompt.md \\
+        --model google/gemini-2.0-flash-001 -v
+        """,
+    )
+    parser.add_argument(
+        "input_path",
+        type=Path,
+        help="Path to paper directory or processed_data root",
+    )
+    parser.add_argument(
+        "--prompt", "-p",
+        type=Path,
+        required=True,
+        help="Path to prompt.md file containing the system prompt",
+    )
+    parser.add_argument(
+        "--model", "-m",
+        default=DEFAULT_MODEL,
+        help=f"OpenRouter model to use (default: {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "--concurrency", "-c",
+        type=int,
+        default=DEFAULT_CONCURRENCY,
+        help=f"Number of concurrent requests (default: {DEFAULT_CONCURRENCY})",
+    )
+    parser.add_argument(
+        "--delay", "-d",
+        type=float,
+        default=DEFAULT_DELAY_SECONDS,
+        help=f"Delay between starting requests in seconds (default: {DEFAULT_DELAY_SECONDS})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would be processed without making API calls",
+    )
+    parser.add_argument(
+        "--force", "-f",
+        action="store_true",
+        help="Reprocess files even if output already exists",
+    )
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Enable verbose logging",
+    )
+    
+    args = parser.parse_args()
+    
+    # Configure logging
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s: %(message)s",
+    )
+    
+    # Validate input path
+    if not args.input_path.exists():
+        logger.error("Input path does not exist: %s", args.input_path)
+        return 1
+    
+    # Setup signal handlers for graceful shutdown
+    setup_signal_handlers()
+    
+    try:
+        processed, skipped, errors = asyncio.run(
+            process_files_async(
+                input_path=args.input_path,
+                prompt_file=args.prompt,
+                model=args.model,
+                delay=args.delay,
+                concurrency=args.concurrency,
+                dry_run=args.dry_run,
+                skip_existing=not args.force,
+            )
+        )
+        
+        if not args.dry_run:
+            print(f"\n=== Complete ===")
+            print(f"Processed: {processed}")
+            print(f"Skipped:   {skipped}")
+            print(f"Errors:    {errors}")
+        
+        return 1 if errors > 0 else 0
+        
+    except FileNotFoundError as e:
+        logger.error(str(e))
+        return 1
+    except ValueError as e:
+        logger.error(str(e))
+        return 1
+    except KeyboardInterrupt:
+        logger.info("\nInterrupted by user")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
