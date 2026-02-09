@@ -10,7 +10,7 @@ from pathlib import Path
 PROOF_MARKERS = (
     re.compile(r"\\begin\{proof\*?\}", re.IGNORECASE),
     re.compile(r"\\proof\b", re.IGNORECASE),
-    re.compile(r"(?:^|\n)\s*proof\.?\s", re.IGNORECASE),
+    re.compile(r"(?:^|\n)\s*proof\.?(?=\s|$)", re.IGNORECASE),
 )
 
 
@@ -21,6 +21,38 @@ class SplitResult:
     split: bool
 
 
+def _has_unescaped_percent(text: str) -> bool:
+    for idx, ch in enumerate(text):
+        if ch != "%":
+            continue
+        backslashes = 0
+        scan = idx - 1
+        while scan >= 0 and text[scan] == "\\":
+            backslashes += 1
+            scan -= 1
+        if backslashes % 2 == 0:
+            return True
+    return False
+
+
+def is_position_commented(text: str, pos: int) -> bool:
+    line_start = text.rfind("\n", 0, pos) + 1
+    prefix = text[line_start:pos]
+    return _has_unescaped_percent(prefix)
+
+
+def find_first_proof_marker(text: str) -> int | None:
+    first_pos: int | None = None
+    for marker in PROOF_MARKERS:
+        for match in marker.finditer(text):
+            pos = match.start()
+            if is_position_commented(text, pos):
+                continue
+            if first_pos is None or pos < first_pos:
+                first_pos = pos
+    return first_pos
+
+
 def find_statements_files(data_dir: Path, paper_id: str | None = None) -> list[Path]:
     if paper_id:
         path = data_dir / paper_id / "statements.json"
@@ -29,12 +61,10 @@ def find_statements_files(data_dir: Path, paper_id: str | None = None) -> list[P
 
 
 def split_statement_and_proof(text: str) -> SplitResult:
-    matches = [marker.search(text) for marker in PROOF_MARKERS]
-    candidates = [match for match in matches if match is not None]
-    if not candidates:
+    cut = find_first_proof_marker(text)
+    if cut is None:
         return SplitResult(statement=text, proof=None, split=False)
 
-    cut = min(match.start() for match in candidates)
     statement = text[:cut].strip()
     proof = text[cut:].strip()
     if not statement or not proof:

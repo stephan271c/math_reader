@@ -79,6 +79,84 @@ for canonical, variants in STATEMENT_ENVIRONMENTS.items():
         ENV_TO_TYPE[variant] = canonical
 
 
+PROOF_MARKERS = (
+    re.compile(r"\\begin\{proof\*?\}", re.IGNORECASE),
+    re.compile(r"\\proof\b", re.IGNORECASE),
+    re.compile(r"(?:^|\n)\s*proof\.?(?=\s|$)", re.IGNORECASE),
+)
+
+
+def _has_unescaped_percent(text: str) -> bool:
+    """Return True when `text` contains an unescaped LaTeX comment marker (%)."""
+    for idx, ch in enumerate(text):
+        if ch != "%":
+            continue
+        backslashes = 0
+        scan = idx - 1
+        while scan >= 0 and text[scan] == "\\":
+            backslashes += 1
+            scan -= 1
+        if backslashes % 2 == 0:
+            return True
+    return False
+
+
+def is_position_commented(text: str, pos: int) -> bool:
+    """Return True if character position is in a LaTeX line comment."""
+    line_start = text.rfind("\n", 0, pos) + 1
+    prefix = text[line_start:pos]
+    return _has_unescaped_percent(prefix)
+
+
+def find_first_proof_marker(text: str, start: int = 0, end: int | None = None) -> int | None:
+    """Find earliest uncommented proof marker position."""
+    end_pos = len(text) if end is None else end
+    first_pos: int | None = None
+    for marker in PROOF_MARKERS:
+        for match in marker.finditer(text, start, end_pos):
+            pos = match.start()
+            if is_position_commented(text, pos):
+                continue
+            if first_pos is None or pos < first_pos:
+                first_pos = pos
+    return first_pos
+
+
+def split_statement_and_proof(text: str) -> tuple[str, str | None]:
+    """Split statement body and inline proof text if an explicit marker exists."""
+    cut = find_first_proof_marker(text)
+    if cut is None:
+        return text.strip(), None
+
+    statement = text[:cut].strip()
+    proof = text[cut:].strip()
+    if not statement or not proof:
+        return text.strip(), None
+    return statement, proof
+
+
+def _only_whitespace_or_comments(text: str) -> bool:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("%"):
+            continue
+        return False
+    return True
+
+
+def extract_trailing_proof(segment: str) -> str | None:
+    """Extract proof from trailing segment if proof starts immediately after comments/whitespace."""
+    cut = find_first_proof_marker(segment)
+    if cut is None:
+        return None
+    if not _only_whitespace_or_comments(segment[:cut]):
+        return None
+    proof = segment[cut:].strip()
+    return proof or None
+
+
 def get_paper_directory(paper_id: str, data_dir: Path) -> Path | None:
     """Find the directory for a paper given its ID."""
     # Papers are organized in buckets of 100
@@ -202,22 +280,16 @@ def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
             return True
         return all(line.strip().startswith('%') for line in non_empty_lines)
     
-    def is_begin_line_commented(pos: int) -> bool:
-        """Check if the line containing \begin{...} is commented out."""
-        line_num = get_line_number(pos)
-        if 1 <= line_num <= len(lines):
-            line = lines[line_num - 1]  # Convert to 0-indexed
-            return line.strip().startswith('%')
-        return False
-    
-    for match in pattern.finditer(tex_content):
+    matches = list(pattern.finditer(tex_content))
+
+    for idx, match in enumerate(matches):
         env_name = match.group(1).lower()
         bracket_label = match.group(2)  # Label in [brackets]
         latex_label = match.group(3)    # \label{...}
         content = match.group(4).strip()
         
         # Skip if the \begin{...} line itself is commented
-        if is_begin_line_commented(match.start()):
+        if is_position_commented(tex_content, match.start()):
             continue
         
         # Skip commented-out statements (content is all comments)
@@ -232,11 +304,19 @@ def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
         
         # Get line number
         line_num = get_line_number(match.start())
+
+        statement_text, proof_text = split_statement_and_proof(content)
+        if proof_text is None:
+            next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(tex_content)
+            trailing_segment = tex_content[match.end():next_start]
+            proof_text = extract_trailing_proof(trailing_segment)
         
         statements.append({
             "type": statement_type,
             "label": label,
-            "content": content,
+            "content": statement_text,
+            "statement": statement_text,
+            "proof": proof_text,
             "source_file": tex_file.name,
             "line_number": line_num
         })
