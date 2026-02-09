@@ -340,6 +340,98 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["matches"][0]["match_quality"], "covered")
             self.assertEqual(report["matches"][0]["coverage_metrics"]["accepted_by"], "coverage_tier")
 
+    def test_lenient_default_accepts_covered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00014"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "definition",
+                        "label": None,
+                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "line_number": 11,
+                    }
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [
+                    {
+                        "type": "definition",
+                        "statement": "theta eta zeta epsilon delta gamma beta alpha iota kappa lambda mu",
+                    }
+                ],
+            )
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=get_threshold_config("lenient", None, None, None, None),
+                strictness="lenient",
+                lookahead=120,
+                report_name="verification_report.json",
+            )
+
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["status_strict"], "pass")
+            self.assertEqual(report["status_coverage"], "pass")
+            self.assertEqual(report["summary"]["matched_exact"], 0)
+            self.assertEqual(report["summary"]["matched_covered"], 1)
+            self.assertTrue(report["config"]["accept_covered"])
+
+    def test_lenient_no_accept_covered_forces_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00015"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "definition",
+                        "label": None,
+                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "line_number": 11,
+                    }
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [
+                    {
+                        "type": "definition",
+                        "statement": "theta eta zeta epsilon delta gamma beta alpha iota kappa lambda mu",
+                    }
+                ],
+            )
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=get_threshold_config("lenient", None, None, None, None),
+                strictness="lenient",
+                lookahead=120,
+                report_name="verification_report.json",
+                accept_covered=False,
+            )
+
+            self.assertEqual(report["status"], "fail")
+            self.assertEqual(report["status_strict"], "fail")
+            self.assertEqual(report["status_coverage"], "pass")
+            self.assertEqual(report["summary"]["matched_covered"], 1)
+            self.assertFalse(report["config"]["accept_covered"])
+
     def test_normalization_strips_labels_citations_comments_and_refs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -384,6 +476,49 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_exact"], 1)
             self.assertEqual(report["summary"]["matched_covered"], 0)
+
+    def test_normalization_handles_font_macros_and_dropped_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00016"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "content": (
+                            "\\thlabel{th:fmt} For each $x\\in\\mathcal{X}$, let "
+                            "$\\bm{v}=\\mathbf{y}$ in \\emph{normal form}; see \\Cref{sec:one}."
+                        ),
+                        "line_number": 8,
+                    }
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "For each x in X, let v = y in normal form.",
+                    }
+                ],
+            )
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=get_threshold_config("balanced", None, None, None, None),
+                lookahead=120,
+                report_name="verification_report.json",
+            )
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["summary"]["matched_exact"], 1)
 
     def test_non_list_response_fails_fast_with_parseability_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -469,6 +604,63 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(robust_report["summary"]["missing"], 0)
             self.assertEqual(legacy_report["status"], "fail")
             self.assertEqual(robust_report["status"], "pass")
+
+    def test_second_pass_reorder_recovery_recovers_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00017"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {"type": "theorem", "label": None, "content": "alpha zephyr quokka lattice.", "line_number": 1},
+                    {"type": "theorem", "label": None, "content": "beta nebula vortex prism.", "line_number": 2},
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [
+                    {"type": "theorem", "statement": "beta nebula vortex prism."},
+                    {"type": "theorem", "statement": "filler unrelated anchor phrase."},
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                2,
+                [{"type": "theorem", "statement": "alpha zephyr quokka lattice."}],
+            )
+
+            without_recovery = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=get_threshold_config("balanced", None, None, None, None),
+                lookahead=1,
+                report_name="verification_report_without_reorder.json",
+                reorder_recovery=False,
+            )
+            with_recovery = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=get_threshold_config("balanced", None, None, None, None),
+                lookahead=1,
+                report_name="verification_report_with_reorder.json",
+                reorder_recovery=True,
+            )
+
+            self.assertEqual(without_recovery["summary"]["missing"], 1)
+            self.assertEqual(with_recovery["summary"]["missing"], 0)
+            self.assertEqual(without_recovery["status"], "fail")
+            self.assertEqual(with_recovery["status"], "pass")
+            self.assertTrue(
+                any(match["reason"] == "matched_second_pass_reorder" for match in with_recovery["matches"])
+            )
+            self.assertTrue(with_recovery["config"]["reorder_recovery"])
 
     def test_cli_requires_processed_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

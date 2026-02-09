@@ -50,14 +50,14 @@ STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
     },
     "lenient": {
         "min_composite": 72.0,
-        "min_token_set": 66.0,
-        "min_partial": 82.0,
+        "min_token_set": 64.0,
+        "min_partial": 78.0,
         "min_len_ratio": 0.50,
     },
 }
 
 FORMAT_COMMAND_RE = re.compile(
-    r"\\(?:operatorname|mathrm|mathbf|mathit|text|textrm|mathbb|mathcal|mathsf|mathtt)\s*\{([^{}]*)\}"
+    r"\\(?:operatorname|mathrm|mathbf|mathit|text|textrm|mathbb|mathcal|mathsf|mathtt|boldsymbol|bm|emph)\s*\{([^{}]*)\}"
 )
 BEGIN_END_RE = re.compile(r"\\(?:begin|end)\{[^}]+\}")
 PART_NUMBER_RE = re.compile(r"_part_(\d+)\.json$")
@@ -65,7 +65,7 @@ SPACED_LETTER_RE = re.compile(r"\b(?:[a-zA-Z]\s+){2,}[a-zA-Z]\b")
 LATEX_COMMENT_RE = re.compile(r"(?<!\\)%.*$")
 LATEX_CITE_RE = re.compile(r"\\cite[a-zA-Z*]*\{[^}]*\}")
 BRACKET_CITE_RE = re.compile(r"\[(?:\s*\d+\s*(?:,\s*\d+\s*)*)\]")
-LATEX_REF_RE = re.compile(r"\\(?:eqref|ref|label)\{[^}]*\}")
+LATEX_REF_RE = re.compile(r"\\(?:eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref)\{[^}]*\}")
 LEADING_LABEL_RE = re.compile(
     r"^\s*(?:"
     r"definition|notation|algorithm|example|remark|assumption|observation|"
@@ -73,6 +73,44 @@ LEADING_LABEL_RE = re.compile(
     r")\s+\d+(?:\.\d+)*(?:\s*\([^)]*\))?\.?\s*",
     re.IGNORECASE,
 )
+LATEX_GENERIC_COMMAND_RE = re.compile(r"\\([a-zA-Z]+)\*?")
+
+LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
+    "alpha": "alpha",
+    "beta": "beta",
+    "gamma": "gamma",
+    "delta": "delta",
+    "epsilon": "epsilon",
+    "varepsilon": "epsilon",
+    "zeta": "zeta",
+    "eta": "eta",
+    "theta": "theta",
+    "vartheta": "theta",
+    "iota": "iota",
+    "kappa": "kappa",
+    "lambda": "lambda",
+    "mu": "mu",
+    "nu": "nu",
+    "xi": "xi",
+    "pi": "pi",
+    "varpi": "pi",
+    "rho": "rho",
+    "varrho": "rho",
+    "sigma": "sigma",
+    "varsigma": "sigma",
+    "tau": "tau",
+    "upsilon": "upsilon",
+    "phi": "phi",
+    "varphi": "phi",
+    "chi": "chi",
+    "psi": "psi",
+    "omega": "omega",
+    "infty": "infty",
+    "leq": "le",
+    "leqslant": "le",
+    "geq": "ge",
+    "geqslant": "ge",
+}
 
 COVERAGE_MIN_COMPOSITE = 84.0
 COVERAGE_MIN_TOKEN_SET = 88.0
@@ -124,6 +162,11 @@ def _join_spaced_letters(match: re.Match[str]) -> str:
     return match.group(0).replace(" ", "")
 
 
+def _normalize_latex_command(match: re.Match[str]) -> str:
+    token = LATEX_COMMAND_TOKEN_MAP.get(match.group(1), "")
+    return f" {token} " if token else " "
+
+
 def normalize_statement_text(text: Any) -> str:
     s = unicodedata.normalize("NFKC", str(text or ""))
     # Remove LaTeX comments and leading explicit labels before lexical normalization.
@@ -141,6 +184,7 @@ def normalize_statement_text(text: Any) -> str:
     s = s.replace("\\(", " ").replace("\\)", " ")
     s = s.replace("\\[", " ").replace("\\]", " ")
     s = BEGIN_END_RE.sub(" ", s)
+    s = s.replace(r"\left", " ").replace(r"\right", " ")
 
     # Repeatedly unwrap common formatting commands.
     prev = None
@@ -148,7 +192,8 @@ def normalize_statement_text(text: Any) -> str:
         prev = s
         s = FORMAT_COMMAND_RE.sub(r" \1 ", s)
 
-    s = re.sub(r"\\([a-zA-Z]+)\b", r" \1 ", s)
+    # Preserve semantic commands while dropping wrapper-only / unknown command names.
+    s = LATEX_GENERIC_COMMAND_RE.sub(_normalize_latex_command, s)
     s = re.sub(r"\\[,;:!]", " ", s)
     s = re.sub(r"\\.", " ", s)
     s = s.replace("_", " ")
@@ -463,16 +508,140 @@ def scored_to_report(scored: ScoredCandidate | None) -> dict[str, Any] | None:
     }
 
 
+def _hopcroft_karp_max_matching(
+    adjacency: list[list[int]],
+    right_count: int,
+) -> list[int]:
+    """Return left-to-right matches as right index or -1."""
+    left_count = len(adjacency)
+    pair_left = [-1] * left_count
+    pair_right = [-1] * right_count
+    dist = [0] * left_count
+    inf = 10**9
+
+    def bfs() -> bool:
+        queue: list[int] = []
+        head = 0
+        found_augmenting = False
+        for left in range(left_count):
+            if pair_left[left] == -1:
+                dist[left] = 0
+                queue.append(left)
+            else:
+                dist[left] = inf
+
+        while head < len(queue):
+            left = queue[head]
+            head += 1
+            for right in adjacency[left]:
+                paired_left = pair_right[right]
+                if paired_left == -1:
+                    found_augmenting = True
+                elif dist[paired_left] == inf:
+                    dist[paired_left] = dist[left] + 1
+                    queue.append(paired_left)
+        return found_augmenting
+
+    def dfs(left: int) -> bool:
+        for right in adjacency[left]:
+            paired_left = pair_right[right]
+            if paired_left == -1 or (dist[paired_left] == dist[left] + 1 and dfs(paired_left)):
+                pair_left[left] = right
+                pair_right[right] = left
+                return True
+        dist[left] = inf
+        return False
+
+    while bfs():
+        for left in range(left_count):
+            if pair_left[left] == -1:
+                dfs(left)
+    return pair_left
+
+
+def apply_second_pass_reorder_recovery(
+    results: list[dict[str, Any]],
+    gold_statements: list[GoldStatement],
+    candidates: list[Candidate],
+    cfg: ThresholdConfig,
+    used_candidate_indices: set[int],
+) -> None:
+    missing_positions = [idx for idx, item in enumerate(results) if item["result"] == "missing"]
+    if not missing_positions:
+        return
+
+    gold_by_index = {gold.index: gold for gold in gold_statements}
+    available_candidates = [idx for idx in range(len(candidates)) if idx not in used_candidate_indices]
+    if not available_candidates:
+        return
+
+    candidate_local_index = {candidate_idx: local_idx for local_idx, candidate_idx in enumerate(available_candidates)}
+    adjacency: list[list[int]] = []
+    scored_edges: list[dict[int, ScoredCandidate]] = []
+
+    for position in missing_positions:
+        result = results[position]
+        gold = gold_by_index.get(result["gold_index"])
+        if gold is None:
+            adjacency.append([])
+            scored_edges.append({})
+            continue
+
+        neighbors: list[int] = []
+        scored_by_local: dict[int, ScoredCandidate] = {}
+        for candidate_idx in available_candidates:
+            candidate = candidates[candidate_idx]
+            if candidate.statement_type != gold.statement_type:
+                continue
+            metrics = score_statements(gold.content_norm, candidate.statement_norm)
+            if not is_full_match(metrics, cfg):
+                continue
+            local_idx = candidate_local_index[candidate_idx]
+            neighbors.append(local_idx)
+            scored_by_local[local_idx] = ScoredCandidate(index=candidate_idx, candidate=candidate, metrics=metrics)
+
+        neighbors.sort()
+        adjacency.append(neighbors)
+        scored_edges.append(scored_by_local)
+
+    if not any(adjacency):
+        return
+
+    matching = _hopcroft_karp_max_matching(adjacency, len(available_candidates))
+
+    for left_idx, right_local_idx in enumerate(matching):
+        if right_local_idx == -1:
+            continue
+        position = missing_positions[left_idx]
+        scored = scored_edges[left_idx].get(right_local_idx)
+        if scored is None:
+            continue
+
+        used_candidate_indices.add(scored.index)
+        results[position]["result"] = "matched"
+        results[position]["reason"] = "matched_second_pass_reorder"
+        results[position]["match_quality"] = "exact"
+        results[position]["recovered_out_of_window"] = False
+        results[position]["best_same_type_candidate"] = scored_to_report(scored)
+        results[position]["coverage_metrics"] = {
+            "token_recall": round(scored.metrics["token_recall"], 4),
+            "token_precision": round(scored.metrics["token_precision"], 4),
+            "accepted_by": "strict",
+        }
+
+
 def compare_paper(
     gold_statements: list[GoldStatement],
     candidates: list[Candidate],
     cfg: ThresholdConfig,
     lookahead: int,
     in_window_selection: Literal["earliest_acceptable", "best_composite"] = "earliest_acceptable",
+    reorder_recovery: bool = False,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     cursor = 0
     total_candidates = len(candidates)
+    used_candidate_indices: set[int] = set()
 
     for gold in gold_statements:
         cursor_start = cursor
@@ -519,6 +688,7 @@ def compare_paper(
             if recovered_out_of_window:
                 reason = "matched_in_later_part" if match_quality == "exact" else "covered_in_later_part"
             cursor = matched.index + 1
+            used_candidate_indices.add(matched.index)
             best_same_for_report = matched
         else:
             best_same_for_report = best_same_forward or best_window_same
@@ -561,6 +731,15 @@ def compare_paper(
                 "best_same_type_candidate": scored_to_report(best_same_for_report),
                 "best_cross_type_candidate": scored_to_report(best_cross_forward),
             }
+        )
+
+    if reorder_recovery:
+        apply_second_pass_reorder_recovery(
+            results=results,
+            gold_statements=gold_statements,
+            candidates=candidates,
+            cfg=cfg,
+            used_candidate_indices=used_candidate_indices,
         )
 
     return results
@@ -621,7 +800,12 @@ def verify_paper(
     lookahead: int,
     report_name: str,
     in_window_selection: Literal["earliest_acceptable", "best_composite"] = "earliest_acceptable",
+    strictness: Literal["balanced", "strict", "lenient"] = "balanced",
+    accept_covered: bool | None = None,
+    reorder_recovery: bool | None = None,
 ) -> dict[str, Any]:
+    accept_covered_effective = (strictness == "lenient") if accept_covered is None else accept_covered
+    reorder_recovery_effective = (strictness == "lenient") if reorder_recovery is None else reorder_recovery
     gold_statements = load_gold_statements(statements_path)
     llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
     parseability_errors = collect_parseability_errors(llm_output_dirs)
@@ -634,6 +818,7 @@ def verify_paper(
         cfg,
         lookahead,
         in_window_selection=in_window_selection,
+        reorder_recovery=reorder_recovery_effective,
     )
     summary = summarize_matches(matches)
     summary["output_total"] = len(candidates)
@@ -645,7 +830,7 @@ def verify_paper(
         summary["missing"] > 0
         or summary["truncated_like"] > 0
         or summary["type_mismatch_only"] > 0
-        or summary["matched_covered"] > 0
+        or (summary["matched_covered"] > 0 and not accept_covered_effective)
     ):
         status_strict = "fail"
 
@@ -678,6 +863,9 @@ def verify_paper(
             },
             "lookahead": lookahead,
             "in_window_selection": in_window_selection,
+            "strictness": strictness,
+            "accept_covered": accept_covered_effective,
+            "reorder_recovery": reorder_recovery_effective,
         },
         "parse_errors": parse_errors,
         "matches": matches,
@@ -733,6 +921,18 @@ def main() -> int:
         choices=["balanced", "strict", "lenient"],
         default="balanced",
     )
+    parser.add_argument(
+        "--accept-covered",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Treat covered matches as acceptable for overall pass/fail status.",
+    )
+    parser.add_argument(
+        "--reorder-recovery",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable second-pass one-to-one recovery for unresolved missing statements.",
+    )
     parser.add_argument("--min-composite", type=float, default=None)
     parser.add_argument("--min-token-set", type=float, default=None)
     parser.add_argument("--min-partial", type=float, default=None)
@@ -772,9 +972,12 @@ def main() -> int:
                     statements_path=statements_path,
                     processed_dir=args.processed_dir,
                     cfg=cfg,
+                    strictness=args.strictness,
                     lookahead=args.lookahead,
                     report_name=args.report_name,
                     in_window_selection=args.in_window_selection,
+                    accept_covered=args.accept_covered,
+                    reorder_recovery=args.reorder_recovery,
                 )
             )
         except ParseabilityError as exc:
@@ -797,9 +1000,12 @@ def main() -> int:
                         statements_path=statements_path,
                         processed_dir=args.processed_dir,
                         cfg=cfg,
+                        strictness=args.strictness,
                         lookahead=args.lookahead,
                         report_name=args.report_name,
                         in_window_selection=args.in_window_selection,
+                        accept_covered=args.accept_covered,
+                        reorder_recovery=args.reorder_recovery,
                     )
                 )
             except ParseabilityError as exc:
