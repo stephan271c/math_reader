@@ -8,7 +8,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .io import find_all_statements_files, find_llm_output_dirs, load_candidates, load_gold_statements
+from .io import (
+    dedupe_gold_statements,
+    find_all_statements_files,
+    find_llm_output_dirs,
+    load_candidates,
+    load_gold_statements,
+)
 from .match import compare_paper
 from .report import summarize_matches
 from .types import ParseabilityError, ThresholdConfig, VerificationSummary
@@ -21,6 +27,8 @@ class LoadedPaper:
     candidates: list[Any]
     output_files: int
     skipped_candidates: int
+    gold_duplicates_ignored: int
+    gold_duplicate_groups: list[list[int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +62,7 @@ def load_papers(data_dir: Path, processed_dir: Path) -> list[LoadedPaper]:
     for statements_path in find_all_statements_files(data_dir):
         paper_id = statements_path.parent.name
         gold = load_gold_statements(statements_path)
+        deduped_gold = dedupe_gold_statements(gold)
         llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
         candidates, parse_errors, output_files, parse_warnings = load_candidates(llm_output_dirs)
 
@@ -64,10 +73,12 @@ def load_papers(data_dir: Path, processed_dir: Path) -> list[LoadedPaper]:
         papers.append(
             LoadedPaper(
                 paper_id=paper_id,
-                gold=gold,
+                gold=deduped_gold.statements,
                 candidates=candidates,
                 output_files=output_files,
                 skipped_candidates=len(parse_warnings),
+                gold_duplicates_ignored=deduped_gold.duplicates_ignored,
+                gold_duplicate_groups=deduped_gold.duplicate_groups,
             )
         )
 
@@ -103,9 +114,11 @@ def evaluate_profile(
             lookahead,
             selection=selection,
             reorder_recovery_enabled=profile.reorder_recovery,
+            accept_covered=profile.accept_covered,
             include_diagnostics=include_diagnostics,
         )
         summary = summarize_matches(matches)
+        summary.gold_duplicates_ignored = paper.gold_duplicates_ignored
         summary.output_total = len(paper.candidates)
         summary.output_files = paper.output_files
         summary.parse_errors = 0
@@ -164,6 +177,7 @@ def evaluate_profile(
             "accept_covered": profile.accept_covered,
             "reorder_recovery": profile.reorder_recovery,
             "min_partial": profile.min_partial,
+            "dedupe_gold": True,
             "thresholds": {
                 "min_composite": thresholds.min_composite,
                 "min_token_set": thresholds.min_token_set,
@@ -247,6 +261,7 @@ def main() -> int:
             strictness="balanced",
             accept_covered=True,
             reorder_recovery=True,
+            min_partial=75.0,
         ),
     ]
     if not args.skip_partial80_experiment:
@@ -301,7 +316,7 @@ def main() -> int:
         f"{baseline_summary['fail']} fail, {baseline_summary['papers_total']} total"
     )
     print(
-        "Policy (balanced + accept_covered + reorder_recovery): "
+        "Policy (balanced + accept_covered + reorder_recovery + min_partial=75): "
         f"{policy_summary['pass']} pass, {policy_summary['fail']} fail, {policy_summary['papers_total']} total"
     )
     if experiment_key in evaluations:

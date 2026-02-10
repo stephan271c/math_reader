@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from .io import find_llm_output_dirs, load_candidates, load_gold_statements
+from .io import dedupe_gold_statements, find_llm_output_dirs, load_candidates, load_gold_statements
 from .match import compare_paper
 from .report import resolve_report_path, summarize_matches
 from .types import (
@@ -30,6 +30,7 @@ class Verifier:
             self.config.lookahead,
             selection=self.config.selection_mode,
             reorder_recovery_enabled=self.config.reorder_recovery,
+            accept_covered=self.config.accept_covered,
             include_diagnostics=self.config.include_diagnostics,
         )
 
@@ -42,14 +43,17 @@ class Verifier:
         strictness: str = "balanced",
     ) -> VerificationReport:
         gold = load_gold_statements(statements_path)
+        gold_dedupe = dedupe_gold_statements(gold) if self.config.dedupe_gold else None
+        gold_for_matching = gold_dedupe.statements if gold_dedupe is not None else gold
         llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
         candidates, parse_errors, file_count, parse_warnings = load_candidates(llm_output_dirs)
 
         if parse_errors:
             raise ParseabilityError([issue.to_dict() for issue in parse_errors])
 
-        matches = self.compare_paper(gold, candidates)
+        matches = self.compare_paper(gold_for_matching, candidates)
         summary = summarize_matches(matches)
+        summary.gold_duplicates_ignored = gold_dedupe.duplicates_ignored if gold_dedupe is not None else 0
         summary.output_total = len(candidates)
         summary.output_files = file_count
         summary.parse_errors = len(parse_errors)
@@ -84,6 +88,8 @@ class Verifier:
                 "strictness": strictness,
                 "accept_covered": self.config.accept_covered,
                 "reorder_recovery": self.config.reorder_recovery,
+                "dedupe_gold": self.config.dedupe_gold,
+                "gold_duplicate_groups": gold_dedupe.duplicate_groups if gold_dedupe is not None else [],
                 "include_diagnostics": self.config.include_diagnostics,
             },
             parse_errors=[issue.to_dict() for issue in parse_errors],
@@ -121,6 +127,7 @@ def verify_paper(
     strictness: str = "balanced",
     accept_covered: bool | None = None,
     reorder_recovery: bool | None = None,
+    dedupe_gold: bool = True,
     include_diagnostics: bool = True,
 ) -> dict[str, Any]:
     accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
@@ -133,6 +140,7 @@ def verify_paper(
             selection_mode=selection,
             reorder_recovery=do_reorder,
             accept_covered=accept_cov,
+            dedupe_gold=dedupe_gold,
             include_diagnostics=include_diagnostics,
         )
     )

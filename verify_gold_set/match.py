@@ -115,6 +115,7 @@ def _match_one_statement(
     lookahead: int,
     cfg: ThresholdConfig,
     mode: ScanMode,
+    accept_covered: bool,
     include_diagnostics: bool,
 ) -> tuple[MatchResult, int]:
     total = len(candidates)
@@ -131,8 +132,17 @@ def _match_one_statement(
         include_diagnostics,
     )
 
-    matched = same_scan.strict_window or same_scan.covered_window
-    quality = "exact" if same_scan.strict_window else ("covered" if same_scan.covered_window else "none")
+    if (
+        accept_covered
+        and same_scan.strict_window is not None
+        and same_scan.covered_window is not None
+        and same_scan.covered_window.index < same_scan.strict_window.index
+    ):
+        matched = same_scan.covered_window
+        quality = "covered"
+    else:
+        matched = same_scan.strict_window or same_scan.covered_window
+        quality = "exact" if same_scan.strict_window else ("covered" if same_scan.covered_window else "none")
     recovered = False
 
     if matched is None:
@@ -190,6 +200,7 @@ def compare_paper(
     lookahead: int,
     selection: SelectionMode = "earliest_acceptable",
     reorder_recovery_enabled: bool = False,
+    accept_covered: bool = False,
     include_diagnostics: bool = True,
 ) -> list[MatchResult]:
     mode: ScanMode = "earliest" if selection == "earliest_acceptable" else "best"
@@ -210,6 +221,7 @@ def compare_paper(
             lookahead,
             cfg,
             mode,
+            accept_covered,
             include_diagnostics,
         )
         if entry.result in ("matched", "covered") and entry.best_same_type_candidate is not None:
