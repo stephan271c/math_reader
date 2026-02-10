@@ -54,8 +54,13 @@ def detect_file_type(file_path: Path) -> str:
 # Target statement environments and their possible names in LaTeX
 STATEMENT_ENVIRONMENTS = {
     "definition": ["definition", "defn", "def"],
+    "notation": ["notation", "notn"],
+    "algorithm": ["algorithm", "alg", "algo"],
     "example": ["example", "ex"],
+    "exercise": ["exercise"],
+    "problem": ["problem", "prob"],
     "remark": ["remark", "rem"],
+    "observation": ["observation", "obs"],
     "assumption": ["assumption"],
     "lemma": ["lemma", "lem"],
     "proposition": ["proposition", "prop"],
@@ -63,8 +68,6 @@ STATEMENT_ENVIRONMENTS = {
     "corollary": ["corollary", "cor"],
     "conjecture": ["conjecture", "conj"],
     "claim": ["claim"],
-    "problem": ["problem", "prob"],
-    "exercise": ["exercise"],
 }
 
 # Build a pattern to match any of the environment names
@@ -84,6 +87,14 @@ PROOF_MARKERS = (
     re.compile(r"\\proof\b", re.IGNORECASE),
     re.compile(r"(?:^|\n)\s*proof\.?(?=\s|$)", re.IGNORECASE),
 )
+
+END_COMMAND_TO_ENV = {
+    "et": "theorem",
+    "el": "lemma",
+    "ep": "proposition",
+    "ec": "corollary",
+    "ed": "definition",
+}
 
 
 def _has_unescaped_percent(text: str) -> bool:
@@ -106,6 +117,32 @@ def is_position_commented(text: str, pos: int) -> bool:
     line_start = text.rfind("\n", 0, pos) + 1
     prefix = text[line_start:pos]
     return _has_unescaped_percent(prefix)
+
+
+def normalize_shorthand_env_endings(tex_content: str) -> str:
+    """Expand shorthand commands (e.g. \\et) into explicit \\end{...} markers."""
+    normalized = tex_content
+    for command, env_name in END_COMMAND_TO_ENV.items():
+        pattern = re.compile(rf"\\{re.escape(command)}\b")
+        replacements: list[tuple[int, int, str]] = []
+        for match in pattern.finditer(normalized):
+            if is_position_commented(normalized, match.start()):
+                continue
+            replacements.append((match.start(), match.end(), rf"\end{{{env_name}}}"))
+
+        if not replacements:
+            continue
+
+        parts: list[str] = []
+        cursor = 0
+        for start, end, replacement in replacements:
+            parts.append(normalized[cursor:start])
+            parts.append(replacement)
+            cursor = end
+        parts.append(normalized[cursor:])
+        normalized = "".join(parts)
+
+    return normalized
 
 
 def find_first_proof_marker(text: str, start: int = 0, end: int | None = None) -> int | None:
@@ -239,6 +276,7 @@ def find_tex_files(source_dir: Path) -> list[Path]:
 def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
     """Parse all mathematical statements from LaTeX content."""
     statements = []
+    normalized_content = normalize_shorthand_env_endings(tex_content)
     
     # Build regex pattern for all environment names
     # Pattern: \begin{env_name}[optional_label]...\end{env_name}
@@ -246,16 +284,16 @@ def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
     
     # Match \begin{env}[label] or \begin{env} followed by content until \end{env}
     pattern = re.compile(
-        r"\\begin\{(" + env_pattern + r")\}"
+        r"\\begin\{(" + env_pattern + r")(\*?)\}"
         r"(?:\[([^\]]*)\])?"  # Optional label in brackets
         r"(?:\\label\{([^}]*)\})?"  # Optional \label{...}
         r"(.*?)"  # Content (non-greedy)
-        r"\\end\{\1\}",  # Matching \end{env}
+        r"\\end\{\1\2\}",  # Matching \end{env}, preserving optional star
         re.DOTALL | re.IGNORECASE
     )
     
     # Track line numbers
-    lines = tex_content.split('\n')
+    lines = normalized_content.split('\n')
     cumulative_pos = 0
     line_positions = []
     for i, line in enumerate(lines, 1):
@@ -280,16 +318,16 @@ def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
             return True
         return all(line.strip().startswith('%') for line in non_empty_lines)
     
-    matches = list(pattern.finditer(tex_content))
+    matches = list(pattern.finditer(normalized_content))
 
     for idx, match in enumerate(matches):
         env_name = match.group(1).lower()
-        bracket_label = match.group(2)  # Label in [brackets]
-        latex_label = match.group(3)    # \label{...}
-        content = match.group(4).strip()
+        bracket_label = match.group(3)  # Label in [brackets]
+        latex_label = match.group(4)    # \label{...}
+        content = match.group(5).strip()
         
         # Skip if the \begin{...} line itself is commented
-        if is_position_commented(tex_content, match.start()):
+        if is_position_commented(normalized_content, match.start()):
             continue
         
         # Skip commented-out statements (content is all comments)
@@ -307,14 +345,15 @@ def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
 
         statement_text, proof_text = split_statement_and_proof(content)
         if proof_text is None:
-            next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(tex_content)
-            trailing_segment = tex_content[match.end():next_start]
+            next_start = (
+                matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized_content)
+            )
+            trailing_segment = normalized_content[match.end():next_start]
             proof_text = extract_trailing_proof(trailing_segment)
         
         statements.append({
             "type": statement_type,
             "label": label,
-            "content": statement_text,
             "statement": statement_text,
             "proof": proof_text,
             "source_file": tex_file.name,
@@ -324,7 +363,7 @@ def parse_statements(tex_content: str, tex_file: Path) -> list[dict]:
     return statements
 
 
-def process_paper(paper_id: str, data_dir: Path) -> dict | None:
+def process_paper(paper_id: str, data_dir: Path, cleanup: bool = False) -> dict | None:
     """Process a single paper and extract statements."""
     print(f"Processing paper: {paper_id}")
     
@@ -369,19 +408,22 @@ def process_paper(paper_id: str, data_dir: Path) -> dict | None:
         json.dump(result, f, indent=2, ensure_ascii=False)
     print(f"  Saved: {output_file}")
     
-    # Cleanup: delete extracted directory and source tar file
-    source_file = paper_dir / f"{paper_id}_source.tar.gz"
-    if source_dir.exists():
-        shutil.rmtree(source_dir)
-        print(f"  Deleted extracted directory: {source_dir.name}")
-    if source_file.exists():
-        source_file.unlink()
-        print(f"  Deleted source file: {source_file.name}")
+    # Optional cleanup: delete extracted directory and source tar file
+    if cleanup:
+        source_file = paper_dir / f"{paper_id}_source.tar.gz"
+        if source_dir.exists():
+            shutil.rmtree(source_dir)
+            print(f"  Deleted extracted directory: {source_dir.name}")
+        if source_file.exists():
+            source_file.unlink()
+            print(f"  Deleted source file: {source_file.name}")
     
     return result
 
 
-def process_all_papers(data_dir: Path, subdir: str | None = None) -> list[dict]:
+def process_all_papers(
+    data_dir: Path, subdir: str | None = None, cleanup: bool = False
+) -> list[dict]:
     """Process all papers in the data directory."""
     results = []
     
@@ -404,7 +446,7 @@ def process_all_papers(data_dir: Path, subdir: str | None = None) -> list[dict]:
                 continue
             
             paper_id = paper_dir.name
-            result = process_paper(paper_id, data_dir)
+            result = process_paper(paper_id, data_dir, cleanup=cleanup)
             if result:
                 results.append(result)
     
@@ -434,6 +476,11 @@ def main():
         default=Path(__file__).parent / "data",
         help="Path to the data directory (default: ./data)"
     )
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Delete extracted source directory and source archive after processing",
+    )
     
     args = parser.parse_args()
     
@@ -442,17 +489,19 @@ def main():
         return 1
     
     if args.paper_id:
-        result = process_paper(args.paper_id, args.data_dir)
+        result = process_paper(args.paper_id, args.data_dir, cleanup=args.cleanup)
         if result:
             print(f"\nExtracted {len(result['statements'])} statements")
         return 0 if result else 1
     elif args.subdir:
-        results = process_all_papers(args.data_dir, subdir=args.subdir)
+        results = process_all_papers(
+            args.data_dir, subdir=args.subdir, cleanup=args.cleanup
+        )
         total_statements = sum(len(r["statements"]) for r in results)
         print(f"\nProcessed {len(results)} papers, extracted {total_statements} statements")
         return 0
     elif args.all:
-        results = process_all_papers(args.data_dir)
+        results = process_all_papers(args.data_dir, cleanup=args.cleanup)
         total_statements = sum(len(r["statements"]) for r in results)
         print(f"\nProcessed {len(results)} papers, extracted {total_statements} statements")
         return 0

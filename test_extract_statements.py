@@ -11,7 +11,7 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         item = statements[0]
         self.assertEqual(item["statement"], "Every finite group is complete.")
-        self.assertEqual(item["content"], item["statement"])
+        self.assertNotIn("content", item)
         self.assertIsNone(item["proof"])
 
     def test_inline_begin_proof_is_split(self) -> None:
@@ -88,6 +88,28 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(statements[1]["statement"], "B.")
         self.assertIn("PA", statements[0]["proof"])
         self.assertIn("PB", statements[1]["proof"])
+
+    def test_missing_prompt_types_are_extracted(self) -> None:
+        tex = (
+            "\\begin{notation}N.\\end{notation}\n"
+            "\\begin{algorithm}A.\\end{algorithm}\n"
+            "\\begin{observation*}O.\\end{observation*}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 3)
+        self.assertEqual([item["type"] for item in statements], ["notation", "algorithm", "observation"])
+        self.assertEqual([item["statement"] for item in statements], ["N.", "A.", "O."])
+
+    def test_shorthand_theorem_end_does_not_swallow_following_env(self) -> None:
+        tex = (
+            "\\begin{theorem}A theorem.\\et\n"
+            "\\begin{definition}A definition.\\end{definition}\n"
+            "\\begin{theorem}Another theorem.\\end{theorem}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 3)
+        self.assertEqual([item["type"] for item in statements], ["theorem", "definition", "theorem"])
+        self.assertEqual([item["statement"] for item in statements], ["A theorem.", "A definition.", "Another theorem."])
 
 
 if __name__ == "__main__":

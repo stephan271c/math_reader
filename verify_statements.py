@@ -2,8 +2,8 @@
 """
 Verify extracted statements against raw TeX source files.
 
-This script compares the number of statement environments found via regex
-in the raw TeX files against what was extracted to statements.json.
+This script compares parser-extractable statement counts in raw TeX files
+against what was extracted to statements.json.
 
 Usage:
     python verify_statements.py --paper-id 2012.40007
@@ -12,31 +12,18 @@ Usage:
 
 import argparse
 import json
-import re
 from pathlib import Path
 
-# Import environment definitions from extract_statements
-from extract_statements import STATEMENT_ENVIRONMENTS, ALL_ENV_NAMES
+# Import parsing helpers from extract_statements
+from extract_statements import parse_statements
 
 
-def count_environments_in_tex(tex_content: str) -> dict[str, int]:
-    """Count all statement environments in raw TeX content.
-    
-    Excludes commented-out environments (lines starting with %).
-    """
-    # Filter out commented lines
-    lines = tex_content.split('\n')
-    uncommented_lines = [line for line in lines if not line.strip().startswith('%')]
-    filtered_content = '\n'.join(uncommented_lines)
-    
-    counts = {}
-    
-    for env_name in ALL_ENV_NAMES:
-        # Match \begin{env_name} (case insensitive)
-        pattern = re.compile(r"\\begin\{" + re.escape(env_name) + r"\}", re.IGNORECASE)
-        matches = pattern.findall(filtered_content)
-        if matches:
-            counts[env_name.lower()] = len(matches)
+def count_environments_in_tex(tex_content: str, tex_file: Path) -> dict[str, int]:
+    """Count parser-extractable statement environments in TeX content."""
+    counts: dict[str, int] = {}
+    for statement in parse_statements(tex_content, tex_file):
+        env_name = statement["type"]
+        counts[env_name] = counts.get(env_name, 0) + 1
     
     return counts
 
@@ -60,23 +47,61 @@ def count_extracted_statements(statements_data: dict) -> dict[str, int]:
     return counts
 
 
-def normalize_counts(raw_counts: dict[str, int]) -> dict[str, int]:
-    """Normalize raw environment counts to canonical types."""
-    # Create reverse mapping: environment name -> canonical type
-    env_to_type = {}
-    for canonical, variants in STATEMENT_ENVIRONMENTS.items():
-        for variant in variants:
-            env_to_type[variant] = canonical
-    
-    normalized = {}
-    for env_name, count in raw_counts.items():
-        canonical = env_to_type.get(env_name, env_name)
-        normalized[canonical] = normalized.get(canonical, 0) + count
-    
-    return normalized
+def is_paper_directory(path: Path) -> bool:
+    """Return True if path appears to be a paper directory."""
+    if not path.is_dir() or path.name.startswith("."):
+        return False
+
+    return (
+        (path / "statements.json").exists()
+        or (path / f"{path.name}_source").exists()
+        or (path / f"{path.name}_source.tar.gz").exists()
+    )
 
 
-def verify_paper(paper_id: str, data_dir: Path, verbose: bool = True) -> dict:
+def iter_paper_directories(data_dir: Path) -> list[Path]:
+    """Find paper directories under either supported data layouts.
+
+    Supported layouts:
+    1) data/<bucket>/<paper_id>
+    2) data/<paper_id>
+    """
+    if is_paper_directory(data_dir):
+        return [data_dir]
+
+    paper_dirs: list[Path] = []
+
+    for child in sorted(data_dir.iterdir()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+
+        if is_paper_directory(child):
+            paper_dirs.append(child)
+            continue
+
+        for grandchild in sorted(child.iterdir()):
+            if is_paper_directory(grandchild):
+                paper_dirs.append(grandchild)
+
+    return paper_dirs
+
+
+def find_paper_directory(paper_id: str, data_dir: Path) -> Path | None:
+    """Find a paper directory by ID under either supported data layout."""
+    direct_candidate = data_dir / paper_id
+    if is_paper_directory(direct_candidate):
+        return direct_candidate
+
+    for paper_dir in iter_paper_directories(data_dir):
+        if paper_dir.name == paper_id:
+            return paper_dir
+
+    return None
+
+
+def verify_paper(
+    paper_id: str, data_dir: Path, verbose: bool = True, paper_dir: Path | None = None
+) -> dict:
     """Verify a single paper's extracted statements."""
     result = {
         "paper_id": paper_id,
@@ -87,13 +112,8 @@ def verify_paper(paper_id: str, data_dir: Path, verbose: bool = True) -> dict:
     }
     
     # Find paper directory
-    paper_dir = None
-    for bucket_dir in data_dir.iterdir():
-        if bucket_dir.is_dir():
-            candidate = bucket_dir / paper_id
-            if candidate.exists():
-                paper_dir = candidate
-                break
+    if paper_dir is None:
+        paper_dir = find_paper_directory(paper_id, data_dir)
     
     if not paper_dir:
         result["status"] = "paper_not_found"
@@ -117,33 +137,31 @@ def verify_paper(paper_id: str, data_dir: Path, verbose: bool = True) -> dict:
             print(f"{paper_id}: Source not extracted")
         return result
     
-    # Count environments in raw TeX files
+    # Count parser-extractable environments in raw TeX files
     tex_files = list(source_dir.rglob("*.tex"))
     raw_counts = {}
     for tex_file in tex_files:
         try:
             content = tex_file.read_text(encoding="utf-8", errors="replace")
-            file_counts = count_environments_in_tex(content)
+            file_counts = count_environments_in_tex(content, tex_file)
             for env, count in file_counts.items():
                 raw_counts[env] = raw_counts.get(env, 0) + count
         except Exception as e:
             if verbose:
                 print(f"  Warning: Error reading {tex_file}: {e}")
     
-    # Normalize raw counts to canonical types
-    normalized_raw = normalize_counts(raw_counts)
-    result["raw_counts"] = normalized_raw
+    result["raw_counts"] = raw_counts
     
     # Get extracted counts
     extracted_counts = count_extracted_statements(statements_data)
     result["extracted_counts"] = extracted_counts
     
     # Compare counts
-    all_types = set(normalized_raw.keys()) | set(extracted_counts.keys())
+    all_types = set(raw_counts.keys()) | set(extracted_counts.keys())
     discrepancies = []
     
     for stmt_type in sorted(all_types):
-        raw = normalized_raw.get(stmt_type, 0)
+        raw = raw_counts.get(stmt_type, 0)
         extracted = extracted_counts.get(stmt_type, 0)
         if raw != extracted:
             discrepancies.append({
@@ -173,20 +191,15 @@ def verify_paper(paper_id: str, data_dir: Path, verbose: bool = True) -> dict:
 def verify_all_papers(data_dir: Path) -> list[dict]:
     """Verify all papers in the data directory."""
     results = []
-    
-    for bucket_dir in sorted(data_dir.iterdir()):
-        if not bucket_dir.is_dir() or bucket_dir.name.startswith("."):
-            continue
-        
-        for paper_dir in sorted(bucket_dir.iterdir()):
-            if not paper_dir.is_dir():
-                continue
-            
-            # Only check papers that have statements.json
-            if (paper_dir / "statements.json").exists():
-                result = verify_paper(paper_dir.name, data_dir)
-                results.append(result)
-    
+
+    for paper_dir in iter_paper_directories(data_dir):
+        # Only check papers that have statements.json
+        if (paper_dir / "statements.json").exists():
+            result = verify_paper(
+                paper_dir.name, data_dir, paper_dir=paper_dir
+            )
+            results.append(result)
+
     return results
 
 
