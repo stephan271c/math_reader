@@ -8,7 +8,6 @@ from typing import Iterable
 from .normalize import RE, normalize_statement_text
 from .types import (
     Candidate,
-    GoldDeduplication,
     GoldStatement,
     ParseIssue,
     ParseWarning,
@@ -87,31 +86,6 @@ def load_gold_statements(path: Path) -> list[GoldStatement]:
     return statements
 
 
-def dedupe_gold_statements(statements: list[GoldStatement]) -> GoldDeduplication:
-    seen: dict[tuple[str, str], int] = {}
-    grouped_indices: dict[tuple[str, str], list[int]] = {}
-    deduped: list[GoldStatement] = []
-    duplicates_ignored = 0
-
-    for statement in statements:
-        key = (statement.statement_type, statement.content_norm)
-        if key in seen:
-            duplicates_ignored += 1
-            grouped_indices[key].append(statement.index)
-            continue
-
-        seen[key] = statement.index
-        grouped_indices[key] = [statement.index]
-        deduped.append(statement)
-
-    duplicate_groups = [indices for indices in grouped_indices.values() if len(indices) > 1]
-    duplicate_groups.sort(key=lambda indices: indices[0])
-
-    return GoldDeduplication(
-        statements=deduped,
-        duplicates_ignored=duplicates_ignored,
-        duplicate_groups=duplicate_groups,
-    )
 
 
 def _warning_for_item(item: object) -> tuple[str, bool]:

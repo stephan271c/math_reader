@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import split_md
+import scripts.split_md as split_md
 
 
 class SplitMarkdownTests(unittest.TestCase):
@@ -342,7 +342,7 @@ class SplitMarkdownTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "split_md.py",
+                    "scripts/split_md.py",
                     str(input_path),
                     "--limit",
                     "10",
@@ -350,7 +350,7 @@ class SplitMarkdownTests(unittest.TestCase):
                     str(output_dir),
                     "--dry-run",
                 ],
-                cwd=Path(__file__).parent,
+                cwd=Path(__file__).parent.parent,
                 check=False,
                 capture_output=True,
                 text=True,
@@ -364,8 +364,8 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_exits_nonzero(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "split_md.py", "does_not_exist.md"],
-            cwd=Path(__file__).parent,
+            [sys.executable, "scripts/split_md.py", "does_not_exist.md"],
+            cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
             text=True,
@@ -376,8 +376,8 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "split_md.py", "does_not_exist.md"],
-            cwd=Path(__file__).parent,
+            [sys.executable, "scripts/split_md.py", "does_not_exist.md"],
+            cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
             text=True,
@@ -387,8 +387,8 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "split_md.py", "--verbose", "does_not_exist.md"],
-            cwd=Path(__file__).parent,
+            [sys.executable, "scripts/split_md.py", "--verbose", "does_not_exist.md"],
+            cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
             text=True,

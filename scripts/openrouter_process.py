@@ -11,7 +11,7 @@ Features:
 Usage:
     python openrouter_process.py processed_data/1-100 --prompt prompt.md
     python openrouter_process.py processed_data/1-100 --prompt prompt.md --dry-run
-    python openrouter_process.py processed_data/101-200 --prompt prompt.md --concurrency 18
+    python scripts/openrouter_process.py processed_data/401-500 --prompt prompt.md --concurrency 18
 """
 import argparse
 import asyncio
@@ -30,7 +30,8 @@ from openai import AsyncOpenAI, APIError, RateLimitError
 load_dotenv()
 
 # Default configuration
-DEFAULT_MODEL = "openrouter/pony-alpha"
+# stepfun/step-3.5-flash:free
+DEFAULT_MODEL = "stepfun/step-3.5-flash:free"
 DEFAULT_DELAY_SECONDS = 1  # Delay between starting requests (rate limit protection)
 DEFAULT_CONCURRENCY = 5  # Number of concurrent requests
 MAX_RETRIES = 5
@@ -72,15 +73,23 @@ def find_split_files(input_path: Path) -> Iterator[Path]:
         yield split_file
 
 
-def get_output_path(split_file: Path) -> Path:
+def sanitize_model_name(model: str) -> str:
+    """Convert a model identifier to a filesystem-safe directory name.
+    
+    Example: 'google/gemini-2.0-flash-001' -> 'google_gemini-2.0-flash-001'
+    """
+    return model.replace("/", "_")
+
+
+def get_output_path(split_file: Path, model: str) -> Path:
     """Get the output path for an LLM response.
     
-    For input: .../split/2012.40044_part_001.md
-    Returns:   .../llm_output/2012.40044_part_001.json
+    For input: .../split/2012.40044_part_001.md  (model='google/gemini-2.0-flash-001')
+    Returns:   .../llm_output/google_gemini-2.0-flash-001/2012.40044_part_001.json
     """
     split_dir = split_file.parent
     paper_dir = split_dir.parent
-    output_dir = paper_dir / "llm_output"
+    output_dir = paper_dir / "llm_output" / sanitize_model_name(model)
     return output_dir / f"{split_file.stem}.json"
 
 
@@ -252,7 +261,7 @@ async def process_files_async(
     skipped = 0
     
     for idx, split_file in enumerate(split_files, 1):
-        output_path = get_output_path(split_file)
+        output_path = get_output_path(split_file, model)
         
         if skip_existing and output_path.exists():
             logger.debug("Skipping (output exists): %s", split_file)

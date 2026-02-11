@@ -140,6 +140,8 @@ class GoldStatement:
     line_number: int | None
 
 
+
+
 @dataclass(frozen=True, slots=True)
 class Candidate:
     global_index: int

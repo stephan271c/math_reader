@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from extract_statements import parse_statements
+from scripts.extract_statements import parse_statements
 
 
 class ExtractStatementsTests(unittest.TestCase):

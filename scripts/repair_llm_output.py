@@ -19,7 +19,7 @@ from typing import Any, Iterable
 
 from rapidfuzz import fuzz
 
-from parse_json import extract_json_from_text
+from scripts.parse_json import extract_json_from_text
 
 logger = logging.getLogger(__name__)
 
@@ -312,7 +312,7 @@ async def query_repair_response(
     model: str,
 ) -> dict[str, Any]:
     # Imported lazily so helper functions can be unit-tested without OpenRouter deps.
-    from openrouter_process import get_client, send_to_openrouter
+    from scripts.openrouter_process import get_client, send_to_openrouter
 
     client = get_client()
     return await send_to_openrouter(client=client, content=markdown_text, system_prompt=prompt_text, model=model)

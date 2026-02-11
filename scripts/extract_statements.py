@@ -396,6 +396,26 @@ def process_paper(paper_id: str, data_dir: Path, cleanup: bool = False) -> dict 
         except Exception as e:
             print(f"    Error reading {tex_file}: {e}")
     
+    # Deduplicate across different source files only.
+    # Some archives contain multiple copies of the same paper (e.g. a draft
+    # and a manuscript).  Intra-file restatements (appendix lemmas) are kept.
+    if len(source_file_names) > 1:
+        seen: dict[tuple[str, str], str] = {}  # (type, statement) -> source_file
+        unique: list[dict] = []
+        cross_file_dupes = 0
+        for stmt in all_statements:
+            key = (stmt["type"], stmt["statement"])
+            prev_file = seen.get(key)
+            if prev_file is not None and prev_file != stmt["source_file"]:
+                cross_file_dupes += 1
+                continue
+            if prev_file is None:
+                seen[key] = stmt["source_file"]
+            unique.append(stmt)
+        if cross_file_dupes:
+            print(f"  Removed {cross_file_dupes} cross-file duplicate statement(s)")
+        all_statements = unique
+    
     result = {
         "paper_id": paper_id,
         "source_files": source_file_names,

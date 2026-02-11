@@ -506,78 +506,6 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["matched_covered"], 1)
             self.assertFalse(report["config"]["accept_covered"])
 
-    def test_gold_deduping_ignores_exact_duplicate_entries(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.00021"
-            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {"type": "theorem", "label": "T1", "content": "Duplicate theorem statement.", "line_number": 2},
-                    {"type": "theorem", "label": "T2", "content": "Duplicate theorem statement.", "line_number": 3},
-                ],
-            )
-            self._write_llm_part(
-                llm_output_dir,
-                paper_id,
-                1,
-                [{"type": "theorem", "statement": "Duplicate theorem statement."}],
-            )
-
-            report = verify_paper(
-                paper_id=paper_id,
-                statements_path=statements_path,
-                processed_dir=root / "processed_output",
-                cfg=ThresholdConfig.from_preset("balanced"),
-                lookahead=120,
-                report_name="verification_report.json",
-            )
-
-            self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["summary"]["gold_total"], 1)
-            self.assertEqual(report["summary"]["gold_duplicates_ignored"], 1)
-            self.assertEqual(report["config"]["dedupe_gold"], True)
-            self.assertEqual(report["config"]["gold_duplicate_groups"], [[1, 2]])
-
-    def test_gold_deduping_can_be_disabled_if_needed(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.00022"
-            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {"type": "theorem", "label": "T1", "content": "Duplicate theorem statement.", "line_number": 2},
-                    {"type": "theorem", "label": "T2", "content": "Duplicate theorem statement.", "line_number": 3},
-                ],
-            )
-            self._write_llm_part(
-                llm_output_dir,
-                paper_id,
-                1,
-                [{"type": "theorem", "statement": "Duplicate theorem statement."}],
-            )
-
-            report = verify_paper(
-                paper_id=paper_id,
-                statements_path=statements_path,
-                processed_dir=root / "processed_output",
-                cfg=ThresholdConfig.from_preset("balanced"),
-                lookahead=120,
-                report_name="verification_report.json",
-                dedupe_gold=False,
-            )
-
-            self.assertEqual(report["status"], "fail")
-            self.assertEqual(report["summary"]["gold_total"], 2)
-            self.assertEqual(report["summary"]["gold_duplicates_ignored"], 0)
-            self.assertEqual(report["summary"]["missing"], 1)
-            self.assertEqual(report["config"]["dedupe_gold"], False)
-            self.assertEqual(report["config"]["gold_duplicate_groups"], [])
-
     def test_accept_covered_prefers_earlier_covered_over_later_strict(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1108,7 +1036,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             root = Path(tmpdir)
             data_dir = root / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
-            script = Path(__file__).resolve().parent / "verify_gold_set.py"
+            script = Path(__file__).resolve().parent.parent / "verify_gold_set.py"
             result = subprocess.run(
                 [sys.executable, str(script), "--all", "--data-dir", str(data_dir)],
                 capture_output=True,

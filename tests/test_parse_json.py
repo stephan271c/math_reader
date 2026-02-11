@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from parse_json import process_file
+from scripts.parse_json import process_file
 
 
 class ParseJsonTests(unittest.TestCase):

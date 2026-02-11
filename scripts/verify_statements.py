@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 
 # Import parsing helpers from extract_statements
-from extract_statements import parse_statements
+from scripts.extract_statements import parse_statements
 
 
 def count_environments_in_tex(tex_content: str, tex_file: Path) -> dict[str, int]:

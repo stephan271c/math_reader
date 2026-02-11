@@ -34,7 +34,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--accept-covered", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--reorder-recovery", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--dedupe-gold", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--include-diagnostics", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--min-composite", type=float, default=None)
     parser.add_argument("--min-token-set", type=float, default=None)
@@ -87,7 +86,6 @@ def main() -> int:
         "strictness": args.strictness,
         "accept_covered": args.accept_covered,
         "reorder_recovery": args.reorder_recovery,
-        "dedupe_gold": args.dedupe_gold,
         "include_diagnostics": args.include_diagnostics,
     }
 
