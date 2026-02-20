@@ -27,7 +27,8 @@ Return a JSON array where each object has the following structure:
     {
       "raw": "<verbatim text of the reference>",
       "kind": "<absolute | relative | semantic>",
-      "citation": "<bibliographic marker or null>"
+      "citation": "<bibliographic marker or null>",
+      "target": "<system_number of the referenced statement, or null>"
     }
   ]
 }
@@ -43,8 +44,8 @@ Return a JSON array where each object has the following structure:
 | `inferred` | `false` if the author explicitly marked the statement with a type keyword (e.g., "Theorem", "Definition"). `true` if you classified it based on content/context. |
 | `statement` | The complete mathematical statement, copied verbatim including all LaTeX. |
 | `proof` | The complete proof text if present, copied verbatim. Set to `null` if no proof is provided. |
-| `equations` | A list of equation tags defined within the `statement` and `proof` fields (e.g., `"\tag{4}"`, `"(3)"`). These are tags the author assigns to their own equations — not references to other equations. Exclude square-bracket citation markers like `[4]`. Set to `null` if no equation tags are present. |
-| `references` | A list of references found in the `statement` and `proof` fields. Set to `null` if no references are found. |
+| `equations` | A list of equation tags defined within the `statement` and `proof` fields (e.g., `"\tag{4}"`, `"(3.2)"`). These are tags the author assigns to their own equations — not references to other equations. Exclude square-bracket citation markers like `[4]`. Set to `[]` if no equation tags are present. |
+| `references` | A list of references found in the `statement` and `proof` fields. Set to `[]` if no references are found. |
 
 ### Reference Types
 
@@ -61,6 +62,7 @@ Return a JSON array where each object has the following structure:
 | `raw` | The reference as it appears in the source text, copied verbatim. Include the full reference phrase (e.g., `"Assumptions 1, 4 and 5"`, `"(A.3)"`, `"Equation (2.12)"`). |
 | `kind` | One of: `absolute`, `relative`, `semantic`. |
 | `citation` | The bibliographic citation marker if the reference points to an external source (e.g., `"[12]"`, `"[Swanson20]"`). Set to `null` if the reference is to a statement within the same paper. |
+| `target` | The `system_number` of the statement being referenced, if it can be identified within the current text. Always use `system_number` (never `author_label`, which may be null). Set to `null` if the referenced statement is not present in this chunk or cannot be determined. |
 
 ## Numbering Examples
 
@@ -80,9 +82,9 @@ The `references` field should be:
 
 ```json
 [
-  { "raw": "Theorem 3.2", "kind": "absolute", "citation": null },
-  { "raw": "Dominated Convergence Theorem", "kind": "semantic", "citation": "[12]" },
-  { "raw": "Equation (2.5)", "kind": "absolute", "citation": null }
+  { "raw": "Theorem 3.2", "kind": "absolute", "citation": null, "target": "3.2" },
+  { "raw": "Dominated Convergence Theorem", "kind": "semantic", "citation": "[12]", "target": null },
+  { "raw": "Equation (2.5)", "kind": "absolute", "citation": null, "target": null }
 ]
 ```
 
@@ -98,3 +100,4 @@ The `references` field should be:
 8. **Exclude self-references**: Do not extract references to the statement's own label or its own tagged equations. Only extract references to *other* statements or equations.
 9. **Capture citations**: If a reference is attributed to an external source with a bibliographic marker (e.g., `[12]`, `[Swanson20]`), include the marker in the `citation` field. If the reference is to a statement within the same paper, set `citation` to `null`.
 10. **Extract equation tags**: Collect equation tags such as `\tag{4}`, `(3)`, or `(A.2)` that label equations *defined* within the statement or proof. Do not include square-bracket markers like `[4]`, which are bibliographic citations.
+11. **Resolve reference targets**: For each reference, attempt to match it to a statement within the current text. If "Lemma 2" is referenced and a statement with `author_label: "2"` and `type: "Lemma"` exists in the output, set `target` to that statement's `system_number`. If the referenced statement is not present in this chunk, set `target` to `null` — it will be resolved in a later pass.

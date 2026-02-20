@@ -20,3 +20,80 @@
 
 
 First we ran the `extract_math_papers.py` to get a list of CC papers. then we sampled 1000 of them. then we have a script to extract pdf and soruce.
+
+
+# How to download arxiv papers
+
+## Verify Gold Set (1-100)
+
+Standard policy command (balanced + accept covered + reorder recovery + `min_partial=75`):
+
+```bash
+source .venv/bin/activate
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set \
+  --all \
+  --data-dir data/1-100 \
+  --processed-dir processed_output/1-100 \
+  --accept-covered \
+  --reorder-recovery \
+  --min-partial 75
+```
+
+Equivalent helper script:
+
+```bash
+./scripts/verify_gold_set_1_100.sh
+```
+
+Baseline command (balanced defaults):
+
+```bash
+source .venv/bin/activate
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set \
+  --all \
+  --data-dir data/1-100 \
+  --processed-dir processed_output/1-100
+```
+
+Generate baseline vs policy summaries and residual-failure report:
+
+```bash
+source .venv/bin/activate
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set.policy_eval \
+  --data-dir data/1-100 \
+  --processed-dir processed_output/1-100 \
+  --output-json reports/verify_gold_set/1-100/policy_evaluation.json
+```
+
+## statements.json output schema
+
+`extract_statements.py` writes these fields for each entry:
+
+- `type`, `label`, `source_file`, `line_number`
+- `statement`: canonical statement text (proof removed)
+- `proof`: extracted proof text or `null`
+- `content`: legacy compatibility alias, always equal to `statement`
+
+## Migrate existing gold files
+
+Backfill existing files to the same schema (dry-run first):
+
+```bash
+source .venv/bin/activate
+UV_CACHE_DIR=/tmp/uv-cache uv run python scripts/migrate_gold_proofs.py \
+  --data-dir data/1-100 \
+  --dry-run \
+  --rewrite-content \
+  --ensure-statement
+```
+
+Write changes in place:
+
+```bash
+source .venv/bin/activate
+UV_CACHE_DIR=/tmp/uv-cache uv run python scripts/migrate_gold_proofs.py \
+  --data-dir data/1-100 \
+  --no-dry-run \
+  --rewrite-content \
+  --ensure-statement
+```
