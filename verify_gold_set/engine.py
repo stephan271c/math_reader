@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from .io import find_llm_output_dirs, load_candidates, load_gold_statements
+from .io import find_llm_output_dirs, find_llm_subdir, load_candidates, load_gold_statements
 from .match import compare_paper
 from .report import resolve_report_path, summarize_matches
 from .types import (
@@ -41,9 +41,17 @@ class Verifier:
         processed_dir: Path,
         report_name: str,
         strictness: str = "balanced",
+        model: str | None = None,
     ) -> VerificationReport:
         gold = load_gold_statements(statements_path)
-        llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
+        if model:
+            model_dir = find_llm_subdir(paper_id, processed_dir, model)
+            if model_dir is None:
+                raise ParseabilityError([{"file": str(processed_dir), "error": f"Model directory {model} not found for {paper_id}"}])
+            llm_output_dirs = [model_dir]
+        else:
+            llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
+
         candidates, parse_errors, file_count, parse_warnings = load_candidates(llm_output_dirs)
 
         if parse_errors:
@@ -123,6 +131,7 @@ def verify_paper(
     accept_covered: bool | None = None,
     reorder_recovery: bool | None = None,
     include_diagnostics: bool = True,
+    model: str | None = None,
 ) -> dict[str, Any]:
     accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
     do_reorder = (strictness == "lenient") if reorder_recovery is None else reorder_recovery
@@ -143,5 +152,6 @@ def verify_paper(
         processed_dir=processed_dir,
         report_name=report_name,
         strictness=strictness,
+        model=model,
     )
     return report.to_dict()

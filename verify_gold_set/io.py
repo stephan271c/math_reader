@@ -166,3 +166,40 @@ def load_candidates(
     candidates_with_index = [replace(candidate, global_index=idx) for idx, candidate in enumerate(sorted_candidates)]
 
     return candidates_with_index, parse_errors, file_count, parse_warnings
+
+
+def candidates_to_gold_statements(candidates: list[Candidate]) -> list[GoldStatement]:
+    """Convert Candidate objects into GoldStatement objects.
+
+    This lets one LLM's extracted statements serve as the "reference" set
+    when comparing two LLMs against each other.
+    """
+    return [
+        GoldStatement(
+            index=i + 1,
+            statement_type=c.statement_type,
+            content_raw=c.statement_raw,
+            content_norm=c.statement_norm,
+            tokens=c.tokens,
+            norm_len=c.norm_len,
+            label=None,
+            line_number=None,
+        )
+        for i, c in enumerate(candidates)
+    ]
+
+
+def find_llm_subdir(paper_id: str, processed_dir: Path, llm_name: str) -> Path | None:
+    """Locate a specific LLM's output directory for a paper.
+
+    Searches patterns like ``<processed_dir>/*/<paper>/<paper>/<paper>/llm_output/<llm_name>``
+    and returns the first matching directory, or ``None`` if not found.
+    """
+    for pattern in (
+        f"{paper_id}/{paper_id}/{paper_id}/llm_output/{llm_name}",
+        f"*/{paper_id}/{paper_id}/{paper_id}/llm_output/{llm_name}",
+    ):
+        matches = sorted(p for p in processed_dir.glob(pattern) if p.is_dir())
+        if matches:
+            return matches[0]
+    return None

@@ -20,22 +20,27 @@ import logging
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 from typing import Iterator, Optional
 
+import httpx
 from dotenv import load_dotenv
-from openai import AsyncOpenAI, APIError, RateLimitError
+from openai import AsyncOpenAI, RateLimitError, APIStatusError, APIConnectionError
 
 # Load environment variables
 load_dotenv()
 
 # Default configuration
-# stepfun/step-3.5-flash:free
-DEFAULT_MODEL = "stepfun/step-3.5-flash:free"
-DEFAULT_DELAY_SECONDS = 1  # Delay between starting requests (rate limit protection)
-DEFAULT_CONCURRENCY = 5  # Number of concurrent requests
-MAX_RETRIES = 5
-INITIAL_RETRY_DELAY = 1.0  # Seconds
+# Old OpenRouter default:
+# DEFAULT_MODEL = "stepfun/step-3.5-flash:free"
+DEFAULT_MODEL = "GLM-5"
+DEFAULT_PROMPT_FILE = "NEW.md"
+DEFAULT_DELAY_SECONDS = 15  # Delay between starting requests (rate limit protection)
+DEFAULT_DELAY_AFTER_REQUEST = 5.0  # Delay after a request finishes before starting next
+DEFAULT_CONCURRENCY = 3  # Number of concurrent requests
+MAX_RETRIES = 3
+INITIAL_RETRY_DELAY = 10.0  # Seconds
 
 logger = logging.getLogger(__name__)
 
@@ -43,18 +48,49 @@ logger = logging.getLogger(__name__)
 shutdown_requested = False
 
 
+class HeaderLoggingTransport(httpx.AsyncHTTPTransport):
+    """Custom transport that logs response headers for 429 responses."""
+
+    async def handle_async_request(self, request):
+        response = await super().handle_async_request(request)
+        if response.status_code == 429:
+            logger.warning(f"429 Response headers: {dict(response.headers)}")
+            retry_after = response.headers.get("retry-after") or response.headers.get("Retry-After")
+            if retry_after:
+                logger.warning(f"  -> Retry-After header: {retry_after}")
+        return response
+
+
 def get_client() -> AsyncOpenAI:
-    """Create async OpenRouter client using OpenAI SDK."""
-    api_key = os.getenv("OPENROUTER_API_KEY")
+    """Create LLM client using OpenAI SDK.
+
+    Configurable via environment variables:
+        LLM_BASE_URL: API base URL (default: Z.AI Coding API)
+        LLM_API_KEY:  API key (falls back to OPENROUTER_API_KEY)
+    """
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         raise ValueError(
-            "OPENROUTER_API_KEY not found in environment. "
+            "LLM_API_KEY (or OPENROUTER_API_KEY) not found in environment. "
             "Please add it to your .env file."
         )
-    
+
+    base_url = os.getenv("LLM_BASE_URL", "https://api.z.ai/api/coding/paas/v4")
+    # Old OpenRouter settings:
+    # base_url = "https://openrouter.ai/api/v1"
+    # api_key  = os.getenv("OPENROUTER_API_KEY")
+
+    # Use custom httpx client with header logging transport
+    http_client = httpx.AsyncClient(
+        transport=HeaderLoggingTransport(),
+        timeout=httpx.Timeout(1200.0, connect=30.0),  # 10 min total, 30s connect
+    )
+
     return AsyncOpenAI(
-        base_url="https://openrouter.ai/api/v1",
+        base_url=base_url,
         api_key=api_key,
+        max_retries=0,  # Disable built-in retries so we can handle them
+        http_client=http_client,
     )
 
 
@@ -99,9 +135,9 @@ async def send_to_openrouter(
     system_prompt: str,
     model: str,
 ) -> dict:
-    """Send a markdown chunk to the OpenRouter API with retry logic.
+    """Send a markdown chunk to the LLM API with retry logic.
     
-    Returns the API response as a dictionary.
+    Returns the raw completion object as a dictionary (via model_dump).
     Uses exponential backoff for rate limit errors.
     """
     retry_delay = INITIAL_RETRY_DELAY
@@ -110,52 +146,53 @@ async def send_to_openrouter(
         try:
             completion = await client.chat.completions.create(
                 extra_headers={
-                    "HTTP-Referer": "https://github.com/arxiv-math-processor",
-                    "X-Title": "ArXiv Math Paper Processor",
+                    "HTTP-Referer": "https://github.com/arxiv-coding-agent",
+                    "X-Title": "ArXiv Coding Agent",
                 },
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": content},
                 ],
-                extra_body={"reasoning": {"enabled": True}},
+                # OpenRouter reasoning parameter:
+                # extra_body={"reasoning": {"enabled": True}},
+                # Z.AI thinking parameter:
+                extra_body={"thinking": {"type": "enabled"}},
             )
             
-            message = completion.choices[0].message
-            
-            # Extract reasoning details if available
-            reasoning = None
-            if hasattr(message, 'reasoning_details') and message.reasoning_details:
-                reasoning = message.reasoning_details
-            
-            return {
-                "model": completion.model,
-                "content": message.content,
-                "reasoning": reasoning,
-                "usage": {
-                    "prompt_tokens": completion.usage.prompt_tokens,
-                    "completion_tokens": completion.usage.completion_tokens,
-                    "total_tokens": completion.usage.total_tokens,
-                } if completion.usage else None,
-                "finish_reason": completion.choices[0].finish_reason,
-            }
+            return completion.model_dump()
             
         except RateLimitError as e:
+            retry_after = None
+            if hasattr(e, 'response') and hasattr(e.response, 'headers'):
+                retry_after = e.response.headers.get('retry-after') or e.response.headers.get('Retry-After')
             if attempt < MAX_RETRIES - 1:
+                retry_info = f" (Retry-After: {retry_after})" if retry_after else ""
                 logger.warning(
-                    "Rate limited (attempt %d/%d). Waiting %.1fs...",
-                    attempt + 1, MAX_RETRIES, retry_delay
+                    "Rate limited (attempt %d/%d). Waiting %.1fs...%s",
+                    attempt + 1, MAX_RETRIES, retry_delay, retry_info
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay *= 2  # Exponential backoff
             else:
                 raise
                 
-        except APIError as e:
+        except APIStatusError as e:
             if attempt < MAX_RETRIES - 1 and e.status_code >= 500:
                 logger.warning(
                     "API error %d (attempt %d/%d). Retrying in %.1fs...",
                     e.status_code, attempt + 1, MAX_RETRIES, retry_delay
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay *= 2
+            else:
+                raise
+                
+        except APIConnectionError as e:
+            if attempt < MAX_RETRIES - 1:
+                logger.warning(
+                    "Connection/Timeout error: %s (attempt %d/%d). Retrying in %.1fs...",
+                    str(e), attempt + 1, MAX_RETRIES, retry_delay
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay *= 2
@@ -183,6 +220,7 @@ async def process_single_file(
     idx: int,
     total: int,
     semaphore: asyncio.Semaphore,
+    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
 ) -> tuple[bool, Optional[str]]:
     """Process a single file. Returns (success, error_message)."""
     global shutdown_requested
@@ -196,26 +234,39 @@ async def process_single_file(
         try:
             # Read input
             content = split_file.read_text(encoding="utf-8")
-            
-            # Send to API
-            result = await send_to_openrouter(client, content, system_prompt, model)
-            
-            # Save output
+
+            # Send to API and track time
+            start_time = time.monotonic()
+            raw_completion = await send_to_openrouter(client, content, system_prompt, model)
+
+            # Save raw completion with source metadata
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_data = {
                 "source_file": str(split_file),
-                "model": result["model"],
-                "usage": result["usage"],
-                "finish_reason": result["finish_reason"],
-                "reasoning": result["reasoning"],
-                "response": result["content"],
+                "raw_completion": raw_completion,
             }
             output_path.write_text(
                 json.dumps(output_data, indent=2, ensure_ascii=False),
                 encoding="utf-8"
             )
+            elapsed = time.monotonic() - start_time
+
+            # Log useful summary
+            usage = raw_completion.get("usage")
+            token_info = ""
+            if usage:
+                pt = usage.get("prompt_tokens", "?")
+                ct = usage.get("completion_tokens", "?")
+                token_info = f" (prompt: {pt}, completion: {ct}, {elapsed:.1f}s)"
+            else:
+                token_info = f" ({elapsed:.1f}s)"
+            logger.info("  -> SAVED: %s%s", output_path, token_info)
             
-            logger.info("  -> Saved: %s", output_path)
+            # Wait before releasing semaphore to allow next request
+            if delay_after_request > 0:
+                logger.debug("  -> Waiting %.1fs before next request...", delay_after_request)
+                await asyncio.sleep(delay_after_request)
+            
             return True, None
             
         except Exception as e:
@@ -228,6 +279,7 @@ async def process_files_async(
     prompt_file: Path,
     model: str = DEFAULT_MODEL,
     delay: float = DEFAULT_DELAY_SECONDS,
+    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
     concurrency: int = DEFAULT_CONCURRENCY,
     dry_run: bool = False,
     skip_existing: bool = True,
@@ -310,7 +362,7 @@ async def process_files_async(
         task = asyncio.create_task(
             process_single_file(
                 client, split_file, output_path, system_prompt,
-                model, idx, total, semaphore
+                model, idx, total, semaphore, delay_after_request
             )
         )
         tasks.append(task)
@@ -386,8 +438,8 @@ Examples:
     parser.add_argument(
         "--prompt", "-p",
         type=Path,
-        required=True,
-        help="Path to prompt.md file containing the system prompt",
+        default=DEFAULT_PROMPT_FILE,
+        help=f"Path to system prompt file (default: {DEFAULT_PROMPT_FILE})",
     )
     parser.add_argument(
         "--model", "-m",
@@ -405,6 +457,12 @@ Examples:
         type=float,
         default=DEFAULT_DELAY_SECONDS,
         help=f"Delay between starting requests in seconds (default: {DEFAULT_DELAY_SECONDS})",
+    )
+    parser.add_argument(
+        "--delay-after-request",
+        type=float,
+        default=DEFAULT_DELAY_AFTER_REQUEST,
+        help=f"Delay after a request finishes before starting next (default: {DEFAULT_DELAY_AFTER_REQUEST})",
     )
     parser.add_argument(
         "--dry-run",
@@ -445,6 +503,7 @@ Examples:
                 prompt_file=args.prompt,
                 model=args.model,
                 delay=args.delay,
+                delay_after_request=args.delay_after_request,
                 concurrency=args.concurrency,
                 dry_run=args.dry_run,
                 skip_existing=not args.force,

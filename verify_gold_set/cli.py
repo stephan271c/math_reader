@@ -20,6 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Path to processed tree containing */<paper>/<paper>/<paper>/llm_output/*.json",
     )
+    parser.add_argument("--model", type=str, help="Specific model subdirectory in llm_output to verify (e.g., GLM-5).")
     parser.add_argument("--report-name", default="verification_report.json")
     parser.add_argument("--lookahead", type=int, default=120)
     parser.add_argument(
@@ -87,6 +88,7 @@ def main() -> int:
         "accept_covered": args.accept_covered,
         "reorder_recovery": args.reorder_recovery,
         "include_diagnostics": args.include_diagnostics,
+        "model": args.model,
     }
 
     try:
