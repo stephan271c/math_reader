@@ -121,8 +121,9 @@ def download_paper(
     paper_id: str,
     paper_index: int,
     data_dir: str,
-    session: requests.Session
-) -> tuple[bool, dict, bool]:
+    session: requests.Session,
+    src_only: bool = False,
+) -> tuple[bool, dict, bool, int]:
     """
     Download PDF and source files for a paper.
     
@@ -131,10 +132,17 @@ def download_paper(
         paper_index: The 1-indexed position of this paper in the overall list
         data_dir: Base directory for storing papers
         session: Requests session for connection pooling
+        src_only: If True, skip all PDF download checks and only process source files
     
     Returns:
-        Tuple of (success: bool, result: dict with details, is_permanent_failure: bool)
-        is_permanent_failure is True if the paper is retracted/unavailable (404 on BOTH)
+        Tuple of:
+        - success: bool
+        - result: dict with details
+        - is_permanent_failure: bool
+        - requests_made: int (number of actual HTTP requests attempted)
+        is_permanent_failure is True if the paper is retracted/unavailable:
+        - in default mode: 404/permanent failure on BOTH PDF and source
+        - in --src-only mode: 404/permanent failure on source
     """
     # Create nested folder structure: data_dir/bucket/paper_id
     bucket_name = get_bucket_name(paper_index)
@@ -146,19 +154,24 @@ def download_paper(
         "pdf": {"success": False, "message": "", "permanent": False},
         "src": {"success": False, "message": "", "permanent": False}
     }
+    requests_made = 0
     
-    # Download PDF
-    pdf_url = PDF_URL_TEMPLATE.format(paper_id=paper_id)
-    pdf_path = paper_dir / f"{paper_id.replace('/', '_')}.pdf"
-    
-    if pdf_path.exists():
-        result["pdf"] = {"success": True, "message": "Already exists", "permanent": False}
+    # Download PDF unless running in source-only mode
+    if src_only:
+        result["pdf"] = {"success": True, "message": "Skipped (--src-only)", "permanent": False}
     else:
-        success, message, is_permanent = download_file(pdf_url, str(pdf_path), session)
-        result["pdf"] = {"success": success, "message": message, "permanent": is_permanent}
-        if not success and pdf_path.exists():
-            # Remove partially downloaded file
-            pdf_path.unlink()
+        pdf_url = PDF_URL_TEMPLATE.format(paper_id=paper_id)
+        pdf_path = paper_dir / f"{paper_id.replace('/', '_')}.pdf"
+        
+        if pdf_path.exists():
+            result["pdf"] = {"success": True, "message": "Already exists", "permanent": False}
+        else:
+            requests_made += 1
+            success, message, is_permanent = download_file(pdf_url, str(pdf_path), session)
+            result["pdf"] = {"success": success, "message": message, "permanent": is_permanent}
+            if not success and pdf_path.exists():
+                # Remove partially downloaded file
+                pdf_path.unlink()
     
     # Download source (usually .tar.gz but sometimes .gz or plain .tex)
     src_url = SRC_URL_TEMPLATE.format(paper_id=paper_id)
@@ -167,23 +180,29 @@ def download_paper(
     if src_path.exists():
         result["src"] = {"success": True, "message": "Already exists", "permanent": False}
     else:
+        requests_made += 1
         success, message, is_permanent = download_file(src_url, str(src_path), session)
         result["src"] = {"success": success, "message": message, "permanent": is_permanent}
         if not success and src_path.exists():
             # Remove partially downloaded file
             src_path.unlink()
     
-    # Consider paper successfully downloaded if BOTH PDF and source were downloaded
-    overall_success = result["pdf"]["success"] and result["src"]["success"]
+    # Completion criteria depends on mode:
+    # - default: both PDF and source must be available
+    # - src-only: source must be available
+    if src_only:
+        overall_success = result["src"]["success"]
+        is_permanent_failure = (not result["src"]["success"] and result["src"]["permanent"])
+    else:
+        overall_success = result["pdf"]["success"] and result["src"]["success"]
+        # Paper is permanently unavailable if BOTH PDF and source failed with permanent errors
+        # (e.g., both returned 404 - paper was retracted)
+        is_permanent_failure = (
+            not result["pdf"]["success"] and result["pdf"]["permanent"] and
+            not result["src"]["success"] and result["src"]["permanent"]
+        )
     
-    # Paper is permanently unavailable if BOTH PDF and source failed with permanent errors
-    # (e.g., both returned 404 - paper was retracted)
-    is_permanent_failure = (
-        not result["pdf"]["success"] and result["pdf"]["permanent"] and
-        not result["src"]["success"] and result["src"]["permanent"]
-    )
-    
-    return overall_success, result, is_permanent_failure
+    return overall_success, result, is_permanent_failure, requests_made
 
 
 def main():
@@ -205,6 +224,11 @@ def main():
         default=None,
         help="Limit number of papers to download (useful for testing)"
     )
+    parser.add_argument(
+        "--src-only",
+        action="store_true",
+        help="Only download/check source files; skip PDFs entirely"
+    )
     args = parser.parse_args()
     
     # Setup paths
@@ -219,6 +243,8 @@ def main():
     print(f"Loading papers from {csv_path}...")
     papers = load_papers_from_csv(str(csv_path))
     print(f"Found {len(papers)} papers in CSV")
+    if args.src_only:
+        print("Mode: source-only (PDF downloads disabled)")
     
     progress = load_progress(str(progress_path))
     completed_ids = set(progress["completed"])
@@ -264,34 +290,37 @@ def main():
             bucket_name = get_bucket_name(paper_index)
             print(f"\n[{i+1}/{len(papers_to_download)}] Downloading {paper_id} -> {bucket_name}/...")
             
-            success, result, is_permanent_failure = download_paper(paper_id, paper_index, str(data_dir), session)
+            success, result, is_permanent_failure, requests_made = download_paper(
+                paper_id,
+                paper_index,
+                str(data_dir),
+                session,
+                src_only=args.src_only,
+            )
             
-            # Count requests made (2 per paper: PDF + source)
-            request_count += 2
-            
-            # A paper is only completed if BOTH PDF and source succeed
-            both_succeeded = result["pdf"]["success"] and result["src"]["success"]
+            # Count only actual HTTP requests (skip existing files)
+            request_count += requests_made
             
             # Update progress (remove from failed list if retrying)
             if paper_id in progress["failed"]:
                 progress["failed"].remove(paper_id)
             
-            if both_succeeded:
+            if success:
                 progress["completed"].append(paper_id)
                 successful += 1
-                status = "✓"
             elif is_permanent_failure:
                 # Paper is permanently unavailable (retracted/removed) - skip it
                 progress["skipped"].append(paper_id)
                 failed += 1
-                status = "⊘ (skipped - unavailable)"
             else:
                 progress["failed"].append(paper_id)
                 failed += 1
-                status = "✗"
             
             # Print result
-            pdf_status = "✓" if result["pdf"]["success"] else f"✗ ({result['pdf']['message']})"
+            if args.src_only:
+                pdf_status = f"- ({result['pdf']['message']})"
+            else:
+                pdf_status = "✓" if result["pdf"]["success"] else f"✗ ({result['pdf']['message']})"
             src_status = "✓" if result["src"]["success"] else f"✗ ({result['src']['message']})"
             print(f"  PDF: {pdf_status}")
             print(f"  Source: {src_status}")
@@ -303,10 +332,10 @@ def main():
                 save_progress(str(progress_path), progress)
             
             # Rate limiting: sleep after each burst
-            if request_count >= BURST_SIZE:
+            while request_count >= BURST_SIZE:
                 print(f"  [Rate limit: sleeping {BURST_SLEEP}s after {BURST_SIZE} requests...]")
                 time.sleep(BURST_SLEEP)
-                request_count = 0
+                request_count -= BURST_SIZE
     
     except KeyboardInterrupt:
         print("\n\nInterrupted by user. Saving progress...")
