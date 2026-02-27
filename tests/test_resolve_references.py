@@ -176,6 +176,168 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertIsNone(ref["resolved_index"])
             self.assertIsNone(ref["resolved_type"])
 
+    def test_absolute_abbreviation_parses_and_resolves(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Theorem", "author_label": "1.6", "system_number": "1.6", "references": []},
+                    {
+                        "type": "Remark",
+                        "author_label": "2",
+                        "system_number": "2",
+                        "references": [{"raw": "Thm. 1.6", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][1]["references"][0]
+            self.assertEqual(ref["resolved_index"], 0)
+            self.assertEqual(ref["resolved_type"], "Theorem")
+
+    def test_semantic_citation_records_parsed_type_and_number(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Definition",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": "[AB16, Thm. 1.6]",
+                                "kind": "semantic",
+                                "citation": "[AB16]",
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertEqual(ref["citation_statement_type"], "theorem")
+            self.assertEqual(ref["citation_statement_number"], "1.6")
+
+    def test_semantic_without_citation_is_not_tagged_as_citation_style(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Definition",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": "Thm. 1.6",
+                                "kind": "semantic",
+                                "citation": None,
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertNotIn("citation_statement_type", ref)
+            self.assertNotIn("citation_statement_number", ref)
+
+    def test_semantic_with_citation_but_without_statement_mention_is_not_tagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Definition",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": "Glim's theorem [Fixture34]",
+                                "kind": "semantic",
+                                "citation": "[Fixture34]",
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertNotIn("citation_statement_type", ref)
+            self.assertNotIn("citation_statement_number", ref)
+
+    def test_semantic_citation_index_not_mistaken_for_statement_number(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": "Glim's theorem [28]",
+                                "kind": "semantic",
+                                "citation": "[28]",
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertNotIn("citation_statement_type", ref)
+            self.assertNotIn("citation_statement_number", ref)
+
+    def test_semantic_citation_with_internal_statement_number_still_parses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": "[8, Lemma 1]",
+                                "kind": "semantic",
+                                "citation": "[8]",
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertEqual(ref["citation_statement_type"], "lemma")
+            self.assertEqual(ref["citation_statement_number"], "1")
+
     def test_handles_null_and_empty_fields_without_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             input_dir = Path(tmp)

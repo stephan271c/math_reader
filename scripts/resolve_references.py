@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Resolve absolute statement references across GLM-5 part JSON files.
+Resolve statement references across GLM-5 part JSON files.
 
 This script loads one paper's ``*_part_*.json`` files from an ``llm_output/GLM-5``
-directory, flattens statement entries into a single global index, and enriches
-absolute references with resolved target indexes when a confident typed match
-exists in the flattened statement registry.
+directory, flattens statement entries into a single global index, and enriches:
+1. absolute references with resolved local target indexes when typed matches exist
+2. citation-style semantic references with parsed cited statement type/number
 """
 
 from __future__ import annotations
@@ -40,37 +40,52 @@ RESOLVABLE_TYPE_CANONICAL = {
 
 TYPE_ALIASES: dict[str, str] = {
     "definition": "definition",
+    "def": "definition",
     "notation": "notation",
     "assumption": "assumption",
+    "assump": "assumption",
     "algorithm": "algorithm",
+    "alg": "algorithm",
     "example": "example",
     "exercise": "exercise",
     "problem": "problem",
+    "prob": "problem",
     "remark": "remark",
+    "rem": "remark",
     "observation": "observation",
+    "obs": "observation",
     "lemma": "lemma",
+    "lem": "lemma",
     "proposition": "proposition",
+    "prop": "proposition",
     "theorem": "theorem",
+    "thm": "theorem",
     "corollary": "corollary",
+    "cor": "corollary",
+    "coro": "corollary",
     "conjecture": "conjecture",
+    "conj": "conjecture",
     "claim": "claim",
 }
 
 ABSOLUTE_TYPE_GROUP = "|".join(sorted(TYPE_ALIASES.keys(), key=len, reverse=True))
 ABSOLUTE_REFERENCE_RE = re.compile(
-    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})s?\b"
+    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})\b"
+    r"s?"
+    r"\.?"
     r"(?:\s+(?:no\.?|number))?"
     r"\s*[:#]?\s*"
     r"[\(\[]?\s*"
     r"(?P<label>"
-    r"[A-Za-z]?\d+(?:\.\d+)*(?:[A-Za-z])?"
-    r"|[A-Za-z]\.\d+(?:\.\d+)*(?:[A-Za-z])?"
+    r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
+    r"|[A-Za-z]\.\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
     r")"
     r"\s*[\)\]]?",
     re.IGNORECASE,
 )
 
 PART_PATTERN = "*_part_*.json"
+SIMPLE_NUMERIC_CITATION_RE = re.compile(r"^\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]$")
 
 
 def normalize_type(raw_type: Any) -> str | None:
@@ -110,6 +125,42 @@ def parse_absolute_reference(raw_text: Any) -> tuple[str | None, str | None]:
     parsed_type = normalize_type(match.group("type"))
     parsed_label = normalize_label(match.group("label"))
     return parsed_type, parsed_label
+
+
+def has_non_empty_citation(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _citation_numeric_indices(citation: Any) -> set[str]:
+    if not isinstance(citation, str):
+        return set()
+    match = SIMPLE_NUMERIC_CITATION_RE.match(citation.strip())
+    if not match:
+        return set()
+    return {token.strip().lower() for token in match.group(1).split(",")}
+
+
+def should_skip_semantic_citation_parse(
+    raw_text: Any,
+    citation: Any,
+    parsed_label: str | None,
+) -> bool:
+    if not isinstance(raw_text, str) or not parsed_label:
+        return False
+    if not re.fullmatch(r"\d+", parsed_label):
+        return False
+
+    citation_indices = _citation_numeric_indices(citation)
+    if parsed_label not in citation_indices:
+        return False
+
+    # Guard false positives such as "Bochner's theorem [28]" where [28] is
+    # a citation index and not theorem numbering.
+    type_before_bracket_pattern = re.compile(
+        rf"\b(?:{ABSOLUTE_TYPE_GROUP})\b\.?\s*\[\s*{re.escape(parsed_label)}(?:\s*,\s*\d+)*\s*\]",
+        re.IGNORECASE,
+    )
+    return bool(type_before_bracket_pattern.search(raw_text))
 
 
 def discover_part_files(input_dir: Path) -> list[Path]:
@@ -206,7 +257,23 @@ def resolve_references(
                 continue
 
             if ref.get("kind") != "absolute":
-                updated_references.append(dict(ref))
+                ref_copy = dict(ref)
+                if ref_copy.get("kind") == "semantic" and has_non_empty_citation(
+                    ref_copy.get("citation")
+                ):
+                    cited_type, cited_number = parse_absolute_reference(ref_copy.get("raw"))
+                    if (
+                        cited_type
+                        and cited_number
+                        and not should_skip_semantic_citation_parse(
+                            ref_copy.get("raw"),
+                            ref_copy.get("citation"),
+                            cited_number,
+                        )
+                    ):
+                        ref_copy["citation_statement_type"] = cited_type
+                        ref_copy["citation_statement_number"] = cited_number
+                updated_references.append(ref_copy)
                 continue
 
             stats["absolute_references_total"] += 1
