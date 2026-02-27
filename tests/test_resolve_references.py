@@ -338,6 +338,104 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertEqual(ref["citation_statement_type"], "lemma")
             self.assertEqual(ref["citation_statement_number"], "1")
 
+    def test_absolute_equation_like_reference_is_tagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [{"raw": "(2.1)", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertTrue(ref["equation_reference"])
+            self.assertEqual(ref["equation_labels"], ["2.1"])
+            self.assertIsNone(ref["resolved_index"])
+
+    def test_absolute_bracket_citation_is_tagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [{"raw": "[2, 4]", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertTrue(ref["citation_reference"])
+            self.assertEqual(ref["citation_items"], ["2", "4"])
+            self.assertIsNone(ref["resolved_index"])
+
+    def test_assumption_range_resolves_to_multiple_indices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Assumption", "author_label": "1", "system_number": "1", "references": []},
+                    {"type": "Assumption", "author_label": "2", "system_number": "2", "references": []},
+                    {"type": "Assumption", "author_label": "3", "system_number": "3", "references": []},
+                    {
+                        "type": "Theorem",
+                        "author_label": "10",
+                        "system_number": "10",
+                        "references": [{"raw": "Assumptions 1-3", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][3]["references"][0]
+            self.assertEqual(ref["resolved_indices"], [0, 1, 2])
+            self.assertEqual(ref["resolved_index"], 0)
+            self.assertEqual(ref["resolved_type"], "Assumption")
+
+    def test_absolute_citation_style_statement_is_tagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": "[5], Thm. 2.10",
+                                "kind": "absolute",
+                                "citation": "[5]",
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertEqual(ref["citation_statement_type"], "theorem")
+            self.assertEqual(ref["citation_statement_number"], "2.10")
+            self.assertIsNone(ref["resolved_index"])
+
     def test_handles_null_and_empty_fields_without_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             input_dir = Path(tmp)

@@ -70,8 +70,7 @@ TYPE_ALIASES: dict[str, str] = {
 
 ABSOLUTE_TYPE_GROUP = "|".join(sorted(TYPE_ALIASES.keys(), key=len, reverse=True))
 ABSOLUTE_REFERENCE_RE = re.compile(
-    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})\b"
-    r"s?"
+    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
     r"\.?"
     r"(?:\s+(?:no\.?|number))?"
     r"\s*[:#]?\s*"
@@ -86,6 +85,16 @@ ABSOLUTE_REFERENCE_RE = re.compile(
 
 PART_PATTERN = "*_part_*.json"
 SIMPLE_NUMERIC_CITATION_RE = re.compile(r"^\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]$")
+PURE_CITATION_RE = re.compile(r"^\[\s*([^\]]+)\s*\]$")
+EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
+EQUATION_STYLE_RE = re.compile(
+    r"^\s*(?:Eq(?:uation)?\.?\s*)?"
+    r"\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\)"
+    r"(?:\s*(?:,|and|-)\s*\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\))*\s*$",
+    re.IGNORECASE,
+)
+ASSUMPTION_BLOCK_RE = re.compile(r"^\s*assumptions?\b(?P<body>.*)$", re.IGNORECASE)
+ASSUMPTION_RANGE_RE = re.compile(r"(?P<start>\d+)\s*-\s*(?P<end>\d+)")
 
 
 def normalize_type(raw_type: Any) -> str | None:
@@ -131,6 +140,76 @@ def has_non_empty_citation(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def extract_citation_token(raw_text: Any, citation: Any) -> str | None:
+    if isinstance(citation, str) and citation.strip():
+        return citation.strip()
+    if not isinstance(raw_text, str):
+        return None
+    match = re.match(r"^\s*(\[[^\]]+\])", raw_text)
+    if not match:
+        return None
+    return match.group(1).strip()
+
+
+def parse_assumption_labels(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+    match = ASSUMPTION_BLOCK_RE.match(raw_text)
+    if not match:
+        return []
+    body = match.group("body")
+    if not body:
+        return []
+
+    labels: list[str] = []
+    seen: set[str] = set()
+    body_work = body
+    for range_match in ASSUMPTION_RANGE_RE.finditer(body):
+        start = int(range_match.group("start"))
+        end = int(range_match.group("end"))
+        if end >= start and (end - start) <= 200:
+            for value in range(start, end + 1):
+                label = str(value)
+                if label not in seen:
+                    seen.add(label)
+                    labels.append(label)
+        body_work = body_work.replace(range_match.group(0), " ")
+
+    for number in re.findall(r"\b\d+\b", body_work):
+        label = number.lstrip("0") or "0"
+        if label not in seen:
+            seen.add(label)
+            labels.append(label)
+
+    return labels
+
+
+def parse_equation_labels(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+    if not EQUATION_STYLE_RE.match(raw_text):
+        return []
+    labels: list[str] = []
+    seen: set[str] = set()
+    for segment in EQUATION_PAREN_SEGMENT_RE.findall(raw_text):
+        normalized = normalize_label(segment)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            labels.append(normalized)
+    return labels
+
+
+def parse_pure_citation(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+    match = PURE_CITATION_RE.match(raw_text.strip())
+    if not match:
+        return []
+    payload = match.group(1)
+    parts = [part.strip() for part in payload.split(",")]
+    return [part for part in parts if part]
+
+
 def _citation_numeric_indices(citation: Any) -> set[str]:
     if not isinstance(citation, str):
         return set()
@@ -161,6 +240,30 @@ def should_skip_semantic_citation_parse(
         re.IGNORECASE,
     )
     return bool(type_before_bracket_pattern.search(raw_text))
+
+
+def enrich_reference_classification(ref_copy: dict[str, Any]) -> None:
+    raw_text = ref_copy.get("raw")
+    equation_labels = parse_equation_labels(raw_text)
+    if equation_labels:
+        ref_copy["equation_reference"] = True
+        ref_copy["equation_labels"] = equation_labels
+
+    pure_citation_parts = parse_pure_citation(raw_text)
+    if pure_citation_parts:
+        ref_copy["citation_reference"] = True
+        ref_copy["citation_items"] = pure_citation_parts
+
+    citation_token = extract_citation_token(raw_text, ref_copy.get("citation"))
+    if citation_token:
+        cited_type, cited_number = parse_absolute_reference(raw_text)
+        if (
+            cited_type
+            and cited_number
+            and not should_skip_semantic_citation_parse(raw_text, citation_token, cited_number)
+        ):
+            ref_copy["citation_statement_type"] = cited_type
+            ref_copy["citation_statement_number"] = cited_number
 
 
 def discover_part_files(input_dir: Path) -> list[Path]:
@@ -256,49 +359,50 @@ def resolve_references(
                 updated_references.append(ref)
                 continue
 
+            ref_copy = dict(ref)
+            enrich_reference_classification(ref_copy)
+
             if ref.get("kind") != "absolute":
-                ref_copy = dict(ref)
-                if ref_copy.get("kind") == "semantic" and has_non_empty_citation(
-                    ref_copy.get("citation")
-                ):
-                    cited_type, cited_number = parse_absolute_reference(ref_copy.get("raw"))
-                    if (
-                        cited_type
-                        and cited_number
-                        and not should_skip_semantic_citation_parse(
-                            ref_copy.get("raw"),
-                            ref_copy.get("citation"),
-                            cited_number,
-                        )
-                    ):
-                        ref_copy["citation_statement_type"] = cited_type
-                        ref_copy["citation_statement_number"] = cited_number
                 updated_references.append(ref_copy)
                 continue
 
             stats["absolute_references_total"] += 1
-            ref_copy = dict(ref)
 
             parsed_type, parsed_label_from_raw = parse_absolute_reference(ref_copy.get("raw"))
             target_label = normalize_label(ref_copy.get("target"))
-            selected_label = target_label if target_label else parsed_label_from_raw
+            selected_labels: list[str] = []
+            if target_label:
+                selected_labels = [target_label]
+            elif parsed_type == "assumption":
+                assumption_labels = [normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))]
+                selected_labels = [lbl for lbl in assumption_labels if lbl]
+            elif parsed_label_from_raw:
+                selected_labels = [parsed_label_from_raw]
 
-            resolved_index: int | None = None
+            resolved_indices: list[int] = []
+            seen_indices: set[int] = set()
+            if parsed_type and selected_labels:
+                for label in selected_labels:
+                    key = (parsed_type, label)
+                    candidates = registry.get(key, [])
+                    chosen = choose_nearest_candidate(statement["index"], candidates)
+                    if chosen is not None and chosen not in seen_indices:
+                        seen_indices.add(chosen)
+                        resolved_indices.append(chosen)
+
+            resolved_index: int | None = resolved_indices[0] if resolved_indices else None
             resolved_type: str | None = None
-
-            if parsed_type and selected_label:
-                key = (parsed_type, selected_label)
-                candidates = registry.get(key, [])
-                resolved_index = choose_nearest_candidate(statement["index"], candidates)
-                if resolved_index is not None:
-                    resolved_type_value = statements[resolved_index].get("type")
-                    if isinstance(resolved_type_value, str):
-                        resolved_type = resolved_type_value
+            if resolved_index is not None:
+                resolved_type_value = statements[resolved_index].get("type")
+                if isinstance(resolved_type_value, str):
+                    resolved_type = resolved_type_value
 
             ref_copy["resolved_index"] = resolved_index
             ref_copy["resolved_type"] = resolved_type
+            if len(resolved_indices) > 1:
+                ref_copy["resolved_indices"] = resolved_indices
 
-            if resolved_index is None:
+            if not resolved_indices:
                 stats["absolute_references_unresolved"] += 1
                 unresolved.append(
                     {
