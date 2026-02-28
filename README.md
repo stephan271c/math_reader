@@ -82,11 +82,31 @@ Each `references[]` entry also includes resolution metadata:
 
 ## Precision Profiles for Reference Extraction
 
+LaTeX aux extraction assumes a full TeX install is available:
+
+```bash
+sudo apt install texlive-full
+```
+
 Run the precision-first (gold) profile:
 
 ```bash
 source .venv/bin/activate
 python -m scripts.extract_statements --all --data-dir data --reference-profile gold
+```
+
+Resolve math-only references (default behavior):
+
+```bash
+source .venv/bin/activate
+python -m scripts.extract_statements --all --data-dir data --reference-scope math
+```
+
+Resolve non-math refs (figure/table/section/item) into `ref_objects` too:
+
+```bash
+source .venv/bin/activate
+python -m scripts.extract_statements --all --data-dir data --reference-scope all
 ```
 
 Run legacy-compatible reference parsing:

@@ -151,11 +151,16 @@ def find_absolute_references(raw_text: Any, *, mode: str = "legacy") -> list[dic
             continue
 
         if mode == "guarded":
-            if "." not in parsed_label:
+            has_decimal = "." in parsed_label
+            is_integer_like = bool(re.fullmatch(r"[A-Za-z]?\d+", parsed_label, re.IGNORECASE))
+            if not has_decimal and not is_integer_like:
                 continue
             if raw_match.endswith("]") and "[" not in raw_match:
                 continue
-            if not _has_clean_boundaries(scan_text, match.start(), match.end()):
+            boundary_end = match.end()
+            while boundary_end > match.start() and scan_text[boundary_end - 1].isspace():
+                boundary_end -= 1
+            if not _has_clean_boundaries(scan_text, match.start(), boundary_end):
                 continue
 
         matches.append(

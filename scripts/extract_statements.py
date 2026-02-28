@@ -112,6 +112,13 @@ EQUATION_MENTION_RE = re.compile(
     re.IGNORECASE,
 )
 BIBITEM_RE = re.compile(r"\\bibitem(?:\[[^\]]*\])?\{([^}]*)\}")
+NEWTHEOREM_RE = re.compile(
+    r"\\newtheorem\*?\{(?P<env>[^}]+)\}"
+    r"(?:\[[^\]]+\])?"
+    r"\{(?P<title>[^}]*)\}"
+    r"(?:\[[^\]]+\])?",
+    re.IGNORECASE,
+)
 
 STATEMENT_DELIMITER_RE = re.compile(
     r"\\(?:begin|end)\{(?:"
@@ -145,6 +152,7 @@ class ReferencePolicy:
     profile: Literal["gold", "legacy"] = "gold"
     enable_bracket_citations: bool = False
     textual_absolute_mode: Literal["guarded", "legacy", "off"] = "guarded"
+    reference_scope: Literal["math", "all"] = "math"
 
 
 def build_reference_policy(
@@ -152,6 +160,7 @@ def build_reference_policy(
     *,
     enable_bracket_citations: bool,
     textual_absolute_mode: str | None,
+    reference_scope: str | None = None,
 ) -> ReferencePolicy:
     if profile == "legacy":
         effective_brackets = True
@@ -168,10 +177,17 @@ def build_reference_policy(
             raise ValueError(f"Unsupported textual absolute mode: {textual_absolute_mode}")
         effective_textual_mode = textual_absolute_mode
 
+    effective_reference_scope: Literal["math", "all"] = "math"
+    if reference_scope is not None:
+        if reference_scope not in {"math", "all"}:
+            raise ValueError(f"Unsupported reference scope: {reference_scope}")
+        effective_reference_scope = "all" if reference_scope == "all" else "math"
+
     return ReferencePolicy(
         profile="legacy" if profile == "legacy" else "gold",
         enable_bracket_citations=effective_brackets,
         textual_absolute_mode=effective_textual_mode,
+        reference_scope=effective_reference_scope,
     )
 
 
@@ -344,21 +360,47 @@ def _extract_line_context(lines: list[str], line_number: int) -> dict[str, str]:
     }
 
 
+def discover_statement_environments(tex_contents: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    env_names = list(ALL_ENV_NAMES)
+    env_to_type = dict(ENV_TO_TYPE)
+    seen = set(env_names)
+
+    for content in tex_contents.values():
+        for match in NEWTHEOREM_RE.finditer(content):
+            if is_position_commented(content, match.start()):
+                continue
+            raw_env = match.group("env").strip().lower()
+            if not raw_env:
+                continue
+            title = match.group("title").strip()
+            mapped_type = normalize_type(title) or raw_env
+
+            env_to_type[raw_env] = mapped_type
+            if raw_env not in seen:
+                env_names.append(raw_env)
+                seen.add(raw_env)
+
+    return env_names, env_to_type
+
+
 def parse_statements(
     tex_content: str,
     tex_file: Path,
     *,
     normalized_content: str | None = None,
+    statement_env_names: list[str] | None = None,
+    statement_env_to_type: dict[str, str] | None = None,
 ) -> list[dict]:
     """Parse all mathematical statements from LaTeX content."""
     statements: list[dict[str, Any]] = []
     normalized = normalized_content if normalized_content is not None else normalize_shorthand_env_endings(tex_content)
 
-    env_pattern = "|".join(re.escape(name) for name in ALL_ENV_NAMES)
+    active_env_names = statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
+    active_env_to_type = statement_env_to_type if statement_env_to_type is not None else ENV_TO_TYPE
+    env_pattern = "|".join(re.escape(name) for name in active_env_names)
     pattern = re.compile(
         r"\\begin\{(" + env_pattern + r")(\*?)\}"
-        r"(?:\[([^\]]*)\])?"
-        r"(?:\\label\{([^}]*)\})?"
+        r"(?:\s*\[[^\]]*\])?"
         r"(.*?)"
         r"\\end\{\1\2\}",
         re.DOTALL | re.IGNORECASE,
@@ -381,9 +423,7 @@ def parse_statements(
     matches = list(pattern.finditer(normalized))
     for idx, match in enumerate(matches):
         env_name = match.group(1).lower()
-        bracket_label = match.group(3)
-        latex_label = match.group(4)
-        content_raw = match.group(5)
+        content_raw = match.group(3)
         content = content_raw.strip()
 
         if is_position_commented(normalized, match.start()):
@@ -391,13 +431,24 @@ def parse_statements(
         if is_commented_out(content):
             continue
 
-        statement_type = ENV_TO_TYPE.get(env_name, env_name)
-        label = latex_label or bracket_label
+        statement_type = active_env_to_type.get(env_name, env_name)
 
         line_num = get_line_number(match.start())
         line_end = get_line_number(match.end())
 
         statement_text, proof_text, inline_proof_offset = split_statement_and_proof_with_offset(content)
+        statement_labels = [
+            label
+            for raw_label in LABEL_RE.findall(statement_text)
+            if (label := normalize_reference_label(raw_label)) is not None
+        ]
+        label = statement_labels[0] if statement_labels else None
+
+        all_labels: list[str] = []
+        for raw_label in LABEL_RE.findall(content):
+            normalized_label = normalize_reference_label(raw_label)
+            if normalized_label and normalized_label not in all_labels:
+                all_labels.append(normalized_label)
 
         trailing_proof_span: tuple[int, int] | None = None
         if proof_text is None:
@@ -411,7 +462,7 @@ def parse_statements(
 
         proof_span: tuple[int, int] | None = None
         if inline_proof_offset is not None and proof_text is not None:
-            proof_abs_start = match.start(5) + inline_proof_offset
+            proof_abs_start = match.start(3) + inline_proof_offset
             proof_span = (proof_abs_start, proof_abs_start + len(proof_text))
         elif trailing_proof_span is not None:
             proof_span = trailing_proof_span
@@ -427,6 +478,7 @@ def parse_statements(
                 "_statement_span": (match.start(), match.end()),
                 "_statement_line_span": (line_num, line_end),
                 "_proof_span": proof_span,
+                "_all_labels": all_labels,
                 "_source_file_path": str(tex_file),
             }
         )
@@ -539,46 +591,61 @@ def _find_compile_targets(tex_files: list[Path]) -> list[Path]:
     return [item[1] for item in ranked]
 
 
-def compile_aux_mappings(source_dir: Path, tex_files: list[Path]) -> tuple[dict[str, str], dict[str, str], bool]:
+def compile_aux_mappings(
+    source_dir: Path,
+    tex_files: list[Path],
+) -> tuple[dict[str, str], dict[str, str], bool, dict[str, Any]]:
     """Best-effort .aux extraction in /tmp; never fails the pipeline."""
+    compile_info: dict[str, Any] = {
+        "available": False,
+        "engine": None,
+        "attempts": 0,
+        "had_errors": False,
+    }
     if not tex_files:
-        return {}, {}, False
+        return {}, {}, False, compile_info
 
     compile_targets = _find_compile_targets(tex_files)
     if not compile_targets:
-        return {}, {}, False
+        return {}, {}, False, compile_info
 
     tmp_root = Path(tempfile.mkdtemp(prefix="extract_aux_", dir="/tmp"))
     work_dir = tmp_root / "source"
     shutil.copytree(source_dir, work_dir)
 
-    compile_ok = False
+    engines = ("pdflatex", "lualatex")
     try:
         for target in compile_targets[:3]:
             rel_target = target.relative_to(source_dir)
             target_in_tmp = work_dir / rel_target
             if not target_in_tmp.exists():
                 continue
-            try:
-                subprocess.run(
-                    ["pdflatex", "-interaction=nonstopmode", "-halt-on-error", str(target_in_tmp.name)],
-                    cwd=target_in_tmp.parent,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=45,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
+            for engine in engines:
+                compile_info["attempts"] = int(compile_info["attempts"]) + 1
+                try:
+                    run = subprocess.run(
+                        [engine, "-interaction=nonstopmode", "-file-line-error", "-draftmode", str(target_in_tmp.name)],
+                        cwd=target_in_tmp.parent,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=45,
+                        check=False,
+                    )
+                    if run.returncode != 0:
+                        compile_info["had_errors"] = True
+                except (OSError, subprocess.TimeoutExpired):
+                    compile_info["had_errors"] = True
+                    continue
 
-            labels, bib_map = _parse_aux_files(work_dir)
-            if labels or bib_map:
-                return labels, bib_map, True
+                labels, bib_map = _parse_aux_files(work_dir)
+                if labels or bib_map:
+                    compile_info["available"] = True
+                    compile_info["engine"] = engine
+                    return labels, bib_map, True, compile_info
 
         labels, bib_map = _parse_aux_files(work_dir)
-        if labels or bib_map:
-            compile_ok = True
-        return labels, bib_map, compile_ok
+        compile_info["available"] = bool(labels or bib_map)
+        return labels, bib_map, bool(compile_info["available"]), compile_info
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
@@ -761,6 +828,44 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
     return scopes
 
 
+def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    objects: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    seen: set[tuple[str, str, int, str]] = set()
+
+    for source_file, content in tex_contents.items():
+        lines, line_positions = _line_positions(content)
+        for match in LABEL_RE.finditer(content):
+            normalized_label = normalize_reference_label(match.group(1))
+            if not normalized_label:
+                continue
+
+            window_start = max(0, match.start() - 220)
+            window_end = min(len(content), match.end() + 220)
+            context = content[window_start:window_end]
+            reason = _non_math_reason_from_context(normalized_label, context)
+            if not reason:
+                continue
+
+            line_number = _line_number_from_pos(line_positions, match.start())
+            key = (normalized_label, source_file, line_number, reason)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            objects[normalized_label].append(
+                {
+                    "object_type": reason,
+                    "latex_label": normalized_label,
+                    "source_file": source_file,
+                    "line_number": line_number,
+                    "line_context": _extract_line_context(lines, line_number),
+                    "content_excerpt": context.strip()[:220],
+                }
+            )
+
+    return objects
+
+
 def _extract_statement_equation_numbers(
     statement: dict[str, Any],
     aux_label_to_number: dict[str, str],
@@ -785,6 +890,21 @@ def _extract_statement_equation_numbers(
     return numbers
 
 
+def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
+    text_parts = [statement.get("statement") or "", statement.get("proof") or ""]
+    text = "\n".join(part for part in text_parts if part)
+
+    labels: list[str] = []
+    for match in EQUATION_ENV_PATTERN.finditer(text):
+        body = match.group("body")
+        for raw_label in LABEL_RE.findall(body):
+            normalized = normalize_reference_label(raw_label)
+            if normalized and normalized not in labels:
+                labels.append(normalized)
+
+    return labels
+
+
 def build_statement_registries(
     statements: list[dict[str, Any]],
     aux_label_to_number: dict[str, str],
@@ -792,10 +912,12 @@ def build_statement_registries(
     dict[str, list[int]],
     dict[tuple[str, str], list[int]],
     dict[str, list[int]],
+    dict[str, list[int]],
 ]:
     by_label: dict[str, list[int]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[int]] = defaultdict(list)
     by_equation_number: dict[str, list[int]] = defaultdict(list)
+    by_equation_label: dict[str, list[int]] = defaultdict(list)
 
     for statement in statements:
         index = statement["index"]
@@ -809,12 +931,24 @@ def build_statement_registries(
                 if normalized_type:
                     by_type_number[(normalized_type, resolved_number)].append(index)
 
+        all_labels = statement.get("_all_labels")
+        if isinstance(all_labels, list):
+            for raw in all_labels:
+                normalized = normalize_reference_label(raw)
+                if normalized and index not in by_label[normalized]:
+                    by_label[normalized].append(index)
+
         equation_numbers = _extract_statement_equation_numbers(statement, aux_label_to_number)
         statement["_equation_numbers"] = equation_numbers
         for eq in equation_numbers:
             by_equation_number[eq].append(index)
 
-    return by_label, by_type_number, by_equation_number
+        equation_labels = _extract_statement_equation_labels(statement)
+        statement["_equation_labels"] = equation_labels
+        for eq_label in equation_labels:
+            by_equation_label[eq_label].append(index)
+
+    return by_label, by_type_number, by_equation_number, by_equation_label
 
 
 def _split_label_list(raw_labels: str) -> list[str]:
@@ -933,6 +1067,17 @@ def _mark_out_of_scope(ref: dict[str, Any], reason: str) -> None:
     ref["out_of_scope_reason"] = reason
 
 
+def _mark_non_math_orphan(ref: dict[str, Any], reason: str, count: int, scope_reason: str) -> None:
+    ref["target_collection"] = None
+    ref["target_index"] = None
+    ref["orphaned"] = True
+    ref["orphan_reason"] = reason
+    ref["candidate_count"] = count
+    ref["resolution_status"] = "unlinked"
+    ref["ref_scope"] = "non_math"
+    ref["out_of_scope_reason"] = scope_reason
+
+
 def _link_statement_ref(ref: dict[str, Any], statement_index: int, target_value: str | None) -> None:
     ref["target_collection"] = "statements"
     ref["target_index"] = statement_index
@@ -955,6 +1100,18 @@ def _link_ref_object_ref(ref: dict[str, Any], ref_object_index: int) -> None:
     ref["resolution_status"] = "linked"
     ref["ref_scope"] = "math"
     ref["out_of_scope_reason"] = None
+
+
+def _link_non_math_ref_object_ref(ref: dict[str, Any], ref_object_index: int, reason: str) -> None:
+    ref["target_collection"] = "ref_objects"
+    ref["target_index"] = ref_object_index
+    ref["target"] = None
+    ref["orphaned"] = False
+    ref["orphan_reason"] = None
+    ref["candidate_count"] = 1
+    ref["resolution_status"] = "linked"
+    ref["ref_scope"] = "non_math"
+    ref["out_of_scope_reason"] = reason
 
 
 def _primary_target_value(statement: dict[str, Any]) -> str | None:
@@ -1028,21 +1185,55 @@ def _create_or_get_bib_ref_object(
     return obj_index
 
 
+def _create_or_get_non_math_ref_object(
+    candidate: dict[str, Any],
+    ref_objects: list[dict[str, Any]],
+    non_math_object_index: dict[tuple[str, str, str, int], int],
+) -> int:
+    object_type = str(candidate.get("object_type") or "")
+    latex_label = str(candidate.get("latex_label") or "")
+    source_file = str(candidate.get("source_file") or "")
+    line_number = int(candidate.get("line_number") or 0)
+    key = (object_type, latex_label, source_file, line_number)
+
+    existing = non_math_object_index.get(key)
+    if existing is not None:
+        return existing
+
+    obj_index = len(ref_objects)
+    ref_objects.append(
+        {
+            "index": obj_index,
+            "object_type": object_type,
+            "latex_label": latex_label,
+            "source_file": source_file,
+            "line_number": line_number,
+            "line_context": candidate.get("line_context"),
+            "content_excerpt": candidate.get("content_excerpt"),
+        }
+    )
+    non_math_object_index[key] = obj_index
+    return obj_index
+
+
 def link_references(
     statements: list[dict[str, Any]],
     *,
     equation_candidates: list[dict[str, Any]],
     bibliography_registry: dict[str, dict[str, str]],
     non_math_label_scopes: dict[str, str],
+    non_math_label_objects: dict[str, list[dict[str, Any]]],
     aux_label_to_number: dict[str, str],
     aux_bib_key_to_marker: dict[str, str],
     aux_compile_available: bool,
     reference_policy: ReferencePolicy,
 ) -> list[dict[str, Any]]:
-    statement_by_label, statement_by_type_number, statement_by_equation_number = build_statement_registries(
-        statements,
-        aux_label_to_number,
-    )
+    (
+        statement_by_label,
+        statement_by_type_number,
+        statement_by_equation_number,
+        statement_by_equation_label,
+    ) = build_statement_registries(statements, aux_label_to_number)
 
     equation_by_label: dict[str, list[int]] = defaultdict(list)
     equation_by_number: dict[str, list[int]] = defaultdict(list)
@@ -1059,6 +1250,7 @@ def link_references(
     ref_objects: list[dict[str, Any]] = []
     eq_object_index: dict[tuple[str, int, str, str], int] = {}
     bib_object_index: dict[str, int] = {}
+    non_math_object_index: dict[tuple[str, str, str, int], int] = {}
 
     for statement in statements:
         raw_refs: list[dict[str, Any]] = []
@@ -1089,12 +1281,6 @@ def link_references(
                         continue
 
                 if isinstance(command_label, str):
-                    non_math_reason = non_math_label_scopes.get(command_label)
-                    if non_math_reason is not None:
-                        _mark_out_of_scope(ref_copy, non_math_reason)
-                        resolved_refs.append(ref_copy)
-                        continue
-
                     statement_candidates = statement_by_label.get(command_label, [])
                     if len(statement_candidates) == 1:
                         target_stmt = statements[statement_candidates[0]]
@@ -1107,6 +1293,21 @@ def link_references(
                         continue
                     if len(statement_candidates) > 1:
                         _mark_orphan(ref_copy, "ambiguous", len(statement_candidates))
+                        resolved_refs.append(ref_copy)
+                        continue
+
+                    statement_eq_candidates = statement_by_equation_label.get(command_label, [])
+                    if len(statement_eq_candidates) == 1:
+                        target_stmt = statements[statement_eq_candidates[0]]
+                        _link_statement_ref(
+                            ref_copy,
+                            statement_eq_candidates[0],
+                            _primary_target_value(target_stmt),
+                        )
+                        resolved_refs.append(ref_copy)
+                        continue
+                    if len(statement_eq_candidates) > 1:
+                        _mark_orphan(ref_copy, "ambiguous", len(statement_eq_candidates))
                         resolved_refs.append(ref_copy)
                         continue
 
@@ -1125,6 +1326,32 @@ def link_references(
                         continue
                     if len(equation_candidates_by_label) > 1:
                         _mark_orphan(ref_copy, "ambiguous", len(equation_candidates_by_label))
+                        resolved_refs.append(ref_copy)
+                        continue
+
+                    non_math_reason = non_math_label_scopes.get(command_label)
+                    if non_math_reason is not None:
+                        if reference_policy.reference_scope == "math":
+                            _mark_out_of_scope(ref_copy, non_math_reason)
+                            resolved_refs.append(ref_copy)
+                            continue
+
+                        candidates = non_math_label_objects.get(command_label, [])
+                        if len(candidates) == 1:
+                            obj_idx = _create_or_get_non_math_ref_object(
+                                candidates[0],
+                                ref_objects=ref_objects,
+                                non_math_object_index=non_math_object_index,
+                            )
+                            _link_non_math_ref_object_ref(ref_copy, obj_idx, non_math_reason)
+                            resolved_refs.append(ref_copy)
+                            continue
+                        if len(candidates) > 1:
+                            _mark_non_math_orphan(ref_copy, "ambiguous", len(candidates), non_math_reason)
+                            resolved_refs.append(ref_copy)
+                            continue
+
+                        _mark_out_of_scope(ref_copy, non_math_reason)
                         resolved_refs.append(ref_copy)
                         continue
 
@@ -1263,19 +1490,38 @@ def process_paper(
 
     all_statements: list[dict[str, Any]] = []
     source_file_names: list[str] = []
+    raw_tex_contents: dict[Path, str] = {}
+    normalized_tex_contents: dict[Path, str] = {}
     tex_contents: dict[str, str] = {}
 
     for tex_file in tex_files:
         try:
             raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
             normalized_content = normalize_shorthand_env_endings(raw_content)
-            statements = parse_statements(raw_content, tex_file, normalized_content=normalized_content)
-            all_statements.extend(statements)
+            raw_tex_contents[tex_file] = raw_content
+            normalized_tex_contents[tex_file] = normalized_content
             source_file_names.append(tex_file.name)
             tex_contents[tex_file.name] = normalized_content
-            print(f"    {tex_file.name}: {len(statements)} statements")
+            print(f"    Loaded {tex_file.name}")
         except Exception as exc:
             print(f"    Error reading {tex_file}: {exc}")
+
+    statement_env_names, statement_env_to_type = discover_statement_environments(tex_contents)
+
+    for tex_file in tex_files:
+        raw_content = raw_tex_contents.get(tex_file)
+        normalized_content = normalized_tex_contents.get(tex_file)
+        if raw_content is None or normalized_content is None:
+            continue
+        statements = parse_statements(
+            raw_content,
+            tex_file,
+            normalized_content=normalized_content,
+            statement_env_names=statement_env_names,
+            statement_env_to_type=statement_env_to_type,
+        )
+        all_statements.extend(statements)
+        print(f"    {tex_file.name}: {len(statements)} statements")
 
     if len(source_file_names) > 1:
         seen: dict[tuple[str, str], str] = {}
@@ -1300,8 +1546,16 @@ def process_paper(
     aux_label_to_number: dict[str, str] = {}
     aux_bib_key_to_marker: dict[str, str] = {}
     aux_compile_available = False
+    aux_compile_info: dict[str, Any] = {
+        "available": False,
+        "engine": None,
+        "attempts": 0,
+        "had_errors": False,
+    }
     if compile_aux:
-        aux_label_to_number, aux_bib_key_to_marker, aux_compile_available = compile_aux_mappings(source_dir, tex_files)
+        aux_label_to_number, aux_bib_key_to_marker, aux_compile_available, aux_compile_info = compile_aux_mappings(
+            source_dir, tex_files
+        )
 
     blocked_spans = _collect_blocked_spans(all_statements)
     equation_candidates: list[dict[str, Any]] = []
@@ -1317,12 +1571,14 @@ def process_paper(
 
     bibliography_registry = extract_bibliography_registry(source_dir, tex_contents, aux_bib_key_to_marker)
     non_math_label_scopes = collect_non_math_label_scopes(tex_contents)
+    non_math_label_objects = collect_non_math_label_objects(tex_contents)
 
     ref_objects = link_references(
         all_statements,
         equation_candidates=equation_candidates,
         bibliography_registry=bibliography_registry,
         non_math_label_scopes=non_math_label_scopes,
+        non_math_label_objects=non_math_label_objects,
         aux_label_to_number=aux_label_to_number,
         aux_bib_key_to_marker=aux_bib_key_to_marker,
         aux_compile_available=aux_compile_available,
@@ -1336,6 +1592,7 @@ def process_paper(
         "source_files": source_file_names,
         "statements": all_statements,
         "ref_objects": ref_objects,
+        "aux_compile": aux_compile_info,
     }
 
     output_file = paper_dir / "statements.json"
@@ -1433,6 +1690,12 @@ def main() -> int:
         choices=["guarded", "legacy", "off"],
         help="Textual absolute reference parsing mode (gold defaults to guarded, legacy defaults to legacy)",
     )
+    parser.add_argument(
+        "--reference-scope",
+        choices=["math", "all"],
+        default="math",
+        help="Reference resolution scope: math-only (default) or include non-math objects (all)",
+    )
 
     args = parser.parse_args()
 
@@ -1445,6 +1708,7 @@ def main() -> int:
         args.reference_profile,
         enable_bracket_citations=args.enable_bracket_citations,
         textual_absolute_mode=args.textual_absolute_mode,
+        reference_scope=args.reference_scope,
     )
 
     if args.paper_id:

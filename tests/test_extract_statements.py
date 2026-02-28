@@ -3,6 +3,8 @@ from pathlib import Path
 
 from scripts.extract_statements import (
     ReferencePolicy,
+    collect_non_math_label_objects,
+    discover_statement_environments,
     extract_equation_candidates,
     extract_references_from_text,
     link_references,
@@ -118,6 +120,31 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual([item["type"] for item in statements], ["theorem", "definition", "theorem"])
         self.assertEqual([item["statement"] for item in statements], ["A theorem.", "A definition.", "Another theorem."])
 
+    def test_bracket_header_not_used_as_label(self) -> None:
+        tex = r"\begin{theorem}[Fixture Attribution]\label{thm:g}Text.\end{theorem}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["label"], "thm:g")
+
+    def test_label_with_whitespace_after_begin_is_captured(self) -> None:
+        tex = "\\begin{lemma}\n  \\label{lem:space}\nBody.\\end{lemma}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["label"], "lem:space")
+
+    def test_custom_newtheorem_env_is_parsed(self) -> None:
+        tex = "\\newtheorem{teor}{Theorem}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
 
 class ReferenceLinkingTests(unittest.TestCase):
     def _blocked_spans(self, statements: list[dict]) -> list[tuple[int, int]]:
@@ -138,6 +165,7 @@ class ReferenceLinkingTests(unittest.TestCase):
         aux_compile_available: bool = True,
         reference_policy: ReferencePolicy | None = None,
         non_math_label_scopes: dict[str, str] | None = None,
+        non_math_label_objects: dict[str, list[dict]] | None = None,
     ) -> tuple[list[dict], list[dict]]:
         path = Path("paper.tex")
         normalized = normalize_shorthand_env_endings(tex)
@@ -162,6 +190,7 @@ class ReferenceLinkingTests(unittest.TestCase):
                 }
             },
             non_math_label_scopes=non_math_label_scopes or {},
+            non_math_label_objects=non_math_label_objects or {},
             aux_label_to_number={},
             aux_bib_key_to_marker={"smith24": "12"},
             aux_compile_available=aux_compile_available,
@@ -197,6 +226,19 @@ class ReferenceLinkingTests(unittest.TestCase):
         self.assertEqual(ref_objects[0]["object_type"], "equation")
         self.assertEqual(ref_objects[0]["display_number"], "2.4")
         self.assertEqual(ref_objects[0]["line_context"]["prev"], "")
+
+    def test_eqref_to_equation_inside_statement_links_to_statement(self) -> None:
+        tex = (
+            "\\begin{theorem}\\label{thm:one}Statement "
+            "\\begin{equation}\\label{eq:in_stmt}x=y\\end{equation}"
+            "\\end{theorem}\n"
+            "\\begin{remark}By \\\\eqref{eq:in_stmt}.\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex)
+        ref = statements[1]["references"][0]
+        self.assertEqual(ref["target_collection"], "statements")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects, [])
 
     def test_ambiguous_equation_reference_is_orphaned(self) -> None:
         tex = (
@@ -266,6 +308,12 @@ class ReferenceLinkingTests(unittest.TestCase):
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertEqual(absolute_raw, [])
 
+    def test_guarded_textual_mode_accepts_integer_label(self) -> None:
+        text = "By Theorem 12 we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Theorem 12", absolute_raw)
+
     def test_non_math_command_ref_marked_out_of_scope(self) -> None:
         tex = "\\begin{remark}See \\\\ref{fig:main}.\\end{remark}\n"
         statements, _ = self._link(tex, non_math_label_scopes={"fig:main": "figure"})
@@ -274,6 +322,38 @@ class ReferenceLinkingTests(unittest.TestCase):
         self.assertEqual(ref["ref_scope"], "non_math")
         self.assertEqual(ref["out_of_scope_reason"], "figure")
         self.assertEqual(ref["orphan_reason"], "out_of_scope")
+
+    def test_non_math_command_ref_links_when_scope_all(self) -> None:
+        tex = "\\begin{remark}See \\\\ref{fig:main}.\\end{remark}\n"
+        objects = {
+            "fig:main": [
+                {
+                    "object_type": "figure",
+                    "latex_label": "fig:main",
+                    "source_file": "paper.tex",
+                    "line_number": 12,
+                    "line_context": {"prev": "", "line": "line", "next": ""},
+                    "content_excerpt": "figure context",
+                }
+            ]
+        }
+        statements, ref_objects = self._link(
+            tex,
+            reference_policy=ReferencePolicy(reference_scope="all"),
+            non_math_label_scopes={"fig:main": "figure"},
+            non_math_label_objects=objects,
+        )
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref["ref_scope"], "non_math")
+        self.assertEqual(ref_objects[0]["object_type"], "figure")
+
+    def test_collect_non_math_label_objects_extracts_context(self) -> None:
+        tex = "\\begin{figure}\\caption{A}\\label{fig:main}\\end{figure}"
+        objects = collect_non_math_label_objects({"paper.tex": tex})
+        self.assertIn("fig:main", objects)
+        self.assertEqual(objects["fig:main"][0]["object_type"], "figure")
 
     def test_ambiguous_remains_unlinked(self) -> None:
         tex = (
