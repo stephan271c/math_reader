@@ -74,6 +74,35 @@ UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set.policy_eval \
 - `proof`: extracted proof text or `null`
 - `content`: legacy compatibility alias, always equal to `statement`
 
+Each `references[]` entry also includes resolution metadata:
+
+- `resolution_status`: `linked`, `unlinked`, or `out_of_scope`
+- `ref_scope`: `math` or `non_math`
+- `out_of_scope_reason`: `figure`, `table`, `section`, `item`, or `null`
+
+## Precision Profiles for Reference Extraction
+
+Run the precision-first (gold) profile:
+
+```bash
+source .venv/bin/activate
+python -m scripts.extract_statements --all --data-dir data --reference-profile gold
+```
+
+Run legacy-compatible reference parsing:
+
+```bash
+source .venv/bin/activate
+python -m scripts.extract_statements --all --data-dir data --reference-profile legacy
+```
+
+Quality summary for generated `statements.json`:
+
+```bash
+source .venv/bin/activate
+python scripts/analyze_reference_quality.py --data-dir data
+```
+
 ## Migrate existing gold files
 
 Backfill existing files to the same schema (dry-run first):
