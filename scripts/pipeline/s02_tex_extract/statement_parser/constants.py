@@ -31,6 +31,53 @@ for canonical, variants in STATEMENT_ENVIRONMENTS.items():
     for variant in variants:
         ENV_TO_TYPE[variant] = canonical
 
+TYPE_ALIASES: dict[str, str] = {}
+for canonical, variants in STATEMENT_ENVIRONMENTS.items():
+    TYPE_ALIASES[canonical] = canonical
+    for variant in variants:
+        TYPE_ALIASES[variant] = canonical
+
+# Additional shorthand observed in textual references and theorem titles.
+TYPE_ALIASES.update(
+    {
+        "assump": "assumption",
+        "coro": "corollary",
+    }
+)
+
+ABSOLUTE_TYPE_GROUP = "|".join(sorted(TYPE_ALIASES.keys(), key=len, reverse=True))
+
+ABSOLUTE_REFERENCE_RE = re.compile(
+    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
+    r"\.?"
+    r"(?:\s+(?:no\.?|number))?"
+    r"\s*[:#]?\s*"
+    r"[\(\[]?\s*"
+    r"(?P<label>"
+    r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
+    r"|[A-Za-z]\.\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
+    r")"
+    r"\s*[\)\]]?",
+    re.IGNORECASE,
+)
+
+SUBITEM_TRAILING_RE = re.compile(
+    r"(?:\.\(\s*[a-zivxlcdm]+\s*\)|\(\s*[a-zivxlcdm]+\s*\))$",
+    re.IGNORECASE,
+)
+EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
+EQUATION_SUFFIX_STYLE_RE = re.compile(
+    r"^\s*\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
+    re.IGNORECASE,
+)
+EQUATION_STYLE_RE = re.compile(
+    r"^\s*(?:Eq(?:uation)?\.?\s*)?"
+    r"\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\)"
+    r"(?:\s*(?:,|and|-)\s*\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\))*\s*$",
+    re.IGNORECASE,
+)
+BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
+
 PROOF_MARKERS = (
     re.compile(r"\\begin\{proof\*?\}", re.IGNORECASE),
     re.compile(r"\\proof\b", re.IGNORECASE),

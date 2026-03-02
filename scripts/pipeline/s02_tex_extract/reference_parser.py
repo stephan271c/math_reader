@@ -6,68 +6,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
-TYPE_ALIASES: dict[str, str] = {
-    "definition": "definition",
-    "def": "definition",
-    "notation": "notation",
-    "notn": "notation",
-    "assumption": "assumption",
-    "assump": "assumption",
-    "algorithm": "algorithm",
-    "alg": "algorithm",
-    "example": "example",
-    "exercise": "exercise",
-    "problem": "problem",
-    "prob": "problem",
-    "remark": "remark",
-    "rem": "remark",
-    "observation": "observation",
-    "obs": "observation",
-    "lemma": "lemma",
-    "lem": "lemma",
-    "proposition": "proposition",
-    "prop": "proposition",
-    "theorem": "theorem",
-    "thm": "theorem",
-    "corollary": "corollary",
-    "cor": "corollary",
-    "coro": "corollary",
-    "conjecture": "conjecture",
-    "conj": "conjecture",
-    "claim": "claim",
-}
-
-ABSOLUTE_TYPE_GROUP = "|".join(sorted(TYPE_ALIASES.keys(), key=len, reverse=True))
-
-ABSOLUTE_REFERENCE_RE = re.compile(
-    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
-    r"\.?"
-    r"(?:\s+(?:no\.?|number))?"
-    r"\s*[:#]?\s*"
-    r"[\(\[]?\s*"
-    r"(?P<label>"
-    r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
-    r"|[A-Za-z]\.\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
-    r")"
-    r"\s*[\)\]]?",
-    re.IGNORECASE,
-)
-
-EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
-EQUATION_SUFFIX_STYLE_RE = re.compile(
-    r"^\s*\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
-    re.IGNORECASE,
-)
-EQUATION_STYLE_RE = re.compile(
-    r"^\s*(?:Eq(?:uation)?\.?\s*)?"
-    r"\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\)"
-    r"(?:\s*(?:,|and|-)\s*\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\))*\s*$",
-    re.IGNORECASE,
-)
-SUBITEM_TRAILING_RE = re.compile(r"(?:\.\(\s*[a-zivxlcdm]+\s*\)|\(\s*[a-zivxlcdm]+\s*\))$", re.IGNORECASE)
-BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
-CITE_COMMAND_RE = re.compile(
-    r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{[^}]+\}"
+from .statement_parser.constants import (
+    ABSOLUTE_REFERENCE_RE,
+    BRACKET_GROUP_RE,
+    CITE_COMMAND_RE,
+    EQUATION_PAREN_SEGMENT_RE,
+    EQUATION_STYLE_RE,
+    EQUATION_SUFFIX_STYLE_RE,
+    SUBITEM_TRAILING_RE,
+    TYPE_ALIASES,
 )
 
 

@@ -2,16 +2,7 @@
 
 from __future__ import annotations
 
-from .bibliography import extract_bibliography_registry
-from .cleanup import _strip_internal_statement_fields
-from .environment_discovery import discover_statement_environments
-from .equation_candidates import extract_equation_candidates
-from .non_math_labels import collect_non_math_label_objects, collect_non_math_label_scopes
-from .policy import ReferencePolicy, build_reference_policy
-from .reference_extraction import extract_references_from_text
-from .reference_linking import link_references
-from .statement_extraction import _collect_blocked_spans, parse_statements
-from .text_utils import normalize_shorthand_env_endings
+from importlib import import_module
 
 __all__ = [
     "ReferencePolicy",
@@ -28,3 +19,34 @@ __all__ = [
     "normalize_shorthand_env_endings",
     "parse_statements",
 ]
+
+_EXPORT_MODULES = {
+    "ReferencePolicy": ".policy",
+    "build_reference_policy": ".policy",
+    "_collect_blocked_spans": ".statement_extraction",
+    "_strip_internal_statement_fields": ".cleanup",
+    "collect_non_math_label_objects": ".non_math_labels",
+    "collect_non_math_label_scopes": ".non_math_labels",
+    "discover_statement_environments": ".environment_discovery",
+    "extract_bibliography_registry": ".bibliography",
+    "extract_equation_candidates": ".equation_candidates",
+    "extract_references_from_text": ".reference_extraction",
+    "link_references": ".reference_linking",
+    "normalize_shorthand_env_endings": ".text_utils",
+    "parse_statements": ".statement_extraction",
+}
+
+
+def __getattr__(name: str):
+    module_name = _EXPORT_MODULES.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    module = import_module(module_name, __name__)
+    value = getattr(module, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
