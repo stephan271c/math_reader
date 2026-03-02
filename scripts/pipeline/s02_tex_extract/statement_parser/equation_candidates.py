@@ -1,0 +1,80 @@
+"""Extraction of standalone equation reference candidates."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from scripts.pipeline.s02_tex_extract.reference_parser import normalize_reference_label, parse_equation_labels
+
+from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
+from .text_utils import (
+    _extract_line_context,
+    _line_number_from_pos,
+    _line_positions,
+    _span_overlaps,
+    is_position_commented,
+)
+
+
+def extract_equation_candidates(
+    tex_content: str,
+    source_file: str,
+    blocked_spans: list[tuple[int, int]],
+    aux_label_to_number: dict[str, str],
+) -> list[dict[str, Any]]:
+    lines, line_positions = _line_positions(tex_content)
+
+    def line_number(pos: int) -> int:
+        return _line_number_from_pos(line_positions, pos)
+
+    candidates: list[dict[str, Any]] = []
+    for match in EQUATION_ENV_PATTERN.finditer(tex_content):
+        start, end = match.start(), match.end()
+        if is_position_commented(tex_content, start):
+            continue
+        if _span_overlaps(blocked_spans, start, end):
+            continue
+
+        body = match.group("body")
+        labels: list[str] = []
+        for raw_label in LABEL_RE.findall(body):
+            normalized = normalize_reference_label(raw_label)
+            if normalized and normalized not in labels:
+                labels.append(normalized)
+
+        display_numbers: list[str] = []
+        for raw_tag in TAG_RE.findall(body):
+            normalized = normalize_reference_label(raw_tag)
+            if normalized and normalized not in display_numbers:
+                display_numbers.append(normalized)
+
+        for label in labels:
+            mapped = normalize_reference_label(aux_label_to_number.get(label))
+            if mapped and mapped not in display_numbers:
+                display_numbers.append(mapped)
+
+        if not display_numbers:
+            for eq_label in parse_equation_labels(body):
+                if eq_label not in display_numbers:
+                    display_numbers.append(eq_label)
+
+        if not labels and not display_numbers:
+            continue
+
+        stmt_line = line_number(start)
+        line_context = _extract_line_context(lines, stmt_line)
+
+        candidates.append(
+            {
+                "source_file": source_file,
+                "char_start": start,
+                "char_end": end,
+                "line_number": stmt_line,
+                "display_numbers": display_numbers,
+                "latex_labels": labels,
+                "content_excerpt": body.strip()[:220],
+                "line_context": line_context,
+            }
+        )
+
+    return candidates

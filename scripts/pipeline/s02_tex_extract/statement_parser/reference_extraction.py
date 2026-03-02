@@ -1,0 +1,109 @@
+"""Extraction of reference mentions from statement/proof text."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from scripts.pipeline.s02_tex_extract.reference_parser import (
+    find_absolute_references,
+    normalize_reference_label,
+    parse_bracket_citation_items,
+    parse_equation_labels,
+)
+
+from .constants import CITE_COMMAND_RE, EQUATION_MENTION_RE, REF_COMMAND_RE
+from .policy import ReferencePolicy
+
+
+def _split_label_list(raw_labels: str) -> list[str]:
+    labels: list[str] = []
+    for token in raw_labels.split(","):
+        stripped = token.strip()
+        if stripped:
+            labels.append(stripped)
+    return labels
+
+
+def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+
+    for match in REF_COMMAND_RE.finditer(text):
+        cmd = match.group("cmd")
+        for label in _split_label_list(match.group("labels")):
+            refs.append(
+                {
+                    "raw": f"\\{cmd}{{{label}}}",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                    "_ref_label": normalize_reference_label(label),
+                    "_command": cmd.lower(),
+                }
+            )
+
+    for parsed in find_absolute_references(text, mode=reference_policy.textual_absolute_mode):
+        refs.append(
+            {
+                "raw": parsed["raw"],
+                "kind": "absolute",
+                "citation": None,
+                "target": parsed["parsed_label"],
+                "_parsed_type": parsed["parsed_type"],
+                "_parsed_label": parsed["parsed_label"],
+            }
+        )
+
+    for match in EQUATION_MENTION_RE.finditer(text):
+        raw = match.group(0).strip()
+        labels = parse_equation_labels(raw)
+        if not labels:
+            continue
+        refs.append(
+            {
+                "raw": raw,
+                "kind": "absolute",
+                "citation": None,
+                "target": None,
+                "_equation_labels": labels,
+            }
+        )
+
+    for match in CITE_COMMAND_RE.finditer(text):
+        keys = _split_label_list(match.group("keys"))
+        for key in keys:
+            refs.append(
+                {
+                    "raw": f"\\cite{{{key}}}",
+                    "kind": "semantic",
+                    "citation": f"[{key}]",
+                    "target": None,
+                    "_citation_item": key,
+                }
+            )
+
+    if reference_policy.enable_bracket_citations:
+        for item in parse_bracket_citation_items(text):
+            refs.append(
+                {
+                    "raw": f"[{item}]",
+                    "kind": "semantic",
+                    "citation": f"[{item}]",
+                    "target": None,
+                    "_citation_item": item,
+                }
+            )
+
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str | None]] = set()
+    for ref in refs:
+        key = (
+            str(ref.get("kind") or ""),
+            str(ref.get("raw") or ""),
+            ref.get("citation") if isinstance(ref.get("citation"), str) else None,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(ref)
+
+    return deduped
