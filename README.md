@@ -35,9 +35,9 @@
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s01_ingest/select_open_license_math_papers.py
-uv run python scripts/pipeline/s01_ingest/sample_papers_csv.py
-uv run python scripts/pipeline/s01_ingest/download_arxiv_papers.py math_papers_sample_1000.csv --data-dir data
+uv run python -m scripts.pipeline.s01_ingest.select_open_license_math_papers
+uv run python -m scripts.pipeline.s01_ingest.sample_papers_csv
+uv run python -m scripts.pipeline.s01_ingest.download_arxiv_papers math_papers_sample_1000.csv --data-dir data
 ```
 
 ### 2) TeX Extraction (gold statements from source)
@@ -46,23 +46,23 @@ Run extraction:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-profile gold
+uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-profile gold
 ```
 
 Useful variants:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-scope math
-uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-scope all
-uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-profile legacy
+uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-scope math
+uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-scope all
+uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-profile legacy
 ```
 
 Verify extracted statement counts against source environments:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s02_tex_extract/verify_extracted_statements.py --all --data-dir data
+uv run python -m scripts.pipeline.s02_tex_extract.verify_extracted_statements --all --data-dir data
 ```
 
 ### 3) OCR Handoff + Markdown Split
@@ -75,7 +75,7 @@ After OCR markdown files are produced, split them into <=30k chunks:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s03_ocr_prep/split_ocr_markdown.py processed_data/1-100
+uv run python -m scripts.pipeline.s03_ocr_prep.split_ocr_markdown processed_data/1-100
 ```
 
 ### 4) LLM Inference
@@ -84,21 +84,21 @@ OpenRouter-compatible runner:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt NEW.md
+uv run python -m scripts.pipeline.s04_llm_inference.run_openrouter_inference processed_data/1-100 --prompt NEW.md
 ```
 
 NVIDIA runner:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md
+uv run python -m scripts.pipeline.s04_llm_inference.run_nvidia_inference processed_data/1-100 --prompt NEW.md
 ```
 
 Gemini CLI runner:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s04_llm_inference/run_gemini_inference.py processed_data/1-100
+uv run python -m scripts.pipeline.s04_llm_inference.run_gemini_inference processed_data/1-100
 ```
 
 ### 5) Postprocess LLM Output
@@ -107,29 +107,29 @@ Parse response text/code fences into normalized JSON:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s05_postprocess/parse_llm_response_json.py processed_output/1-100
+uv run python -m scripts.pipeline.s05_postprocess.parse_llm_response_json processed_output/1-100
 ```
 
 Repair likely truncated statements:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s05_postprocess/repair_llm_outputs.py processed_output/1-100 --prompt prompt_variant.md
+uv run python -m scripts.pipeline.s05_postprocess.repair_llm_outputs processed_output/1-100 --prompt prompt_variant.md
 ```
 
 Resolve references across part files:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s05_postprocess/resolve_statement_references.py --all --processed-dir processed_output/1-100
+uv run python -m scripts.pipeline.s05_postprocess.resolve_statement_references --all --processed-dir processed_output/1-100
 ```
 
 Optional migration/format utilities:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py --dry-run
-uv run python scripts/pipeline/s05_postprocess/convert_glm5_output_format.py --dry-run
+uv run python -m scripts.pipeline.s05_postprocess.migrate_llm_output_layout --dry-run
+uv run python -m scripts.pipeline.s05_postprocess.convert_glm5_output_format --dry-run
 ```
 
 ### 6) Analysis + Verification
@@ -167,9 +167,9 @@ Other analysis scripts:
 
 ```bash
 source .venv/bin/activate
-uv run python scripts/pipeline/s06_analysis/analyze_reference_quality.py --data-dir data
-uv run python scripts/pipeline/s06_analysis/compare_llm_outputs.py --llm1 GLM-4.7 --llm2 kimi-2.5 --all --processed-dir processed_data/1-100
-uv run python scripts/pipeline/s06_analysis/migrate_gold_proof_schema.py --data-dir data/1-100 --dry-run --rewrite-content --ensure-statement
+uv run python -m scripts.pipeline.s06_analysis.analyze_reference_quality --data-dir data
+uv run python -m scripts.pipeline.s06_analysis.compare_llm_outputs --llm1 GLM-4.7 --llm2 kimi-2.5 --all --processed-dir processed_data/1-100
+uv run python -m scripts.pipeline.s06_analysis.migrate_gold_proof_schema --data-dir data/1-100 --dry-run --rewrite-content --ensure-statement
 ```
 
 ## `statements.json` Output Schema

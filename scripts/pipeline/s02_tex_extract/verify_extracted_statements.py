@@ -12,15 +12,10 @@ Usage:
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
 # Import parsing helpers from extract_statements
-from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import parse_statements
+from .extract_statements_from_tex import parse_statements
 
 
 def count_environments_in_tex(tex_content: str, tex_file: Path) -> dict[str, int]:

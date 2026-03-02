@@ -15,17 +15,9 @@ import argparse
 import json
 import logging
 import re
-import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-
-# Allow direct execution (`python scripts/pipeline/s05_postprocess/resolve_statement_references.py`)
-# by ensuring
-# the repository root is importable.
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from verify_gold_set.normalize import normalize_statement_text
 from verify_gold_set.scoring import score_statements

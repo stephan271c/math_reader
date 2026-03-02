@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from scripts.pipeline.s02_tex_extract.reference_parser import normalize_reference_label
+from ..reference_parser import normalize_reference_label
 
 from .constants import (
     FIGURE_CONTEXT_RE,

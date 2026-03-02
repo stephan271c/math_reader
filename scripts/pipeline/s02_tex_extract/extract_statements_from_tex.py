@@ -6,15 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import sys
 from pathlib import Path
 from typing import Any
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from scripts.pipeline.s02_tex_extract.statement_parser import (
+from .statement_parser import (
     ReferencePolicy,
     _collect_blocked_spans,
     _strip_internal_statement_fields,
@@ -29,7 +23,7 @@ from scripts.pipeline.s02_tex_extract.statement_parser import (
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from scripts.pipeline.s02_tex_extract.source_archive_utils import (
+from .source_archive_utils import (
     compile_aux_mappings,
     detect_file_type,
     extract_source,

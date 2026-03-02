@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from scripts.pipeline.s02_tex_extract.reference_parser import normalize_reference_label, normalize_type, parse_equation_labels
+from ..reference_parser import normalize_reference_label, normalize_type, parse_equation_labels
 
 from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
 from .policy import ReferencePolicy

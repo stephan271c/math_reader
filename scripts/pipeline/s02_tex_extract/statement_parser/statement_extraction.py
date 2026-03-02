@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from scripts.pipeline.s02_tex_extract.reference_parser import normalize_reference_label
+from ..reference_parser import normalize_reference_label
 
 from .constants import ALL_ENV_NAMES, ENV_TO_TYPE, LABEL_RE
 from .text_utils import (
