@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from ..reference_parser import normalize_reference_label, normalize_type, parse_equation_labels
+from .low_level import normalize_reference_label, normalize_type, parse_equation_labels
 
 from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
 from .policy import ReferencePolicy

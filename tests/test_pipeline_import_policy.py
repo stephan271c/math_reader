@@ -59,3 +59,49 @@ def test_pipeline_does_not_bootstrap_sys_path() -> None:
             violations.append(f"{rel}:{node.lineno} sys.path.insert(...)")
 
     assert not violations, "sys.path bootstrap is forbidden in pipeline modules:\n" + "\n".join(violations)
+
+
+def test_pipeline_does_not_import_legacy_tex_parser_modules() -> None:
+    violations: list[str] = []
+    forbidden = {
+        "scripts.pipeline.s02_tex_extract.statement_parser",
+        "scripts.pipeline.s02_tex_extract.reference_parser",
+    }
+
+    for path in _iter_pipeline_python_files():
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        rel = _relative_path(path)
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.name
+                    if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
+                        violations.append(f"{rel}:{node.lineno} import {name}")
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden):
+                    violations.append(f"{rel}:{node.lineno} from {module} import ...")
+
+    assert not violations, "Legacy TeX parser imports are forbidden:\n" + "\n".join(violations)
+
+
+def test_low_level_parser_has_no_relative_imports() -> None:
+    low_level_path = (
+        Path(__file__).resolve().parent.parent
+        / "scripts"
+        / "pipeline"
+        / "s02_tex_extract"
+        / "latex_parser"
+        / "low_level.py"
+    )
+    source = low_level_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(low_level_path))
+
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level > 0:
+            violations.append(f"{low_level_path}:{node.lineno} uses relative import")
+
+    assert not violations, "low_level.py must not depend on sibling parser modules:\n" + "\n".join(violations)

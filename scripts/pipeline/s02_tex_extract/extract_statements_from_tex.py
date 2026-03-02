@@ -8,7 +8,7 @@ import json
 import shutil
 from pathlib import Path
 from typing import Any
-from .statement_parser import (
+from .latex_parser import (
     ReferencePolicy,
     _collect_blocked_spans,
     _strip_internal_statement_fields,

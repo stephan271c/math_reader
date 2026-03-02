@@ -1,4 +1,4 @@
-"""Parsing and reference-linking helpers for statement extraction."""
+"""LaTeX parsing and reference-linking helpers for statement extraction."""
 
 from __future__ import annotations
 

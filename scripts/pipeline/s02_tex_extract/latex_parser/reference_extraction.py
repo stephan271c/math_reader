@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..reference_parser import (
+from .low_level import (
     find_absolute_references,
     normalize_reference_label,
     parse_bracket_citation_items,

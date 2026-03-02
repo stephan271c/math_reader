@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..reference_parser import normalize_type
+from .low_level import normalize_type
 
 from .constants import ALL_ENV_NAMES, ENV_TO_TYPE, NEWTHEOREM_RE
 from .text_utils import is_position_commented

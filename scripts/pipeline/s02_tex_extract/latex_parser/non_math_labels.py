@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from ..reference_parser import normalize_reference_label
+from .low_level import normalize_reference_label
 
 from .constants import (
     FIGURE_CONTEXT_RE,
