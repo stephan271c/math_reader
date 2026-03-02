@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.migrate_gold_proofs import migrate_file, split_statement_and_proof
+from scripts.pipeline.s06_analysis.migrate_gold_proof_schema import migrate_file, split_statement_and_proof
 
 
 class MigrateGoldProofsTests(unittest.TestCase):

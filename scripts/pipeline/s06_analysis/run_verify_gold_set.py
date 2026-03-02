@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Compatibility script entrypoint for statement verification CLI."""
+"""Stage-6 script entrypoint for statement verification CLI."""
+
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from verify_gold_set.cli import main
 

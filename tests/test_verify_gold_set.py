@@ -1036,7 +1036,13 @@ class VerifyGoldSetTests(unittest.TestCase):
             root = Path(tmpdir)
             data_dir = root / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
-            script = Path(__file__).resolve().parent.parent / "verify_gold_set.py"
+            script = (
+                Path(__file__).resolve().parent.parent
+                / "scripts"
+                / "pipeline"
+                / "s06_analysis"
+                / "run_verify_gold_set.py"
+            )
             result = subprocess.run(
                 [sys.executable, str(script), "--all", "--data-dir", str(data_dir)],
                 capture_output=True,

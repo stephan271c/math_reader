@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.repair_llm_output import (
+from scripts.pipeline.s05_postprocess.repair_llm_outputs import (
     build_repair_slice,
     find_statement_start_offset,
     is_suspicious_statement,

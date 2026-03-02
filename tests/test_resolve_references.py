@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.resolve_references import resolve_directory
+from scripts.pipeline.s05_postprocess.resolve_statement_references import resolve_directory
 
 
 def write_part_json(

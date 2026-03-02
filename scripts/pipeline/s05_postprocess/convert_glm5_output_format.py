@@ -5,7 +5,7 @@ to a flattened format with usage, reasoning, and response fields, writing
 output to the corresponding processed_output/*/GLM-5/ directories.
 
 Usage:
-    python convert_glm5.py [--dry-run] [--batch BATCH]
+    python scripts/pipeline/s05_postprocess/convert_glm5_output_format.py [--dry-run] [--batch BATCH]
 """
 
 import argparse
@@ -15,9 +15,9 @@ import re
 import sys
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
-INPUT_ROOT = BASE_DIR / "processed_data"
-OUTPUT_ROOT = BASE_DIR / "processed_output"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+INPUT_ROOT = REPO_ROOT / "processed_data"
+OUTPUT_ROOT = REPO_ROOT / "processed_output"
 GLM5_DIRNAME = "GLM-5"
 
 logging.basicConfig(

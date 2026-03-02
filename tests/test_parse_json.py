@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.parse_json import process_file
+from scripts.pipeline.s05_postprocess.parse_llm_response_json import process_file
 
 
 class ParseJsonTests(unittest.TestCase):

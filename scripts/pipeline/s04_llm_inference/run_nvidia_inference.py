@@ -10,9 +10,9 @@ Features:
     - Streaming support for NVIDIA's SSE-based responses
 
 Usage:
-    python nvidia.py processed_data/1-100 --prompt NEW.md
-    python nvidia.py processed_data/1-100 --prompt NEW.md --dry-run
-    python nvidia.py processed_data/1-100 --prompt NEW.md --concurrency 5
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md --dry-run
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md --concurrency 5
 """
 import argparse
 import asyncio
@@ -422,19 +422,19 @@ def main() -> int:
         epilog="""\
 Examples:
     # Process all papers with concurrent requests
-    python nvidia.py processed_data/1-100 --prompt NEW.md
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md
 
     # Use 10 concurrent requests
-    python nvidia.py processed_data/1-100 --prompt NEW.md -c 10
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md -c 10
 
     # Dry run to see what would be processed
-    python nvidia.py processed_data/1-100 --prompt NEW.md --dry-run
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md --dry-run
 
     # Process single paper directory
-    python nvidia.py processed_data/1-100/2012.40044 --prompt NEW.md
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100/2012.40044 --prompt NEW.md
 
     # Use different model with verbose output
-    python nvidia.py processed_data/1-100 --prompt NEW.md \\
+    python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md \\
         --model nvidia/llama-3.1-nemotron-70b-instruct -v
         """,
     )
@@ -480,7 +480,7 @@ Examples:
         "--existing-model",
         type=str,
         default=None,
-        help="Check this model folder for existing outputs (e.g., 'GLM-5' to resume from openrouter_process.py)",
+        help="Check this model folder for existing outputs (e.g., 'GLM-5' to resume from run_openrouter_inference.py)",
     )
     parser.add_argument(
         "-v", "--verbose",

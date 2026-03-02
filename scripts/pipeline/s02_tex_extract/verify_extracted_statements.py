@@ -6,16 +6,21 @@ This script compares parser-extractable statement counts in raw TeX files
 against what was extracted to statements.json.
 
 Usage:
-    python verify_statements.py --paper-id 2012.40007
-    python verify_statements.py --all
+    python scripts/pipeline/s02_tex_extract/verify_extracted_statements.py --paper-id 2012.40007
+    python scripts/pipeline/s02_tex_extract/verify_extracted_statements.py --all
 """
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 # Import parsing helpers from extract_statements
-from scripts.extract_statements import parse_statements
+from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import parse_statements
 
 
 def count_environments_in_tex(tex_content: str, tex_file: Path) -> dict[str, int]:
@@ -219,7 +224,7 @@ def main():
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(__file__).parent / "data",
+        default=Path(__file__).resolve().parents[3] / "data",
         help="Path to the data directory"
     )
     

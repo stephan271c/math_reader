@@ -9,9 +9,9 @@ Features:
     - Graceful interruption: Ctrl+C waits for in-flight requests to complete
 
 Usage:
-    python openrouter_process.py processed_data/1-100 --prompt prompt.md
-    python openrouter_process.py processed_data/1-100 --prompt prompt.md --dry-run
-    python scripts/openrouter_process.py processed_data/401-500 --prompt prompt.md --concurrency 18
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md --dry-run
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/401-500 --prompt prompt.md --concurrency 18
 """
 import argparse
 import asyncio
@@ -414,19 +414,19 @@ def main() -> int:
         epilog="""
 Examples:
     # Process all papers with concurrent requests
-    python openrouter_process.py processed_data/1-100 --prompt prompt.md
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md
     
     # Use 10 concurrent requests
-    python openrouter_process.py processed_data/1-100 --prompt prompt.md -c 10
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md -c 10
     
     # Dry run to see what would be processed
-    python openrouter_process.py processed_data/1-100 --prompt prompt.md --dry-run
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md --dry-run
     
     # Process single paper directory
-    python openrouter_process.py processed_data/1-100/2012.40044 --prompt prompt.md
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100/2012.40044 --prompt prompt.md
     
     # Use different model with verbose output
-    python openrouter_process.py processed_data/1-100 --prompt prompt.md \\
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md \\
         --model google/gemini-2.0-flash-001 -v
         """,
     )

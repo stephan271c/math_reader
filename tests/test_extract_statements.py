@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from scripts.extract_statements import (
+from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     ReferencePolicy,
     collect_non_math_label_objects,
     discover_statement_environments,

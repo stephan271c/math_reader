@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from scripts.reference_extraction import (
+from scripts.pipeline.s02_tex_extract.reference_parser import (
     find_absolute_references,
     normalize_reference_label,
     normalize_type,

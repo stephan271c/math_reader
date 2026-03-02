@@ -14,12 +14,17 @@ import asyncio
 import json
 import logging
 import re
+import sys
 from pathlib import Path
 from typing import Any, Iterable
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from rapidfuzz import fuzz
 
-from scripts.parse_json import extract_json_from_text
+from scripts.pipeline.s05_postprocess.parse_llm_response_json import extract_json_from_text
 
 logger = logging.getLogger(__name__)
 
@@ -312,7 +317,7 @@ async def query_repair_response(
     model: str,
 ) -> dict[str, Any]:
     # Imported lazily so helper functions can be unit-tested without OpenRouter deps.
-    from scripts.openrouter_process import get_client, send_to_openrouter
+    from scripts.pipeline.s04_llm_inference.run_openrouter_inference import get_client, send_to_openrouter
 
     client = get_client()
     return await send_to_openrouter(client=client, content=markdown_text, system_prompt=prompt_text, model=model)

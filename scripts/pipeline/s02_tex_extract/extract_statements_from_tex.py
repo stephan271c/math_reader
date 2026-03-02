@@ -6,10 +6,15 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
-from scripts.extract_statements_parser import (
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.pipeline.s02_tex_extract.statement_parser import (
     ReferencePolicy,
     _collect_blocked_spans,
     _strip_internal_statement_fields,
@@ -24,7 +29,7 @@ from scripts.extract_statements_parser import (
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from scripts.extract_statements_source import (
+from scripts.pipeline.s02_tex_extract.source_archive_utils import (
     compile_aux_mappings,
     detect_file_type,
     extract_source,
@@ -233,7 +238,7 @@ def main() -> int:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(__file__).parent / "data",
+        default=Path(__file__).resolve().parents[3] / "data",
         help="Path to the data directory (default: ./data)",
     )
     parser.add_argument(

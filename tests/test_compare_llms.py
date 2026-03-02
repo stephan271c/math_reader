@@ -13,7 +13,7 @@ from verify_gold_set.io import (
 )
 from verify_gold_set.types import ThresholdConfig
 
-from compare_llms import compare_llms_for_paper
+from scripts.pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
 
 
 class TestCandidatesToGoldStatements(unittest.TestCase):

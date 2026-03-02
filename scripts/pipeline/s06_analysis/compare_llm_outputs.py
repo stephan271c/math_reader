@@ -8,13 +8,13 @@ Reuses the fuzzy-matching engine from the ``verify_gold_set`` package.
 
 Usage
 -----
-    python compare_llms.py \
+    python scripts/pipeline/s06_analysis/compare_llm_outputs.py \
         --llm1 GLM-4.7 \
         --llm2 kimi-2.5 \
         --paper-id 2012.40007 \
         --processed-dir processed_data/1-100
 
-    python compare_llms.py \
+    python scripts/pipeline/s06_analysis/compare_llm_outputs.py \
         --llm1 GLM-4.7 \
         --llm2 kimi-2.5 \
         --all \
@@ -28,6 +28,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from verify_gold_set.io import (
     candidates_to_gold_statements,

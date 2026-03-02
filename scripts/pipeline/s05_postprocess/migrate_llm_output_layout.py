@@ -2,23 +2,23 @@
 
 Moves any JSON files sitting directly in llm_output/ directories into
 llm_output/<model_name>/, so they conform to the new per-model layout
-used by openrouter_process.py.
+used by run_openrouter_inference.py.
 
 Usage:
     # Dry run (preview what would be moved)
-    python scripts/migrate_llm_output.py --dry-run
+    python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py --dry-run
 
     # Actually move the files
-    python scripts/migrate_llm_output.py
+    python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py
 
     # Use a different model name
-    python scripts/migrate_llm_output.py --model "other/model-name"
+    python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py --model "other/model-name"
 """
 import argparse
 import shutil
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MODEL = "z-ai/glm-5"
 
 SEARCH_DIRS = [

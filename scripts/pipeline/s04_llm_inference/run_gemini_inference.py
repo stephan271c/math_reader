@@ -1,3 +1,9 @@
+"""Run Gemini CLI over split markdown chunks and write llm_output JSON files.
+
+Usage:
+    python scripts/pipeline/s04_llm_inference/run_gemini_inference.py processed_data/1-100
+"""
+
 import os
 import subprocess
 import sys
@@ -54,8 +60,8 @@ def process_directory(base_dir):
 
 if __name__ == '__main__':
     if len(sys.argv) != 2:
-        print("Usage: python run_gemini.py <directory>")
-        print("Example: uv run python run_gemini.py processed_data/1-100")
+        print("Usage: python scripts/pipeline/s04_llm_inference/run_gemini_inference.py <directory>")
+        print("Example: uv run python scripts/pipeline/s04_llm_inference/run_gemini_inference.py processed_data/1-100")
         sys.exit(1)
     
     process_directory(sys.argv[1])

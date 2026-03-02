@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import scripts.split_md as split_md
+import scripts.pipeline.s03_ocr_prep.split_ocr_markdown as split_md
 
 
 class SplitMarkdownTests(unittest.TestCase):
@@ -342,7 +342,7 @@ class SplitMarkdownTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "scripts/split_md.py",
+                    "scripts/pipeline/s03_ocr_prep/split_ocr_markdown.py",
                     str(input_path),
                     "--limit",
                     "10",
@@ -364,7 +364,7 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_exits_nonzero(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "scripts/split_md.py", "does_not_exist.md"],
+            [sys.executable, "scripts/pipeline/s03_ocr_prep/split_ocr_markdown.py", "does_not_exist.md"],
             cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
@@ -376,7 +376,7 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "scripts/split_md.py", "does_not_exist.md"],
+            [sys.executable, "scripts/pipeline/s03_ocr_prep/split_ocr_markdown.py", "does_not_exist.md"],
             cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
@@ -387,7 +387,7 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "scripts/split_md.py", "--verbose", "does_not_exist.md"],
+            [sys.executable, "scripts/pipeline/s03_ocr_prep/split_ocr_markdown.py", "--verbose", "does_not_exist.md"],
             cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,

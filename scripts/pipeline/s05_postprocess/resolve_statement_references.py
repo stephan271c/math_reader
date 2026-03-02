@@ -20,9 +20,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-# Allow direct execution (`python scripts/resolve_references.py`) by ensuring
+# Allow direct execution (`python scripts/pipeline/s05_postprocess/resolve_statement_references.py`)
+# by ensuring
 # the repository root is importable.
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 

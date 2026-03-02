@@ -3,7 +3,7 @@
 Sends a single request to the GLM endpoint to check connectivity.
 
 Usage:
-    python test_glm.py
+    python scripts/diagnostics/check_glm_api.py
 """
 import asyncio
 import os

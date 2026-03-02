@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.verify_statements import count_environments_in_tex, find_paper_directory, iter_paper_directories
+from scripts.pipeline.s02_tex_extract.verify_extracted_statements import count_environments_in_tex, find_paper_directory, iter_paper_directories
 
 
 class VerifyStatementsDiscoveryTests(unittest.TestCase):

@@ -1,5 +1,6 @@
-# Schema of arxiv-metadata-oai-snapshot.json 
+# arXiv Metadata Pipeline
 
+## Snapshot Schema (`arxiv-metadata-oai-snapshot.json`)
 
 | Attribute | Type | Description / Sample |
 | :--- | :--- | :--- |
@@ -18,15 +19,122 @@
 | `update_date` | `str` | Last update date (`YYYY-MM-DD`) |
 | `authors_parsed` | `list` | Structured authors list (`[['Surname', 'Initials', ''], ...]`) |
 
+## Pipeline Layout
 
-First we ran the `extract_math_papers.py` to get a list of CC papers. then we sampled 1000 of them. then we have a script to extract pdf and soruce.
+- `scripts/pipeline/s01_ingest`: paper selection and download
+- `scripts/pipeline/s02_tex_extract`: source `.tex` extraction + gold statement generation
+- `scripts/pipeline/s03_ocr_prep`: OCR handoff contract + markdown splitting
+- `scripts/pipeline/s04_llm_inference`: provider runners (OpenRouter/NVIDIA/Gemini)
+- `scripts/pipeline/s05_postprocess`: parse/repair/resolve/migrate LLM outputs
+- `scripts/pipeline/s06_analysis`: verification, comparison, reporting utilities
+- `scripts/diagnostics`: one-off diagnostics and connectivity checks
 
+## End-to-End Runbook
 
-# How to download arxiv papers
+### 1) Ingest: Select + Sample + Download
 
-## Verify Gold Set (1-100)
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s01_ingest/select_open_license_math_papers.py
+uv run python scripts/pipeline/s01_ingest/sample_papers_csv.py
+uv run python scripts/pipeline/s01_ingest/download_arxiv_papers.py math_papers_sample_1000.csv --data-dir data
+```
 
-Standard policy command (balanced + accept covered + reorder recovery + `min_partial=75`):
+### 2) TeX Extraction (gold statements from source)
+
+Run extraction:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-profile gold
+```
+
+Useful variants:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-scope math
+uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-scope all
+uv run python scripts/pipeline/s02_tex_extract/extract_statements_from_tex.py --all --data-dir data --reference-profile legacy
+```
+
+Verify extracted statement counts against source environments:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s02_tex_extract/verify_extracted_statements.py --all --data-dir data
+```
+
+### 3) OCR Handoff + Markdown Split
+
+OCR is external to this repository. Contract is documented in:
+
+- `scripts/pipeline/s03_ocr_prep/OCR_HANDOFF.md`
+
+After OCR markdown files are produced, split them into <=30k chunks:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s03_ocr_prep/split_ocr_markdown.py processed_data/1-100
+```
+
+### 4) LLM Inference
+
+OpenRouter-compatible runner:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt NEW.md
+```
+
+NVIDIA runner:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s04_llm_inference/run_nvidia_inference.py processed_data/1-100 --prompt NEW.md
+```
+
+Gemini CLI runner:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s04_llm_inference/run_gemini_inference.py processed_data/1-100
+```
+
+### 5) Postprocess LLM Output
+
+Parse response text/code fences into normalized JSON:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s05_postprocess/parse_llm_response_json.py processed_output/1-100
+```
+
+Repair likely truncated statements:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s05_postprocess/repair_llm_outputs.py processed_output/1-100 --prompt prompt_variant.md
+```
+
+Resolve references across part files:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s05_postprocess/resolve_statement_references.py --all --processed-dir processed_output/1-100
+```
+
+Optional migration/format utilities:
+
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py --dry-run
+uv run python scripts/pipeline/s05_postprocess/convert_glm5_output_format.py --dry-run
+```
+
+### 6) Analysis + Verification
+
+Verify against gold set (policy settings):
 
 ```bash
 source .venv/bin/activate
@@ -39,23 +147,13 @@ UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set \
   --min-partial 75
 ```
 
-Equivalent helper script:
+Equivalent helper:
 
 ```bash
-./scripts/verify_gold_set_1_100.sh
+./scripts/pipeline/s06_analysis/run_verify_gold_set_1_100.sh
 ```
 
-Baseline command (balanced defaults):
-
-```bash
-source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set \
-  --all \
-  --data-dir data/1-100 \
-  --processed-dir processed_output/1-100
-```
-
-Generate baseline vs policy summaries and residual-failure report:
+Generate policy evaluation report:
 
 ```bash
 source .venv/bin/activate
@@ -65,84 +163,26 @@ UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set.policy_eval \
   --output-json reports/verify_gold_set/1-100/policy_evaluation.json
 ```
 
-## statements.json output schema
+Other analysis scripts:
 
-`extract_statements.py` writes these fields for each entry:
+```bash
+source .venv/bin/activate
+uv run python scripts/pipeline/s06_analysis/analyze_reference_quality.py --data-dir data
+uv run python scripts/pipeline/s06_analysis/compare_llm_outputs.py --llm1 GLM-4.7 --llm2 kimi-2.5 --all --processed-dir processed_data/1-100
+uv run python scripts/pipeline/s06_analysis/migrate_gold_proof_schema.py --data-dir data/1-100 --dry-run --rewrite-content --ensure-statement
+```
+
+## `statements.json` Output Schema
+
+Each statement entry contains:
 
 - `type`, `label`, `source_file`, `line_number`
 - `statement`: canonical statement text (proof removed)
 - `proof`: extracted proof text or `null`
-- `content`: legacy compatibility alias, always equal to `statement`
+- `content`: legacy alias, equal to `statement`
 
-Each `references[]` entry also includes resolution metadata:
+Each `references[]` entry may contain:
 
 - `resolution_status`: `linked`, `unlinked`, or `out_of_scope`
 - `ref_scope`: `math` or `non_math`
 - `out_of_scope_reason`: `figure`, `table`, `section`, `item`, or `null`
-
-## Precision Profiles for Reference Extraction
-
-LaTeX aux extraction assumes a full TeX install is available:
-
-```bash
-sudo apt install texlive-full
-```
-
-Run the precision-first (gold) profile:
-
-```bash
-source .venv/bin/activate
-python -m scripts.extract_statements --all --data-dir data --reference-profile gold
-```
-
-Resolve math-only references (default behavior):
-
-```bash
-source .venv/bin/activate
-python -m scripts.extract_statements --all --data-dir data --reference-scope math
-```
-
-Resolve non-math refs (figure/table/section/item) into `ref_objects` too:
-
-```bash
-source .venv/bin/activate
-python -m scripts.extract_statements --all --data-dir data --reference-scope all
-```
-
-Run legacy-compatible reference parsing:
-
-```bash
-source .venv/bin/activate
-python -m scripts.extract_statements --all --data-dir data --reference-profile legacy
-```
-
-Quality summary for generated `statements.json`:
-
-```bash
-source .venv/bin/activate
-python scripts/analyze_reference_quality.py --data-dir data
-```
-
-## Migrate existing gold files
-
-Backfill existing files to the same schema (dry-run first):
-
-```bash
-source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python scripts/migrate_gold_proofs.py \
-  --data-dir data/1-100 \
-  --dry-run \
-  --rewrite-content \
-  --ensure-statement
-```
-
-Write changes in place:
-
-```bash
-source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python scripts/migrate_gold_proofs.py \
-  --data-dir data/1-100 \
-  --no-dry-run \
-  --rewrite-content \
-  --ensure-statement
-```
