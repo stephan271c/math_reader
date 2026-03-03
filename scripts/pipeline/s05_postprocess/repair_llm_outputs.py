@@ -17,9 +17,9 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from llm_io.discovery import iter_llm_part_json_files
+from llm_io.payloads import parse_response_entries
 from rapidfuzz import fuzz
-
-from .parse_llm_response_json import extract_json_from_text
 
 logger = logging.getLogger(__name__)
 
@@ -58,16 +58,7 @@ def is_suspicious_statement(text: str, short_statement_max_chars: int = DEFAULT_
 
 
 def parse_response_list(value: Any) -> list[dict[str, Any]]:
-    if isinstance(value, list):
-        return [item for item in value if isinstance(item, dict)]
-    if isinstance(value, str):
-        extracted = extract_json_from_text(value)
-        if extracted is None:
-            return []
-        parsed = json.loads(extracted)
-        if isinstance(parsed, list):
-            return [item for item in parsed if isinstance(item, dict)]
-    return []
+    return parse_response_entries(value)
 
 
 def _statement_identity(item: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -190,8 +181,13 @@ def suspicious_indices_from_report(
     hint_min_partial: float = DEFAULT_HINT_MIN_PARTIAL,
     include_covered_hints: bool = False,
 ) -> set[int]:
-    report_path = llm_file.parent / "verification_report.json"
-    if not report_path.exists():
+    report_paths: list[Path] = [llm_file.parent / "verification_report.json"]
+    for parent in llm_file.parents:
+        if parent.name == "llm_output":
+            report_paths.append(parent / "verification_report.json")
+            break
+    report_path = next((path for path in report_paths if path.exists()), None)
+    if report_path is None:
         return set()
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -232,9 +228,19 @@ def find_split_markdown(llm_file: Path, payload: dict[str, Any]) -> Path | None:
 
     if PART_FILE_RE.match(llm_file.name):
         stem = llm_file.stem
-        candidate = llm_file.parent.parent / "split" / f"{stem}.md"
-        if candidate.exists():
-            return candidate
+        llm_output_dir: Path | None = None
+        for parent in llm_file.parents:
+            if parent.name == "llm_output":
+                llm_output_dir = parent
+                break
+        if llm_output_dir is not None:
+            candidate = llm_output_dir.parent / "split" / f"{stem}.md"
+            if candidate.exists():
+                return candidate
+
+        legacy_candidate = llm_file.parent.parent / "split" / f"{stem}.md"
+        if legacy_candidate.exists():
+            return legacy_candidate
     return None
 
 
@@ -296,14 +302,22 @@ def build_repair_slice(
 
 
 def iter_llm_output_files(input_path: Path) -> Iterable[Path]:
-    if input_path.is_file():
-        if input_path.suffix == ".json" and input_path.name != "verification_report.json":
-            yield input_path
-        return
-    for path in sorted(input_path.rglob("llm_output/*.json")):
+    for path in iter_llm_part_json_files(input_path):
         if path.name == "verification_report.json":
             continue
         yield path
+
+
+def _finish_reason_from_completion(payload: dict[str, Any], fallback: Any = None) -> Any:
+    finish_reason = payload.get("finish_reason", fallback)
+    if isinstance(finish_reason, str):
+        return finish_reason
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        choice_finish_reason = choices[0].get("finish_reason")
+        if isinstance(choice_finish_reason, str):
+            return choice_finish_reason
+    return fallback
 
 
 async def query_repair_response(
@@ -390,7 +404,7 @@ async def repair_single_file(
 
         attempts += 1
         repair_result = await query_repair_response(markdown_text=slice_text, prompt_text=prompt_text, model=model)
-        repaired_response = parse_response_list(repair_result.get("content"))
+        repaired_response = parse_response_list(repair_result)
         if not repaired_response:
             continue
         parseable_attempts += 1
@@ -398,7 +412,7 @@ async def repair_single_file(
         merged, replaced = merge_repaired_response(merged, repaired_response, suspicious_indices={idx})
         replaced_total += replaced
         latest_usage = repair_result.get("usage", latest_usage)
-        latest_finish_reason = repair_result.get("finish_reason", latest_finish_reason)
+        latest_finish_reason = _finish_reason_from_completion(repair_result, latest_finish_reason)
         model_name = repair_result.get("model")
         if isinstance(model_name, str) and model_name.strip():
             latest_model = model_name

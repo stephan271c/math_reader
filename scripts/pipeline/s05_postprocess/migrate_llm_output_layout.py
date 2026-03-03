@@ -18,6 +18,8 @@ import argparse
 import shutil
 from pathlib import Path
 
+from llm_io.model_paths import sanitize_model_name
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MODEL = "z-ai/glm-5"
 
@@ -25,12 +27,6 @@ SEARCH_DIRS = [
     PROJECT_ROOT / "processed_data",
     PROJECT_ROOT / "processed_output",
 ]
-
-
-def sanitize_model_name(model: str) -> str:
-    """Convert model identifier to a filesystem-safe directory name."""
-    return model.replace("/", "_")
-
 
 def find_files_to_migrate(search_dirs: list[Path], model: str) -> list[tuple[Path, Path]]:
     """Find JSON files directly in llm_output/ dirs (not already in a subdirectory).

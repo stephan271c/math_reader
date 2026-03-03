@@ -26,6 +26,7 @@ from typing import Iterator, Optional
 
 import aiohttp
 from dotenv import load_dotenv
+from llm_io.model_paths import llm_output_path_for_split
 
 # Load environment variables
 load_dotenv()
@@ -59,33 +60,6 @@ def find_split_files(input_path: Path) -> Iterator[Path]:
     # Search for split files in directory structure
     for split_file in sorted(input_path.rglob("split/*_part_*.md")):
         yield split_file
-
-
-def sanitize_model_name(model: str) -> str:
-    """Convert a model identifier to a filesystem-safe directory name.
-
-    Example: 'moonshotai/kimi-k2.5' -> 'moonshotai_kimi-k2.5'
-    """
-    return model.replace("/", "_")
-
-
-def get_output_path(split_file: Path, model: str, existing_model: Optional[str] = None) -> Path:
-    """Get the output path for an LLM response.
-
-    For input: .../split/2012.40044_part_001.md  (model='moonshotai/kimi-k2.5')
-    Returns:   .../llm_output/moonshotai_kimi-k2.5/2012.40044_part_001.json
-
-    Args:
-        split_file: Path to the split markdown file
-        model: Model name to use for output folder
-        existing_model: If set, check this folder for existing outputs (for resume)
-    """
-    split_dir = split_file.parent
-    paper_dir = split_dir.parent
-    # Use existing_model for output path if specified, otherwise use model
-    output_model = existing_model if existing_model else model
-    output_dir = paper_dir / "llm_output" / sanitize_model_name(output_model)
-    return output_dir / f"{split_file.stem}.json"
 
 
 async def send_to_nvidia(
@@ -310,7 +284,7 @@ async def process_files_async(
     skipped = 0
 
     for idx, split_file in enumerate(split_files, 1):
-        output_path = get_output_path(split_file, model, existing_model)
+        output_path = llm_output_path_for_split(split_file, model, output_model=existing_model)
 
         if skip_existing and output_path.exists():
             logger.debug("Skipping (output exists): %s", split_file)

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from llm_io.discovery import discover_paper_ids_from_llm_parts
 from statement_verifier.io import (
     candidates_to_gold_statements,
     find_llm_subdir,
@@ -149,13 +150,7 @@ def compare_llms_for_paper(
 
 def discover_paper_ids(processed_dir: Path) -> list[str]:
     """Find all paper IDs that have llm_output directories."""
-    paper_ids: set[str] = set()
-    for llm_output_dir in processed_dir.rglob("llm_output"):
-        if llm_output_dir.is_dir():
-            # Path is like: .../paper_id/paper_id/paper_id/llm_output
-            paper_id = llm_output_dir.parent.name
-            paper_ids.add(paper_id)
-    return sorted(paper_ids)
+    return discover_paper_ids_from_llm_parts(processed_dir)
 
 
 def build_parser() -> argparse.ArgumentParser:

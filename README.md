@@ -103,25 +103,26 @@ uv run python -m scripts.pipeline.s04_llm_inference.run_gemini_inference process
 
 ### 5) Postprocess LLM Output
 
-Parse response text/code fences into normalized JSON:
+Parse raw model payloads into normalized JSON (supports `llm_output/<model>/*_part_*.json`):
 
 ```bash
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.parse_llm_response_json processed_output/1-100
+uv run python -m scripts.pipeline.s05_postprocess.parse_llm_response_json processed_data/1-100
 ```
 
-Repair likely truncated statements:
+Repair likely truncated statements (model subdirectories supported):
 
 ```bash
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.repair_llm_outputs processed_output/1-100 --prompt prompt_variant.md
+uv run python -m scripts.pipeline.s05_postprocess.repair_llm_outputs processed_data/1-100 --prompt prompt_variant.md
 ```
 
-Resolve references across part files:
+Resolve references across part files for one paper/model directory:
 
 ```bash
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.resolve_statement_references --all --processed-dir processed_output/1-100
+uv run python -m scripts.pipeline.s05_postprocess.resolve_statement_references \
+  --input processed_output/1-100/<paper>/<paper>/<paper>/llm_output/<model>
 ```
 
 Optional migration/format utilities:

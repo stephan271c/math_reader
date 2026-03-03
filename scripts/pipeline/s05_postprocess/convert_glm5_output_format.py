@@ -11,9 +11,10 @@ Usage:
 import argparse
 import json
 import logging
-import re
 import sys
 from pathlib import Path
+
+from llm_io.payloads import normalize_llm_payload
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 INPUT_ROOT = REPO_ROOT / "processed_data"
@@ -25,24 +26,6 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-
-def extract_json_from_content(content: str | None) -> list | dict:
-    """Parse JSON from the message content, stripping markdown code fences."""
-    if not content:
-        return []
-
-    # Strip markdown code fences like ```json ... ```
-    stripped = content.strip()
-    match = re.match(r"^```(?:json)?\s*\n(.*?)```\s*$", stripped, re.DOTALL)
-    if match:
-        stripped = match.group(1).strip()
-
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return []
-
 
 def convert_file(input_path: Path, output_path: Path, dry_run: bool = False) -> bool:
     """Convert a single GLM-5 JSON file to the processed output format.
@@ -56,46 +39,11 @@ def convert_file(input_path: Path, output_path: Path, dry_run: bool = False) -> 
         logger.error("Failed to read %s: %s", input_path, e)
         return False
 
-    raw = data.get("raw_completion", {})
-    choices = raw.get("choices", [])
-    usage_raw = raw.get("usage", {})
-    model = raw.get("model", "glm-5")
-
-    # Extract usage
-    usage = {
-        "completion_tokens": usage_raw.get("completion_tokens"),
-        "prompt_tokens": usage_raw.get("prompt_tokens"),
-        "total_tokens": usage_raw.get("total_tokens"),
-    }
-
-    # Extract reasoning from first choice
-    reasoning_content = None
-    message_content = None
-    if choices:
-        message = choices[0].get("message", {})
-        reasoning_content = message.get("reasoning_content")
-        message_content = message.get("content")
-
-    # Format reasoning as a list (matching existing z-ai_glm-5 output format)
-    reasoning = []
-    if reasoning_content:
-        reasoning.append({
-            "format": "unknown",
-            "index": 0,
-            "type": "reasoning.text",
-            "text": reasoning_content,
-        })
-
-    # Parse the response JSON from the content
-    response = extract_json_from_content(message_content)
-
-    output = {
-        "source_file": data.get("source_file"),
-        "model": model,
-        "usage": usage,
-        "reasoning": reasoning,
-        "response": response,
-    }
+    try:
+        output = normalize_llm_payload(data)
+    except ValueError as exc:
+        logger.error("Failed to normalize %s: %s", input_path, exc)
+        return False
 
     if dry_run:
         logger.info("[DRY RUN] Would write: %s", output_path)

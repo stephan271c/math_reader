@@ -366,6 +366,40 @@ class VerifyGoldSetTests(unittest.TestCase):
                     report_name="verification_report.json",
                 )
 
+    def test_non_part_json_artifact_in_model_dir_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00008b"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [{"type": "theorem", "label": None, "content": "Exact theorem statement.", "line_number": 4}],
+            )
+
+            model_dir = llm_output_dir / "model_a"
+            model_dir.mkdir(parents=True, exist_ok=True)
+            part_file = model_dir / f"{paper_id}_part_001.json"
+            part_payload = {
+                "source_file": "dummy.md",
+                "model": "model_a",
+                "reasoning": [],
+                "response": [{"type": "theorem", "statement": "Exact theorem statement."}],
+            }
+            part_file.write_text(json.dumps(part_payload, indent=2), encoding="utf-8")
+            (model_dir / "resolved_statements.json").write_text("{not valid json", encoding="utf-8")
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name="verification_report.json",
+            )
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["summary"]["matched_exact"], 1)
+
     def test_covered_match_is_reported_separately_from_exact(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

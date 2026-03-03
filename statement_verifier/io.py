@@ -5,6 +5,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Iterable
 
+from llm_io.discovery import iter_llm_part_json_files
+
 from .normalize import RE, normalize_statement_text
 from .types import (
     Candidate,
@@ -23,11 +25,7 @@ def get_part_number(path: Path) -> int:
 
 def iter_llm_json_files(llm_output_dir: Path) -> Iterable[Path]:
     return sorted(
-        (
-            path
-            for path in llm_output_dir.glob("*.json")
-            if not path.name.startswith("verification_report")
-        ),
+        iter_llm_part_json_files(llm_output_dir),
         key=lambda path: (get_part_number(path), path.name),
     )
 
