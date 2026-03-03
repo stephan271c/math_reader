@@ -209,13 +209,13 @@ def compare_profiles(baseline: dict[str, Any], target: dict[str, Any]) -> dict[s
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Evaluate verify_gold_set policy on a dataset split.")
+    parser = argparse.ArgumentParser(description="Evaluate statement_verifier policy on a dataset split.")
     parser.add_argument("--data-dir", type=Path, default=Path("data/1-100"))
     parser.add_argument("--processed-dir", type=Path, default=Path("processed_output/1-100"))
     parser.add_argument(
         "--output-json",
         type=Path,
-        default=Path("reports/verify_gold_set/1-100/policy_evaluation.json"),
+        default=Path("reports/statement_verifier/1-100/policy_evaluation.json"),
     )
     parser.add_argument("--lookahead", type=int, default=120)
     parser.add_argument(

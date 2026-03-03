@@ -19,8 +19,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from verify_gold_set.normalize import normalize_statement_text
-from verify_gold_set.scoring import score_statements
+from statement_verifier.normalize import normalize_statement_text
+from statement_verifier.scoring import score_statements
 
 logger = logging.getLogger(__name__)
 

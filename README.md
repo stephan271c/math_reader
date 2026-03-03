@@ -138,7 +138,7 @@ Verify against gold set (policy settings):
 
 ```bash
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
   --all \
   --data-dir data/1-100 \
   --processed-dir processed_output/1-100 \
@@ -157,10 +157,10 @@ Generate policy evaluation report:
 
 ```bash
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m verify_gold_set.policy_eval \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier.policy_eval \
   --data-dir data/1-100 \
   --processed-dir processed_output/1-100 \
-  --output-json reports/verify_gold_set/1-100/policy_evaluation.json
+  --output-json reports/statement_verifier/1-100/policy_evaluation.json
 ```
 
 Other analysis scripts:

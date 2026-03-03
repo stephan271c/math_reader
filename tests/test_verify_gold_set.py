@@ -7,12 +7,12 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
-from verify_gold_set import ParseabilityError, ThresholdConfig, verify_paper
-from verify_gold_set.io import load_candidates
-from verify_gold_set.match import compare_paper
-from verify_gold_set.normalize import normalize_statement_text
-from verify_gold_set.scoring import is_covered_match, is_full_match, score_candidate
-from verify_gold_set.types import Candidate, GoldStatement, tokenize_norm
+from statement_verifier import ParseabilityError, ThresholdConfig, verify_paper
+from statement_verifier.io import load_candidates
+from statement_verifier.match import compare_paper
+from statement_verifier.normalize import normalize_statement_text
+from statement_verifier.scoring import is_covered_match, is_full_match, score_candidate
+from statement_verifier.types import Candidate, GoldStatement, tokenize_norm
 
 
 class VerifyGoldSetTests(unittest.TestCase):
@@ -1018,7 +1018,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             new_calls += 1
             return original_score_candidate(gold_stmt, cand)
 
-        with patch("verify_gold_set.match.score_candidate", side_effect=counted_score_candidate):
+        with patch("statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
             compare_paper(
                 [gold],
                 candidates,

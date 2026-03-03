@@ -6,12 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_gold_set.io import (
+from statement_verifier.io import (
     candidates_to_gold_statements,
     find_llm_subdir,
     load_candidates,
 )
-from verify_gold_set.types import ThresholdConfig
+from statement_verifier.types import ThresholdConfig
 
 from scripts.pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
 

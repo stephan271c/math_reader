@@ -4,7 +4,7 @@
 Treats LLM 1's statements as the reference set and measures how well
 LLM 2 captures, misses, or adds extra statements relative to LLM 1.
 
-Reuses the fuzzy-matching engine from the ``verify_gold_set`` package.
+Reuses the fuzzy-matching engine from the ``statement_verifier`` package.
 
 Usage
 -----
@@ -29,14 +29,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from verify_gold_set.io import (
+from statement_verifier.io import (
     candidates_to_gold_statements,
     find_llm_subdir,
     load_candidates,
 )
-from verify_gold_set.match import compare_paper
-from verify_gold_set.report import summarize_matches
-from verify_gold_set.types import ThresholdConfig
+from statement_verifier.match import compare_paper
+from statement_verifier.report import summarize_matches
+from statement_verifier.types import ThresholdConfig
 
 
 @dataclass(slots=True)
