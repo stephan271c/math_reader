@@ -33,6 +33,45 @@ from .source_archive_utils import (
 )
 
 
+def _statement_dedupe_key(stmt: dict[str, Any]) -> tuple[Any, ...]:
+    source_file_rel = str(stmt.get("source_file_rel") or stmt.get("source_file") or "")
+    statement_type = str(stmt.get("type") or "")
+    label = stmt.get("label")
+
+    span = stmt.get("_statement_span")
+    span_key = (int(span[0]), int(span[1])) if isinstance(span, tuple) and len(span) == 2 else None
+
+    line_span = stmt.get("_statement_line_span")
+    line_span_key = (
+        (int(line_span[0]), int(line_span[1])) if isinstance(line_span, tuple) and len(line_span) == 2 else None
+    )
+
+    proof_span = stmt.get("_proof_span")
+    proof_span_key = (
+        (int(proof_span[0]), int(proof_span[1])) if isinstance(proof_span, tuple) and len(proof_span) == 2 else None
+    )
+
+    if span_key is not None or line_span_key is not None or isinstance(label, str):
+        return (statement_type, source_file_rel, label or "", span_key, line_span_key, proof_span_key)
+
+    # Fallback for non-standard rows that lack extraction metadata.
+    return (statement_type, source_file_rel, str(stmt.get("statement") or ""))
+
+
+def _dedupe_statement_rows(statements: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    seen: set[tuple[Any, ...]] = set()
+    unique: list[dict[str, Any]] = []
+    duplicate_rows = 0
+    for stmt in statements:
+        key = _statement_dedupe_key(stmt)
+        if key in seen:
+            duplicate_rows += 1
+            continue
+        seen.add(key)
+        unique.append(stmt)
+    return unique, duplicate_rows
+
+
 def process_paper(
     paper_id: str,
     data_dir: Path,
@@ -100,17 +139,7 @@ def process_paper(
         print(f"    {tex_file.name}: {len(statements)} statements")
 
     if len(source_file_names) > 1:
-        seen: set[tuple[str, str, str]] = set()
-        unique: list[dict[str, Any]] = []
-        duplicate_rows = 0
-        for stmt in all_statements:
-            source_file_rel = str(stmt.get("source_file_rel") or stmt.get("source_file") or "")
-            key = (stmt["type"], stmt["statement"], source_file_rel)
-            if key in seen:
-                duplicate_rows += 1
-                continue
-            seen.add(key)
-            unique.append(stmt)
+        unique, duplicate_rows = _dedupe_statement_rows(all_statements)
         if duplicate_rows:
             print(f"  Removed {duplicate_rows} duplicate statement row(s)")
         all_statements = unique

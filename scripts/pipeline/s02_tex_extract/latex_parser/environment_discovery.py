@@ -4,8 +4,45 @@ from __future__ import annotations
 
 from latex_utils.normalization import normalize_type
 
-from .constants import ALL_ENV_NAMES, ENV_TO_TYPE, NEWTHEOREM_RE
+from .constants import (
+    ALL_ENV_NAMES,
+    DECLARETHEOREM_NAME_RE,
+    DECLARETHEOREM_RE,
+    ENV_TO_TYPE,
+    NEWMDTHEOREMENV_RE,
+    NEWTHEOREM_RE,
+    SPNEWTHEOREM_RE,
+)
 from .text_utils import is_position_commented
+
+
+def _declaretheorem_title(options: str) -> str | None:
+    match = DECLARETHEOREM_NAME_RE.search(options)
+    if not match:
+        return None
+    value = match.group("value").strip()
+    if value.startswith("{") and value.endswith("}"):
+        value = value[1:-1].strip()
+    return value or None
+
+
+def _register_discovered_env(
+    *,
+    raw_env: str,
+    title: str | None,
+    env_names: list[str],
+    env_to_type: dict[str, str],
+    seen: set[str],
+) -> None:
+    normalized_env = raw_env.strip().lower()
+    if not normalized_env:
+        return
+    mapped_type = normalize_type((title or "").strip()) or normalized_env
+    env_to_type[normalized_env] = mapped_type
+    if normalized_env in seen:
+        return
+    env_names.append(normalized_env)
+    seen.add(normalized_env)
 
 
 def discover_statement_environments(tex_contents: dict[str, str]) -> tuple[list[str], dict[str, str]]:
@@ -17,15 +54,45 @@ def discover_statement_environments(tex_contents: dict[str, str]) -> tuple[list[
         for match in NEWTHEOREM_RE.finditer(content):
             if is_position_commented(content, match.start()):
                 continue
-            raw_env = match.group("env").strip().lower()
-            if not raw_env:
-                continue
-            title = match.group("title").strip()
-            mapped_type = normalize_type(title) or raw_env
+            _register_discovered_env(
+                raw_env=match.group("env"),
+                title=match.group("title"),
+                env_names=env_names,
+                env_to_type=env_to_type,
+                seen=seen,
+            )
 
-            env_to_type[raw_env] = mapped_type
-            if raw_env not in seen:
-                env_names.append(raw_env)
-                seen.add(raw_env)
+        for match in DECLARETHEOREM_RE.finditer(content):
+            if is_position_commented(content, match.start()):
+                continue
+            _register_discovered_env(
+                raw_env=match.group("env"),
+                title=_declaretheorem_title(match.group("options") or ""),
+                env_names=env_names,
+                env_to_type=env_to_type,
+                seen=seen,
+            )
+
+        for match in SPNEWTHEOREM_RE.finditer(content):
+            if is_position_commented(content, match.start()):
+                continue
+            _register_discovered_env(
+                raw_env=match.group("env"),
+                title=match.group("title"),
+                env_names=env_names,
+                env_to_type=env_to_type,
+                seen=seen,
+            )
+
+        for match in NEWMDTHEOREMENV_RE.finditer(content):
+            if is_position_commented(content, match.start()):
+                continue
+            _register_discovered_env(
+                raw_env=match.group("env"),
+                title=match.group("title"),
+                env_names=env_names,
+                env_to_type=env_to_type,
+                seen=seen,
+            )
 
     return env_names, env_to_type

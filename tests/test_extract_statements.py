@@ -3,6 +3,7 @@ from pathlib import Path
 
 from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     ReferencePolicy,
+    _dedupe_statement_rows,
     build_global_label_index,
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
@@ -13,6 +14,7 @@ from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     normalize_shorthand_env_endings,
     parse_statements,
 )
+from scripts.pipeline.s02_tex_extract.latex_parser.text_utils import _line_number_from_pos, _line_positions
 
 
 class ExtractStatementsTests(unittest.TestCase):
@@ -147,11 +149,109 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(statements[0]["type"], "theorem")
         self.assertEqual(statements[0]["label"], "t:1")
 
+    def test_custom_declaretheorem_env_is_parsed(self) -> None:
+        tex = "\\declaretheorem[name={Theorem}]{teor}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
+    def test_custom_spnewtheorem_env_is_parsed(self) -> None:
+        tex = "\\spnewtheorem{teor}{Theorem}{\\bfseries}{\\itshape}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
+    def test_custom_newmdtheoremenv_env_is_parsed(self) -> None:
+        tex = "\\newmdtheoremenv{teor}{Theorem}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
     def test_statement_emits_source_file_rel(self) -> None:
         tex = r"\begin{theorem}\label{thm:x}Body.\end{theorem}"
         statements = parse_statements(tex, Path("subdir/paper.tex"), source_file_rel="subdir/paper.tex")
         self.assertEqual(statements[0]["source_file"], "paper.tex")
         self.assertEqual(statements[0]["source_file_rel"], "subdir/paper.tex")
+
+    def test_statement_dedupe_keeps_same_text_with_different_spans(self) -> None:
+        rows = [
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": None,
+                "source_file_rel": "main.tex",
+                "_statement_span": (10, 50),
+                "_statement_line_span": (2, 4),
+                "_proof_span": None,
+            },
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": None,
+                "source_file_rel": "main.tex",
+                "_statement_span": (200, 240),
+                "_statement_line_span": (25, 27),
+                "_proof_span": None,
+            },
+        ]
+        unique, duplicate_count = _dedupe_statement_rows(rows)
+        self.assertEqual(duplicate_count, 0)
+        self.assertEqual(len(unique), 2)
+
+    def test_statement_dedupe_removes_exact_duplicate_spans(self) -> None:
+        rows = [
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": "thm:1",
+                "source_file_rel": "main.tex",
+                "_statement_span": (10, 50),
+                "_statement_line_span": (2, 4),
+                "_proof_span": None,
+            },
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": "thm:1",
+                "source_file_rel": "main.tex",
+                "_statement_span": (10, 50),
+                "_statement_line_span": (2, 4),
+                "_proof_span": None,
+            },
+        ]
+        unique, duplicate_count = _dedupe_statement_rows(rows)
+        self.assertEqual(duplicate_count, 1)
+        self.assertEqual(len(unique), 1)
+
+    def test_line_number_lookup_matches_expected_boundaries(self) -> None:
+        _, positions = _line_positions("aa\nbb\ncc")
+        self.assertEqual(_line_number_from_pos(positions, 0), 1)
+        self.assertEqual(_line_number_from_pos(positions, 1), 1)
+        self.assertEqual(_line_number_from_pos(positions, 2), 1)
+        self.assertEqual(_line_number_from_pos(positions, 3), 2)
+        self.assertEqual(_line_number_from_pos(positions, 5), 2)
+        self.assertEqual(_line_number_from_pos(positions, 6), 3)
 
 
 class ReferenceLinkingTests(unittest.TestCase):

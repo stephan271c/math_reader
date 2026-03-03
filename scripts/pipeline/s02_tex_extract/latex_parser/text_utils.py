@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 
 from .constants import END_COMMAND_TO_ENV, PROOF_MARKERS, STATEMENT_DELIMITER_RE
 
@@ -131,10 +132,7 @@ def _line_positions(text: str) -> tuple[list[str], list[int]]:
 
 
 def _line_number_from_pos(line_positions: list[int], pos: int) -> int:
-    for i, line_pos in enumerate(line_positions):
-        if line_pos > pos:
-            return i
-    return len(line_positions)
+    return bisect_right(line_positions, pos)
 
 
 def _span_overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:

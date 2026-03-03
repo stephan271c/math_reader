@@ -109,12 +109,11 @@ def build_statement_registries(
             seen_label_keys.add(label_key)
             unique_label_keys.append(label_key)
 
-            if index not in by_label[label_key]:
-                by_label[label_key].append(index)
+            by_label[label_key].append(index)
 
             if normalized_type:
                 typed_suffix = _typed_label_suffix(label_key)
-                if typed_suffix and typed_suffix[0] == normalized_type and index not in by_type_label_suffix[typed_suffix]:
+                if typed_suffix and typed_suffix[0] == normalized_type:
                     by_type_label_suffix[typed_suffix].append(index)
 
         for label_key in unique_label_keys:
@@ -414,13 +413,17 @@ def link_references(
         marker_to_bib_keys[marker].append(key)
 
     aux_number_to_labels: dict[str, list[str]] = defaultdict(list)
+    aux_number_to_label_set: dict[str, set[str]] = defaultdict(set)
     for raw_label, raw_number in aux_label_to_number.items():
         label_key = normalize_reference_label_canonical(raw_label)
         number_key = normalize_reference_label_canonical(raw_number)
         if not label_key or not number_key:
             continue
-        if label_key not in aux_number_to_labels[number_key]:
-            aux_number_to_labels[number_key].append(label_key)
+        seen_labels = aux_number_to_label_set[number_key]
+        if label_key in seen_labels:
+            continue
+        seen_labels.add(label_key)
+        aux_number_to_labels[number_key].append(label_key)
 
     bib_keys_by_casefold: dict[str, list[str]] = defaultdict(list)
     for key in bibliography_registry:

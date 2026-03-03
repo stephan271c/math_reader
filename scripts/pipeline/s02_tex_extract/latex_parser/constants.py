@@ -88,6 +88,27 @@ NEWTHEOREM_RE = re.compile(
     r"(?:\[[^\]]+\])?",
     re.IGNORECASE,
 )
+DECLARETHEOREM_RE = re.compile(
+    r"\\declaretheorem(?:\[(?P<options>[^\]]*)\])?\{(?P<env>[^}]+)\}",
+    re.IGNORECASE,
+)
+DECLARETHEOREM_NAME_RE = re.compile(
+    r"(?:^|,)\s*name\s*=\s*(?P<value>\{[^{}]*\}|[^,\]]+)",
+    re.IGNORECASE,
+)
+SPNEWTHEOREM_RE = re.compile(
+    r"\\spnewtheorem\*?\{(?P<env>[^}]+)\}\{(?P<title>[^}]*)\}",
+    re.IGNORECASE,
+)
+NEWMDTHEOREMENV_RE = re.compile(
+    r"\\newmdtheoremenv\*?"
+    r"(?:\[[^\]]+\])?"
+    r"\{(?P<env>[^}]+)\}"
+    r"(?:\[[^\]]+\])?"
+    r"\{(?P<title>[^}]*)\}"
+    r"(?:\[[^\]]+\])?",
+    re.IGNORECASE,
+)
 
 STATEMENT_DELIMITER_RE = re.compile(
     r"\\(?:begin|end)\{(?:"
