@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 PIPELINE_ROOT = Path(__file__).resolve().parent.parent / "scripts" / "pipeline"
+LATEX_UTILS_ROOT = Path(__file__).resolve().parent.parent / "latex_utils"
 
 
 def _iter_pipeline_python_files() -> list[Path]:
@@ -87,21 +88,23 @@ def test_pipeline_does_not_import_legacy_tex_parser_modules() -> None:
     assert not violations, "Legacy TeX parser imports are forbidden:\n" + "\n".join(violations)
 
 
-def test_low_level_parser_has_no_relative_imports() -> None:
-    low_level_path = (
-        Path(__file__).resolve().parent.parent
-        / "scripts"
-        / "pipeline"
-        / "s02_tex_extract"
-        / "latex_parser"
-        / "low_level.py"
-    )
-    source = low_level_path.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(low_level_path))
-
+def test_latex_utils_does_not_depend_on_pipeline_modules() -> None:
     violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level > 0:
-            violations.append(f"{low_level_path}:{node.lineno} uses relative import")
 
-    assert not violations, "low_level.py must not depend on sibling parser modules:\n" + "\n".join(violations)
+    for path in sorted(LATEX_UTILS_ROOT.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        rel = str(path.relative_to(LATEX_UTILS_ROOT.parent))
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.name
+                    if name == "scripts.pipeline" or name.startswith("scripts.pipeline."):
+                        violations.append(f"{rel}:{node.lineno} import {name}")
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if module == "scripts.pipeline" or module.startswith("scripts.pipeline."):
+                    violations.append(f"{rel}:{node.lineno} from {module} import ...")
+
+    assert not violations, "latex_utils must not depend on pipeline modules:\n" + "\n".join(violations)

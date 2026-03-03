@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from .low_level import (
+from latex_utils.normalization import (
+    normalize_reference_label_canonical,
+    normalize_reference_label_verbatim,
+    normalize_type,
+)
+from latex_utils.reference_parsing import (
     find_absolute_references,
-    normalize_reference_label,
     parse_bracket_citation_items,
     parse_equation_labels,
 )
@@ -36,12 +40,17 @@ def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy
                     "kind": "absolute",
                     "citation": None,
                     "target": None,
-                    "_ref_label": normalize_reference_label(label),
+                    "_ref_label": normalize_reference_label_canonical(label),
                     "_command": cmd.lower(),
                 }
             )
 
-    for parsed in find_absolute_references(text, mode=reference_policy.textual_absolute_mode):
+    for parsed in find_absolute_references(
+        text,
+        mode=reference_policy.textual_absolute_mode,
+        normalize_type_fn=normalize_type,
+        normalize_reference_label_fn=normalize_reference_label_verbatim,
+    ):
         refs.append(
             {
                 "raw": parsed["raw"],
@@ -55,7 +64,10 @@ def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy
 
     for match in EQUATION_MENTION_RE.finditer(text):
         raw = match.group(0).strip()
-        labels = parse_equation_labels(raw)
+        labels = parse_equation_labels(
+            raw,
+            normalize_reference_label_fn=normalize_reference_label_verbatim,
+        )
         if not labels:
             continue
         refs.append(

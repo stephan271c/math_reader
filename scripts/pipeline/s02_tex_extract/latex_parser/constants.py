@@ -4,23 +4,7 @@ from __future__ import annotations
 
 import re
 
-STATEMENT_ENVIRONMENTS = {
-    "definition": ["definition", "defn", "def"],
-    "notation": ["notation", "notn"],
-    "algorithm": ["algorithm", "alg", "algo"],
-    "example": ["example", "ex"],
-    "exercise": ["exercise"],
-    "problem": ["problem", "prob"],
-    "remark": ["remark", "rem"],
-    "observation": ["observation", "obs"],
-    "assumption": ["assumption"],
-    "lemma": ["lemma", "lem"],
-    "proposition": ["proposition", "prop"],
-    "theorem": ["theorem", "thm"],
-    "corollary": ["corollary", "cor"],
-    "conjecture": ["conjecture", "conj"],
-    "claim": ["claim"],
-}
+from latex_utils.aliases import ABSOLUTE_TYPE_GROUP, STATEMENT_ENVIRONMENTS, TYPE_ALIASES
 
 ALL_ENV_NAMES: list[str] = []
 for env_names in STATEMENT_ENVIRONMENTS.values():
@@ -30,22 +14,6 @@ ENV_TO_TYPE: dict[str, str] = {}
 for canonical, variants in STATEMENT_ENVIRONMENTS.items():
     for variant in variants:
         ENV_TO_TYPE[variant] = canonical
-
-TYPE_ALIASES: dict[str, str] = {}
-for canonical, variants in STATEMENT_ENVIRONMENTS.items():
-    TYPE_ALIASES[canonical] = canonical
-    for variant in variants:
-        TYPE_ALIASES[variant] = canonical
-
-# Additional shorthand observed in textual references and theorem titles.
-TYPE_ALIASES.update(
-    {
-        "assump": "assumption",
-        "coro": "corollary",
-    }
-)
-
-ABSOLUTE_TYPE_GROUP = "|".join(sorted(TYPE_ALIASES.keys(), key=len, reverse=True))
 
 ABSOLUTE_REFERENCE_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"

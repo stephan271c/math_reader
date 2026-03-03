@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from .low_level import normalize_reference_label, normalize_type, parse_equation_labels
+from latex_utils.normalization import (
+    normalize_reference_label_canonical,
+    normalize_reference_label_verbatim,
+    normalize_type,
+)
+from latex_utils.reference_parsing import parse_equation_labels
 
 from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
 from .policy import ReferencePolicy
@@ -21,15 +26,15 @@ def _extract_statement_equation_numbers(
 
     numbers: list[str] = []
     for raw_tag in TAG_RE.findall(text):
-        normalized = normalize_reference_label(raw_tag)
+        normalized = normalize_reference_label_canonical(raw_tag)
         if normalized and normalized not in numbers:
             numbers.append(normalized)
 
     for raw_label in LABEL_RE.findall(text):
-        normalized_label = normalize_reference_label(raw_label)
+        normalized_label = normalize_reference_label_canonical(raw_label)
         if not normalized_label:
             continue
-        mapped = normalize_reference_label(aux_label_to_number.get(normalized_label))
+        mapped = normalize_reference_label_canonical(aux_label_to_number.get(normalized_label))
         if mapped and mapped not in numbers:
             numbers.append(mapped)
 
@@ -44,7 +49,7 @@ def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
     for match in EQUATION_ENV_PATTERN.finditer(text):
         body = match.group("body")
         for raw_label in LABEL_RE.findall(body):
-            normalized = normalize_reference_label(raw_label)
+            normalized = normalize_reference_label_canonical(raw_label)
             if normalized and normalized not in labels:
                 labels.append(normalized)
 
@@ -67,10 +72,11 @@ def build_statement_registries(
 
     for statement in statements:
         index = statement["index"]
-        label = normalize_reference_label(statement.get("label"))
-        if label:
-            by_label[label].append(index)
-            resolved_number = normalize_reference_label(aux_label_to_number.get(label))
+        label = normalize_reference_label_verbatim(statement.get("label"))
+        label_key = normalize_reference_label_canonical(label)
+        if label_key:
+            by_label[label_key].append(index)
+            resolved_number = normalize_reference_label_canonical(aux_label_to_number.get(label_key))
             if resolved_number:
                 statement["_resolved_number"] = resolved_number
                 normalized_type = normalize_type(statement.get("type"))
@@ -80,7 +86,7 @@ def build_statement_registries(
         all_labels = statement.get("_all_labels")
         if isinstance(all_labels, list):
             for raw in all_labels:
-                normalized = normalize_reference_label(raw)
+                normalized = normalize_reference_label_canonical(raw)
                 if normalized and index not in by_label[normalized]:
                     by_label[normalized].append(index)
 
@@ -291,9 +297,13 @@ def link_references(
     equation_by_number: dict[str, list[int]] = defaultdict(list)
     for eq_idx, candidate in enumerate(equation_candidates):
         for label in candidate.get("latex_labels", []):
-            equation_by_label[label].append(eq_idx)
+            label_key = normalize_reference_label_canonical(label)
+            if label_key:
+                equation_by_label[label_key].append(eq_idx)
         for number in candidate.get("display_numbers", []):
-            equation_by_number[number].append(eq_idx)
+            number_key = normalize_reference_label_canonical(number)
+            if number_key:
+                equation_by_number[number_key].append(eq_idx)
 
     marker_to_bib_keys: dict[str, list[str]] = defaultdict(list)
     for key, marker in aux_bib_key_to_marker.items():
@@ -319,9 +329,11 @@ def link_references(
                 parsed_type = ref_copy.get("_parsed_type")
                 parsed_label = ref_copy.get("_parsed_label")
                 command_label = ref_copy.get("_ref_label")
+                parsed_label_key = normalize_reference_label_canonical(parsed_label)
+                command_label_key = normalize_reference_label_canonical(command_label)
 
-                if isinstance(parsed_type, str) and isinstance(parsed_label, str):
-                    candidates = statement_by_type_number.get((parsed_type, parsed_label), [])
+                if isinstance(parsed_type, str) and isinstance(parsed_label_key, str):
+                    candidates = statement_by_type_number.get((parsed_type, parsed_label_key), [])
                     if len(candidates) == 1:
                         target_stmt = statements[candidates[0]]
                         _link_statement_ref(ref_copy, candidates[0], _primary_target_value(target_stmt))
@@ -332,8 +344,8 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                if isinstance(command_label, str):
-                    statement_candidates = statement_by_label.get(command_label, [])
+                if isinstance(command_label_key, str):
+                    statement_candidates = statement_by_label.get(command_label_key, [])
                     if len(statement_candidates) == 1:
                         target_stmt = statements[statement_candidates[0]]
                         _link_statement_ref(
@@ -348,7 +360,7 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                    statement_eq_candidates = statement_by_equation_label.get(command_label, [])
+                    statement_eq_candidates = statement_by_equation_label.get(command_label_key, [])
                     if len(statement_eq_candidates) == 1:
                         target_stmt = statements[statement_eq_candidates[0]]
                         _link_statement_ref(
@@ -363,7 +375,7 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                    equation_candidates_by_label = equation_by_label.get(command_label, [])
+                    equation_candidates_by_label = equation_by_label.get(command_label_key, [])
                     if len(equation_candidates_by_label) == 1:
                         eq_candidate = equation_candidates[equation_candidates_by_label[0]]
                         obj_idx = _create_or_get_equation_ref_object(
@@ -381,14 +393,14 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                    non_math_reason = non_math_label_scopes.get(command_label)
+                    non_math_reason = non_math_label_scopes.get(command_label_key)
                     if non_math_reason is not None:
                         if reference_policy.reference_scope == "math":
                             _mark_out_of_scope(ref_copy, non_math_reason)
                             resolved_refs.append(ref_copy)
                             continue
 
-                        candidates = non_math_label_objects.get(command_label, [])
+                        candidates = non_math_label_objects.get(command_label_key, [])
                         if len(candidates) == 1:
                             obj_idx = _create_or_get_non_math_ref_object(
                                 candidates[0],
@@ -409,10 +421,13 @@ def link_references(
 
                 equation_labels = ref_copy.get("_equation_labels")
                 if not isinstance(equation_labels, list) or not equation_labels:
-                    equation_labels = parse_equation_labels(str(ref_copy.get("raw") or ""))
+                    equation_labels = parse_equation_labels(
+                        str(ref_copy.get("raw") or ""),
+                        normalize_reference_label_fn=normalize_reference_label_verbatim,
+                    )
 
                 if equation_labels:
-                    eq_label = normalize_reference_label(equation_labels[0])
+                    eq_label = normalize_reference_label_canonical(equation_labels[0])
                     if eq_label:
                         stmt_candidates = statement_by_equation_number.get(eq_label, [])
                         if len(stmt_candidates) == 1:
@@ -451,7 +466,7 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                if isinstance(command_label, str) and not aux_compile_available:
+                if isinstance(command_label_key, str) and not aux_compile_available:
                     _mark_orphan(ref_copy, "compile_unavailable", 0)
                 else:
                     _mark_orphan(ref_copy, "not_found", 0)

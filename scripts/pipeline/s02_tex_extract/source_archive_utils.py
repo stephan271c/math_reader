@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .latex_parser.low_level import normalize_reference_label
+from latex_utils.normalization import normalize_reference_label_canonical
 
 NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}")
 BIBCITE_RE = re.compile(r"\\bibcite\{([^}]*)\}\{([^}]*)\}")
@@ -112,8 +112,8 @@ def _parse_aux_files(work_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
             continue
 
         for match in NEWLABEL_RE.finditer(text):
-            label = normalize_reference_label(match.group(1))
-            number = normalize_reference_label(match.group(2))
+            label = normalize_reference_label_canonical(match.group(1))
+            number = normalize_reference_label_canonical(match.group(2))
             if label and number and label not in label_to_number:
                 label_to_number[label] = number
 

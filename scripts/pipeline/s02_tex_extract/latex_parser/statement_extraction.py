@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .low_level import normalize_reference_label
+from latex_utils.normalization import normalize_reference_label_verbatim
 
 from .constants import ALL_ENV_NAMES, ENV_TO_TYPE, LABEL_RE
 from .text_utils import (
@@ -77,13 +77,13 @@ def parse_statements(
         statement_labels = [
             label
             for raw_label in LABEL_RE.findall(statement_text)
-            if (label := normalize_reference_label(raw_label)) is not None
+            if (label := normalize_reference_label_verbatim(raw_label)) is not None
         ]
         label = statement_labels[0] if statement_labels else None
 
         all_labels: list[str] = []
         for raw_label in LABEL_RE.findall(content):
-            normalized_label = normalize_reference_label(raw_label)
+            normalized_label = normalize_reference_label_verbatim(raw_label)
             if normalized_label and normalized_label not in all_labels:
                 all_labels.append(normalized_label)
 

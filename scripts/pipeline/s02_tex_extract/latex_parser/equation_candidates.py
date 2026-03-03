@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .low_level import normalize_reference_label, parse_equation_labels
+from latex_utils.normalization import normalize_reference_label_canonical
+from latex_utils.reference_parsing import parse_equation_labels
 
 from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
 from .text_utils import (
@@ -38,23 +39,26 @@ def extract_equation_candidates(
         body = match.group("body")
         labels: list[str] = []
         for raw_label in LABEL_RE.findall(body):
-            normalized = normalize_reference_label(raw_label)
+            normalized = normalize_reference_label_canonical(raw_label)
             if normalized and normalized not in labels:
                 labels.append(normalized)
 
         display_numbers: list[str] = []
         for raw_tag in TAG_RE.findall(body):
-            normalized = normalize_reference_label(raw_tag)
+            normalized = normalize_reference_label_canonical(raw_tag)
             if normalized and normalized not in display_numbers:
                 display_numbers.append(normalized)
 
         for label in labels:
-            mapped = normalize_reference_label(aux_label_to_number.get(label))
+            mapped = normalize_reference_label_canonical(aux_label_to_number.get(label))
             if mapped and mapped not in display_numbers:
                 display_numbers.append(mapped)
 
         if not display_numbers:
-            for eq_label in parse_equation_labels(body):
+            for eq_label in parse_equation_labels(
+                body,
+                normalize_reference_label_fn=normalize_reference_label_canonical,
+            ):
                 if eq_label not in display_numbers:
                     display_numbers.append(eq_label)
 

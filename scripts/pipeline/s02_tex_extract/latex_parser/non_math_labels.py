@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from .low_level import normalize_reference_label
+from latex_utils.normalization import normalize_reference_label_canonical
 
 from .constants import (
     FIGURE_CONTEXT_RE,
@@ -40,7 +40,7 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
     scopes: dict[str, str] = {}
     for content in tex_contents.values():
         for match in LABEL_RE.finditer(content):
-            normalized_label = normalize_reference_label(match.group(1))
+            normalized_label = normalize_reference_label_canonical(match.group(1))
             if not normalized_label:
                 continue
             window_start = max(0, match.start() - 220)
@@ -68,7 +68,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
     for source_file, content in tex_contents.items():
         lines, line_positions = _line_positions(content)
         for match in LABEL_RE.finditer(content):
-            normalized_label = normalize_reference_label(match.group(1))
+            normalized_label = normalize_reference_label_canonical(match.group(1))
             if not normalized_label:
                 continue
 

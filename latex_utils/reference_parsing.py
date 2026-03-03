@@ -1,45 +1,11 @@
-#!/usr/bin/env python3
-"""Low-level LaTeX reference parsing helpers shared by extraction and tests."""
+"""Low-level LaTeX reference parsing primitives."""
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
-
-STATEMENT_ENVIRONMENTS = {
-    "definition": ["definition", "defn", "def"],
-    "notation": ["notation", "notn"],
-    "algorithm": ["algorithm", "alg", "algo"],
-    "example": ["example", "ex"],
-    "exercise": ["exercise"],
-    "problem": ["problem", "prob"],
-    "remark": ["remark", "rem"],
-    "observation": ["observation", "obs"],
-    "assumption": ["assumption"],
-    "lemma": ["lemma", "lem"],
-    "proposition": ["proposition", "prop"],
-    "theorem": ["theorem", "thm"],
-    "corollary": ["corollary", "cor"],
-    "conjecture": ["conjecture", "conj"],
-    "claim": ["claim"],
-}
-
-TYPE_ALIASES: dict[str, str] = {}
-for canonical, variants in STATEMENT_ENVIRONMENTS.items():
-    TYPE_ALIASES[canonical] = canonical
-    for variant in variants:
-        TYPE_ALIASES[variant] = canonical
-
-# Additional shorthand observed in textual references and theorem titles.
-TYPE_ALIASES.update(
-    {
-        "assump": "assumption",
-        "coro": "corollary",
-    }
-)
-
-ABSOLUTE_TYPE_GROUP = "|".join(sorted(TYPE_ALIASES.keys(), key=len, reverse=True))
+from .aliases import ABSOLUTE_TYPE_GROUP
 
 ABSOLUTE_REFERENCE_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
@@ -54,20 +20,16 @@ ABSOLUTE_REFERENCE_RE = re.compile(
     r"\s*[\)\]]?",
     re.IGNORECASE,
 )
-
-SUBITEM_TRAILING_RE = re.compile(
-    r"(?:\.\(\s*[a-zivxlcdm]+\s*\)|\(\s*[a-zivxlcdm]+\s*\))$",
-    re.IGNORECASE,
-)
 EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
+EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
 EQUATION_SUFFIX_STYLE_RE = re.compile(
-    r"^\s*\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
+    rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
     re.IGNORECASE,
 )
 EQUATION_STYLE_RE = re.compile(
     r"^\s*(?:Eq(?:uation)?\.?\s*)?"
-    r"\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\)"
-    r"(?:\s*(?:,|and|-)\s*\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\))*\s*$",
+    rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
+    rf"(?:\s*(?:,|and|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\))*\s*$",
     re.IGNORECASE,
 )
 BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
@@ -75,44 +37,8 @@ CITE_COMMAND_RE = re.compile(
     r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
 )
 
-
-def normalize_type(raw_type: Any) -> str | None:
-    if not isinstance(raw_type, str):
-        return None
-    compact = re.sub(r"[^a-z]", "", raw_type.lower())
-    if not compact:
-        return None
-    if compact in TYPE_ALIASES:
-        return TYPE_ALIASES[compact]
-    if compact.endswith("s") and compact[:-1] in TYPE_ALIASES:
-        return TYPE_ALIASES[compact[:-1]]
-    return None
-
-
-def normalize_label(raw_label: Any) -> str | None:
-    if raw_label is None:
-        return None
-    text = str(raw_label).strip()
-    if not text:
-        return None
-    text = text.strip("()[]{}")
-    text = re.sub(r"\s+", "", text)
-    return text.lower() if text else None
-
-
-def normalize_reference_label(raw_label: Any) -> str | None:
-    normalized = normalize_label(raw_label)
-    if not normalized:
-        return None
-
-    current = normalized
-    while True:
-        candidate = SUBITEM_TRAILING_RE.sub("", current).rstrip(".")
-        if candidate == current:
-            break
-        current = candidate
-
-    return current or None
+NormalizeTypeFn = Callable[[Any], str | None]
+NormalizeReferenceLabelFn = Callable[[Any], str | None]
 
 
 def _mask_citations(text: str) -> str:
@@ -135,7 +61,13 @@ def _has_clean_boundaries(text: str, start: int, end: int) -> bool:
     return True
 
 
-def find_absolute_references(raw_text: Any, *, mode: str = "legacy") -> list[dict[str, str]]:
+def find_absolute_references(
+    raw_text: Any,
+    *,
+    mode: str = "legacy",
+    normalize_type_fn: NormalizeTypeFn,
+    normalize_reference_label_fn: NormalizeReferenceLabelFn,
+) -> list[dict[str, str]]:
     if not isinstance(raw_text, str):
         return []
     if mode not in {"legacy", "guarded", "off"}:
@@ -146,8 +78,8 @@ def find_absolute_references(raw_text: Any, *, mode: str = "legacy") -> list[dic
     scan_text = raw_text if mode == "legacy" else _mask_citations(raw_text)
     matches: list[dict[str, str]] = []
     for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
-        parsed_type = normalize_type(match.group("type"))
-        parsed_label = normalize_reference_label(match.group("label"))
+        parsed_type = normalize_type_fn(match.group("type"))
+        parsed_label = normalize_reference_label_fn(match.group("label"))
         if not parsed_type or not parsed_label:
             continue
 
@@ -178,17 +110,37 @@ def find_absolute_references(raw_text: Any, *, mode: str = "legacy") -> list[dic
     return matches
 
 
-def parse_equation_labels(raw_text: Any) -> list[str]:
+def parse_absolute_reference(
+    raw_text: Any,
+    *,
+    normalize_type_fn: NormalizeTypeFn,
+    normalize_reference_label_fn: NormalizeReferenceLabelFn,
+) -> tuple[str | None, str | None]:
+    if not isinstance(raw_text, str):
+        return None, None
+    match = ABSOLUTE_REFERENCE_RE.search(raw_text)
+    if not match:
+        return None, None
+    parsed_type = normalize_type_fn(match.group("type"))
+    parsed_label = normalize_reference_label_fn(match.group("label"))
+    return parsed_type, parsed_label
+
+
+def parse_equation_labels(
+    raw_text: Any,
+    *,
+    normalize_reference_label_fn: NormalizeReferenceLabelFn,
+) -> list[str]:
     if not isinstance(raw_text, str):
         return []
     text = raw_text.strip()
     labels: list[str] = []
     seen: set[str] = set()
     for segment in EQUATION_PAREN_SEGMENT_RE.findall(text):
-        normalized = normalize_reference_label(segment)
+        normalized = normalize_reference_label_fn(segment)
         if not normalized:
             continue
-        if not re.fullmatch(r"[A-Za-z]?\d+(?:\.\d+)+", normalized, re.IGNORECASE):
+        if not re.fullmatch(EQUATION_LABEL_GROUP, normalized, re.IGNORECASE):
             continue
         if normalized not in seen:
             seen.add(normalized)
@@ -201,13 +153,13 @@ def parse_equation_labels(raw_text: Any) -> list[str]:
         return labels
     if re.search(r"\bEq(?:uation)?\b", text, re.IGNORECASE):
         return labels
-    if re.fullmatch(r"\s*(?:\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)\s*)+", text):
+    if re.fullmatch(rf"\s*(?:\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*)+", text):
         return labels
-    if re.search(r"\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)\s*\(\s*[a-zivxlcdm]+\s*\)", text, re.IGNORECASE):
+    if re.search(rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*[)\]\.:,;]*\s*$", text):
         return labels
-
-    # Conservative fallback: keep single parenthesized equation-like mention.
-    if len(labels) == 1 and re.search(r"\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)", text):
+    if re.search(rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*[a-zivxlcdm]+\s*\)", text, re.IGNORECASE):
+        return labels
+    if len(labels) == 1 and re.search(rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)", text):
         return labels
 
     return []
