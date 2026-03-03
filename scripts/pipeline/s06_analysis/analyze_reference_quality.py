@@ -24,6 +24,7 @@ def _infer_resolution_status(ref: dict[str, Any]) -> str:
 def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
     status_counts: Counter[str] = Counter()
     orphan_reason_counts: Counter[str] = Counter()
+    unlinked_kind_reason_counts: Counter[str] = Counter()
     noisy_raw_counts: Counter[str] = Counter()
     ref_scope_counts: Counter[str] = Counter()
     bracket_origin_count = 0
@@ -52,6 +53,8 @@ def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
 
                 if status == "unlinked":
                     reason = str(ref.get("orphan_reason") or "unknown")
+                    kind = str(ref.get("kind") or "unknown")
+                    unlinked_kind_reason_counts[f"{kind}:{reason}"] += 1
                     if reason != "out_of_scope":
                         orphan_reason_counts[reason] += 1
                     if raw:
@@ -65,6 +68,7 @@ def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
         "resolution_counts": dict(status_counts),
         "ref_scope_counts": dict(ref_scope_counts),
         "orphan_reasons_excluding_out_of_scope": dict(orphan_reason_counts),
+        "unlinked_kind_reason_counts": dict(unlinked_kind_reason_counts),
         "bracket_origin_reference_count": bracket_origin_count,
         "top_noisy_raw_patterns": noisy_raw_counts.most_common(top_n),
     }
@@ -97,6 +101,9 @@ def main() -> int:
         print(f"  {key}: {value}")
     print("orphan_reasons_excluding_out_of_scope:")
     for key, value in sorted(report["orphan_reasons_excluding_out_of_scope"].items(), key=lambda item: -item[1]):
+        print(f"  {key}: {value}")
+    print("unlinked_kind_reason_counts:")
+    for key, value in sorted(report["unlinked_kind_reason_counts"].items(), key=lambda item: -item[1]):
         print(f"  {key}: {value}")
     print(f"bracket_origin_reference_count: {report['bracket_origin_reference_count']}")
     print("top_noisy_raw_patterns:")

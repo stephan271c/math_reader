@@ -61,7 +61,7 @@ END_COMMAND_TO_ENV = {
 }
 
 EQUATION_ENV_PATTERN = re.compile(
-    r"\\begin\{(?P<env>equation|align|gather|multline|eqnarray|displaymath)(?P<star>\*?)\}"
+    r"\\begin\{(?P<env>equation|align|alignat|flalign|gather|gathered|multline|split|aligned|eqnarray|displaymath|ieeeeqnarray)(?P<star>\*?)\}"
     r"(?P<body>.*?)"
     r"\\end\{(?P=env)(?P=star)\}",
     re.DOTALL | re.IGNORECASE,

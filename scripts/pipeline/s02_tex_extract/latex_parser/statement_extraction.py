@@ -25,6 +25,7 @@ def parse_statements(
     tex_file: Path,
     *,
     normalized_content: str | None = None,
+    source_file_rel: str | None = None,
     statement_env_names: list[str] | None = None,
     statement_env_to_type: dict[str, str] | None = None,
 ) -> list[dict]:
@@ -58,6 +59,7 @@ def parse_statements(
         return all(line.strip().startswith("%") for line in non_empty_lines)
 
     matches = list(pattern.finditer(normalized))
+    canonical_source_file_rel = source_file_rel or tex_file.name
     for idx, match in enumerate(matches):
         env_name = match.group(1).lower()
         content_raw = match.group(3)
@@ -111,12 +113,14 @@ def parse_statements(
                 "statement": statement_text,
                 "proof": proof_text,
                 "source_file": tex_file.name,
+                "source_file_rel": canonical_source_file_rel,
                 "line_number": line_num,
                 "_statement_span": (match.start(), match.end()),
                 "_statement_line_span": (line_num, line_end),
                 "_proof_span": proof_span,
                 "_all_labels": all_labels,
                 "_source_file_path": str(tex_file),
+                "_source_file_rel": canonical_source_file_rel,
             }
         )
 
@@ -126,7 +130,7 @@ def parse_statements(
 def _collect_blocked_spans(statements: list[dict[str, Any]]) -> dict[str, list[tuple[int, int]]]:
     blocked: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for stmt in statements:
-        source_file = stmt.get("source_file")
+        source_file = stmt.get("_source_file_rel") or stmt.get("source_file_rel") or stmt.get("source_file")
         if not isinstance(source_file, str):
             continue
         span = stmt.get("_statement_span")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from latex_utils.normalization import (
@@ -28,6 +29,26 @@ def _split_label_list(raw_labels: str) -> list[str]:
     return labels
 
 
+def _textual_confidence_tier(raw_match: str, parsed_label: str) -> str:
+    raw = raw_match.strip()
+    if not raw or not parsed_label:
+        return "low"
+
+    if (raw.endswith("]") and "[" not in raw) or (raw.endswith(")") and "(" not in raw):
+        return "low"
+
+    if "." in parsed_label:
+        return "high"
+
+    if re.fullmatch(r"[A-Za-z]?\d+", parsed_label):
+        numeric_part = re.sub(r"[A-Za-z]", "", parsed_label)
+        if len(numeric_part) >= 2:
+            return "high"
+        return "medium"
+
+    return "low"
+
+
 def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
 
@@ -51,6 +72,7 @@ def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy
         normalize_type_fn=normalize_type,
         normalize_reference_label_fn=normalize_reference_label_verbatim,
     ):
+        confidence_tier = _textual_confidence_tier(parsed["raw"], parsed["parsed_label"])
         refs.append(
             {
                 "raw": parsed["raw"],
@@ -59,6 +81,8 @@ def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy
                 "target": parsed["parsed_label"],
                 "_parsed_type": parsed["parsed_type"],
                 "_parsed_label": parsed["parsed_label"],
+                "_textual_absolute": True,
+                "_confidence_tier": confidence_tier,
             }
         )
 

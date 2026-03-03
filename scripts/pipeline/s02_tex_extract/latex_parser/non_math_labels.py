@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 from latex_utils.normalization import normalize_reference_label_canonical
@@ -65,7 +66,8 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
     objects: dict[str, list[dict[str, Any]]] = defaultdict(list)
     seen: set[tuple[str, str, int, str]] = set()
 
-    for source_file, content in tex_contents.items():
+    for source_file_rel, content in tex_contents.items():
+        source_file = Path(source_file_rel).name
         lines, line_positions = _line_positions(content)
         for match in LABEL_RE.finditer(content):
             normalized_label = normalize_reference_label_canonical(match.group(1))
@@ -80,7 +82,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
                 continue
 
             line_number = _line_number_from_pos(line_positions, match.start())
-            key = (normalized_label, source_file, line_number, reason)
+            key = (normalized_label, source_file_rel, line_number, reason)
             if key in seen:
                 continue
             seen.add(key)
@@ -90,6 +92,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
                     "object_type": reason,
                     "latex_label": normalized_label,
                     "source_file": source_file,
+                    "source_file_rel": source_file_rel,
                     "line_number": line_number,
                     "line_context": _extract_line_context(lines, line_number),
                     "content_excerpt": context.strip()[:220],

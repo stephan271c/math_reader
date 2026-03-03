@@ -12,6 +12,7 @@ class ReferencePolicy:
     enable_bracket_citations: bool = False
     textual_absolute_mode: Literal["guarded", "legacy", "off"] = "guarded"
     reference_scope: Literal["math", "all"] = "math"
+    suppress_low_confidence_textual_unlinked: bool = False
 
 
 def build_reference_policy(
@@ -20,6 +21,7 @@ def build_reference_policy(
     enable_bracket_citations: bool,
     textual_absolute_mode: str | None,
     reference_scope: str | None = None,
+    suppress_low_confidence_textual_unlinked: bool = False,
 ) -> ReferencePolicy:
     if profile == "legacy":
         effective_brackets = True
@@ -47,4 +49,5 @@ def build_reference_policy(
         enable_bracket_citations=effective_brackets,
         textual_absolute_mode=effective_textual_mode,
         reference_scope=effective_reference_scope,
+        suppress_low_confidence_textual_unlinked=suppress_low_confidence_textual_unlinked,
     )

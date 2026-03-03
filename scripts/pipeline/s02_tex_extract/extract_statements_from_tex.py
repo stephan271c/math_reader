@@ -12,6 +12,7 @@ from .latex_parser import (
     ReferencePolicy,
     _collect_blocked_spans,
     _strip_internal_statement_fields,
+    build_global_label_index,
     build_reference_policy,
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
@@ -61,19 +62,22 @@ def process_paper(
 
     all_statements: list[dict[str, Any]] = []
     source_file_names: list[str] = []
+    source_file_rel_names: list[str] = []
     raw_tex_contents: dict[Path, str] = {}
     normalized_tex_contents: dict[Path, str] = {}
     tex_contents: dict[str, str] = {}
 
     for tex_file in tex_files:
         try:
+            source_file_rel = tex_file.relative_to(source_dir).as_posix()
             raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
             normalized_content = normalize_shorthand_env_endings(raw_content)
             raw_tex_contents[tex_file] = raw_content
             normalized_tex_contents[tex_file] = normalized_content
             source_file_names.append(tex_file.name)
-            tex_contents[tex_file.name] = normalized_content
-            print(f"    Loaded {tex_file.name}")
+            source_file_rel_names.append(source_file_rel)
+            tex_contents[source_file_rel] = normalized_content
+            print(f"    Loaded {source_file_rel}")
         except Exception as exc:
             print(f"    Error reading {tex_file}: {exc}")
 
@@ -88,6 +92,7 @@ def process_paper(
             raw_content,
             tex_file,
             normalized_content=normalized_content,
+            source_file_rel=tex_file.relative_to(source_dir).as_posix(),
             statement_env_names=statement_env_names,
             statement_env_to_type=statement_env_to_type,
         )
@@ -95,20 +100,19 @@ def process_paper(
         print(f"    {tex_file.name}: {len(statements)} statements")
 
     if len(source_file_names) > 1:
-        seen: dict[tuple[str, str], str] = {}
+        seen: set[tuple[str, str, str]] = set()
         unique: list[dict[str, Any]] = []
-        cross_file_dupes = 0
+        duplicate_rows = 0
         for stmt in all_statements:
-            key = (stmt["type"], stmt["statement"])
-            prev_file = seen.get(key)
-            if prev_file is not None and prev_file != stmt["source_file"]:
-                cross_file_dupes += 1
+            source_file_rel = str(stmt.get("source_file_rel") or stmt.get("source_file") or "")
+            key = (stmt["type"], stmt["statement"], source_file_rel)
+            if key in seen:
+                duplicate_rows += 1
                 continue
-            if prev_file is None:
-                seen[key] = stmt["source_file"]
+            seen.add(key)
             unique.append(stmt)
-        if cross_file_dupes:
-            print(f"  Removed {cross_file_dupes} cross-file duplicate statement(s)")
+        if duplicate_rows:
+            print(f"  Removed {duplicate_rows} duplicate statement row(s)")
         all_statements = unique
 
     for idx, stmt in enumerate(all_statements):
@@ -130,19 +134,21 @@ def process_paper(
 
     blocked_spans = _collect_blocked_spans(all_statements)
     equation_candidates: list[dict[str, Any]] = []
-    for source_file, content in tex_contents.items():
+    for source_file_rel, content in tex_contents.items():
         equation_candidates.extend(
             extract_equation_candidates(
                 content,
-                source_file,
-                blocked_spans.get(source_file, []),
-                aux_label_to_number,
+                source_file=Path(source_file_rel).name,
+                source_file_rel=source_file_rel,
+                blocked_spans=blocked_spans.get(source_file_rel, []),
+                aux_label_to_number=aux_label_to_number,
             )
         )
 
     bibliography_registry = extract_bibliography_registry(source_dir, tex_contents, aux_bib_key_to_marker)
     non_math_label_scopes = collect_non_math_label_scopes(tex_contents)
     non_math_label_objects = collect_non_math_label_objects(tex_contents)
+    global_label_index = build_global_label_index(tex_contents)
 
     ref_objects = link_references(
         all_statements,
@@ -150,6 +156,7 @@ def process_paper(
         bibliography_registry=bibliography_registry,
         non_math_label_scopes=non_math_label_scopes,
         non_math_label_objects=non_math_label_objects,
+        global_label_index=global_label_index,
         aux_label_to_number=aux_label_to_number,
         aux_bib_key_to_marker=aux_bib_key_to_marker,
         aux_compile_available=aux_compile_available,
@@ -161,6 +168,7 @@ def process_paper(
     result = {
         "paper_id": paper_id,
         "source_files": source_file_names,
+        "source_files_rel": source_file_rel_names,
         "statements": all_statements,
         "ref_objects": ref_objects,
         "aux_compile": aux_compile_info,
@@ -267,6 +275,11 @@ def main() -> int:
         default="math",
         help="Reference resolution scope: math-only (default) or include non-math objects (all)",
     )
+    parser.add_argument(
+        "--suppress-low-confidence-textual-unlinked",
+        action="store_true",
+        help="Suppress low-confidence unresolved textual absolute references",
+    )
 
     args = parser.parse_args()
 
@@ -280,6 +293,7 @@ def main() -> int:
         enable_bracket_citations=args.enable_bracket_citations,
         textual_absolute_mode=args.textual_absolute_mode,
         reference_scope=args.reference_scope,
+        suppress_low_confidence_textual_unlinked=args.suppress_low_confidence_textual_unlinked,
     )
 
     if args.paper_id:

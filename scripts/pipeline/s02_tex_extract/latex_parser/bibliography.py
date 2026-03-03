@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .constants import BIBITEM_RE
 
+BIB_ENTRY_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
+BIBLIOGRAPHY_CMD_RE = re.compile(r"\\bibliography\{([^}]*)\}", re.IGNORECASE)
+ADDBIBRESOURCE_CMD_RE = re.compile(r"\\addbibresource(?:\[[^\]]*\])?\{([^}]*)\}", re.IGNORECASE)
 
-def _parse_bibitems_from_text(text: str, source_file: str) -> list[dict[str, str]]:
+
+def _parse_bibitems_from_text(text: str, source_file: str, source_file_rel: str) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     matches = list(BIBITEM_RE.finditer(text))
     for idx, match in enumerate(matches):
@@ -22,9 +27,87 @@ def _parse_bibitems_from_text(text: str, source_file: str) -> list[dict[str, str
                 "bib_key": key,
                 "entry_text": entry_text,
                 "source_file": source_file,
+                "source_file_rel": source_file_rel,
             }
         )
     return items
+
+
+def _citation_marker_for_key(key: str, aux_bib_key_to_marker: dict[str, str]) -> str | None:
+    direct = aux_bib_key_to_marker.get(key)
+    if direct:
+        return direct
+
+    needle = key.casefold()
+    candidates = [marker for raw_key, marker in aux_bib_key_to_marker.items() if raw_key.casefold() == needle]
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def _register_entry(
+    registry: dict[str, dict[str, str]],
+    item: dict[str, str],
+    aux_bib_key_to_marker: dict[str, str],
+) -> None:
+    key = item["bib_key"]
+    if key in registry:
+        return
+
+    entry = dict(item)
+    marker = _citation_marker_for_key(key, aux_bib_key_to_marker)
+    if marker:
+        entry["citation_marker"] = marker
+    registry[key] = entry
+
+
+def _extract_referenced_bib_paths(source_dir: Path, tex_contents: dict[str, str]) -> list[Path]:
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    def add_candidate(raw_path: str) -> None:
+        token = raw_path.strip().strip("{}").strip()
+        if not token or "\\" in token:
+            return
+        normalized = token
+        if not normalized.lower().endswith(".bib"):
+            normalized = f"{normalized}.bib"
+
+        path = source_dir / normalized
+        if path.exists() and path.is_file():
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(path)
+
+    for content in tex_contents.values():
+        for match in BIBLIOGRAPHY_CMD_RE.finditer(content):
+            payload = match.group(1)
+            for token in payload.split(","):
+                add_candidate(token)
+        for match in ADDBIBRESOURCE_CMD_RE.finditer(content):
+            add_candidate(match.group(1))
+
+    return candidates
+
+
+def _iter_fallback_bib_files(source_dir: Path, tex_contents: dict[str, str]) -> list[Path]:
+    explicit = _extract_referenced_bib_paths(source_dir, tex_contents)
+    if explicit:
+        return explicit
+    return sorted(source_dir.rglob("*.bib"))
+
+
+def _parse_bib_keys_from_text(text: str) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    for match in BIB_ENTRY_RE.finditer(text):
+        key = match.group(1).strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        keys.append(key)
+    return keys
 
 
 def extract_bibliography_registry(
@@ -34,28 +117,47 @@ def extract_bibliography_registry(
 ) -> dict[str, dict[str, str]]:
     registry: dict[str, dict[str, str]] = {}
 
-    for source_file, content in tex_contents.items():
-        for item in _parse_bibitems_from_text(content, source_file):
-            key = item["bib_key"]
-            if key not in registry:
-                entry = dict(item)
-                marker = aux_bib_key_to_marker.get(key)
-                if marker:
-                    entry["citation_marker"] = marker
-                registry[key] = entry
+    for source_file_rel, content in tex_contents.items():
+        source_file = Path(source_file_rel).name
+        for item in _parse_bibitems_from_text(content, source_file, source_file_rel):
+            _register_entry(registry, item, aux_bib_key_to_marker)
 
     for bbl_file in source_dir.rglob("*.bbl"):
         try:
             text = bbl_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for item in _parse_bibitems_from_text(text, bbl_file.name):
-            key = item["bib_key"]
-            if key not in registry:
-                entry = dict(item)
-                marker = aux_bib_key_to_marker.get(key)
-                if marker:
-                    entry["citation_marker"] = marker
-                registry[key] = entry
+
+        try:
+            source_file_rel = bbl_file.relative_to(source_dir).as_posix()
+        except ValueError:
+            source_file_rel = bbl_file.name
+
+        for item in _parse_bibitems_from_text(text, bbl_file.name, source_file_rel):
+            _register_entry(registry, item, aux_bib_key_to_marker)
+
+    for bib_file in _iter_fallback_bib_files(source_dir, tex_contents):
+        try:
+            text = bib_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        try:
+            source_file_rel = bib_file.relative_to(source_dir).as_posix()
+        except ValueError:
+            source_file_rel = bib_file.name
+        source_file = bib_file.name
+
+        for key in _parse_bib_keys_from_text(text):
+            _register_entry(
+                registry,
+                {
+                    "bib_key": key,
+                    "entry_text": f"@entry{{{key}}}",
+                    "source_file": source_file,
+                    "source_file_rel": source_file_rel,
+                },
+                aux_bib_key_to_marker,
+            )
 
     return registry

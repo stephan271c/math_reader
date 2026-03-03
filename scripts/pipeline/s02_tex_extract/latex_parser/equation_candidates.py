@@ -20,6 +20,7 @@ from .text_utils import (
 def extract_equation_candidates(
     tex_content: str,
     source_file: str,
+    source_file_rel: str | None,
     blocked_spans: list[tuple[int, int]],
     aux_label_to_number: dict[str, str],
 ) -> list[dict[str, Any]]:
@@ -29,6 +30,7 @@ def extract_equation_candidates(
         return _line_number_from_pos(line_positions, pos)
 
     candidates: list[dict[str, Any]] = []
+    canonical_source_file_rel = source_file_rel or source_file
     for match in EQUATION_ENV_PATTERN.finditer(tex_content):
         start, end = match.start(), match.end()
         if is_position_commented(tex_content, start):
@@ -71,6 +73,7 @@ def extract_equation_candidates(
         candidates.append(
             {
                 "source_file": source_file,
+                "source_file_rel": canonical_source_file_rel,
                 "char_start": start,
                 "char_end": end,
                 "line_number": stmt_line,

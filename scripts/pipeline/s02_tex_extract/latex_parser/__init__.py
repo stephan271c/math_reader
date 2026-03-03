@@ -9,6 +9,7 @@ __all__ = [
     "_collect_blocked_spans",
     "_strip_internal_statement_fields",
     "build_reference_policy",
+    "build_global_label_index",
     "collect_non_math_label_objects",
     "collect_non_math_label_scopes",
     "discover_statement_environments",
@@ -23,6 +24,7 @@ __all__ = [
 _EXPORT_MODULES = {
     "ReferencePolicy": ".policy",
     "build_reference_policy": ".policy",
+    "build_global_label_index": ".label_index",
     "_collect_blocked_spans": ".statement_extraction",
     "_strip_internal_statement_fields": ".cleanup",
     "collect_non_math_label_objects": ".non_math_labels",

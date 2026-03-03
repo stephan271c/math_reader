@@ -174,9 +174,11 @@ uv run python -m scripts.pipeline.s06_analysis.migrate_gold_proof_schema --data-
 
 ## `statements.json` Output Schema
 
+Top-level fields include `paper_id`, `source_files` (basename list), and `source_files_rel` (path-from-source-root list).
+
 Each statement entry contains:
 
-- `type`, `label`, `source_file`, `line_number`
+- `type`, `label`, `source_file`, `source_file_rel`, `line_number`
 - `statement`: canonical statement text (proof removed)
 - `proof`: extracted proof text or `null`
 - `content`: legacy alias, equal to `statement`
@@ -186,3 +188,4 @@ Each `references[]` entry may contain:
 - `resolution_status`: `linked`, `unlinked`, or `out_of_scope`
 - `ref_scope`: `math` or `non_math`
 - `out_of_scope_reason`: `figure`, `table`, `section`, `item`, or `null`
+- `confidence_tier`: `high`, `medium`, `low` (textual absolute refs)
