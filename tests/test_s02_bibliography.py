@@ -50,6 +50,25 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertEqual(registry["smith24"]["source_file"], "paper.bbl")
             self.assertIn("\\bibitem{smith24}", registry["smith24"]["entry_text"])
 
+    def test_biblatex_entry_in_bbl_is_registered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "paper.bbl").write_text(
+                r"\\entry{fixture-biblatex-entry}{misc}{}{}",
+                encoding="utf-8",
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": ""},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertIn("fixture-biblatex-entry", registry)
+            self.assertEqual(registry["fixture-biblatex-entry"]["source_file"], "paper.bbl")
+            self.assertEqual(registry["fixture-biblatex-entry"]["source_file_rel"], "paper.bbl")
+            self.assertIn("\\entry{fixture-biblatex-entry}", registry["fixture-biblatex-entry"]["entry_text"])
+
     def test_bibliography_path_resolves_relative_to_tex_file_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)

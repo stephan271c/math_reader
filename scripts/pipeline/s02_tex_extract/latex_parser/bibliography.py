@@ -10,6 +10,7 @@ from .constants import BIBITEM_RE
 BIB_ENTRY_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
 BIBLIOGRAPHY_CMD_RE = re.compile(r"\\bibliography\{([^}]*)\}", re.IGNORECASE)
 ADDBIBRESOURCE_CMD_RE = re.compile(r"\\addbibresource(?:\[[^\]]*\])?\{([^}]*)\}", re.IGNORECASE)
+BBL_ENTRY_RE = re.compile(r"\\entry\{([^}]*)\}", re.IGNORECASE)
 
 
 def _parse_bibitems_from_text(text: str, source_file: str, source_file_rel: str) -> list[dict[str, str]]:
@@ -26,6 +27,23 @@ def _parse_bibitems_from_text(text: str, source_file: str, source_file_rel: str)
             {
                 "bib_key": key,
                 "entry_text": entry_text,
+                "source_file": source_file,
+                "source_file_rel": source_file_rel,
+            }
+        )
+    return items
+
+
+def _parse_biblatex_entries_from_text(text: str, source_file: str, source_file_rel: str) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for match in BBL_ENTRY_RE.finditer(text):
+        key = match.group(1).strip()
+        if not key:
+            continue
+        items.append(
+            {
+                "bib_key": key,
+                "entry_text": f"\\entry{{{key}}}",
                 "source_file": source_file,
                 "source_file_rel": source_file_rel,
             }
@@ -145,6 +163,8 @@ def extract_bibliography_registry(
             source_file_rel = bbl_file.name
 
         for item in _parse_bibitems_from_text(text, bbl_file.name, source_file_rel):
+            _register_entry(registry, item, aux_bib_key_to_marker)
+        for item in _parse_biblatex_entries_from_text(text, bbl_file.name, source_file_rel):
             _register_entry(registry, item, aux_bib_key_to_marker)
 
     for bib_file in _iter_fallback_bib_files(source_dir, tex_contents):

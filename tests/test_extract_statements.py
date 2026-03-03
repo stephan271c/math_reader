@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+import tempfile
 
 from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     ReferencePolicy,
@@ -8,6 +9,7 @@ from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
     discover_statement_environments,
+    extract_bibliography_registry,
     extract_equation_candidates,
     extract_references_from_text,
     link_references,
@@ -272,6 +274,8 @@ class ReferenceLinkingTests(unittest.TestCase):
         *,
         aux_compile_available: bool = True,
         aux_label_to_number: dict[str, str] | None = None,
+        aux_bib_key_to_marker: dict[str, str] | None = None,
+        bibliography_registry: dict[str, dict[str, str]] | None = None,
         reference_policy: ReferencePolicy | None = None,
         non_math_label_scopes: dict[str, str] | None = None,
         non_math_label_objects: dict[str, list[dict]] | None = None,
@@ -293,7 +297,8 @@ class ReferenceLinkingTests(unittest.TestCase):
         ref_objects = link_references(
             statements,
             equation_candidates=equation_candidates,
-            bibliography_registry={
+            bibliography_registry=bibliography_registry
+            or {
                 "smith24": {
                     "bib_key": "smith24",
                     "citation_marker": "12",
@@ -304,7 +309,7 @@ class ReferenceLinkingTests(unittest.TestCase):
             non_math_label_scopes=non_math_label_scopes or {},
             non_math_label_objects=non_math_label_objects or {},
             aux_label_to_number=effective_aux_label_to_number,
-            aux_bib_key_to_marker={"smith24": "12"},
+            aux_bib_key_to_marker=aux_bib_key_to_marker or {"smith24": "12"},
             aux_compile_available=aux_compile_available,
             reference_policy=reference_policy or ReferencePolicy(),
             global_label_index=global_label_index,
@@ -396,6 +401,62 @@ class ReferenceLinkingTests(unittest.TestCase):
         self.assertEqual(ref["target_collection"], "ref_objects")
         self.assertEqual(ref["target_index"], 0)
         self.assertEqual(ref_objects[0]["bib_key"], "smith24")
+
+    def test_citation_semantic_links_using_biblatex_bbl_entry_registry(self) -> None:
+        tex = "\\begin{remark}By \\\\cite{stacks-project}.\\end{remark}\n"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "main.bbl").write_text(r"\\entry{fixture-biblatex-entry}{misc}{}{}", encoding="utf-8")
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": ""},
+                aux_bib_key_to_marker={},
+            )
+        statements, ref_objects = self._link(tex, bibliography_registry=registry, aux_bib_key_to_marker={})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "fixture-biblatex-entry")
+        self.assertEqual(ref_objects[0]["provenance"], "source_registry")
+
+    def test_citation_semantic_links_to_aux_bibliography_object_when_registry_missing(self) -> None:
+        tex = "\\begin{remark}By \\\\cite{stacks-project}.\\end{remark}\n"
+        statements, ref_objects = self._link(
+            tex,
+            bibliography_registry={},
+            aux_bib_key_to_marker={"fixture-biblatex-entry": "77"},
+        )
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "fixture-biblatex-entry")
+        self.assertEqual(ref_objects[0]["source_file"], "_aux")
+        self.assertEqual(ref_objects[0]["source_file_rel"], "_aux")
+        self.assertEqual(ref_objects[0]["provenance"], "aux_bibcite")
+
+    def test_eqref_command_links_to_aux_equation_object_when_missing_in_source(self) -> None:
+        tex = "\\begin{remark}By \\\\eqref{eq:aux}.\\end{remark}\n"
+        statements, ref_objects = self._link(tex, aux_label_to_number={"eq:aux": "3.14"})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "equation")
+        self.assertEqual(ref_objects[0]["latex_label"], "eq:aux")
+        self.assertEqual(ref_objects[0]["display_number"], "3.14")
+        self.assertEqual(ref_objects[0]["source_file"], "_aux")
+        self.assertEqual(ref_objects[0]["source_file_rel"], "_aux")
+        self.assertEqual(ref_objects[0]["provenance"], "aux_label")
+
+    def test_ref_command_does_not_link_to_aux_equation_object(self) -> None:
+        tex = "\\begin{remark}By \\\\ref{eq:aux}.\\end{remark}\n"
+        statements, _ = self._link(tex, aux_label_to_number={"eq:aux": "3.14"})
+        ref = statements[0]["references"][0]
+        self.assertIsNone(ref["target_collection"])
+        self.assertIsNone(ref["target_index"])
+        self.assertEqual(ref["resolution_status"], "unlinked")
+        self.assertEqual(ref["orphan_reason"], "not_found")
 
     def test_unresolved_label_marks_compile_unavailable_when_aux_missing(self) -> None:
         tex = "\\begin{remark}By \\\\ref{missing-label}.\\end{remark}\n"

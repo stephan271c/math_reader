@@ -220,6 +220,7 @@ def _create_or_get_equation_ref_object(
     matched_latex_label: str | None,
     ref_objects: list[dict[str, Any]],
     eq_object_index: dict[tuple[str, int, str, str, str], int],
+    provenance: str = "source_registry",
 ) -> int:
     display_number = matched_display_number or (candidate["display_numbers"][0] if candidate["display_numbers"] else None)
     latex_label = matched_latex_label or (candidate["latex_labels"][0] if candidate["latex_labels"] else None)
@@ -241,6 +242,7 @@ def _create_or_get_equation_ref_object(
         {
             "index": obj_index,
             "object_type": "equation",
+            "provenance": provenance,
             "display_number": display_number,
             "latex_label": latex_label,
             "source_file": candidate.get("source_file"),
@@ -269,6 +271,7 @@ def _create_or_get_bib_ref_object(
         {
             "index": obj_index,
             "object_type": "bibliography",
+            "provenance": str(entry.get("provenance") or "source_registry"),
             "bib_key": entry.get("bib_key"),
             "citation_marker": entry.get("citation_marker"),
             "entry_text": entry.get("entry_text"),
@@ -301,6 +304,7 @@ def _create_or_get_non_math_ref_object(
         {
             "index": obj_index,
             "object_type": object_type,
+            "provenance": "source_registry",
             "latex_label": latex_label,
             "source_file": source_file,
             "source_file_rel": source_file_rel,
@@ -333,6 +337,7 @@ def _create_or_get_label_ref_object(
         {
             "index": obj_index,
             "object_type": "label",
+            "provenance": "source_registry",
             "latex_label": latex_label,
             "source_file": source_file,
             "source_file_rel": source_file_rel,
@@ -352,6 +357,33 @@ def _lookup_casefold_unique(value: str, key_map: dict[str, list[str]]) -> list[s
     if len(options) > 1:
         return options
     return []
+
+
+def _aux_bibliography_entry(aux_key: str, marker: str | None) -> dict[str, str]:
+    return {
+        "bib_key": aux_key,
+        "citation_marker": marker,
+        "entry_text": f"@aux{{{aux_key}}}",
+        "source_file": "_aux",
+        "source_file_rel": "_aux",
+        "provenance": "aux_bibcite",
+    }
+
+
+def _aux_equation_candidate(
+    *,
+    latex_label: str,
+    display_number: str | None,
+) -> dict[str, Any]:
+    return {
+        "display_numbers": [display_number] if display_number else [],
+        "latex_labels": [latex_label] if latex_label else [],
+        "source_file": "_aux",
+        "source_file_rel": "_aux",
+        "line_number": 0,
+        "line_context": {"prev": "", "line": "", "next": ""},
+        "content_excerpt": "",
+    }
 
 
 def _dedupe_preserve_order(values: list[int]) -> list[int]:
@@ -428,6 +460,9 @@ def link_references(
     bib_keys_by_casefold: dict[str, list[str]] = defaultdict(list)
     for key in bibliography_registry:
         bib_keys_by_casefold[key.casefold()].append(key)
+    aux_bib_keys_by_casefold: dict[str, list[str]] = defaultdict(list)
+    for key in aux_bib_key_to_marker:
+        aux_bib_keys_by_casefold[key.casefold()].append(key)
 
     label_index = global_label_index or {}
 
@@ -540,6 +575,25 @@ def link_references(
                         _mark_orphan(ref_copy, "ambiguous", len(label_candidates))
                         resolved_refs.append(ref_copy)
                         continue
+
+                    if str(ref_copy.get("_command") or "").lower() == "eqref":
+                        aux_display_number = normalize_reference_label_canonical(aux_label_to_number.get(command_label_key))
+                        if aux_display_number:
+                            aux_candidate = _aux_equation_candidate(
+                                latex_label=command_label_key,
+                                display_number=aux_display_number,
+                            )
+                            obj_idx = _create_or_get_equation_ref_object(
+                                aux_candidate,
+                                matched_display_number=aux_display_number,
+                                matched_latex_label=command_label_key,
+                                ref_objects=ref_objects,
+                                eq_object_index=eq_object_index,
+                                provenance="aux_label",
+                            )
+                            _link_ref_object_ref(ref_copy, obj_idx)
+                            resolved_refs.append(ref_copy)
+                            continue
 
                 if not is_command_ref and isinstance(parsed_type, str) and isinstance(parsed_label_key, str):
                     type_number_candidates = statement_by_type_number.get((parsed_type, parsed_label_key), [])
@@ -711,6 +765,7 @@ def link_references(
                 citation_item = ref_copy.get("_citation_item")
                 bib_entry: dict[str, str] | None = None
                 candidate_keys: list[str] = []
+                aux_candidate_keys: list[str] = []
 
                 if isinstance(citation_item, str) and citation_item:
                     if citation_item in bibliography_registry:
@@ -728,6 +783,21 @@ def link_references(
                             else:
                                 candidate_keys = _lookup_casefold_unique(token, bib_keys_by_casefold)
 
+                    if citation_item in aux_bib_key_to_marker:
+                        aux_candidate_keys = [citation_item]
+                    else:
+                        aux_casefold_candidates = _lookup_casefold_unique(citation_item, aux_bib_keys_by_casefold)
+                        if aux_casefold_candidates:
+                            aux_candidate_keys = aux_casefold_candidates
+                        elif citation_item.isdigit() and citation_item in marker_to_bib_keys:
+                            aux_candidate_keys = marker_to_bib_keys[citation_item]
+                        elif citation_item.startswith("[") and citation_item.endswith("]"):
+                            token = citation_item.strip("[]")
+                            if token in aux_bib_key_to_marker:
+                                aux_candidate_keys = [token]
+                            else:
+                                aux_candidate_keys = _lookup_casefold_unique(token, aux_bib_keys_by_casefold)
+
                 if len(candidate_keys) == 1:
                     bib_entry = bibliography_registry.get(candidate_keys[0])
                 elif len(candidate_keys) > 1:
@@ -742,6 +812,17 @@ def link_references(
                         bib_object_index=bib_object_index,
                     )
                     _link_ref_object_ref(ref_copy, obj_idx)
+                elif len(aux_candidate_keys) == 1:
+                    aux_key = aux_candidate_keys[0]
+                    aux_entry = _aux_bibliography_entry(aux_key, aux_bib_key_to_marker.get(aux_key))
+                    obj_idx = _create_or_get_bib_ref_object(
+                        aux_entry,
+                        ref_objects=ref_objects,
+                        bib_object_index=bib_object_index,
+                    )
+                    _link_ref_object_ref(ref_copy, obj_idx)
+                elif len(aux_candidate_keys) > 1:
+                    _mark_orphan(ref_copy, "ambiguous", len(aux_candidate_keys))
                 else:
                     _mark_orphan(ref_copy, "not_found", 0)
 
