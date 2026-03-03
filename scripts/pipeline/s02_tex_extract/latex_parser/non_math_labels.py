@@ -17,7 +17,18 @@ from .constants import (
     SECTION_CONTEXT_RE,
     TABLE_CONTEXT_RE,
 )
-from .text_utils import _extract_line_context, _line_number_from_pos, _line_positions
+from .text_utils import _extract_line_context, _line_number_from_pos, _line_positions, is_position_commented
+
+
+def _has_prefix_boundary(label: str, prefix: str) -> bool:
+    if label == prefix:
+        return True
+    if not label.startswith(prefix):
+        return False
+    next_idx = len(prefix)
+    if next_idx >= len(label):
+        return True
+    return label[next_idx] in {":", ".", "_", "-"} or label[next_idx].isdigit()
 
 
 def _non_math_reason_from_context(label: str, context: str) -> str | None:
@@ -32,7 +43,7 @@ def _non_math_reason_from_context(label: str, context: str) -> str | None:
 
     compact = label.lower()
     for reason, prefixes in NON_MATH_LABEL_PREFIXES.items():
-        if any(compact.startswith(prefix) for prefix in prefixes):
+        if any(_has_prefix_boundary(compact, prefix) for prefix in prefixes):
             return reason
     return None
 
@@ -41,6 +52,8 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
     scopes: dict[str, str] = {}
     for content in tex_contents.values():
         for match in LABEL_RE.finditer(content):
+            if is_position_commented(content, match.start()):
+                continue
             normalized_label = normalize_reference_label_canonical(match.group(1))
             if not normalized_label:
                 continue
@@ -70,6 +83,8 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
         source_file = Path(source_file_rel).name
         lines, line_positions = _line_positions(content)
         for match in LABEL_RE.finditer(content):
+            if is_position_commented(content, match.start()):
+                continue
             normalized_label = normalize_reference_label_canonical(match.group(1))
             if not normalized_label:
                 continue

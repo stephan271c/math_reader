@@ -50,6 +50,46 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertEqual(registry["smith24"]["source_file"], "paper.bbl")
             self.assertIn("\\bibitem{smith24}", registry["smith24"]["entry_text"])
 
+    def test_bibliography_path_resolves_relative_to_tex_file_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            chapter_dir = source_dir / "chapter1"
+            chapter_dir.mkdir(parents=True, exist_ok=True)
+            (chapter_dir / "refs.bib").write_text(
+                "@article{smith24, title={A}}\n",
+                encoding="utf-8",
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"chapter1/main.tex": r"\\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertIn("smith24", registry)
+            self.assertEqual(registry["smith24"]["source_file_rel"], "chapter1/refs.bib")
+
+    def test_explicit_bibliography_does_not_suppress_other_bib_fallback_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "refs.bib").write_text(
+                "@article{smith24, title={A}}\n",
+                encoding="utf-8",
+            )
+            (source_dir / "extra.bib").write_text(
+                "@article{doe25, title={B}}\n",
+                encoding="utf-8",
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertIn("smith24", registry)
+            self.assertIn("doe25", registry)
+
 
 if __name__ == "__main__":
     unittest.main()

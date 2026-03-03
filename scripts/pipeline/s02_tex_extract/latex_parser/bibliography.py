@@ -65,37 +65,48 @@ def _extract_referenced_bib_paths(source_dir: Path, tex_contents: dict[str, str]
     candidates: list[Path] = []
     seen: set[Path] = set()
 
-    def add_candidate(raw_path: str) -> None:
+    def add_candidate(raw_path: str, *, source_file_rel: str) -> None:
         token = raw_path.strip().strip("{}").strip()
         if not token or "\\" in token:
             return
+
+        source_parent = source_dir / Path(source_file_rel).parent
         normalized = token
         if not normalized.lower().endswith(".bib"):
             normalized = f"{normalized}.bib"
 
-        path = source_dir / normalized
-        if path.exists() and path.is_file():
-            resolved = path.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                candidates.append(path)
+        lookup_candidates = [source_parent / normalized]
+        if source_parent != source_dir:
+            lookup_candidates.append(source_dir / normalized)
 
-    for content in tex_contents.values():
+        for path in lookup_candidates:
+            if path.exists() and path.is_file():
+                resolved = path.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    candidates.append(path)
+                break
+
+    for source_file_rel, content in tex_contents.items():
         for match in BIBLIOGRAPHY_CMD_RE.finditer(content):
             payload = match.group(1)
             for token in payload.split(","):
-                add_candidate(token)
+                add_candidate(token, source_file_rel=source_file_rel)
         for match in ADDBIBRESOURCE_CMD_RE.finditer(content):
-            add_candidate(match.group(1))
+            add_candidate(match.group(1), source_file_rel=source_file_rel)
 
     return candidates
 
 
 def _iter_fallback_bib_files(source_dir: Path, tex_contents: dict[str, str]) -> list[Path]:
     explicit = _extract_referenced_bib_paths(source_dir, tex_contents)
-    if explicit:
-        return explicit
-    return sorted(source_dir.rglob("*.bib"))
+    all_bib = sorted(source_dir.rglob("*.bib"))
+    if not explicit:
+        return all_bib
+
+    seen = {path.resolve() for path in explicit}
+    extras = [path for path in all_bib if path.resolve() not in seen]
+    return explicit + extras
 
 
 def _parse_bib_keys_from_text(text: str) -> list[str]:

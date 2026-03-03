@@ -5,6 +5,7 @@ from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     ReferencePolicy,
     build_global_label_index,
     collect_non_math_label_objects,
+    collect_non_math_label_scopes,
     discover_statement_environments,
     extract_equation_candidates,
     extract_references_from_text,
@@ -170,6 +171,7 @@ class ReferenceLinkingTests(unittest.TestCase):
         tex: str,
         *,
         aux_compile_available: bool = True,
+        aux_label_to_number: dict[str, str] | None = None,
         reference_policy: ReferencePolicy | None = None,
         non_math_label_scopes: dict[str, str] | None = None,
         non_math_label_objects: dict[str, list[dict]] | None = None,
@@ -179,12 +181,13 @@ class ReferenceLinkingTests(unittest.TestCase):
         statements = parse_statements(tex, path, normalized_content=normalized)
         for idx, stmt in enumerate(statements):
             stmt["index"] = idx
+        effective_aux_label_to_number = aux_label_to_number or {}
         equation_candidates = extract_equation_candidates(
             normalized,
             source_file=path.name,
             source_file_rel=path.name,
             blocked_spans=self._blocked_spans(statements),
-            aux_label_to_number={},
+            aux_label_to_number=effective_aux_label_to_number,
         )
         global_label_index = build_global_label_index({path.name: normalized})
         ref_objects = link_references(
@@ -200,7 +203,7 @@ class ReferenceLinkingTests(unittest.TestCase):
             },
             non_math_label_scopes=non_math_label_scopes or {},
             non_math_label_objects=non_math_label_objects or {},
-            aux_label_to_number={},
+            aux_label_to_number=effective_aux_label_to_number,
             aux_bib_key_to_marker={"smith24": "12"},
             aux_compile_available=aux_compile_available,
             reference_policy=reference_policy or ReferencePolicy(),
@@ -435,6 +438,32 @@ class ReferenceLinkingTests(unittest.TestCase):
         objects = collect_non_math_label_objects({"paper.tex": tex})
         self.assertIn("fig:main", objects)
         self.assertEqual(objects["fig:main"][0]["object_type"], "figure")
+
+    def test_collect_non_math_labels_ignore_commented_labels(self) -> None:
+        tex = "% \\label{fig:ghost}\n\\label{thm:real}"
+        scopes = collect_non_math_label_scopes({"paper.tex": tex})
+        objects = collect_non_math_label_objects({"paper.tex": tex})
+        self.assertNotIn("fig:ghost", scopes)
+        self.assertNotIn("fig:ghost", objects)
+
+    def test_non_math_prefix_boundary_does_not_match_partial_word(self) -> None:
+        tex = "\\label{fight:main}"
+        scopes = collect_non_math_label_scopes({"paper.tex": tex})
+        self.assertNotIn("fight:main", scopes)
+
+    def test_equation_number_uses_aux_reverse_mapping_to_label_index(self) -> None:
+        tex = (
+            "\\begin{subequations}\\label{eq:sys}\n"
+            "\\begin{align}x=y\\end{align}\n"
+            "\\end{subequations}\n"
+            "\\begin{remark}See (3.1).\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex, aux_label_to_number={"eq:sys": "3.1"})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "label")
+        self.assertEqual(ref_objects[0]["latex_label"], "eq:sys")
 
     def test_ambiguous_remains_unlinked(self) -> None:
         tex = (

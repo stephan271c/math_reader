@@ -355,6 +355,17 @@ def _lookup_casefold_unique(value: str, key_map: dict[str, list[str]]) -> list[s
     return []
 
 
+def _dedupe_preserve_order(values: list[int]) -> list[int]:
+    seen: set[int] = set()
+    deduped: list[int] = []
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        deduped.append(value)
+    return deduped
+
+
 def _should_suppress_ref(ref: dict[str, Any], reference_policy: ReferencePolicy) -> bool:
     if not reference_policy.suppress_low_confidence_textual_unlinked:
         return False
@@ -401,6 +412,15 @@ def link_references(
     marker_to_bib_keys: dict[str, list[str]] = defaultdict(list)
     for key, marker in aux_bib_key_to_marker.items():
         marker_to_bib_keys[marker].append(key)
+
+    aux_number_to_labels: dict[str, list[str]] = defaultdict(list)
+    for raw_label, raw_number in aux_label_to_number.items():
+        label_key = normalize_reference_label_canonical(raw_label)
+        number_key = normalize_reference_label_canonical(raw_number)
+        if not label_key or not number_key:
+            continue
+        if label_key not in aux_number_to_labels[number_key]:
+            aux_number_to_labels[number_key].append(label_key)
 
     bib_keys_by_casefold: dict[str, list[str]] = defaultdict(list)
     for key in bibliography_registry:
@@ -579,6 +599,98 @@ def link_references(
                             _mark_orphan(ref_copy, "ambiguous", len(eq_candidates))
                             resolved_refs.append(ref_copy)
                             continue
+
+                        aux_label_keys = aux_number_to_labels.get(eq_label, [])
+                        if aux_label_keys:
+                            aux_statement_candidates: list[int] = []
+                            for label_key in aux_label_keys:
+                                aux_statement_candidates.extend(statement_by_label.get(label_key, []))
+                            aux_statement_candidates = _dedupe_preserve_order(aux_statement_candidates)
+                            if len(aux_statement_candidates) == 1:
+                                target_stmt = statements[aux_statement_candidates[0]]
+                                _link_statement_ref(
+                                    ref_copy,
+                                    aux_statement_candidates[0],
+                                    _primary_target_value(target_stmt),
+                                )
+                                resolved_refs.append(ref_copy)
+                                continue
+                            if len(aux_statement_candidates) > 1:
+                                _mark_orphan(ref_copy, "ambiguous", len(aux_statement_candidates))
+                                resolved_refs.append(ref_copy)
+                                continue
+
+                            aux_statement_eq_candidates: list[int] = []
+                            for label_key in aux_label_keys:
+                                aux_statement_eq_candidates.extend(statement_by_equation_label.get(label_key, []))
+                            aux_statement_eq_candidates = _dedupe_preserve_order(aux_statement_eq_candidates)
+                            if len(aux_statement_eq_candidates) == 1:
+                                target_stmt = statements[aux_statement_eq_candidates[0]]
+                                _link_statement_ref(
+                                    ref_copy,
+                                    aux_statement_eq_candidates[0],
+                                    _primary_target_value(target_stmt),
+                                )
+                                resolved_refs.append(ref_copy)
+                                continue
+                            if len(aux_statement_eq_candidates) > 1:
+                                _mark_orphan(ref_copy, "ambiguous", len(aux_statement_eq_candidates))
+                                resolved_refs.append(ref_copy)
+                                continue
+
+                            aux_equation_candidates: list[int] = []
+                            equation_label_for_idx: dict[int, str] = {}
+                            for label_key in aux_label_keys:
+                                for eq_idx in equation_by_label.get(label_key, []):
+                                    aux_equation_candidates.append(eq_idx)
+                                    if eq_idx not in equation_label_for_idx:
+                                        equation_label_for_idx[eq_idx] = label_key
+                            aux_equation_candidates = _dedupe_preserve_order(aux_equation_candidates)
+                            if len(aux_equation_candidates) == 1:
+                                eq_idx = aux_equation_candidates[0]
+                                eq_candidate = equation_candidates[eq_idx]
+                                obj_idx = _create_or_get_equation_ref_object(
+                                    eq_candidate,
+                                    matched_display_number=eq_label,
+                                    matched_latex_label=equation_label_for_idx.get(eq_idx),
+                                    ref_objects=ref_objects,
+                                    eq_object_index=eq_object_index,
+                                )
+                                _link_ref_object_ref(ref_copy, obj_idx)
+                                resolved_refs.append(ref_copy)
+                                continue
+                            if len(aux_equation_candidates) > 1:
+                                _mark_orphan(ref_copy, "ambiguous", len(aux_equation_candidates))
+                                resolved_refs.append(ref_copy)
+                                continue
+
+                            aux_label_candidates: list[dict[str, Any]] = []
+                            seen_label_candidates: set[tuple[str, str, int]] = set()
+                            for label_key in aux_label_keys:
+                                for candidate in label_index.get(label_key, []):
+                                    dedupe_key = (
+                                        str(candidate.get("latex_label") or ""),
+                                        str(candidate.get("source_file_rel") or candidate.get("source_file") or ""),
+                                        int(candidate.get("line_number") or 0),
+                                    )
+                                    if dedupe_key in seen_label_candidates:
+                                        continue
+                                    seen_label_candidates.add(dedupe_key)
+                                    aux_label_candidates.append(candidate)
+
+                            if len(aux_label_candidates) == 1:
+                                obj_idx = _create_or_get_label_ref_object(
+                                    aux_label_candidates[0],
+                                    ref_objects=ref_objects,
+                                    label_object_index=label_object_index,
+                                )
+                                _link_ref_object_ref(ref_copy, obj_idx)
+                                resolved_refs.append(ref_copy)
+                                continue
+                            if len(aux_label_candidates) > 1:
+                                _mark_orphan(ref_copy, "ambiguous", len(aux_label_candidates))
+                                resolved_refs.append(ref_copy)
+                                continue
 
                         _mark_orphan(ref_copy, "not_found", 0)
                         resolved_refs.append(ref_copy)
