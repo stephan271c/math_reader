@@ -41,6 +41,30 @@ def test_find_absolute_references_guarded_ignores_cite_commands() -> None:
     assert refs[0]["parsed_label"] == "2.1"
 
 
+def test_find_absolute_references_guarded_ignores_label_commands() -> None:
+    refs = find_absolute_references(
+        r"\label{rem:3-parameter-labelings} and Remark 4",
+        mode="guarded",
+        normalize_type_fn=normalize_type,
+        normalize_reference_label_fn=normalize_reference_label_canonical,
+    )
+    assert len(refs) == 1
+    assert refs[0]["parsed_type"] == "remark"
+    assert refs[0]["parsed_label"] == "4"
+
+
+def test_find_absolute_references_guarded_rejects_hyphen_truncated_tokens() -> None:
+    refs = find_absolute_references(
+        "See defn:3-parameter-labelings and Definition 2",
+        mode="guarded",
+        normalize_type_fn=normalize_type,
+        normalize_reference_label_fn=normalize_reference_label_canonical,
+    )
+    assert len(refs) == 1
+    assert refs[0]["parsed_type"] == "definition"
+    assert refs[0]["parsed_label"] == "2"
+
+
 def test_parse_equation_labels_uses_given_normalizer() -> None:
     canonical = parse_equation_labels(
         "(A.2)(i)",

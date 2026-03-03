@@ -36,6 +36,13 @@ BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
 CITE_COMMAND_RE = re.compile(
     r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
 )
+MASKED_COMMAND_RE = re.compile(
+    r"\\(?:"
+    r"label"
+    r"|eqref|ref|cref|Cref|autoref|vref|Vref"
+    r"|cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?"
+    r")\{[^}]*\}"
+)
 
 NormalizeTypeFn = Callable[[Any], str | None]
 NormalizeReferenceLabelFn = Callable[[Any], str | None]
@@ -49,6 +56,14 @@ def _mask_citations(text: str) -> str:
     return "".join(chars)
 
 
+def _mask_structured_reference_commands(text: str) -> str:
+    chars = list(text)
+    for match in MASKED_COMMAND_RE.finditer(text):
+        for idx in range(match.start(), match.end()):
+            chars[idx] = " "
+    return "".join(chars)
+
+
 def _has_clean_boundaries(text: str, start: int, end: int) -> bool:
     if start > 0:
         prev = text[start - 1]
@@ -56,7 +71,7 @@ def _has_clean_boundaries(text: str, start: int, end: int) -> bool:
             return False
     if end < len(text):
         nxt = text[end]
-        if nxt.isalnum() or nxt == "_":
+        if nxt.isalnum() or nxt in {"_", "-"}:
             return False
     return True
 
@@ -75,7 +90,7 @@ def find_absolute_references(
     if mode == "off":
         return []
 
-    scan_text = raw_text if mode == "legacy" else _mask_citations(raw_text)
+    scan_text = raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
     matches: list[dict[str, str]] = []
     for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
         parsed_type = normalize_type_fn(match.group("type"))

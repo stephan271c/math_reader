@@ -341,6 +341,12 @@ class ReferenceLinkingTests(unittest.TestCase):
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertEqual(absolute_raw, [])
 
+    def test_guarded_textual_mode_does_not_truncate_hyphenated_ref_args(self) -> None:
+        text = r"See \ref{defn:3-parameter-labelings}."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertEqual(absolute_raw, [r"\ref{defn:3-parameter-labelings}"])
+
     def test_guarded_textual_mode_accepts_integer_label(self) -> None:
         text = "By Theorem 12 we conclude."
         refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
