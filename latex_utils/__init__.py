@@ -1,6 +1,14 @@
 """Shared LaTeX normalization and reference parsing helpers."""
 
 from .aliases import ABSOLUTE_TYPE_GROUP, STATEMENT_ENVIRONMENTS, TYPE_ALIASES
+from .citation_parsing import (
+    extract_citation_token,
+    extract_locator_from_citation_group,
+    parse_assumption_labels,
+    parse_citation_groups,
+    parse_pure_citation,
+    should_skip_semantic_citation_parse,
+)
 from .normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
@@ -19,6 +27,8 @@ __all__ = [
     "ABSOLUTE_TYPE_GROUP",
     "STATEMENT_ENVIRONMENTS",
     "TYPE_ALIASES",
+    "extract_citation_token",
+    "extract_locator_from_citation_group",
     "find_absolute_references",
     "normalize_label_canonical",
     "normalize_label_verbatim",
@@ -26,6 +36,10 @@ __all__ = [
     "normalize_reference_label_verbatim",
     "normalize_type",
     "parse_absolute_reference",
+    "parse_assumption_labels",
+    "parse_citation_groups",
     "parse_bracket_citation_items",
     "parse_equation_labels",
+    "parse_pure_citation",
+    "should_skip_semantic_citation_parse",
 ]

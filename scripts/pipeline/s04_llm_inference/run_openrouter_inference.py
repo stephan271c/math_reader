@@ -27,6 +27,12 @@ from typing import Iterator, Optional
 import httpx
 from dotenv import load_dotenv
 from openai import AsyncOpenAI, RateLimitError, APIStatusError, APIConnectionError
+
+# Allow running this file directly without requiring PYTHONPATH tweaks.
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from llm_io.model_paths import llm_output_path_for_split
 
 # Load environment variables
@@ -108,6 +114,23 @@ def find_split_files(input_path: Path) -> Iterator[Path]:
     # Search for split files in directory structure
     for split_file in sorted(input_path.rglob("split/*_part_*.md")):
         yield split_file
+
+
+def collect_split_files(input_paths: list[Path]) -> list[Path]:
+    """Collect unique split markdown files across multiple input paths."""
+    seen: set[Path] = set()
+    split_files: list[Path] = []
+
+    for input_path in input_paths:
+        for split_file in find_split_files(input_path):
+            # De-duplicate when files are reachable from overlapping roots.
+            canonical = split_file.resolve(strict=False)
+            if canonical in seen:
+                continue
+            seen.add(canonical)
+            split_files.append(split_file)
+
+    return sorted(split_files)
 
 
 async def send_to_openrouter(
@@ -256,7 +279,7 @@ async def process_single_file(
 
 
 async def process_files_async(
-    input_path: Path,
+    input_paths: list[Path],
     prompt_file: Path,
     model: str = DEFAULT_MODEL,
     delay: float = DEFAULT_DELAY_SECONDS,
@@ -281,10 +304,11 @@ async def process_files_async(
     
     logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
     
-    # Find all files to process
-    split_files = list(find_split_files(input_path))
+    # Find all files to process across provided paths
+    split_files = collect_split_files(input_paths)
     if not split_files:
-        logger.error("No split markdown files found under: %s", input_path)
+        joined_paths = ", ".join(str(p) for p in input_paths)
+        logger.error("No split markdown files found under: %s", joined_paths)
         return 0, 0, 0
     
     logger.info("Found %d split files to check", len(split_files))
@@ -405,6 +429,11 @@ Examples:
     
     # Process single paper directory
     python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100/2012.40044 --prompt prompt.md
+
+    # Process multiple specific split files in one run
+    python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py \\
+        processed_data/.../split/2012.40082_part_001.md \\
+        processed_data/.../split/2012.40040_part_007.md --prompt prompt.md --force
     
     # Use different model with verbose output
     python scripts/pipeline/s04_llm_inference/run_openrouter_inference.py processed_data/1-100 --prompt prompt.md \\
@@ -412,9 +441,10 @@ Examples:
         """,
     )
     parser.add_argument(
-        "input_path",
+        "input_paths",
+        nargs="+",
         type=Path,
-        help="Path to paper directory or processed_data root",
+        help="One or more paths to split file(s), paper directory(ies), or processed_data root(s)",
     )
     parser.add_argument(
         "--prompt", "-p",
@@ -469,9 +499,11 @@ Examples:
         format="%(levelname)s: %(message)s",
     )
     
-    # Validate input path
-    if not args.input_path.exists():
-        logger.error("Input path does not exist: %s", args.input_path)
+    # Validate input paths
+    missing_paths = [p for p in args.input_paths if not p.exists()]
+    if missing_paths:
+        for missing_path in missing_paths:
+            logger.error("Input path does not exist: %s", missing_path)
         return 1
     
     # Setup signal handlers for graceful shutdown
@@ -480,7 +512,7 @@ Examples:
     try:
         processed, skipped, errors = asyncio.run(
             process_files_async(
-                input_path=args.input_path,
+                input_paths=args.input_paths,
                 prompt_file=args.prompt,
                 model=args.model,
                 delay=args.delay,

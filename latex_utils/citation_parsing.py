@@ -1,0 +1,182 @@
+"""Citation and assumption parsing helpers shared across pipeline stages."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .aliases import ABSOLUTE_TYPE_GROUP
+from .normalization import normalize_reference_label_canonical
+
+SIMPLE_NUMERIC_CITATION_RE = re.compile(r"^\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]$")
+PURE_CITATION_RE = re.compile(r"^\[\s*([^\]]+)\s*\]$")
+BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
+ASSUMPTION_BLOCK_RE = re.compile(r"^\s*assumptions?\b(?P<body>.*)$", re.IGNORECASE)
+ASSUMPTION_RANGE_RE = re.compile(r"(?P<start>\d+)\s*-\s*(?P<end>\d+)")
+TYPE_WITH_LABEL_RE = re.compile(
+    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})\b\.?"
+    r"(?:\s+(?:no\.?|number))?"
+    r"\s*[:#]?\s*"
+    r"[\(\[]?\s*"
+    r"(?P<label>[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?|[A-Za-z]\.\d+(?:\.\d+)*)",
+    re.IGNORECASE,
+)
+LOCATOR_TOKEN_RE = re.compile(r"^[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?$", re.IGNORECASE)
+
+
+def _extract_bracket_groups(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+    return [match.group(1).strip() for match in BRACKET_GROUP_RE.finditer(raw_text)]
+
+
+def _is_citation_id_token(token: str) -> bool:
+    stripped = token.strip()
+    if not stripped:
+        return False
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*|\d+", stripped))
+
+
+def _is_locator_token(token: str) -> bool:
+    stripped = token.strip()
+    if not stripped:
+        return False
+    if LOCATOR_TOKEN_RE.fullmatch(stripped):
+        return True
+    return bool(
+        TYPE_WITH_LABEL_RE.search(stripped)
+        or re.search(rf"\b(?:{ABSOLUTE_TYPE_GROUP})\b", stripped, re.IGNORECASE)
+    )
+
+
+def parse_citation_groups(raw_text: Any) -> list[dict[str, Any]]:
+    groups: list[dict[str, Any]] = []
+    for payload in _extract_bracket_groups(raw_text):
+        tokens = [token.strip() for token in payload.split(",") if token.strip()]
+        if not tokens:
+            continue
+
+        citation_items: list[str] = []
+        locator_tokens: list[str] = []
+        first = tokens[0]
+        if _is_citation_id_token(first):
+            citation_items.append(first)
+        else:
+            locator_tokens.append(first)
+
+        for token in tokens[1:]:
+            if token.isdigit() and first.isdigit():
+                citation_items.append(token)
+            elif _is_locator_token(token):
+                locator_tokens.append(token)
+            elif _is_citation_id_token(token):
+                citation_items.append(token)
+            else:
+                locator_tokens.append(token)
+
+        groups.append(
+            {
+                "payload": payload,
+                "citation_items": citation_items,
+                "locator_text": ", ".join(locator_tokens) if locator_tokens else None,
+            }
+        )
+
+    return groups
+
+
+def extract_citation_token(raw_text: Any, citation: Any) -> str | None:
+    if isinstance(citation, str) and citation.strip():
+        return citation.strip()
+    groups = parse_citation_groups(raw_text)
+    if not groups:
+        return None
+    first_payload = groups[0].get("payload")
+    return f"[{first_payload}]" if isinstance(first_payload, str) else None
+
+
+def parse_pure_citation(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+    match = PURE_CITATION_RE.match(raw_text.strip())
+    if not match:
+        return []
+    payload = match.group(1)
+    parts = [part.strip() for part in payload.split(",")]
+    return [part for part in parts if part]
+
+
+def parse_assumption_labels(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+    match = ASSUMPTION_BLOCK_RE.match(raw_text)
+    if not match:
+        return []
+    body = match.group("body")
+    if not body:
+        return []
+
+    labels: list[str] = []
+    seen: set[str] = set()
+    body_work = body
+    for range_match in ASSUMPTION_RANGE_RE.finditer(body):
+        start = int(range_match.group("start"))
+        end = int(range_match.group("end"))
+        if end >= start and (end - start) <= 200:
+            for value in range(start, end + 1):
+                label = str(value)
+                if label not in seen:
+                    seen.add(label)
+                    labels.append(label)
+        body_work = body_work.replace(range_match.group(0), " ")
+
+    for number in re.findall(r"\b\d+\b", body_work):
+        label = number.lstrip("0") or "0"
+        if label not in seen:
+            seen.add(label)
+            labels.append(label)
+
+    return labels
+
+
+def _citation_numeric_indices(citation: Any) -> set[str]:
+    if not isinstance(citation, str):
+        return set()
+    match = SIMPLE_NUMERIC_CITATION_RE.match(citation.strip())
+    if not match:
+        return set()
+    return {token.strip().lower() for token in match.group(1).split(",")}
+
+
+def should_skip_semantic_citation_parse(
+    raw_text: Any,
+    citation: Any,
+    parsed_label: str | None,
+) -> bool:
+    if not isinstance(raw_text, str) or not parsed_label:
+        return False
+    if not re.fullmatch(r"\d+", parsed_label):
+        return False
+
+    citation_indices = _citation_numeric_indices(citation)
+    if parsed_label not in citation_indices:
+        return False
+
+    type_before_bracket_pattern = re.compile(
+        rf"\b(?:{ABSOLUTE_TYPE_GROUP})\b\.?\s*\[\s*{re.escape(parsed_label)}(?:\s*,\s*\d+)*\s*\]",
+        re.IGNORECASE,
+    )
+    return bool(type_before_bracket_pattern.search(raw_text))
+
+
+def extract_locator_from_citation_group(group: dict[str, Any]) -> str | None:
+    locator_text = group.get("locator_text")
+    if not isinstance(locator_text, str) or not locator_text.strip():
+        return None
+    stripped = locator_text.strip()
+    typed_match = TYPE_WITH_LABEL_RE.search(stripped)
+    if typed_match:
+        return normalize_reference_label_canonical(typed_match.group("label"))
+    if LOCATOR_TOKEN_RE.fullmatch(stripped):
+        return normalize_reference_label_canonical(stripped)
+    return None

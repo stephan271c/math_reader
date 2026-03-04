@@ -20,6 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from latex_utils.aliases import ABSOLUTE_TYPE_GROUP
+from latex_utils.citation_parsing import (
+    extract_citation_token,
+    extract_locator_from_citation_group,
+    parse_assumption_labels,
+    parse_citation_groups,
+    parse_pure_citation,
+    should_skip_semantic_citation_parse,
+)
 from latex_utils.normalization import (
     normalize_label_canonical as normalize_label,
     normalize_reference_label_canonical as normalize_reference_label,
@@ -50,23 +58,9 @@ RESOLVABLE_TYPE_CANONICAL = {
 }
 
 PART_PATTERN = "*_part_*.json"
-SIMPLE_NUMERIC_CITATION_RE = re.compile(r"^\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]$")
-PURE_CITATION_RE = re.compile(r"^\[\s*([^\]]+)\s*\]$")
-BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
-ASSUMPTION_BLOCK_RE = re.compile(r"^\s*assumptions?\b(?P<body>.*)$", re.IGNORECASE)
-ASSUMPTION_RANGE_RE = re.compile(r"(?P<start>\d+)\s*-\s*(?P<end>\d+)")
 TAG_RE = re.compile(r"\\tag\s*\{([^}]+)\}")
 PAREN_BBOX_EQ_RE = re.compile(r"\(\s*([A-Za-z]?\d+(?:\.\d+)+)\s*\)")
 TYPE_KEYWORD_RE = re.compile(rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})\b", re.IGNORECASE)
-TYPE_WITH_LABEL_RE = re.compile(
-    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})\b\.?"
-    r"(?:\s+(?:no\.?|number))?"
-    r"\s*[:#]?\s*"
-    r"[\(\[]?\s*"
-    r"(?P<label>[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?|[A-Za-z]\.\d+(?:\.\d+)*)",
-    re.IGNORECASE,
-)
-LOCATOR_TOKEN_RE = re.compile(r"^[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?$", re.IGNORECASE)
 MATHY_CONTENT_RE = re.compile(
     r"(?:\\tag\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+\-*/^_])",
     re.IGNORECASE,
@@ -78,166 +72,6 @@ ANCHOR_FALLBACK_COMPOSITE_MIN = 70.0
 ASSOC_TOKEN_SET_MIN = 72.0
 ASSOC_PARTIAL_MIN = 86.0
 ASSOC_COMPOSITE_MIN = 75.0
-
-
-def extract_bracket_groups(raw_text: Any) -> list[str]:
-    if not isinstance(raw_text, str):
-        return []
-    return [match.group(1).strip() for match in BRACKET_GROUP_RE.finditer(raw_text)]
-
-
-def _is_citation_id_token(token: str) -> bool:
-    stripped = token.strip()
-    if not stripped:
-        return False
-    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*|\d+", stripped))
-
-
-def _is_locator_token(token: str) -> bool:
-    stripped = token.strip()
-    if not stripped:
-        return False
-    if LOCATOR_TOKEN_RE.fullmatch(stripped):
-        return True
-    return bool(
-        TYPE_WITH_LABEL_RE.search(stripped)
-        or re.search(rf"\b(?:{ABSOLUTE_TYPE_GROUP})\b", stripped, re.IGNORECASE)
-    )
-
-
-def parse_citation_groups(raw_text: Any) -> list[dict[str, Any]]:
-    groups: list[dict[str, Any]] = []
-    for payload in extract_bracket_groups(raw_text):
-        tokens = [token.strip() for token in payload.split(",") if token.strip()]
-        if not tokens:
-            continue
-
-        citation_items: list[str] = []
-        locator_tokens: list[str] = []
-        first = tokens[0]
-        if _is_citation_id_token(first):
-            citation_items.append(first)
-        else:
-            locator_tokens.append(first)
-
-        for token in tokens[1:]:
-            if token.isdigit() and first.isdigit():
-                citation_items.append(token)
-            elif _is_locator_token(token):
-                locator_tokens.append(token)
-            elif _is_citation_id_token(token):
-                citation_items.append(token)
-            else:
-                locator_tokens.append(token)
-
-        groups.append(
-            {
-                "payload": payload,
-                "citation_items": citation_items,
-                "locator_text": ", ".join(locator_tokens) if locator_tokens else None,
-            }
-        )
-
-    return groups
-
-
-def extract_citation_token(raw_text: Any, citation: Any) -> str | None:
-    if isinstance(citation, str) and citation.strip():
-        return citation.strip()
-    groups = parse_citation_groups(raw_text)
-    if not groups:
-        return None
-    first_payload = groups[0].get("payload")
-    return f"[{first_payload}]" if isinstance(first_payload, str) else None
-
-
-def parse_assumption_labels(raw_text: Any) -> list[str]:
-    if not isinstance(raw_text, str):
-        return []
-    match = ASSUMPTION_BLOCK_RE.match(raw_text)
-    if not match:
-        return []
-    body = match.group("body")
-    if not body:
-        return []
-
-    labels: list[str] = []
-    seen: set[str] = set()
-    body_work = body
-    for range_match in ASSUMPTION_RANGE_RE.finditer(body):
-        start = int(range_match.group("start"))
-        end = int(range_match.group("end"))
-        if end >= start and (end - start) <= 200:
-            for value in range(start, end + 1):
-                label = str(value)
-                if label not in seen:
-                    seen.add(label)
-                    labels.append(label)
-        body_work = body_work.replace(range_match.group(0), " ")
-
-    for number in re.findall(r"\b\d+\b", body_work):
-        label = number.lstrip("0") or "0"
-        if label not in seen:
-            seen.add(label)
-            labels.append(label)
-
-    return labels
-
-
-
-
-def _extract_locator_from_group(group: dict[str, Any]) -> str | None:
-    locator_text = group.get("locator_text")
-    if not isinstance(locator_text, str) or not locator_text.strip():
-        return None
-    stripped = locator_text.strip()
-    typed_match = TYPE_WITH_LABEL_RE.search(stripped)
-    if typed_match:
-        return normalize_reference_label(typed_match.group("label"))
-    if LOCATOR_TOKEN_RE.fullmatch(stripped):
-        return normalize_reference_label(stripped)
-    return None
-
-
-def parse_pure_citation(raw_text: Any) -> list[str]:
-    if not isinstance(raw_text, str):
-        return []
-    match = PURE_CITATION_RE.match(raw_text.strip())
-    if not match:
-        return []
-    payload = match.group(1)
-    parts = [part.strip() for part in payload.split(",")]
-    return [part for part in parts if part]
-
-
-def _citation_numeric_indices(citation: Any) -> set[str]:
-    if not isinstance(citation, str):
-        return set()
-    match = SIMPLE_NUMERIC_CITATION_RE.match(citation.strip())
-    if not match:
-        return set()
-    return {token.strip().lower() for token in match.group(1).split(",")}
-
-
-def should_skip_semantic_citation_parse(
-    raw_text: Any,
-    citation: Any,
-    parsed_label: str | None,
-) -> bool:
-    if not isinstance(raw_text, str) or not parsed_label:
-        return False
-    if not re.fullmatch(r"\d+", parsed_label):
-        return False
-
-    citation_indices = _citation_numeric_indices(citation)
-    if parsed_label not in citation_indices:
-        return False
-
-    type_before_bracket_pattern = re.compile(
-        rf"\b(?:{ABSOLUTE_TYPE_GROUP})\b\.?\s*\[\s*{re.escape(parsed_label)}(?:\s*,\s*\d+)*\s*\]",
-        re.IGNORECASE,
-    )
-    return bool(type_before_bracket_pattern.search(raw_text))
 
 
 def _parse_citation_statement_name(raw_text: str) -> str | None:
@@ -280,7 +114,7 @@ def _parse_citation_statement_details(
     if "citation_statement_number" not in details:
         first_type = TYPE_KEYWORD_RE.search(raw_text)
         if first_type and citation_groups:
-            locator = _extract_locator_from_group(citation_groups[0])
+            locator = extract_locator_from_citation_group(citation_groups[0])
             if locator:
                 details["citation_statement_type"] = normalize_type(first_type.group("type")) or first_type.group(
                     "type"
@@ -319,12 +153,10 @@ def _merge_citation_items(
                 items.append(item)
 
     if isinstance(citation_value, str) and citation_value.strip():
-        match = PURE_CITATION_RE.match(citation_value.strip())
-        if match:
-            for token in [part.strip() for part in match.group(1).split(",") if part.strip()]:
-                if token not in seen:
-                    seen.add(token)
-                    items.append(token)
+        for token in parse_pure_citation(citation_value):
+            if token not in seen:
+                seen.add(token)
+                items.append(token)
     return items
 
 
@@ -447,18 +279,6 @@ def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | 
     if not candidates:
         return None
     return min(candidates, key=lambda candidate: (abs(candidate - source_index), candidate))
-
-
-def _score_dict(scores: Any) -> dict[str, float]:
-    return {
-        "token_set_ratio": round(float(scores.token_set_ratio), 4),
-        "token_ratio": round(float(scores.token_ratio), 4),
-        "partial_ratio": round(float(scores.partial_ratio), 4),
-        "composite": round(float(scores.composite), 4),
-        "len_ratio": round(float(scores.len_ratio), 4),
-        "token_recall": round(float(scores.token_recall), 4),
-        "token_precision": round(float(scores.token_precision), 4),
-    }
 
 
 def _resolve_source_path(raw: str) -> Path | None:
@@ -620,18 +440,19 @@ def _build_anchor_candidates(
                     continue
 
                 scores = score_statements(statement_norm, window_norm)
+                score_dict = scores.as_dict(precision=4)
                 candidate = {
                     "page_index": page_index,
                     "start_global_block_index": span_indices[0],
                     "end_global_block_index": span_indices[-1],
                     "anchor_global_block_index": span_indices[0],
-                    "match_score": _score_dict(scores),
+                    "match_score": score_dict,
                     "bbox_refs": [
                         _bbox_snapshot(
                             block,
                             matched_equation_label="anchor",
                             distance_to_anchor=0,
-                            match_score=_score_dict(scores),
+                            match_score=score_dict,
                         )
                         for block in span_blocks
                     ],
@@ -794,7 +615,7 @@ def _associate_bbox_to_statement(
             and scores.partial_ratio >= ASSOC_PARTIAL_MIN
             and scores.composite >= ASSOC_COMPOSITE_MIN
         ):
-            accepted.append((statement_index, _score_dict(scores)))
+            accepted.append((statement_index, scores.as_dict(precision=4)))
 
     if not accepted:
         return None, None
@@ -1093,10 +914,9 @@ def _resolve_primary_absolute_reference(
 def _should_expand_multi_citation(raw_text: Any) -> bool:
     if not isinstance(raw_text, str):
         return False
-    matches = list(BRACKET_GROUP_RE.finditer(raw_text))
-    if len(matches) < 2:
+    if len(parse_citation_groups(raw_text)) < 2:
         return False
-    residue = BRACKET_GROUP_RE.sub(" ", raw_text)
+    residue = re.sub(r"\[[^\]]+\]", " ", raw_text)
     residue = residue.strip()
     if not residue:
         return True
