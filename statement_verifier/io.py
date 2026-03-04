@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from llm_io.discovery import iter_llm_part_json_files
 
@@ -68,6 +68,10 @@ def load_gold_statements(path: Path) -> list[GoldStatement]:
             statement_text = item.get("content", "")
         raw = str(statement_text or "")
         norm = normalize_statement_text(raw)
+        raw_references = item.get("references")
+        references: tuple[dict[str, Any], ...] = ()
+        if isinstance(raw_references, list):
+            references = tuple(dict(ref) for ref in raw_references if isinstance(ref, dict))
         statements.append(
             GoldStatement(
                 index=idx,
@@ -78,6 +82,7 @@ def load_gold_statements(path: Path) -> list[GoldStatement]:
                 norm_len=len(norm),
                 label=item.get("label"),
                 line_number=item.get("line_number"),
+                references=references,
             )
         )
 
@@ -201,3 +206,68 @@ def find_llm_subdir(paper_id: str, processed_dir: Path, llm_name: str) -> Path |
         if matches:
             return matches[0]
     return None
+
+
+def load_resolved_reference_data(
+    llm_output_dirs: list[Path],
+    candidates: list[Candidate],
+    resolved_report_name: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Load resolved reference artifacts for one model directory.
+
+    Returns ``(data, reason)`` where ``data`` is ``None`` when unavailable and
+    ``reason`` describes why.
+    """
+    if len(llm_output_dirs) != 1:
+        return None, "reference_analysis_requires_single_model_directory"
+
+    model_dir = llm_output_dirs[0]
+    resolved_path = model_dir / resolved_report_name
+    if not resolved_path.exists():
+        return None, f"missing_resolved_report:{resolved_path.name}"
+
+    try:
+        payload = json.loads(resolved_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return None, f"invalid_resolved_report_json:{exc}"
+
+    statements = payload.get("statements")
+    if not isinstance(statements, list):
+        return None, "invalid_resolved_report_schema:statements_not_list"
+
+    tuple_to_candidate_global: dict[tuple[str, int], int] = {
+        (candidate.part_file, candidate.index_in_part): candidate.global_index for candidate in candidates
+    }
+
+    candidate_global_to_statement: dict[int, dict[str, Any]] = {}
+    resolved_index_to_candidate_global: dict[int, int] = {}
+    part_tuple_to_statement: dict[tuple[str, int], dict[str, Any]] = {}
+
+    for statement in statements:
+        if not isinstance(statement, dict):
+            continue
+        part_file = statement.get("part_file")
+        part_index = statement.get("part_statement_index")
+        if not isinstance(part_file, str) or not isinstance(part_index, int):
+            continue
+
+        part_key = (part_file, part_index)
+        part_tuple_to_statement[part_key] = statement
+
+        candidate_global = tuple_to_candidate_global.get(part_key)
+        if candidate_global is not None and candidate_global not in candidate_global_to_statement:
+            candidate_global_to_statement[candidate_global] = statement
+
+        resolved_index = statement.get("index")
+        if isinstance(resolved_index, int) and candidate_global is not None:
+            resolved_index_to_candidate_global[resolved_index] = candidate_global
+
+    return (
+        {
+            "report_path": str(resolved_path),
+            "candidate_global_to_statement": candidate_global_to_statement,
+            "resolved_index_to_candidate_global": resolved_index_to_candidate_global,
+            "part_tuple_to_statement": part_tuple_to_statement,
+        },
+        None,
+    )

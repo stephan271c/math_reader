@@ -148,6 +148,23 @@ UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
   --min-partial 75
 ```
 
+Enable reference-aware analysis (uses `<model>/resolved_statements.json` produced by stage `s05`):
+
+```bash
+source .venv/bin/activate
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
+  --all \
+  --data-dir data/1-100 \
+  --processed-dir processed_output/1-100 \
+  --model GLM-5 \
+  --reference-analysis
+```
+
+Notes:
+- Reference analysis is additive: statement pass/fail behavior is unchanged.
+- If `resolved_statements.json` is missing/unparseable (or multiple model dirs are scanned without `--model`), verification still runs and `reference_analysis.status` is set to `unavailable` with a reason.
+- Override resolved filename with `--resolved-report-name <name>.json` when needed.
+
 Equivalent helper:
 
 ```bash

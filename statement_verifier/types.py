@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any, Literal
 
 TYPE_ALIASES: dict[str, str] = {
@@ -48,6 +48,8 @@ SelectionMode = Literal["earliest_acceptable", "best_composite"]
 ScanMode = Literal["earliest", "best"]
 MatchResultType = Literal["matched", "covered", "missing", "truncated_like", "type_mismatch"]
 MatchQuality = Literal["exact", "covered", "none"]
+ReferenceAnalysisStatus = Literal["ok", "unavailable"]
+ReferenceSignatureCategory = Literal["target_statement", "target_equation", "raw_presence"]
 
 
 def canonicalize_type(raw: Any) -> str:
@@ -108,6 +110,8 @@ class VerifierConfig:
     reorder_recovery: bool
     accept_covered: bool
     include_diagnostics: bool = True
+    reference_analysis: bool = False
+    resolved_report_name: str = "resolved_statements.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +142,7 @@ class GoldStatement:
     norm_len: int
     label: str | None
     line_number: int | None
-
+    references: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
 
@@ -198,6 +202,145 @@ class CandidateReport:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class ReferenceSignature:
+    category: ReferenceSignatureCategory
+    key: str
+    kind: str | None = None
+
+    def signature_id(self) -> str:
+        if self.category in ("target_statement", "target_equation"):
+            return f"{self.category}|{self.key}"
+        return f"{self.category}|{self.kind or ''}|{self.key}"
+
+    def to_dict(self) -> dict[str, str | None]:
+        return {
+            "category": self.category,
+            "key": self.key,
+            "kind": self.kind,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceSignatureCount:
+    signature: ReferenceSignature
+    count: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "signature": self.signature.to_dict(),
+            "count": self.count,
+        }
+
+
+@dataclass(slots=True)
+class ReferenceStatementDiff:
+    status: ReferenceAnalysisStatus
+    reason: str | None
+    gold_total: int = 0
+    found_total: int = 0
+    missing_total: int = 0
+    extra_total: int = 0
+    gold_target_total: int = 0
+    correct_target_links: int = 0
+    missing_target_links: int = 0
+    extra_pred_target_links: int = 0
+    gold_non_target_total: int = 0
+    found_non_target: int = 0
+    missing_non_target: int = 0
+    extra_pred_non_target: int = 0
+    by_kind: dict[str, dict[str, int]] = field(default_factory=dict)
+    missing_signatures: list[ReferenceSignatureCount] | None = None
+    extra_signatures: list[ReferenceSignatureCount] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "reason": self.reason,
+            "gold_total": self.gold_total,
+            "found_total": self.found_total,
+            "missing_total": self.missing_total,
+            "extra_total": self.extra_total,
+            "gold_target_total": self.gold_target_total,
+            "correct_target_links": self.correct_target_links,
+            "missing_target_links": self.missing_target_links,
+            "extra_pred_target_links": self.extra_pred_target_links,
+            "gold_non_target_total": self.gold_non_target_total,
+            "found_non_target": self.found_non_target,
+            "missing_non_target": self.missing_non_target,
+            "extra_pred_non_target": self.extra_pred_non_target,
+            "by_kind": self.by_kind,
+            "missing_signatures": [item.to_dict() for item in self.missing_signatures]
+            if self.missing_signatures is not None
+            else None,
+            "extra_signatures": [item.to_dict() for item in self.extra_signatures]
+            if self.extra_signatures is not None
+            else None,
+        }
+
+
+@dataclass(slots=True)
+class ReferenceSummary:
+    statements_total: int = 0
+    statements_with_gold_refs: int = 0
+    gold_total: int = 0
+    found_total: int = 0
+    missing_total: int = 0
+    extra_total: int = 0
+    gold_target_total: int = 0
+    correct_target_links: int = 0
+    missing_target_links: int = 0
+    extra_pred_target_links: int = 0
+    gold_non_target_total: int = 0
+    found_non_target: int = 0
+    missing_non_target: int = 0
+    extra_pred_non_target: int = 0
+
+    def to_dict(self) -> dict[str, int | float]:
+        recall = (self.found_total / self.gold_total) if self.gold_total else 1.0
+        target_link_recall = (
+            self.correct_target_links / self.gold_target_total if self.gold_target_total else 1.0
+        )
+        return {
+            "statements_total": self.statements_total,
+            "statements_with_gold_refs": self.statements_with_gold_refs,
+            "gold_total": self.gold_total,
+            "found_total": self.found_total,
+            "missing_total": self.missing_total,
+            "extra_total": self.extra_total,
+            "gold_target_total": self.gold_target_total,
+            "correct_target_links": self.correct_target_links,
+            "missing_target_links": self.missing_target_links,
+            "extra_pred_target_links": self.extra_pred_target_links,
+            "gold_non_target_total": self.gold_non_target_total,
+            "found_non_target": self.found_non_target,
+            "missing_non_target": self.missing_non_target,
+            "extra_pred_non_target": self.extra_pred_non_target,
+            "recall": round(recall, 6),
+            "target_link_recall": round(target_link_recall, 6),
+        }
+
+
+@dataclass(slots=True)
+class ReferenceAnalysisReport:
+    enabled: bool
+    status: ReferenceAnalysisStatus
+    reason: str | None
+    summary: ReferenceSummary | None
+    by_kind: dict[str, dict[str, int]] = field(default_factory=dict)
+    by_result_bucket: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "status": self.status,
+            "reason": self.reason,
+            "summary": self.summary.to_dict() if self.summary else None,
+            "by_kind": self.by_kind,
+            "by_result_bucket": self.by_result_bucket,
+        }
+
+
 @dataclass(slots=True)
 class MatchResult:
     gold_index: int
@@ -212,6 +355,7 @@ class MatchResult:
     recovered_out_of_window: bool
     best_same_type_candidate: CandidateReport | None
     best_cross_type_candidate: CandidateReport | None
+    reference_comparison: ReferenceStatementDiff | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -231,6 +375,7 @@ class MatchResult:
             "best_cross_type_candidate": self.best_cross_type_candidate.to_dict()
             if self.best_cross_type_candidate
             else None,
+            "reference_comparison": self.reference_comparison.to_dict() if self.reference_comparison else None,
         }
 
 
@@ -302,6 +447,7 @@ class VerificationReport:
     parse_warnings: list[dict[str, Any]]
     matches: list[MatchResult]
     report_path: str
+    reference_analysis: ReferenceAnalysisReport | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -315,6 +461,7 @@ class VerificationReport:
             "parse_warnings": self.parse_warnings,
             "matches": [match.to_dict() for match in self.matches],
             "report_path": self.report_path,
+            "reference_analysis": self.reference_analysis.to_dict() if self.reference_analysis else None,
         }
 
 

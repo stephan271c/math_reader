@@ -80,6 +80,7 @@ Reusable package for scoring and policy-driven matching:
 - `recovery.py`: Hopcroft-Karp bipartite recovery for unmatched statements.
 - `report.py` and `types.py`: structured reports, summary metrics, and dataclasses.
 - `policy_eval.py`: multi-profile policy evaluation across dataset splits.
+- `reference_analysis.py`: optional reference-level comparison between gold links and model-resolved links.
 
 ### 2.5 Test Suite (`tests/`)
 
@@ -130,6 +131,11 @@ Unit/integration tests cover:
 - OCR chunks: `processed_data/*/<paper>/<paper>/<paper>/split/*_part_*.md`
 - Model output: `.../llm_output/<model>/*_part_*.json`
 - Verification report: `.../llm_output/<model>/verification_report.json`
+- Reference-aware report extension: top-level `reference_analysis` object with:
+  - `enabled`, `status`, `reason`
+  - aggregate reference metrics (`summary`)
+  - breakdowns by `kind` and statement match result bucket
+  - optional per-match `reference_comparison`
 
 The architecture is storage-contract driven: each stage reads prior artifacts from disk and emits deterministic next-stage artifacts, enabling resume/retry and partial reruns.
 
@@ -138,6 +144,7 @@ The architecture is storage-contract driven: each stage reads prior artifacts fr
 - `s02_tex_extract` and `s05_postprocess` share canonical reference parsing via `latex_utils`.
 - `s04_llm_inference`, `s05_postprocess`, `s06_analysis`, and `statement_verifier` share LLM path/discovery/payload helpers via `llm_io`.
 - `s06_analysis` tools reuse the same matcher and scoring logic from `statement_verifier` to avoid duplicated evaluation behavior.
+- Reference analysis consumes `resolved_statements.json` from `s05_postprocess/resolve_statement_references.py`. When unavailable, verifier degrades gracefully and marks reference metrics as unavailable without changing statement-level status.
 - Inference runners are provider-specific frontends that emit raw JSON envelopes consumed and normalized by postprocessing stages.
 - Tests enforce module boundaries and protect against architectural drift (e.g., forbidden legacy imports).
 

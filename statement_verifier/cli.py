@@ -36,6 +36,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--accept-covered", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--reorder-recovery", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--include-diagnostics", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--reference-analysis",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable reference-level analysis using resolved_statements.json.",
+    )
+    parser.add_argument(
+        "--resolved-report-name",
+        default="resolved_statements.json",
+        help="Filename for resolved reference report inside model directory.",
+    )
     parser.add_argument("--min-composite", type=float, default=None)
     parser.add_argument("--min-token-set", type=float, default=None)
     parser.add_argument("--min-partial", type=float, default=None)
@@ -89,6 +100,8 @@ def main() -> int:
         "reorder_recovery": args.reorder_recovery,
         "include_diagnostics": args.include_diagnostics,
         "model": args.model,
+        "reference_analysis": args.reference_analysis,
+        "resolved_report_name": args.resolved_report_name,
     }
 
     try:

@@ -1,0 +1,415 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from statement_verifier.cli import build_parser
+from statement_verifier import ThresholdConfig, verify_paper
+
+
+class ReferenceAwareVerifierTests(unittest.TestCase):
+    def _paper_paths(self, root: Path, bucket: str, paper_id: str) -> tuple[Path, Path]:
+        data_paper_dir = root / "data" / bucket / paper_id
+        model_dir = (
+            root
+            / "processed_output"
+            / bucket
+            / paper_id
+            / paper_id
+            / paper_id
+            / "llm_output"
+            / "GLM-5"
+        )
+        data_paper_dir.mkdir(parents=True, exist_ok=True)
+        model_dir.mkdir(parents=True, exist_ok=True)
+        return data_paper_dir, model_dir
+
+    def _write_statements(self, data_paper_dir: Path, paper_id: str, statements: list[dict]) -> Path:
+        path = data_paper_dir / "statements.json"
+        payload = {"paper_id": paper_id, "source_files": [f"{paper_id}.tex"], "statements": statements}
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def _write_part(self, model_dir: Path, paper_id: str, response: list[dict]) -> Path:
+        part_file = model_dir / f"{paper_id}_part_001.json"
+        payload = {"source_file": "dummy.md", "model": "GLM-5", "reasoning": [], "response": response}
+        part_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return part_file
+
+    def _write_resolved(self, model_dir: Path, statements: list[dict]) -> Path:
+        path = model_dir / "resolved_statements.json"
+        payload = {"statements": statements, "summary": {}}
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def _verify(self, *, root: Path, paper_id: str, statements_path: Path) -> dict:
+        return verify_paper(
+            paper_id=paper_id,
+            statements_path=statements_path,
+            processed_dir=root / "processed_output",
+            cfg=ThresholdConfig.from_preset("balanced"),
+            lookahead=120,
+            report_name="verification_report.json",
+            model="GLM-5",
+            reference_analysis=True,
+        )
+
+    def test_reference_analysis_counts_target_links_with_label_wording_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10001"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "lemma",
+                        "label": "L1",
+                        "statement": "Lemma target statement.",
+                        "line_number": 1,
+                        "references": [],
+                    },
+                    {
+                        "type": "theorem",
+                        "label": "T1",
+                        "statement": "Theorem referencing lemma target.",
+                        "line_number": 2,
+                        "references": [
+                            {
+                                "raw": "\\ref{lem:L1}",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
+                        ],
+                    },
+                ],
+            )
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Lemma target statement."},
+                    {"type": "theorem", "statement": "Theorem referencing lemma target."},
+                ],
+            )
+            self._write_resolved(
+                model_dir,
+                [
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [],
+                    },
+                    {
+                        "index": 1,
+                        "part_file": part_file.name,
+                        "part_statement_index": 1,
+                        "references": [
+                            {
+                                "raw": "Lemma 1",
+                                "kind": "absolute",
+                                "resolved_index": 0,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            ref_summary = report["reference_analysis"]["summary"]
+            self.assertEqual(report["reference_analysis"]["status"], "ok")
+            self.assertEqual(ref_summary["gold_total"], 1)
+            self.assertEqual(ref_summary["found_total"], 1)
+            self.assertEqual(ref_summary["correct_target_links"], 1)
+            self.assertEqual(ref_summary["missing_total"], 0)
+            self.assertEqual(ref_summary["extra_total"], 0)
+
+    def test_reference_analysis_detects_wrong_target_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10002"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Lemma A.", "line_number": 1, "references": []},
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem with reference.",
+                        "line_number": 2,
+                        "references": [
+                            {
+                                "raw": "Lemma A",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
+                        ],
+                    },
+                    {"type": "lemma", "statement": "Lemma B.", "line_number": 3, "references": []},
+                ],
+            )
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Lemma A."},
+                    {"type": "theorem", "statement": "Theorem with reference."},
+                    {"type": "lemma", "statement": "Lemma B."},
+                ],
+            )
+            self._write_resolved(
+                model_dir,
+                [
+                    {"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []},
+                    {
+                        "index": 1,
+                        "part_file": part_file.name,
+                        "part_statement_index": 1,
+                        "references": [{"raw": "Lemma B", "kind": "absolute", "resolved_index": 2}],
+                    },
+                    {"index": 2, "part_file": part_file.name, "part_statement_index": 2, "references": []},
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            ref_summary = report["reference_analysis"]["summary"]
+            self.assertEqual(ref_summary["found_total"], 0)
+            self.assertEqual(ref_summary["missing_total"], 1)
+            self.assertEqual(ref_summary["extra_total"], 1)
+            self.assertEqual(ref_summary["correct_target_links"], 0)
+            self.assertEqual(ref_summary["missing_target_links"], 1)
+            self.assertEqual(ref_summary["extra_pred_target_links"], 1)
+
+    def test_reference_analysis_counts_non_target_presence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10003"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "remark",
+                        "statement": "Remark with citation.",
+                        "line_number": 1,
+                        "references": [{"raw": "[AB12]", "kind": "semantic", "target_collection": None, "target_index": None}],
+                    }
+                ],
+            )
+            part_file = self._write_part(model_dir, paper_id, [{"type": "remark", "statement": "Remark with citation."}])
+            self._write_resolved(
+                model_dir,
+                [
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [{"raw": "[AB12]", "kind": "semantic"}],
+                    }
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            ref_summary = report["reference_analysis"]["summary"]
+            self.assertEqual(ref_summary["gold_non_target_total"], 1)
+            self.assertEqual(ref_summary["found_non_target"], 1)
+            self.assertEqual(ref_summary["missing_non_target"], 0)
+            self.assertEqual(ref_summary["correct_target_links"], 0)
+
+    def test_reference_analysis_marks_unmatched_source_statement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10004"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Target lemma.", "line_number": 1, "references": []},
+                    {
+                        "type": "theorem",
+                        "statement": "Unmatched theorem statement.",
+                        "line_number": 2,
+                        "references": [
+                            {
+                                "raw": "Lemma 1",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
+                        ],
+                    },
+                ],
+            )
+            part_file = self._write_part(model_dir, paper_id, [])
+            self._write_resolved(model_dir, [{"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []}])
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            theorem_diff = report["matches"][1]["reference_comparison"]
+            self.assertEqual(theorem_diff["reason"], "source_statement_unmatched")
+            self.assertEqual(theorem_diff["missing_total"], 1)
+
+    def test_reference_analysis_soft_fails_when_resolved_report_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10005"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [{"type": "theorem", "statement": "Simple theorem.", "line_number": 1, "references": []}],
+            )
+            self._write_part(model_dir, paper_id, [{"type": "theorem", "statement": "Simple theorem."}])
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            self.assertEqual(report["reference_analysis"]["status"], "unavailable")
+            self.assertTrue(report["reference_analysis"]["reason"].startswith("missing_resolved_report:"))
+
+    def test_reference_analysis_marks_missing_resolved_statement_tuple(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10006"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Target lemma.", "line_number": 1, "references": []},
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem referencing target.",
+                        "line_number": 2,
+                        "references": [
+                            {
+                                "raw": "Lemma 1",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
+                        ],
+                    },
+                ],
+            )
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Target lemma."},
+                    {"type": "theorem", "statement": "Theorem referencing target."},
+                ],
+            )
+            self._write_resolved(
+                model_dir,
+                [
+                    {"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []},
+                    {
+                        "index": 1,
+                        "part_file": part_file.name,
+                        "part_statement_index": 99,
+                        "references": [{"raw": "Lemma 1", "kind": "absolute", "resolved_index": 0}],
+                    },
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            theorem_diff = report["matches"][1]["reference_comparison"]
+            self.assertEqual(theorem_diff["reason"], "resolved_statement_missing")
+            self.assertEqual(theorem_diff["missing_total"], 1)
+
+    def test_reference_analysis_handles_multi_target_and_equation_link_indices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10007"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Lemma one.", "line_number": 1, "references": []},
+                    {"type": "lemma", "statement": "Lemma two.", "line_number": 2, "references": []},
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem with two links.",
+                        "line_number": 3,
+                        "references": [
+                            {
+                                "raw": "Lemma one",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            },
+                            {
+                                "raw": "Lemma two",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 1,
+                            },
+                        ],
+                    },
+                ],
+            )
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Lemma one."},
+                    {"type": "lemma", "statement": "Lemma two."},
+                    {"type": "theorem", "statement": "Theorem with two links."},
+                ],
+            )
+            self._write_resolved(
+                model_dir,
+                [
+                    {"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []},
+                    {"index": 1, "part_file": part_file.name, "part_statement_index": 1, "references": []},
+                    {
+                        "index": 2,
+                        "part_file": part_file.name,
+                        "part_statement_index": 2,
+                        "references": [
+                            {"raw": "Assumptions", "kind": "absolute", "resolved_indices": [0, 1]},
+                            {
+                                "raw": "(2.1)",
+                                "kind": "absolute",
+                                "equation_link": {
+                                    "status": "linked_statement",
+                                    "linked_statement_indices": [1],
+                                    "equation_labels": ["2.1"],
+                                },
+                            },
+                        ],
+                    },
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            theorem_diff = report["matches"][2]["reference_comparison"]
+            self.assertEqual(theorem_diff["found_total"], 2)
+            self.assertEqual(theorem_diff["correct_target_links"], 2)
+
+    def test_cli_parses_reference_analysis_flags(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(
+            [
+                "--processed-dir",
+                "processed_output/1-100",
+                "--all",
+                "--reference-analysis",
+                "--resolved-report-name",
+                "resolved_statements.json",
+            ]
+        )
+        self.assertTrue(args.reference_analysis)
+        self.assertEqual(args.resolved_report_name, "resolved_statements.json")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,11 +5,19 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from .io import find_llm_output_dirs, find_llm_subdir, load_candidates, load_gold_statements
+from .io import (
+    find_llm_output_dirs,
+    find_llm_subdir,
+    load_candidates,
+    load_gold_statements,
+    load_resolved_reference_data,
+)
 from .match import compare_paper
+from .reference_analysis import analyze_references
 from .report import resolve_report_path, summarize_matches
 from .types import (
     ParseabilityError,
+    ReferenceAnalysisReport,
     ThresholdConfig,
     VerificationReport,
     VerifierConfig,
@@ -58,6 +66,32 @@ class Verifier:
             raise ParseabilityError([issue.to_dict() for issue in parse_errors])
 
         matches = self.compare_paper(gold, candidates)
+
+        if self.config.reference_analysis:
+            resolved_data, unavailable_reason = load_resolved_reference_data(
+                llm_output_dirs=llm_output_dirs,
+                candidates=candidates,
+                resolved_report_name=self.config.resolved_report_name,
+            )
+            reference_analysis, per_statement_ref_diff = analyze_references(
+                gold_statements=gold,
+                matches=matches,
+                resolved_data=resolved_data,
+                unavailable_reason=unavailable_reason,
+                include_diagnostics=self.config.include_diagnostics,
+            )
+            for match in matches:
+                match.reference_comparison = per_statement_ref_diff.get(match.gold_index)
+        else:
+            reference_analysis = ReferenceAnalysisReport(
+                enabled=False,
+                status="unavailable",
+                reason="disabled",
+                summary=None,
+                by_kind={},
+                by_result_bucket={},
+            )
+
         summary = summarize_matches(matches)
         summary.output_total = len(candidates)
         summary.output_files = file_count
@@ -94,11 +128,14 @@ class Verifier:
                 "accept_covered": self.config.accept_covered,
                 "reorder_recovery": self.config.reorder_recovery,
                 "include_diagnostics": self.config.include_diagnostics,
+                "reference_analysis": self.config.reference_analysis,
+                "resolved_report_name": self.config.resolved_report_name,
             },
             parse_errors=[issue.to_dict() for issue in parse_errors],
             parse_warnings=[warning.to_dict() for warning in parse_warnings],
             matches=matches,
             report_path=str(report_path),
+            reference_analysis=reference_analysis,
         )
 
         report_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
@@ -132,6 +169,8 @@ def verify_paper(
     reorder_recovery: bool | None = None,
     include_diagnostics: bool = True,
     model: str | None = None,
+    reference_analysis: bool = False,
+    resolved_report_name: str = "resolved_statements.json",
 ) -> dict[str, Any]:
     accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
     do_reorder = (strictness == "lenient") if reorder_recovery is None else reorder_recovery
@@ -144,6 +183,8 @@ def verify_paper(
             reorder_recovery=do_reorder,
             accept_covered=accept_cov,
             include_diagnostics=include_diagnostics,
+            reference_analysis=reference_analysis,
+            resolved_report_name=resolved_report_name,
         )
     )
     report = verifier.verify_paper(
