@@ -176,7 +176,7 @@ class ResolveReferencesTests(unittest.TestCase):
                 result["statements"][3]["references"][0],
             ]
             self.assertEqual(refs[0]["resolved_index"], 0)
-            self.assertEqual(refs[1]["resolved_index"], 0)
+            self.assertIsNone(refs[1]["resolved_index"])
             self.assertEqual(refs[2]["resolved_index"], 4)
 
     def test_out_of_scope_absolute_reference_stays_unresolved(self) -> None:
@@ -1163,6 +1163,159 @@ class ResolveReferencesTests(unittest.TestCase):
             ref = result["statements"][1]["references"][0]
             self.assertEqual(ref["resolved_index"], 0)
             self.assertEqual(ref["analysis_status"], "success")
+
+    def test_semantic_locator_is_normalized_but_left_unresolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Theorem", "author_label": "1.6", "system_number": "1.6", "references": []},
+                    {
+                        "type": "Remark",
+                        "author_label": "2",
+                        "system_number": "2",
+                        "references": [
+                            {
+                                "raw": "[AB16, Thm. 1.6]",
+                                "kind": "semantic",
+                                "citation": "[AB16]",
+                                "target": None,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][1]["references"][0]
+            self.assertEqual(ref["citation_items"], ["AB16"])
+            self.assertEqual(ref["citation_locator"], "1.6")
+            self.assertIsNone(ref.get("resolved_index"))
+            self.assertEqual(ref["resolution_method"], "semantic_locator_deferred")
+            self.assertEqual(ref["analysis_status"], "citation")
+
+    def test_semantic_citation_command_items_are_normalized(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            {
+                                "raw": r"See \cite{haka11}",
+                                "kind": "semantic",
+                                "citation": r"\cite{haka11}",
+                                "target": None,
+                            }
+                        ],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertEqual(ref["citation_items"], ["haka11"])
+            self.assertEqual(ref["analysis_status"], "citation")
+
+    def test_absolute_sub_locator_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Lemma", "author_label": "4", "system_number": "4", "references": []},
+                    {
+                        "type": "Remark",
+                        "author_label": "5",
+                        "system_number": "5",
+                        "references": [{"raw": "Lemma 4, item iii)", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][1]["references"][0]
+            self.assertEqual(ref["resolved_index"], 0)
+            self.assertEqual(ref["sub_locator"], "item iii")
+
+    def test_ambiguous_duplicate_absolute_candidates_stay_unresolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [{"type": "Lemma", "author_label": "1", "system_number": "1", "references": []}],
+            )
+            write_part_json(
+                input_dir,
+                "paper_part_002.json",
+                [{"type": "Definition", "author_label": "2", "system_number": "2", "references": []}],
+            )
+            write_part_json(
+                input_dir,
+                "paper_part_003.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "3",
+                        "system_number": "3",
+                        "references": [{"raw": "Lemma 1", "kind": "absolute", "target": None}],
+                    }
+                ],
+            )
+            write_part_json(
+                input_dir,
+                "paper_part_004.json",
+                [{"type": "Definition", "author_label": "4", "system_number": "4", "references": []}],
+            )
+            write_part_json(
+                input_dir,
+                "paper_part_005.json",
+                [{"type": "Lemma", "author_label": "1", "system_number": "1", "references": []}],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][2]["references"][0]
+            self.assertIsNone(ref["resolved_index"])
+            self.assertEqual(ref["resolution_method"], "absolute_ambiguous_candidates")
+            self.assertTrue(ref["candidate_resolutions"])
+
+    def test_equation_fallback_does_not_override_typed_statement_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Proposition", "author_label": "1.1", "system_number": "1.1", "references": []},
+                    {
+                        "type": "Lemma",
+                        "author_label": "2",
+                        "system_number": "2",
+                        "equations": ["1.1"],
+                        "references": [],
+                    },
+                    {
+                        "type": "Remark",
+                        "author_label": "3",
+                        "system_number": "3",
+                        "references": [{"raw": "Proposition 1.1, see (1.1)", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][2]["references"][0]
+            self.assertEqual(ref["resolved_index"], 0)
+            self.assertNotIn("resolved_indices", ref)
 
     def test_summary_contains_analysis_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

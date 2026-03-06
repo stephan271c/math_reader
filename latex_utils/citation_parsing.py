@@ -11,6 +11,9 @@ from .normalization import normalize_reference_label_canonical
 SIMPLE_NUMERIC_CITATION_RE = re.compile(r"^\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]$")
 PURE_CITATION_RE = re.compile(r"^\[\s*([^\]]+)\s*\]$")
 BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
+CITE_COMMAND_RE = re.compile(
+    r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
+)
 ASSUMPTION_BLOCK_RE = re.compile(r"^\s*assumptions?\b(?P<body>.*)$", re.IGNORECASE)
 ASSUMPTION_RANGE_RE = re.compile(r"(?P<start>\d+)\s*-\s*(?P<end>\d+)")
 TYPE_WITH_LABEL_RE = re.compile(
@@ -22,6 +25,21 @@ TYPE_WITH_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 LOCATOR_TOKEN_RE = re.compile(r"^[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?$", re.IGNORECASE)
+
+
+def _normalize_citation_item(raw_item: Any) -> str | None:
+    value = str(raw_item or "").strip().strip("{}")
+    if not value:
+        return None
+    value = re.sub(r"\s+", "", value)
+    return value or None
+
+
+def _append_unique(items: list[str], seen: set[str], raw_item: Any) -> None:
+    item = _normalize_citation_item(raw_item)
+    if item and item not in seen:
+        seen.add(item)
+        items.append(item)
 
 
 def _extract_bracket_groups(raw_text: Any) -> list[str]:
@@ -60,17 +78,23 @@ def parse_citation_groups(raw_text: Any) -> list[dict[str, Any]]:
         locator_tokens: list[str] = []
         first = tokens[0]
         if _is_citation_id_token(first):
-            citation_items.append(first)
+            normalized_first = _normalize_citation_item(first)
+            if normalized_first:
+                citation_items.append(normalized_first)
         else:
             locator_tokens.append(first)
 
         for token in tokens[1:]:
             if token.isdigit() and first.isdigit():
-                citation_items.append(token)
+                normalized_token = _normalize_citation_item(token)
+                if normalized_token:
+                    citation_items.append(normalized_token)
             elif _is_locator_token(token):
                 locator_tokens.append(token)
             elif _is_citation_id_token(token):
-                citation_items.append(token)
+                normalized_token = _normalize_citation_item(token)
+                if normalized_token:
+                    citation_items.append(normalized_token)
             else:
                 locator_tokens.append(token)
 
@@ -87,9 +111,18 @@ def parse_citation_groups(raw_text: Any) -> list[dict[str, Any]]:
 
 def extract_citation_token(raw_text: Any, citation: Any) -> str | None:
     if isinstance(citation, str) and citation.strip():
-        return citation.strip()
+        stripped = citation.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            return stripped
+        command_items = parse_citation_command_items(stripped)
+        if command_items:
+            return f"[{', '.join(command_items)}]"
+        return stripped
     groups = parse_citation_groups(raw_text)
     if not groups:
+        command_items = parse_citation_command_items(raw_text)
+        if command_items:
+            return f"[{', '.join(command_items)}]"
         return None
     first_payload = groups[0].get("payload")
     return f"[{first_payload}]" if isinstance(first_payload, str) else None
@@ -103,7 +136,43 @@ def parse_pure_citation(raw_text: Any) -> list[str]:
         return []
     payload = match.group(1)
     parts = [part.strip() for part in payload.split(",")]
-    return [part for part in parts if part]
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        _append_unique(items, seen, part)
+    return items
+
+
+def parse_citation_command_items(raw_text: Any) -> list[str]:
+    if not isinstance(raw_text, str):
+        return []
+
+    items: list[str] = []
+    seen: set[str] = set()
+    for match in CITE_COMMAND_RE.finditer(raw_text):
+        for raw_item in match.group("keys").split(","):
+            _append_unique(items, seen, raw_item)
+    return items
+
+
+def extract_citation_items(raw_text: Any, citation: Any = None) -> list[str]:
+    items: list[str] = []
+    seen: set[str] = set()
+
+    for source in (raw_text, citation):
+        if not isinstance(source, str) or not source.strip():
+            continue
+        groups = parse_citation_groups(source)
+        for group in groups:
+            for raw_item in group.get("citation_items", []):
+                _append_unique(items, seen, raw_item)
+        if not groups:
+            for raw_item in parse_pure_citation(source):
+                _append_unique(items, seen, raw_item)
+        for raw_item in parse_citation_command_items(source):
+            _append_unique(items, seen, raw_item)
+
+    return items
 
 
 def parse_assumption_labels(raw_text: Any) -> list[str]:

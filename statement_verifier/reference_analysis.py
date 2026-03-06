@@ -5,6 +5,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from typing import Any
 
+from latex_utils.citation_parsing import extract_citation_items, extract_locator_from_citation_group, parse_citation_groups
 from latex_utils.normalization import normalize_reference_label_canonical
 
 from .types import (
@@ -114,6 +115,29 @@ def _extract_equation_labels(ref: dict[str, Any]) -> list[str]:
     return labels
 
 
+def _citation_signature_key(ref: dict[str, Any]) -> str | None:
+    items = ref.get("citation_items")
+    if isinstance(items, list):
+        citation_items = [str(item).strip() for item in items if str(item).strip()]
+    else:
+        citation_items = extract_citation_items(ref.get("raw"), ref.get("citation"))
+
+    normalized_items = sorted({_normalize_reference_raw(item) for item in citation_items if item})
+    if not normalized_items:
+        return None
+
+    locator = normalize_reference_label_canonical(ref.get("citation_locator") or ref.get("citation_statement_number"))
+    if not locator:
+        groups = parse_citation_groups(ref.get("raw"))
+        if groups:
+            locator = extract_locator_from_citation_group(groups[0])
+
+    key = "|".join(normalized_items)
+    if locator:
+        key = f"{key}#loc:{locator}"
+    return key
+
+
 def _build_gold_signatures(statement: GoldStatement) -> list[ReferenceSignature]:
     signatures: list[ReferenceSignature] = []
     for ref in statement.references:
@@ -141,6 +165,17 @@ def _build_gold_signatures(statement: GoldStatement) -> list[ReferenceSignature]
                     )
                 )
                 continue
+
+        citation_key = _citation_signature_key(ref)
+        if kind == "semantic" and citation_key:
+            signatures.append(
+                ReferenceSignature(
+                    category="raw_presence",
+                    key=f"citation:{citation_key}",
+                    kind=kind,
+                )
+            )
+            continue
 
         signatures.append(
             ReferenceSignature(
@@ -202,6 +237,17 @@ def _build_predicted_signatures(
                         kind=kind,
                     )
                 )
+            continue
+
+        citation_key = _citation_signature_key(ref)
+        if kind == "semantic" and citation_key:
+            signatures.append(
+                ReferenceSignature(
+                    category="raw_presence",
+                    key=f"citation:{citation_key}",
+                    kind=kind,
+                )
+            )
             continue
 
         signatures.append(

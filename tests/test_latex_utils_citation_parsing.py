@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from latex_utils.citation_parsing import (
+    extract_citation_items,
     extract_citation_token,
     extract_locator_from_citation_group,
+    parse_citation_command_items,
     parse_assumption_labels,
     parse_citation_groups,
     parse_pure_citation,
@@ -53,3 +55,11 @@ def test_extract_locator_from_citation_group_handles_typed_and_numeric_locators(
     assert extract_locator_from_citation_group({"locator_text": "Thm. 1.6"}) == "1.6"
     assert extract_locator_from_citation_group({"locator_text": "3.6"}) == "3.6"
     assert extract_locator_from_citation_group({"locator_text": "appendix"}) is None
+
+
+def test_parse_citation_command_items_supports_latex_cite_forms() -> None:
+    assert parse_citation_command_items(r"\cite{AB12, CD34}") == ["AB12", "CD34"]
+
+
+def test_extract_citation_items_combines_bracket_and_command_sources() -> None:
+    assert extract_citation_items(r"See \cite{AB12}", r"\cite{AB12, CD34}") == ["AB12", "CD34"]

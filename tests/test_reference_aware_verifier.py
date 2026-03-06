@@ -224,6 +224,94 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self.assertEqual(ref_summary["missing_non_target"], 0)
             self.assertEqual(ref_summary["correct_target_links"], 0)
 
+    def test_reference_analysis_normalizes_semantic_citation_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10008"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "remark",
+                        "statement": "Remark with citation.",
+                        "line_number": 1,
+                        "references": [{"raw": "[haka11]", "kind": "semantic", "target_collection": None, "target_index": None}],
+                    }
+                ],
+            )
+            part_file = self._write_part(model_dir, paper_id, [{"type": "remark", "statement": "Remark with citation."}])
+            self._write_resolved(
+                model_dir,
+                [
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [
+                            {
+                                "raw": r"\cite{haka11}",
+                                "kind": "semantic",
+                                "citation": r"\cite{haka11}",
+                                "citation_items": ["haka11"],
+                            }
+                        ],
+                    }
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            ref_summary = report["reference_analysis"]["summary"]
+            self.assertEqual(ref_summary["found_non_target"], 1)
+            self.assertEqual(ref_summary["missing_non_target"], 0)
+
+    def test_reference_analysis_uses_semantic_locator_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10009"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "remark",
+                        "statement": "Remark with citation locator.",
+                        "line_number": 1,
+                        "references": [{"raw": "[AB16, Thm. 1.6]", "kind": "semantic", "target_collection": None, "target_index": None}],
+                    }
+                ],
+            )
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "remark", "statement": "Remark with citation locator."}],
+            )
+            self._write_resolved(
+                model_dir,
+                [
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [
+                            {
+                                "raw": "Synthetic Amber-Violet counting theorem [AB16, 1.6]",
+                                "kind": "semantic",
+                                "citation_items": ["AB16"],
+                                "citation_locator": "1.6",
+                            }
+                        ],
+                    }
+                ],
+            )
+
+            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            ref_summary = report["reference_analysis"]["summary"]
+            self.assertEqual(ref_summary["found_non_target"], 1)
+            self.assertEqual(ref_summary["missing_non_target"], 0)
+
     def test_reference_analysis_marks_unmatched_source_statement(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

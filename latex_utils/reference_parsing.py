@@ -33,6 +33,10 @@ EQUATION_STYLE_RE = re.compile(
     re.IGNORECASE,
 )
 BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
+SUB_LOCATOR_RE = re.compile(
+    r"\b(?P<label>item|case|part|step|clause)\s*\(?\s*(?P<value>[ivxlcdm]+|[a-z]|\d+)\s*\)?",
+    re.IGNORECASE,
+)
 CITE_COMMAND_RE = re.compile(
     r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
 )
@@ -199,3 +203,16 @@ def parse_bracket_citation_items(raw_text: Any) -> list[str]:
                 items.append(token)
 
     return items
+
+
+def parse_sub_locator(raw_text: Any) -> str | None:
+    if not isinstance(raw_text, str):
+        return None
+
+    match = SUB_LOCATOR_RE.search(raw_text)
+    if not match:
+        return None
+
+    label = match.group("label").lower()
+    value = match.group("value").lower()
+    return f"{label} {value}"
