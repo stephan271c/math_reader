@@ -12,13 +12,15 @@ def score_statements(
     pred_tokens: frozenset[str] | None = None,
     gold_len: int | None = None,
     pred_len: int | None = None,
+    *,
+    include_partial: bool = True,
 ) -> MatchScores:
     if not gold_norm and not pred_norm:
         return MatchScores.perfect()
 
     token_set_ratio = float(fuzz.token_set_ratio(gold_norm, pred_norm))
     token_ratio = float(fuzz.token_ratio(gold_norm, pred_norm))
-    partial_ratio = float(fuzz.partial_ratio(gold_norm, pred_norm))
+    partial_ratio = float(fuzz.partial_ratio(gold_norm, pred_norm)) if include_partial else 0.0
 
     if gold_len is None:
         gold_len = len(gold_norm)
@@ -53,6 +55,22 @@ def score_candidate(gold: GoldStatement, candidate: Candidate) -> MatchScores:
         gold_len=gold.norm_len,
         pred_len=candidate.norm_len,
     )
+
+
+def score_candidate_quick(gold: GoldStatement, candidate: Candidate) -> MatchScores:
+    return score_statements(
+        gold.content_norm,
+        candidate.statement_norm,
+        gold_tokens=gold.tokens,
+        pred_tokens=candidate.tokens,
+        gold_len=gold.norm_len,
+        pred_len=candidate.norm_len,
+        include_partial=False,
+    )
+
+
+def composite_upper_bound(scores: MatchScores) -> float:
+    return 0.50 * scores.token_set_ratio + 0.25 * scores.token_ratio + 25.0
 
 
 def is_full_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:

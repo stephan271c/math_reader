@@ -1086,6 +1086,34 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--processed-dir", result.stderr)
 
+    def test_compare_paper_skips_full_scoring_for_hopeless_long_candidates_after_exact_match(self) -> None:
+        gold = self._mk_gold(1, "definition", "alpha beta gamma delta epsilon")
+        exact = self._mk_candidate(0, "definition", "alpha beta gamma delta epsilon")
+        unrelated_text = " ".join(f"token{i}" for i in range(1500))
+        long_candidates = [self._mk_candidate(i + 1, "definition", unrelated_text) for i in range(12)]
+        candidates = [exact, *long_candidates]
+
+        full_calls = 0
+        original_score_candidate = score_candidate
+
+        def counted_score_candidate(gold_stmt: GoldStatement, cand: Candidate):
+            nonlocal full_calls
+            full_calls += 1
+            return original_score_candidate(gold_stmt, cand)
+
+        with patch("statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
+            compare_paper(
+                [gold],
+                candidates,
+                ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                selection="earliest_acceptable",
+                reorder_recovery_enabled=False,
+                include_diagnostics=True,
+            )
+
+        self.assertEqual(full_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

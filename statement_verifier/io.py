@@ -10,6 +10,7 @@ from llm_io.discovery import iter_llm_part_json_files
 from .normalize import RE, normalize_statement_text
 from .types import (
     Candidate,
+    GoldPaper,
     GoldStatement,
     ParseIssue,
     ParseWarning,
@@ -56,7 +57,7 @@ def find_llm_output_dirs(paper_id: str, processed_dir: Path) -> list[Path]:
     )
 
 
-def load_gold_statements(path: Path) -> list[GoldStatement]:
+def load_gold_paper(path: Path) -> GoldPaper:
     data = json.loads(path.read_text(encoding="utf-8"))
     statements: list[GoldStatement] = []
 
@@ -86,7 +87,16 @@ def load_gold_statements(path: Path) -> list[GoldStatement]:
             )
         )
 
-    return statements
+    ref_objects: tuple[dict[str, Any], ...] = ()
+    raw_ref_objects = data.get("ref_objects")
+    if isinstance(raw_ref_objects, list):
+        ref_objects = tuple(dict(ref_object) for ref_object in raw_ref_objects if isinstance(ref_object, dict))
+
+    return GoldPaper(statements=tuple(statements), ref_objects=ref_objects)
+
+
+def load_gold_statements(path: Path) -> list[GoldStatement]:
+    return list(load_gold_paper(path).statements)
 
 
 

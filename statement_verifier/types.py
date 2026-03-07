@@ -145,6 +145,12 @@ class GoldStatement:
     references: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
+@dataclass(frozen=True, slots=True)
+class GoldPaper:
+    statements: tuple[GoldStatement, ...]
+    ref_objects: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+
+
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
@@ -241,14 +247,12 @@ class ReferenceStatementDiff:
     found_total: int = 0
     missing_total: int = 0
     extra_total: int = 0
-    gold_target_total: int = 0
-    correct_target_links: int = 0
-    missing_target_links: int = 0
-    extra_pred_target_links: int = 0
-    gold_non_target_total: int = 0
-    found_non_target: int = 0
-    missing_non_target: int = 0
-    extra_pred_non_target: int = 0
+    gold_link_total: int = 0
+    correct_link_total: int = 0
+    missing_link_total: int = 0
+    extra_pred_link_total: int = 0
+    gold_mention_unavailable_total: int = 0
+    gold_link_unavailable_total: int = 0
     by_kind: dict[str, dict[str, int]] = field(default_factory=dict)
     missing_signatures: list[ReferenceSignatureCount] | None = None
     extra_signatures: list[ReferenceSignatureCount] | None = None
@@ -261,14 +265,12 @@ class ReferenceStatementDiff:
             "found_total": self.found_total,
             "missing_total": self.missing_total,
             "extra_total": self.extra_total,
-            "gold_target_total": self.gold_target_total,
-            "correct_target_links": self.correct_target_links,
-            "missing_target_links": self.missing_target_links,
-            "extra_pred_target_links": self.extra_pred_target_links,
-            "gold_non_target_total": self.gold_non_target_total,
-            "found_non_target": self.found_non_target,
-            "missing_non_target": self.missing_non_target,
-            "extra_pred_non_target": self.extra_pred_non_target,
+            "gold_link_total": self.gold_link_total,
+            "correct_link_total": self.correct_link_total,
+            "missing_link_total": self.missing_link_total,
+            "extra_pred_link_total": self.extra_pred_link_total,
+            "gold_mention_unavailable_total": self.gold_mention_unavailable_total,
+            "gold_link_unavailable_total": self.gold_link_unavailable_total,
             "by_kind": self.by_kind,
             "missing_signatures": [item.to_dict() for item in self.missing_signatures]
             if self.missing_signatures is not None
@@ -287,20 +289,16 @@ class ReferenceSummary:
     found_total: int = 0
     missing_total: int = 0
     extra_total: int = 0
-    gold_target_total: int = 0
-    correct_target_links: int = 0
-    missing_target_links: int = 0
-    extra_pred_target_links: int = 0
-    gold_non_target_total: int = 0
-    found_non_target: int = 0
-    missing_non_target: int = 0
-    extra_pred_non_target: int = 0
+    gold_link_total: int = 0
+    correct_link_total: int = 0
+    missing_link_total: int = 0
+    extra_pred_link_total: int = 0
+    gold_mention_unavailable_total: int = 0
+    gold_link_unavailable_total: int = 0
 
     def to_dict(self) -> dict[str, int | float]:
         recall = (self.found_total / self.gold_total) if self.gold_total else 1.0
-        target_link_recall = (
-            self.correct_target_links / self.gold_target_total if self.gold_target_total else 1.0
-        )
+        link_recall = (self.correct_link_total / self.gold_link_total) if self.gold_link_total else 1.0
         return {
             "statements_total": self.statements_total,
             "statements_with_gold_refs": self.statements_with_gold_refs,
@@ -308,16 +306,14 @@ class ReferenceSummary:
             "found_total": self.found_total,
             "missing_total": self.missing_total,
             "extra_total": self.extra_total,
-            "gold_target_total": self.gold_target_total,
-            "correct_target_links": self.correct_target_links,
-            "missing_target_links": self.missing_target_links,
-            "extra_pred_target_links": self.extra_pred_target_links,
-            "gold_non_target_total": self.gold_non_target_total,
-            "found_non_target": self.found_non_target,
-            "missing_non_target": self.missing_non_target,
-            "extra_pred_non_target": self.extra_pred_non_target,
+            "gold_link_total": self.gold_link_total,
+            "correct_link_total": self.correct_link_total,
+            "missing_link_total": self.missing_link_total,
+            "extra_pred_link_total": self.extra_pred_link_total,
+            "gold_mention_unavailable_total": self.gold_mention_unavailable_total,
+            "gold_link_unavailable_total": self.gold_link_unavailable_total,
             "recall": round(recall, 6),
-            "target_link_recall": round(target_link_recall, 6),
+            "link_recall": round(link_recall, 6),
         }
 
 

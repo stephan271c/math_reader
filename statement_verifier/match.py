@@ -5,7 +5,14 @@ from dataclasses import dataclass
 
 from .recovery import reorder_recovery
 from .report import build_coverage_metrics, clip_text, scored_to_candidate_report
-from .scoring import is_covered_match, is_full_match, is_truncated_like, score_candidate
+from .scoring import (
+    composite_upper_bound,
+    is_covered_match,
+    is_full_match,
+    is_truncated_like,
+    score_candidate,
+    score_candidate_quick,
+)
 from .types import (
     Candidate,
     GoldStatement,
@@ -33,6 +40,31 @@ def _best_by_composite(current: ScoredCandidate | None, candidate: ScoredCandida
     return current
 
 
+def _should_skip_expensive_score(
+    quick_scores,
+    current_best: ScoredCandidate | None,
+    cfg: ThresholdConfig,
+    *,
+    allow_truncation: bool,
+    include_diagnostics: bool,
+) -> bool:
+    if allow_truncation and quick_scores.len_ratio < cfg.min_len_ratio:
+        return False
+
+    upper_bound = composite_upper_bound(quick_scores)
+    min_acceptable = min(cfg.min_composite, cfg.cov_min_composite)
+    if upper_bound >= min_acceptable:
+        return False
+
+    if not include_diagnostics:
+        return True
+
+    if current_best is None:
+        return False
+
+    return upper_bound <= current_best.scores.composite
+
+
 def _scan_same_type_forward(
     gold: GoldStatement,
     candidates: list[Candidate],
@@ -49,7 +81,17 @@ def _scan_same_type_forward(
     for list_pos in range(start, len(same_indices)):
         idx = same_indices[list_pos]
         candidate = candidates[idx]
-        scores = score_candidate(gold, candidate)
+        quick_scores = score_candidate_quick(gold, candidate)
+        if _should_skip_expensive_score(
+            quick_scores,
+            scan.best_forward,
+            cfg,
+            allow_truncation=True,
+            include_diagnostics=include_diagnostics,
+        ):
+            scores = quick_scores
+        else:
+            scores = score_candidate(gold, candidate)
         scored = ScoredCandidate(index=idx, candidate=candidate, scores=scores)
 
         scan.best_forward = _best_by_composite(scan.best_forward, scored)
@@ -97,7 +139,17 @@ def _scan_cross_type_forward(
         if candidate.statement_type == gold.statement_type:
             continue
 
-        scores = score_candidate(gold, candidate)
+        quick_scores = score_candidate_quick(gold, candidate)
+        if _should_skip_expensive_score(
+            quick_scores,
+            best_cross_forward,
+            cfg,
+            allow_truncation=False,
+            include_diagnostics=True,
+        ):
+            scores = quick_scores
+        else:
+            scores = score_candidate(gold, candidate)
         scored = ScoredCandidate(index=idx, candidate=candidate, scores=scores)
         best_cross_forward = _best_by_composite(best_cross_forward, scored)
 

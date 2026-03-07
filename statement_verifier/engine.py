@@ -9,7 +9,7 @@ from .io import (
     find_llm_output_dirs,
     find_llm_subdir,
     load_candidates,
-    load_gold_statements,
+    load_gold_paper,
     load_resolved_reference_data,
 )
 from .match import compare_paper
@@ -51,7 +51,8 @@ class Verifier:
         strictness: str = "balanced",
         model: str | None = None,
     ) -> VerificationReport:
-        gold = load_gold_statements(statements_path)
+        gold_paper = load_gold_paper(statements_path)
+        gold = list(gold_paper.statements)
         if model:
             model_dir = find_llm_subdir(paper_id, processed_dir, model)
             if model_dir is None:
@@ -74,7 +75,7 @@ class Verifier:
                 resolved_report_name=self.config.resolved_report_name,
             )
             reference_analysis, per_statement_ref_diff = analyze_references(
-                gold_statements=gold,
+                gold_paper=gold_paper,
                 matches=matches,
                 resolved_data=resolved_data,
                 unavailable_reason=unavailable_reason,

@@ -133,7 +133,9 @@ Unit/integration tests cover:
 - Verification report: `.../llm_output/<model>/verification_report.json`
 - Reference-aware report extension: top-level `reference_analysis` object with:
   - `enabled`, `status`, `reason`
-  - aggregate reference metrics (`summary`)
+  - aggregate mention metrics (`gold_total`, `found_total`, `missing_total`, `extra_total`, `recall`)
+  - aggregate link metrics (`gold_link_total`, `correct_link_total`, `missing_link_total`, `extra_pred_link_total`, `link_recall`)
+  - availability counters (`gold_mention_unavailable_total`, `gold_link_unavailable_total`)
   - breakdowns by `kind` and statement match result bucket
   - optional per-match `reference_comparison`
 
@@ -144,7 +146,7 @@ The architecture is storage-contract driven: each stage reads prior artifacts fr
 - `s02_tex_extract` and `s05_postprocess` share canonical reference parsing via `latex_utils`.
 - `s04_llm_inference`, `s05_postprocess`, `s06_analysis`, and `statement_verifier` share LLM path/discovery/payload helpers via `llm_io`.
 - `s06_analysis` tools reuse the same matcher and scoring logic from `statement_verifier` to avoid duplicated evaluation behavior.
-- Reference analysis consumes `resolved_statements.json` from `s05_postprocess/resolve_statement_references.py`. When unavailable, verifier degrades gracefully and marks reference metrics as unavailable without changing statement-level status.
+- Reference analysis consumes `resolved_statements.json` from `s05_postprocess/resolve_statement_references.py`. It evaluates mention recovery separately from strict link correctness. Raw-label-only gold equation refs contribute to mention metrics but stay outside the link denominator. When the resolved artifact is unavailable, verifier degrades gracefully and marks reference metrics as unavailable without changing statement-level status.
 - Inference runners are provider-specific frontends that emit raw JSON envelopes consumed and normalized by postprocessing stages.
 - Tests enforce module boundaries and protect against architectural drift (e.g., forbidden legacy imports).
 
