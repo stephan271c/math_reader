@@ -478,10 +478,61 @@ class ResolveReferencesTests(unittest.TestCase):
             )
 
             result = resolve_directory(input_dir)
-            ref = result["statements"][3]["references"][0]
-            self.assertEqual(ref["resolved_indices"], [0, 1, 2])
-            self.assertEqual(ref["resolved_index"], 0)
-            self.assertEqual(ref["resolved_type"], "Assumption")
+            refs = result["statements"][3]["references"]
+            self.assertEqual(len(refs), 3)
+            self.assertEqual([ref["resolved_index"] for ref in refs], [0, 1, 2])
+            self.assertEqual([ref["target"] for ref in refs], ["1", "2", "3"])
+            self.assertTrue(all(ref["raw"] == "Assumptions 1-3" for ref in refs))
+
+    def test_mixed_type_grouped_reference_resolves_multiple_statement_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Proposition", "author_label": "4.1", "system_number": "4.1", "references": []},
+                    {"type": "Remark", "author_label": "4.2", "system_number": "4.2", "references": []},
+                    {
+                        "type": "Theorem",
+                        "author_label": "10",
+                        "system_number": "10",
+                        "references": [{"raw": "Proposition 4.1 and Remark 4.2", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            refs = result["statements"][2]["references"]
+            self.assertEqual(len(refs), 2)
+            self.assertEqual([ref["resolved_index"] for ref in refs], [0, 1])
+            self.assertEqual([ref["_parsed_type"] for ref in refs], ["proposition", "remark"])
+            self.assertTrue(all(ref["raw"] == "Proposition 4.1 and Remark 4.2" for ref in refs))
+
+    def test_grouped_reference_partial_resolution_preserves_resolved_members(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Lemma", "author_label": "2", "system_number": "2", "references": []},
+                    {
+                        "type": "Theorem",
+                        "author_label": "10",
+                        "system_number": "10",
+                        "references": [{"raw": "Lemmas 2 and 3", "kind": "absolute", "target": None}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            refs = result["statements"][1]["references"]
+            self.assertEqual(len(refs), 2)
+            self.assertEqual(refs[0]["resolved_index"], 0)
+            self.assertEqual(refs[0]["target"], "2")
+            self.assertIsNone(refs[1]["resolved_index"])
+            self.assertEqual(refs[1]["target"], "3")
 
     def test_absolute_citation_style_statement_is_tagged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1040,9 +1091,11 @@ class ResolveReferencesTests(unittest.TestCase):
             )
 
             result = resolve_directory(input_dir)
-            ref = result["statements"][0]["references"][0]
-            self.assertEqual(ref["equation_link"]["equation_labels"], ["3.12", "3.13"])
-            self.assertEqual(ref["resolved_indices"], [1, 2])
+            refs = result["statements"][0]["references"]
+            self.assertEqual(len(refs), 2)
+            self.assertEqual([ref["resolved_index"] for ref in refs], [1, 2])
+            self.assertEqual([ref["group_member_raw"] for ref in refs], ["(3.12)", "(3.13)"])
+            self.assertTrue(all(ref["raw"] == "(3.12)-(3.13)" for ref in refs))
 
     def test_missing_bbox_file_degrades_to_statement_equations_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1315,7 +1368,6 @@ class ResolveReferencesTests(unittest.TestCase):
             result = resolve_directory(input_dir)
             ref = result["statements"][2]["references"][0]
             self.assertEqual(ref["resolved_index"], 0)
-            self.assertNotIn("resolved_indices", ref)
 
     def test_summary_contains_analysis_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1434,6 +1486,108 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertEqual(ref["citation_statement_number"], "3.6")
             self.assertEqual(ref["citation_items"], ["Fixture11"])
             self.assertEqual(result["statements"][0]["reference_audit"]["programmatic_only_total"], 1)
+
+    def test_programmatic_references_extract_grouped_assumption_range(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Remark.",
+                        "proof": "Under Assumptions 1-3 and Theorems 2.1 and 2.2 we conclude.",
+                        "references": [],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            identities = []
+            for ref in result["statements"][0]["programmatic_references"]:
+                identities.extend(ref.get("comparison_identities", []))
+            signatures = sorted(identity["signature"] for identity in identities)
+            self.assertEqual(
+                signatures,
+                [
+                    "statement:assumption|1",
+                    "statement:assumption|2",
+                    "statement:assumption|3",
+                    "statement:theorem|2.1",
+                    "statement:theorem|2.2",
+                ],
+            )
+
+    def test_programmatic_references_extract_appendix_equation_mentions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Remark.",
+                        "proof": "System (2.1) follows from (B.6) and (B.7).",
+                        "references": [],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            refs = result["statements"][0]["programmatic_references"]
+            labels = sorted({label for ref in refs for label in ref.get("equation_labels", [])})
+            self.assertEqual(labels, ["2.1", "b.6", "b.7"])
+
+    def test_programmatic_references_extract_citation_local_locator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Remark.",
+                        "proof": "See [15, Theorem 6].",
+                        "references": [],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["programmatic_references"][0]
+            self.assertEqual(ref["citation_statement_type"], "theorem")
+            self.assertEqual(ref["citation_statement_number"], "6")
+            self.assertEqual(ref["citation_items"], ["15"])
+
+    def test_programmatic_references_reject_prose_polluted_semantic_locator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Remark.",
+                        "proof": "By [HK19, computation, Corollary 5.7] we conclude.",
+                        "references": [],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            self.assertEqual(result["statements"][0]["programmatic_references"], [])
 
     def test_reference_audit_exact_and_mismatch_buckets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1648,6 +1802,72 @@ class ResolveReferencesTests(unittest.TestCase):
             audit = result["statements"][0]["reference_audit"]
             self.assertEqual(audit["same_type_wrong_locator_total"], 1)
             self.assertEqual(audit["ambiguous_total"], 1)
+
+    def test_reference_audit_grouped_structured_reference_matches_atomic_mentions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Remark.",
+                        "proof": "By Proposition 4.1 and Remark 4.2 we conclude.",
+                        "references": [
+                            {
+                                "raw": "Proposition 4.1 and Remark 4.2",
+                                "kind": "absolute",
+                                "target": None,
+                            }
+                        ],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            audit = result["statements"][0]["reference_audit"]
+            self.assertEqual(audit["exact_match_total"], 2)
+            self.assertEqual(audit["same_type_wrong_locator_total"], 0)
+            self.assertEqual(audit["structured_only_total"], 0)
+            self.assertEqual(audit["programmatic_only_total"], 0)
+
+    def test_reference_audit_grouped_reference_reports_wrong_member_individually(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Remark.",
+                        "proof": "By Proposition 4.1 and Remark 3.20 we conclude.",
+                        "references": [
+                            {
+                                "raw": "Proposition 4.1 and Remark 3.21",
+                                "kind": "absolute",
+                                "target": None,
+                            }
+                        ],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            audit = result["statements"][0]["reference_audit"]
+            self.assertEqual(audit["exact_match_total"], 1)
+            self.assertEqual(audit["same_type_wrong_locator_total"], 1)
+            self.assertEqual(audit["structured_only_total"], 0)
+            self.assertEqual(audit["programmatic_only_total"], 0)
+            wrong_locator = [item for item in audit["mismatches"] if item["issue_type"] == "same_type_wrong_locator"]
+            self.assertEqual(len(wrong_locator), 1)
+            self.assertEqual(wrong_locator[0]["structured_identity"], "statement:remark|3.21")
+            self.assertEqual(wrong_locator[0]["programmatic_identity"], "statement:remark|3.20")
 
     def test_locator_similarity_scoring(self) -> None:
         exact = _locator_similarity("3.20", "3.20")

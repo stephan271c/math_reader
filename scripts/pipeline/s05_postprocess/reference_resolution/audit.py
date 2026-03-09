@@ -6,7 +6,8 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from latex_utils.citation_parsing import extract_citation_token, parse_assumption_labels, parse_citation_groups
+from latex_utils.aliases import ABSOLUTE_TYPE_GROUP
+from latex_utils.citation_parsing import extract_citation_token, parse_citation_groups
 from latex_utils.normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
@@ -21,8 +22,34 @@ from .classification import (
     _parse_citation_statement_details,
     enrich_reference_classification,
 )
+from .grouped_mentions import expand_grouped_reference
 
 BRACKET_GROUP_RE = re.compile(r"\[[^\]]+\]")
+TEXTUAL_LABEL_TOKEN = (
+    r"(?:"
+    r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
+    r"|[A-Za-z]\.\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
+    r")"
+)
+TYPE_TRAILING_SEGMENT_RE = re.compile(
+    rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",
+    re.IGNORECASE,
+)
+PRE_BRACKET_TYPED_LOCATOR_RE = re.compile(
+    rf"(?P<segment>"
+    rf"(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}"
+    rf"(?:{ABSOLUTE_TYPE_GROUP})"
+    r"\.?"
+    r"(?:\s+(?:no\.?|number))?"
+    r"\s*[:#]?\s*"
+    r"[\(\[]?\s*"
+    rf"{TEXTUAL_LABEL_TOKEN}"
+    r"\s*[\)\]]?"
+    r"(?:\s+(?:in|of|from))?"
+    r")\s*$",
+    re.IGNORECASE,
+)
+LEADING_SEMANTIC_CONTEXT_RE = re.compile(r"^(?:by|see|cf\.?|compare|from|in|via)\s+", re.IGNORECASE)
 PROGRAMMATIC_REFERENCE_POLICY = ReferencePolicy(profile="gold", textual_absolute_mode="guarded")
 REF_MATCH_AMBIG_MIN_COMPOSITE = 78.0
 REF_MATCH_AMBIG_MIN_EDIT = 72.0
@@ -31,13 +58,53 @@ REF_MATCH_HIGH_MIN_EDIT = 82.0
 REF_MATCH_MARGIN_MIN = 8.0
 
 
-def _semantic_candidate_start(text: str, bracket_start: int, *, max_window: int = 180) -> int:
-    window_start = max(0, bracket_start - max_window)
-    prefix = text[window_start:bracket_start]
-    boundary_matches = list(re.finditer(r"(?:\n\s*\n|[.!?;:]\s+)", prefix))
-    if not boundary_matches:
-        return window_start
-    return window_start + boundary_matches[-1].end()
+def _semantic_prefix_window(text: str, bracket_start: int, *, max_window: int = 120) -> str:
+    return text[max(0, bracket_start - max_window) : bracket_start]
+
+
+def _citation_item_looks_local(token: str) -> bool:
+    stripped = token.strip()
+    if not stripped:
+        return False
+    if stripped.isdigit():
+        return True
+    if any(char.isdigit() for char in stripped):
+        return True
+    if any(char.isupper() for char in stripped):
+        return True
+    return "-" in stripped or ":" in stripped
+
+
+def _semantic_citation_items_are_valid(citation_items: list[str]) -> bool:
+    return bool(citation_items) and all(_citation_item_looks_local(item) for item in citation_items)
+
+
+def _build_semantic_candidate_raw(text: str, match: re.Match[str]) -> str | None:
+    bracket_text = match.group(0).strip()
+    if not bracket_text:
+        return None
+
+    bracket_groups = parse_citation_groups(bracket_text)
+    prefix = _semantic_prefix_window(text, match.start()).rstrip()
+
+    if bracket_groups and bracket_groups[0].get("locator_text"):
+        type_matches = list(TYPE_TRAILING_SEGMENT_RE.finditer(prefix))
+        type_match = type_matches[-1] if type_matches else None
+        if type_match is not None:
+            segment = LEADING_SEMANTIC_CONTEXT_RE.sub("", type_match.group("segment")).strip(" ,;:.")
+            if segment:
+                return f"{segment} {bracket_text}".strip()
+        return bracket_text
+
+    typed_locator_matches = list(PRE_BRACKET_TYPED_LOCATOR_RE.finditer(prefix))
+    typed_locator_match = typed_locator_matches[-1] if typed_locator_matches else None
+    if typed_locator_match is None:
+        return None
+
+    segment = LEADING_SEMANTIC_CONTEXT_RE.sub("", typed_locator_match.group("segment")).strip(" ,;:.")
+    if not segment:
+        return None
+    return f"{segment} {bracket_text}".strip()
 
 
 def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, Any]]:
@@ -47,9 +114,8 @@ def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, 
     refs: list[dict[str, Any]] = []
     seen: set[tuple[str, str | None]] = set()
     for match in BRACKET_GROUP_RE.finditer(text):
-        start = _semantic_candidate_start(text, match.start())
-        raw = text[start : match.end()].strip(" \t\n,;:.")
-        if not raw:
+        raw = _build_semantic_candidate_raw(text, match)
+        if not isinstance(raw, str) or not raw:
             continue
 
         citation_groups = parse_citation_groups(raw)
@@ -59,7 +125,7 @@ def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, 
         if (
             "citation_statement_type" not in details
             or "citation_statement_number" not in details
-            or not citation_items
+            or not _semantic_citation_items_are_valid(citation_items)
         ):
             continue
 
@@ -117,6 +183,17 @@ def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
 
 
 def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
+    expanded_refs = expand_grouped_reference(ref)
+    if len(expanded_refs) > 1:
+        identities: list[dict[str, Any]] = []
+        for atomic_ref in expanded_refs:
+            atomic_copy = dict(atomic_ref)
+            if atomic_copy.get("equation_reference") and isinstance(atomic_copy.get("target"), str):
+                atomic_copy["equation_labels"] = [atomic_copy["target"]]
+            _annotate_programmatic_reference_identity(atomic_copy)
+            identities.extend(_ref_programmatic_identities(atomic_copy))
+        return identities
+
     citation_items = ref.get("citation_items")
     normalized_citation_items: list[str] = []
     if isinstance(citation_items, list):
@@ -158,11 +235,6 @@ def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
         or ref.get("citation_statement_type")
     )
     locator_candidates: list[str] = []
-    if statement_type == "assumption":
-        locator_candidates.extend(
-            normalize_reference_label(item)
-            for item in parse_assumption_labels(ref.get("raw"))
-        )
     target_locator = normalize_reference_label(
         ref.get("target")
         or ref.get("parsed_statement_number")

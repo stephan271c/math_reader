@@ -514,6 +514,38 @@ class ReferenceLinkingTests(unittest.TestCase):
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertIn("Theorem 12", absolute_raw)
 
+    def test_guarded_textual_mode_keeps_grouped_assumption_range_raw(self) -> None:
+        text = "Under Assumptions 1-3 we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Assumptions 1-3", absolute_raw)
+        self.assertNotIn("Assumptions 1", absolute_raw)
+
+    def test_guarded_textual_mode_keeps_grouped_decimal_range_raw(self) -> None:
+        text = "Assumptions 1.1-1.4 and Theorems 2.1 and 2.2 are in force."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Assumptions 1.1-1.4", absolute_raw)
+        self.assertIn("Theorems 2.1 and 2.2", absolute_raw)
+        self.assertNotIn("Assumptions 1.1", absolute_raw)
+
+    def test_guarded_textual_mode_extracts_algorithm_surface_reference(self) -> None:
+        text = "By Algorithm 1 we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Algorithm 1", absolute_raw)
+
+    def test_equation_surface_extractor_supports_system_and_appendix_labels(self) -> None:
+        refs = extract_references_from_text(
+            "System (2.1) follows from (A.1) and (B.6).",
+            reference_policy=ReferencePolicy(profile="gold"),
+        )
+        equation_refs = [ref for ref in refs if ref.get("_equation_labels")]
+        self.assertEqual(len(equation_refs), 2)
+        self.assertEqual(equation_refs[0]["raw"], "System (2.1)")
+        self.assertEqual(equation_refs[0]["_equation_labels"], ["2.1"])
+        self.assertEqual(equation_refs[1]["_equation_labels"], ["A.1", "B.6"])
+
     def test_textual_reference_falls_back_to_typed_label_suffix(self) -> None:
         tex = (
             "\\begin{theorem}\\label{thm:1}Main theorem.\\end{theorem}\n"

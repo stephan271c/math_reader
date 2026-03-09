@@ -19,6 +19,7 @@ from statement_verifier.normalize import normalize_statement_text
 from .audit import audit_references_for_statement
 from .classification import assign_analysis_status, enrich_reference_classification, expand_reference_variants
 from .equations import _link_equation_reference, load_bbox_index
+from .grouped_mentions import expand_grouped_reference
 
 logger = logging.getLogger(__name__)
 
@@ -308,10 +309,6 @@ def _set_resolution_metadata(
 
 def _normalize_resolved_indices(ref_copy: dict[str, Any]) -> list[int]:
     indices: list[int] = []
-    if isinstance(ref_copy.get("resolved_indices"), list):
-        for item in ref_copy["resolved_indices"]:
-            if isinstance(item, int):
-                indices.append(item)
     resolved_index = ref_copy.get("resolved_index")
     if isinstance(resolved_index, int):
         indices.append(resolved_index)
@@ -330,7 +327,6 @@ def _set_resolved_from_indices(
     if not indices:
         ref_copy["resolved_index"] = None
         ref_copy["resolved_type"] = None
-        ref_copy.pop("resolved_indices", None)
         return
 
     if preferred_primary is not None and preferred_primary in indices:
@@ -340,17 +336,11 @@ def _set_resolved_from_indices(
     if primary is None:
         ref_copy["resolved_index"] = None
         ref_copy["resolved_type"] = None
-        ref_copy.pop("resolved_indices", None)
         return
 
     ref_copy["resolved_index"] = primary
     primary_type = statements[primary].get("type")
     ref_copy["resolved_type"] = primary_type if isinstance(primary_type, str) else None
-
-    if len(indices) > 1:
-        ref_copy["resolved_indices"] = sorted(set(indices))
-    else:
-        ref_copy.pop("resolved_indices", None)
 
 
 def _resolve_primary_absolute_reference(
@@ -359,11 +349,14 @@ def _resolve_primary_absolute_reference(
     statement: dict[str, Any],
     context: ResolutionContext,
 ) -> None:
-    parsed_type, parsed_label_from_raw = parse_absolute_reference(
-        ref_copy.get("raw"),
-        normalize_type_fn=normalize_type,
-        normalize_reference_label_fn=normalize_reference_label,
-    )
+    parsed_type = normalize_type(ref_copy.get("_parsed_type"))
+    parsed_label_from_raw = normalize_reference_label(ref_copy.get("_parsed_label"))
+    if not parsed_type or not parsed_label_from_raw:
+        parsed_type, parsed_label_from_raw = parse_absolute_reference(
+            ref_copy.get("raw"),
+            normalize_type_fn=normalize_type,
+            normalize_reference_label_fn=normalize_reference_label,
+        )
     target_label = normalize_reference_label(ref_copy.get("target"))
     sub_locator = parse_sub_locator(ref_copy.get("raw"))
 
@@ -450,6 +443,70 @@ def _resolve_primary_absolute_reference(
         candidate_resolutions=candidate_resolutions,
         sub_locator=sub_locator,
     )
+
+
+def _resolve_single_absolute_reference(
+    ref_copy: dict[str, Any],
+    *,
+    statement: dict[str, Any],
+    context: ResolutionContext,
+    link_equation_bboxes: bool,
+    bbox_near_window: int,
+    bbox_global_fallback: bool,
+    bbox_anchor_topk: int,
+) -> None:
+    _resolve_primary_absolute_reference(
+        ref_copy,
+        statement=statement,
+        context=context,
+    )
+
+    if ref_copy.get("equation_reference") and link_equation_bboxes:
+        parsed_type = normalize_type(ref_copy.get("_parsed_type"))
+        if not parsed_type:
+            parsed_type, _ = parse_absolute_reference(
+                ref_copy.get("raw"),
+                normalize_type_fn=normalize_type,
+                normalize_reference_label_fn=normalize_reference_label,
+            )
+        prefer_statement_target = bool(
+            parsed_type
+            or (normalize_reference_label(ref_copy.get("target")) and not ref_copy.get("equation_reference"))
+        )
+        linked_indices = _link_equation_reference(
+            ref_copy,
+            statement=statement,
+            context=context,
+            bbox_near_window=bbox_near_window,
+            bbox_global_fallback=bbox_global_fallback,
+            bbox_anchor_topk=bbox_anchor_topk,
+            allow_statement_links=not prefer_statement_target,
+        )
+
+        combined = set(_normalize_resolved_indices(ref_copy))
+        if not prefer_statement_target:
+            combined.update(linked_indices)
+        _set_resolved_from_indices(
+            ref_copy,
+            sorted(combined),
+            statement_index=statement["index"],
+            statements=context.statements,
+        )
+
+        equation_link = ref_copy.get("equation_link")
+        if (
+            prefer_statement_target
+            and not combined
+            and isinstance(equation_link, dict)
+            and equation_link.get("status") == "linked_bbox_only"
+        ):
+            _set_resolution_metadata(
+                ref_copy,
+                method="equation_fallback_rejected_statement_preferred",
+                confidence="low",
+                candidate_resolutions=ref_copy.get("candidate_resolutions"),
+                sub_locator=ref_copy.get("sub_locator"),
+            )
 
 
 def _resolve_semantic_reference(
@@ -552,114 +609,81 @@ def resolve_references(
 
             variants = expand_reference_variants(ref)
             for variant in variants:
-                stats["references_total"] += 1
-                ref_copy = dict(variant)
-                enrich_reference_classification(ref_copy)
+                materialized_refs = expand_grouped_reference(variant)
+                for materialized_ref in materialized_refs:
+                    stats["references_total"] += 1
+                    ref_copy = dict(materialized_ref)
+                    enrich_reference_classification(ref_copy)
 
-                kind = ref_copy.get("kind")
-                if isinstance(kind, str):
-                    kind_key = kind.lower().strip()
-                else:
-                    kind_key = "unknown"
+                    kind = ref_copy.get("kind")
+                    if isinstance(kind, str):
+                        kind_key = kind.lower().strip()
+                    else:
+                        kind_key = "unknown"
 
-                if kind_key == "semantic":
-                    _resolve_semantic_reference(
+                    if kind_key == "semantic":
+                        _resolve_semantic_reference(
+                            ref_copy,
+                            statement=statement,
+                            context=context,
+                        )
+                    elif kind_key != "absolute":
+                        ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
+                        ref_copy.setdefault("resolution_confidence", "low")
+
+                    if kind_key != "absolute":
+                        method = ref_copy.get("resolution_method")
+                        if isinstance(method, str) and method:
+                            stats["resolution_method_counts"][method] += 1
+                            if not _normalize_resolved_indices(ref_copy):
+                                stats["unresolved_resolution_method_counts"][method] += 1
+                        status = assign_analysis_status(ref_copy)
+                        stats[f"analysis_{status}_total"] += 1
+                        if kind_key in {"absolute", "semantic", "relative"}:
+                            analysis_by_kind[kind_key][status] += 1
+                        updated_references.append(ref_copy)
+                        continue
+
+                    stats["absolute_references_total"] += 1
+                    if ref_copy.get("grouped_atomic"):
+                        ref_copy["resolution_method"] = "grouped_atomic_member"
+                    _resolve_single_absolute_reference(
                         ref_copy,
                         statement=statement,
                         context=context,
-                    )
-                elif kind_key != "absolute":
-                    ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
-                    ref_copy.setdefault("resolution_confidence", "low")
-
-                if kind_key != "absolute":
-                    method = ref_copy.get("resolution_method")
-                    if isinstance(method, str) and method:
-                        stats["resolution_method_counts"][method] += 1
-                        if not _normalize_resolved_indices(ref_copy):
-                            stats["unresolved_resolution_method_counts"][method] += 1
-                    status = assign_analysis_status(ref_copy)
-                    stats[f"analysis_{status}_total"] += 1
-                    if kind_key in {"absolute", "semantic", "relative"}:
-                        analysis_by_kind[kind_key][status] += 1
-                    updated_references.append(ref_copy)
-                    continue
-
-                stats["absolute_references_total"] += 1
-                _resolve_primary_absolute_reference(
-                    ref_copy,
-                    statement=statement,
-                    context=context,
-                )
-
-                if ref_copy.get("equation_reference") and link_equation_bboxes:
-                    parsed_type, _ = parse_absolute_reference(
-                        ref_copy.get("raw"),
-                        normalize_type_fn=normalize_type,
-                        normalize_reference_label_fn=normalize_reference_label,
-                    )
-                    prefer_statement_target = bool(parsed_type or normalize_reference_label(ref_copy.get("target")))
-                    linked_indices = _link_equation_reference(
-                        ref_copy,
-                        statement=statement,
-                        context=context,
+                        link_equation_bboxes=link_equation_bboxes,
                         bbox_near_window=bbox_near_window,
                         bbox_global_fallback=bbox_global_fallback,
                         bbox_anchor_topk=bbox_anchor_topk,
-                        allow_statement_links=not prefer_statement_target,
                     )
 
-                    combined = set(_normalize_resolved_indices(ref_copy))
-                    if not prefer_statement_target:
-                        combined.update(linked_indices)
-                    _set_resolved_from_indices(
-                        ref_copy,
-                        sorted(combined),
-                        statement_index=statement["index"],
-                        statements=context.statements,
-                    )
-                    equation_link = ref_copy.get("equation_link")
-                    if (
-                        prefer_statement_target
-                        and not combined
-                        and isinstance(equation_link, dict)
-                        and equation_link.get("status") == "linked_bbox_only"
-                    ):
-                        _set_resolution_metadata(
-                            ref_copy,
-                            method="equation_fallback_rejected_statement_preferred",
-                            confidence="low",
-                            candidate_resolutions=ref_copy.get("candidate_resolutions"),
-                            sub_locator=ref_copy.get("sub_locator"),
+                    final_indices = _normalize_resolved_indices(ref_copy)
+                    method = ref_copy.get("resolution_method")
+                    if isinstance(method, str) and method:
+                        stats["resolution_method_counts"][method] += 1
+                    if final_indices:
+                        stats["absolute_references_resolved"] += 1
+                    else:
+                        stats["absolute_references_unresolved"] += 1
+                        if isinstance(method, str) and method:
+                            stats["unresolved_resolution_method_counts"][method] += 1
+                        unresolved.append(
+                            {
+                                "part_file": statement.get("part_file"),
+                                "part_statement_index": statement.get("part_statement_index"),
+                                "index": statement.get("index"),
+                                "raw": ref_copy.get("raw"),
+                                "target": ref_copy.get("target"),
+                                "resolution_method": ref_copy.get("resolution_method"),
+                                "resolution_confidence": ref_copy.get("resolution_confidence"),
+                                "candidate_resolutions": ref_copy.get("candidate_resolutions"),
+                            }
                         )
 
-                final_indices = _normalize_resolved_indices(ref_copy)
-                method = ref_copy.get("resolution_method")
-                if isinstance(method, str) and method:
-                    stats["resolution_method_counts"][method] += 1
-                if final_indices:
-                    stats["absolute_references_resolved"] += 1
-                else:
-                    stats["absolute_references_unresolved"] += 1
-                    if isinstance(method, str) and method:
-                        stats["unresolved_resolution_method_counts"][method] += 1
-                    unresolved.append(
-                        {
-                            "part_file": statement.get("part_file"),
-                            "part_statement_index": statement.get("part_statement_index"),
-                            "index": statement.get("index"),
-                            "raw": ref_copy.get("raw"),
-                            "target": ref_copy.get("target"),
-                            "resolution_method": ref_copy.get("resolution_method"),
-                            "resolution_confidence": ref_copy.get("resolution_confidence"),
-                            "candidate_resolutions": ref_copy.get("candidate_resolutions"),
-                        }
-                    )
-
-                status = assign_analysis_status(ref_copy)
-                stats[f"analysis_{status}_total"] += 1
-                analysis_by_kind["absolute"][status] += 1
-                updated_references.append(ref_copy)
+                    status = assign_analysis_status(ref_copy)
+                    stats[f"analysis_{status}_total"] += 1
+                    analysis_by_kind["absolute"][status] += 1
+                    updated_references.append(ref_copy)
 
         statement["references"] = updated_references
         programmatic_refs, reference_audit = audit_references_for_statement(statement, updated_references)

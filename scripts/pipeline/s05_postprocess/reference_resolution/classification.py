@@ -106,7 +106,7 @@ def _merge_citation_items(
 
 
 def enrich_reference_classification(ref_copy: dict[str, Any]) -> None:
-    raw_text = ref_copy.get("raw")
+    raw_text = ref_copy.get("group_member_raw") or ref_copy.get("raw")
 
     equation_labels = parse_equation_labels(
         raw_text,

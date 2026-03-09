@@ -186,6 +186,7 @@ Other analysis scripts:
 ```bash
 source .venv/bin/activate
 uv run python -m scripts.pipeline.s06_analysis.analyze_reference_quality --data-dir data
+uv run python -m scripts.pipeline.s06_analysis.analyze_resolved_reference_mismatches --processed-dir processed_output --model GLM-5
 uv run python -m scripts.pipeline.s06_analysis.compare_llm_outputs --llm1 GLM-4.7 --llm2 kimi-2.5 --all --processed-dir processed_data/1-100
 uv run python -m scripts.pipeline.s06_analysis.migrate_gold_proof_schema --data-dir data/1-100 --dry-run --rewrite-content --ensure-statement
 ```

@@ -34,14 +34,15 @@ SUBITEM_TRAILING_RE = re.compile(
     re.IGNORECASE,
 )
 EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
+EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
 EQUATION_SUFFIX_STYLE_RE = re.compile(
-    r"^\s*\(\s*[A-Za-z]?\d+(?:\.\d+)+\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
+    rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
     re.IGNORECASE,
 )
 EQUATION_STYLE_RE = re.compile(
     r"^\s*(?:Eq(?:uation)?\.?\s*)?"
-    r"\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\)"
-    r"(?:\s*(?:,|and|-)\s*\(\s*[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\s*\))*\s*$",
+    rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
+    rf"(?:\s*(?:,|and|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\))*\s*$",
     re.IGNORECASE,
 )
 BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
@@ -77,7 +78,10 @@ CITE_COMMAND_RE = re.compile(
     r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
 )
 EQUATION_MENTION_RE = re.compile(
-    r"(?:Eq(?:uation)?\.?\s*)?\(\s*[A-Za-z]?\d+(?:\.\d+)+(?:\s*\)\s*\(\s*[a-zivxlcdm]+\s*)?\)",
+    r"(?:\b(?:Eq(?:uation)?|System|Formula|Identity|Estimate)s?\.?\s*)?"
+    rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
+    rf"(?:\s*\(\s*[a-zivxlcdm]+\s*\))?"
+    rf"(?:\s*(?:,|and|or|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*(?:\(\s*[a-zivxlcdm]+\s*\))?)*",
     re.IGNORECASE,
 )
 BIBITEM_RE = re.compile(r"\\bibitem(?:\[[^\]]*\])?\{([^}]*)\}")
