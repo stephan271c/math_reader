@@ -15,3 +15,10 @@ def llm_output_path_for_split(split_file: Path, model: str, output_model: str | 
     selected_model = output_model if output_model else model
     output_dir = paper_dir / "llm_output" / sanitize_model_name(selected_model)
     return output_dir / f"{split_file.stem}.json"
+
+
+def llm_output_path_for_reference_audit(source_part_file: Path, output_model: str) -> Path:
+    """Build the audit output path for a source part JSON file."""
+    llm_output_dir = source_part_file.parent.parent
+    output_dir = llm_output_dir / sanitize_model_name(output_model)
+    return output_dir / f"{source_part_file.stem}.reference_audit.json"

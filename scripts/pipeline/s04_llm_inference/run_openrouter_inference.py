@@ -17,88 +17,29 @@ import argparse
 import asyncio
 import json
 import logging
-import os
-import signal
-import sys
 import time
 from pathlib import Path
 from typing import Iterator, Optional
 
-import httpx
-from dotenv import load_dotenv
-from openai import AsyncOpenAI, RateLimitError, APIStatusError, APIConnectionError
-
-# Allow running this file directly without requiring PYTHONPATH tweaks.
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from llm_io.model_paths import llm_output_path_for_split
-
-# Load environment variables
-load_dotenv()
+from llm_io.openrouter import (
+    DEFAULT_CONCURRENCY,
+    DEFAULT_DELAY_AFTER_REQUEST,
+    DEFAULT_DELAY_SECONDS,
+    DEFAULT_PROMPT_FILE,
+    get_client,
+    is_shutdown_requested,
+    reset_shutdown_requested,
+    send_to_openrouter,
+    setup_signal_handlers,
+)
 
 # Default configuration
 # Old OpenRouter default:
 # DEFAULT_MODEL = "stepfun/step-3.5-flash:free"
 DEFAULT_MODEL = "GLM-5"
-DEFAULT_PROMPT_FILE = "NEW.md"
-DEFAULT_DELAY_SECONDS = 15  # Delay between starting requests (rate limit protection)
-DEFAULT_DELAY_AFTER_REQUEST = 5.0  # Delay after a request finishes before starting next
-DEFAULT_CONCURRENCY = 3  # Number of concurrent requests
-MAX_RETRIES = 3
-INITIAL_RETRY_DELAY = 10.0  # Seconds
 
 logger = logging.getLogger(__name__)
-
-# Global flag for graceful shutdown
-shutdown_requested = False
-
-
-class HeaderLoggingTransport(httpx.AsyncHTTPTransport):
-    """Custom transport that logs response headers for 429 responses."""
-
-    async def handle_async_request(self, request):
-        response = await super().handle_async_request(request)
-        if response.status_code == 429:
-            logger.warning(f"429 Response headers: {dict(response.headers)}")
-            retry_after = response.headers.get("retry-after") or response.headers.get("Retry-After")
-            if retry_after:
-                logger.warning(f"  -> Retry-After header: {retry_after}")
-        return response
-
-
-def get_client() -> AsyncOpenAI:
-    """Create LLM client using OpenAI SDK.
-
-    Configurable via environment variables:
-        LLM_BASE_URL: API base URL (default: Z.AI Coding API)
-        LLM_API_KEY:  API key (falls back to OPENROUTER_API_KEY)
-    """
-    api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY")
-    if not api_key:
-        raise ValueError(
-            "LLM_API_KEY (or OPENROUTER_API_KEY) not found in environment. "
-            "Please add it to your .env file."
-        )
-
-    base_url = os.getenv("LLM_BASE_URL", "https://api.z.ai/api/coding/paas/v4")
-    # Old OpenRouter settings:
-    # base_url = "https://openrouter.ai/api/v1"
-    # api_key  = os.getenv("OPENROUTER_API_KEY")
-
-    # Use custom httpx client with header logging transport
-    http_client = httpx.AsyncClient(
-        transport=HeaderLoggingTransport(),
-        timeout=httpx.Timeout(1200.0, connect=30.0),  # 10 min total, 30s connect
-    )
-
-    return AsyncOpenAI(
-        base_url=base_url,
-        api_key=api_key,
-        max_retries=0,  # Disable built-in retries so we can handle them
-        http_client=http_client,
-    )
 
 
 def find_split_files(input_path: Path) -> Iterator[Path]:
@@ -133,90 +74,8 @@ def collect_split_files(input_paths: list[Path]) -> list[Path]:
     return sorted(split_files)
 
 
-async def send_to_openrouter(
-    client: AsyncOpenAI,
-    content: str,
-    system_prompt: str,
-    model: str,
-) -> dict:
-    """Send a markdown chunk to the LLM API with retry logic.
-    
-    Returns the raw completion object as a dictionary (via model_dump).
-    Uses exponential backoff for rate limit errors.
-    """
-    retry_delay = INITIAL_RETRY_DELAY
-    
-    for attempt in range(MAX_RETRIES):
-        try:
-            completion = await client.chat.completions.create(
-                extra_headers={
-                    "HTTP-Referer": "https://github.com/arxiv-coding-agent",
-                    "X-Title": "ArXiv Coding Agent",
-                },
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": content},
-                ],
-                # OpenRouter reasoning parameter:
-                # extra_body={"reasoning": {"enabled": True}},
-                # Z.AI thinking parameter:
-                extra_body={"thinking": {"type": "enabled"}},
-            )
-            
-            return completion.model_dump()
-            
-        except RateLimitError as e:
-            retry_after = None
-            if hasattr(e, 'response') and hasattr(e.response, 'headers'):
-                retry_after = e.response.headers.get('retry-after') or e.response.headers.get('Retry-After')
-            if attempt < MAX_RETRIES - 1:
-                retry_info = f" (Retry-After: {retry_after})" if retry_after else ""
-                logger.warning(
-                    "Rate limited (attempt %d/%d). Waiting %.1fs...%s",
-                    attempt + 1, MAX_RETRIES, retry_delay, retry_info
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2  # Exponential backoff
-            else:
-                raise
-                
-        except APIStatusError as e:
-            if attempt < MAX_RETRIES - 1 and e.status_code >= 500:
-                logger.warning(
-                    "API error %d (attempt %d/%d). Retrying in %.1fs...",
-                    e.status_code, attempt + 1, MAX_RETRIES, retry_delay
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-            else:
-                raise
-                
-        except APIConnectionError as e:
-            if attempt < MAX_RETRIES - 1:
-                logger.warning(
-                    "Connection/Timeout error: %s (attempt %d/%d). Retrying in %.1fs...",
-                    str(e), attempt + 1, MAX_RETRIES, retry_delay
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-            else:
-                raise
-                
-        except Exception as e:
-            if attempt < MAX_RETRIES - 1:
-                logger.warning(
-                    "Unexpected error: %s (attempt %d/%d). Retrying in %.1fs...",
-                    str(e), attempt + 1, MAX_RETRIES, retry_delay
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-            else:
-                raise
-
-
 async def process_single_file(
-    client: AsyncOpenAI,
+    client,
     split_file: Path,
     output_path: Path,
     system_prompt: str,
@@ -227,10 +86,8 @@ async def process_single_file(
     delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
 ) -> tuple[bool, Optional[str]]:
     """Process a single file. Returns (success, error_message)."""
-    global shutdown_requested
-    
     async with semaphore:
-        if shutdown_requested:
+        if is_shutdown_requested():
             return False, "Shutdown requested"
         
         logger.info("[%d/%d] Processing: %s", idx, total, split_file)
@@ -292,8 +149,6 @@ async def process_files_async(
     
     Returns (processed_count, skipped_count, error_count).
     """
-    global shutdown_requested
-    
     # Read system prompt
     if not prompt_file.exists():
         raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
@@ -360,7 +215,7 @@ async def process_files_async(
     tasks: list[asyncio.Task] = []
     
     for i, (idx, split_file, output_path) in enumerate(files_to_process):
-        if shutdown_requested:
+        if is_shutdown_requested():
             logger.info("Shutdown requested, stopping new task creation...")
             break
         
@@ -393,23 +248,6 @@ async def process_files_async(
                     errors += 1
     
     return processed, skipped, errors
-
-
-def setup_signal_handlers():
-    """Setup graceful shutdown on SIGINT/SIGTERM."""
-    global shutdown_requested
-    
-    def signal_handler(signum, frame):
-        global shutdown_requested
-        if shutdown_requested:
-            logger.warning("Force quit! (press Ctrl+C again for immediate exit)")
-            sys.exit(1)
-        logger.info("\nShutdown requested. Waiting for in-flight requests to complete...")
-        logger.info("(Press Ctrl+C again to force quit)")
-        shutdown_requested = True
-    
-    signal.signal(signal.SIGINT, signal_handler)
-    signal.signal(signal.SIGTERM, signal_handler)
 
 
 def main() -> int:
@@ -507,7 +345,8 @@ Examples:
         return 1
     
     # Setup signal handlers for graceful shutdown
-    setup_signal_handlers()
+    reset_shutdown_requested()
+    setup_signal_handlers(logger)
     
     try:
         processed, skipped, errors = asyncio.run(

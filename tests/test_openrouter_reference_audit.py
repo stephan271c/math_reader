@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from llm_io.discovery import iter_llm_part_json_files
+from llm_io.model_paths import llm_output_path_for_reference_audit
+from scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit import (
+    build_statement_name,
+    build_statement_request_payload,
+    collect_source_part_files,
+    process_files_async,
+)
+
+
+class OpenRouterReferenceAuditTests(unittest.TestCase):
+    def _setup_part_tree(self, root: Path) -> tuple[Path, Path, Path]:
+        model_dir = (
+            root
+            / "processed_output"
+            / "1-100"
+            / "1234.56789"
+            / "1234.56789"
+            / "1234.56789"
+            / "llm_output"
+            / "GLM-5"
+        )
+        model_dir.mkdir(parents=True, exist_ok=True)
+        part_file = model_dir / "1234.56789_part_001.json"
+        part_file.write_text("{}", encoding="utf-8")
+        prompt_file = root / "prompt.md"
+        prompt_file.write_text("system prompt", encoding="utf-8")
+        llm_output_dir = model_dir.parent
+        return model_dir, part_file, prompt_file
+
+    def test_collect_source_part_files_discovers_supported_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            model_dir, part_file, _ = self._setup_part_tree(root)
+            llm_output_dir = model_dir.parent
+            paper_dir = llm_output_dir.parent
+
+            collected_from_root = collect_source_part_files([root], "GLM-5")
+            collected_from_llm_output = collect_source_part_files([llm_output_dir], "GLM-5")
+            collected_from_model_dir = collect_source_part_files([model_dir], "GLM-5")
+            collected_from_file = collect_source_part_files([part_file], "GLM-5")
+            collected_from_paper = collect_source_part_files([paper_dir], "GLM-5")
+
+            expected = [part_file]
+            self.assertEqual(collected_from_root, expected)
+            self.assertEqual(collected_from_llm_output, expected)
+            self.assertEqual(collected_from_model_dir, expected)
+            self.assertEqual(collected_from_file, expected)
+            self.assertEqual(collected_from_paper, expected)
+
+    def test_reference_audit_path_is_not_matched_as_part_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            model_dir, part_file, _ = self._setup_part_tree(root)
+            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            audit_path.write_text("{}", encoding="utf-8")
+
+            self.assertEqual(audit_path.name, "1234.56789_part_001.reference_audit.json")
+            discovered = list(iter_llm_part_json_files(model_dir.parent))
+            self.assertEqual(discovered, [part_file])
+
+    def test_statement_name_and_request_payload(self) -> None:
+        statement = {
+            "type": "Remark",
+            "author_label": "3.2",
+            "system_number": "3.2",
+            "statement": "A statement.",
+            "proof": None,
+            "references": [{"raw": "Assumption 3.1", "kind": "absolute", "citation": None, "target": "3.1"}],
+        }
+
+        name = build_statement_name(statement, "paper_part_001.json", 4)
+        payload = build_statement_request_payload(Path("paper_part_001.json"), statement, 4)
+
+        self.assertEqual(name, "Remark 3.2")
+        self.assertEqual(payload["statement_name"], "Remark 3.2")
+        self.assertEqual(payload["paper_id"], "paper")
+        self.assertEqual(payload["statement_index"], 4)
+        self.assertIsNone(payload["proof"])
+        self.assertEqual(payload["references"][0]["target"], "3.1")
+
+    def test_process_files_async_writes_aggregate_and_preserves_parse_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            payload = {
+                "source_file": "dummy.md",
+                "response": [
+                    {
+                        "type": "Remark",
+                        "author_label": "3.2",
+                        "system_number": "3.2",
+                        "statement": "First statement.",
+                        "proof": None,
+                        "references": [{"raw": "Assumption 3.1", "kind": "absolute", "citation": None, "target": "3.1"}],
+                    },
+                    "invalid",
+                    {
+                        "type": "Lemma",
+                        "author_label": None,
+                        "system_number": "4.1",
+                        "statement": "Second statement.",
+                        "proof": "By Theorem 2.",
+                        "references": [],
+                    },
+                ],
+            }
+            part_file.write_text(json.dumps(payload), encoding="utf-8")
+
+            success_completion = {
+                "model": "GLM-5",
+                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": (
+                                '[{"raw":"Assumption 3.1","kind":"absolute","citation":null,"target":"3.1"}]'
+                            )
+                        },
+                    }
+                ],
+            }
+            parse_failure_completion = {
+                "model": "GLM-5",
+                "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "not json"},
+                    }
+                ],
+            }
+
+            with (
+                patch(
+                    "scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit.send_to_openrouter",
+                    new=AsyncMock(side_effect=[success_completion, parse_failure_completion]),
+                ),
+            ):
+                stats = asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        source_model="GLM-5",
+                        output_model="reference-audit-GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=2,
+                        dry_run=False,
+                        skip_existing=True,
+                    )
+                )
+
+            self.assertEqual(stats.parts_processed, 1)
+            self.assertEqual(stats.parts_errors, 0)
+            self.assertEqual(stats.statements_total, 2)
+            self.assertEqual(stats.statements_succeeded, 1)
+            self.assertEqual(stats.statements_failed, 1)
+            self.assertEqual(stats.invalid_source_entries, 1)
+
+            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            written = json.loads(audit_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["total_statements"], 3)
+            self.assertEqual(written["attempted_statements"], 2)
+            self.assertEqual(written["success_count"], 1)
+            self.assertEqual(written["error_count"], 1)
+            self.assertEqual(written["invalid_source_entries"], 1)
+            self.assertEqual([item["statement_index"] for item in written["results"]], [0, 2])
+            self.assertEqual(written["results"][0]["response"][0]["target"], "3.1")
+            self.assertIsNone(written["results"][1]["response"])
+            self.assertEqual(written["results"][1]["raw_completion"]["usage"]["total_tokens"], 12)
+            self.assertIsNotNone(written["results"][1]["error"])
+
+    def test_process_files_async_skip_existing_and_force_reprocess(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            payload = {
+                "source_file": "dummy.md",
+                "response": [
+                    {
+                        "type": "Remark",
+                        "author_label": "1.1",
+                        "system_number": "1.1",
+                        "statement": "Only statement.",
+                        "proof": None,
+                        "references": [],
+                    }
+                ],
+            }
+            part_file.write_text(json.dumps(payload), encoding="utf-8")
+
+            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            audit_path.write_text("{}", encoding="utf-8")
+
+            skipped_stats = asyncio.run(
+                process_files_async(
+                    input_paths=[root],
+                    prompt_file=prompt_file,
+                    model="GLM-5",
+                    source_model="GLM-5",
+                    output_model="reference-audit-GLM-5",
+                    delay=0,
+                    delay_after_request=0,
+                    concurrency=1,
+                    dry_run=False,
+                    skip_existing=True,
+                )
+            )
+            self.assertEqual(skipped_stats.parts_skipped, 1)
+            self.assertEqual(skipped_stats.parts_processed, 0)
+
+            completion = {
+                "model": "GLM-5",
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
+            }
+            with (
+                patch(
+                    "scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit.send_to_openrouter",
+                    new=AsyncMock(return_value=completion),
+                ),
+            ):
+                forced_stats = asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        source_model="GLM-5",
+                        output_model="reference-audit-GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=1,
+                        dry_run=False,
+                        skip_existing=False,
+                    )
+                )
+
+            self.assertEqual(forced_stats.parts_processed, 1)
+            self.assertEqual(forced_stats.parts_skipped, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
