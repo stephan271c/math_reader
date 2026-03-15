@@ -1,9 +1,9 @@
-"""Audit statement reference objects with per-statement OpenRouter requests.
+"""Audit statement reference objects with OpenRouter-compatible requests.
 
 This script reads normalized statement extraction payloads from
-``llm_output/<source-model>/*_part_*.json``, sends one request per statement,
-and writes one aggregate audit report per source part into a sibling model
-directory.
+``llm_output/<source-model>/*_part_*.json``, sends one request per statement or
+per statement batch, and writes one aggregate audit report per source part into
+a sibling model directory.
 """
 
 from __future__ import annotations
@@ -34,9 +34,21 @@ from llm_io.payloads import normalize_llm_payload
 
 DEFAULT_MODEL = "GLM-5"
 DEFAULT_SOURCE_MODEL = "GLM-5"
+DEFAULT_BATCH_CHAR_LIMIT = 20000
 PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
+
+BATCH_PROMPT_SUFFIX = """
+
+If the user message is a JSON object with a "statements" array, treat it as a batched request.
+Return a JSON array with exactly one object per input statement, in the same order.
+Each output object must contain:
+- "statement_index": copy the input statement_index exactly.
+- "references": an array of reference objects using the same schema you normally return for a single statement. Use [] when no references are found.
+- "equations": an array of equation tag strings using the same schema you normally return for a single statement. Use [] when no equation tags are found.
+Do not omit statements. Do not wrap the response in markdown fences.
+"""
 
 
 @dataclass(slots=True)
@@ -51,6 +63,22 @@ class StatementJob:
     author_label: str | None
     system_number: str | None
     request_payload: dict[str, Any]
+
+
+@dataclass(slots=True)
+class StatementBatchJob:
+    source_part_path: Path
+    output_path: Path
+    part_file: str
+    paper_id: str
+    statement_jobs: list[StatementJob]
+    request_payload: dict[str, Any]
+    request_char_count: int
+    batched_request: bool
+
+    @property
+    def batch_size(self) -> int:
+        return len(self.statement_jobs)
 
 
 @dataclass(slots=True)
@@ -75,6 +103,7 @@ class RunStats:
     parts_skipped: int = 0
     parts_errors: int = 0
     parts_found: int = 0
+    request_batches_total: int = 0
     statements_total: int = 0
     statements_succeeded: int = 0
     statements_failed: int = 0
@@ -124,22 +153,32 @@ def normalize_optional_str(value: Any) -> str | None:
     return None
 
 
+def normalize_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+
+    normalized: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        stripped = item.strip()
+        if stripped:
+            normalized.append(stripped)
+    return normalized
+
+
 def warning_for_statement_entry(item: object) -> tuple[str, bool]:
     if not isinstance(item, dict):
         return "non_dict_item", False
 
     statement = item.get("statement")
-    statement_type = item.get("type")
     valid_statement = isinstance(statement, str) and bool(statement.strip())
-    valid_type = isinstance(statement_type, str) and bool(statement_type.strip())
+    proof = item.get("proof")
+    valid_proof = isinstance(proof, str) and bool(proof.strip())
 
-    if valid_statement and valid_type:
+    if valid_statement or valid_proof:
         return "", True
-    if not valid_statement and not valid_type:
-        return "missing_statement_and_type", False
-    if not valid_statement:
-        return "missing_statement", False
-    return "missing_type", False
+    return "missing_statement_and_proof", False
 
 
 def build_statement_name(statement: dict[str, Any], part_file: str, statement_index: int) -> str:
@@ -161,6 +200,7 @@ def build_statement_request_payload(source_part_path: Path, statement: dict[str,
     proof = statement.get("proof") if isinstance(statement.get("proof"), str) else None
     raw_references = statement.get("references")
     references = [dict(ref) for ref in raw_references if isinstance(ref, dict)] if isinstance(raw_references, list) else []
+    equations = normalize_string_list(statement.get("equations"))
 
     return {
         "paper_id": extract_paper_id(source_part_path),
@@ -172,6 +212,7 @@ def build_statement_request_payload(source_part_path: Path, statement: dict[str,
         "system_number": system_number,
         "statement": statement.get("statement"),
         "proof": proof,
+        "equations": equations,
         "references": references,
     }
 
@@ -201,6 +242,211 @@ def parse_reference_response(source_file: str, raw_completion: dict[str, Any]) -
     if not all(isinstance(item, dict) for item in response):
         return None, normalized, "parsed_response_contains_non_object_items"
     return [dict(item) for item in response], normalized, None
+
+
+def build_system_prompt(prompt_text: str, batch_char_limit: int | None) -> str:
+    if batch_char_limit is None:
+        return prompt_text
+    return f"{prompt_text.rstrip()}\n{BATCH_PROMPT_SUFFIX}"
+
+
+def request_payload_char_count(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False))
+
+
+def build_batch_request_payload(statement_jobs: list[StatementJob], batched_request: bool) -> dict[str, Any]:
+    if not statement_jobs:
+        raise ValueError("statement_jobs must not be empty")
+    if not batched_request:
+        return dict(statement_jobs[0].request_payload)
+    return {"statements": [dict(job.request_payload) for job in statement_jobs]}
+
+
+def _make_statement_batch_job(statement_jobs: list[StatementJob], batched_request: bool) -> StatementBatchJob:
+    if not statement_jobs:
+        raise ValueError("statement_jobs must not be empty")
+    request_payload = build_batch_request_payload(statement_jobs, batched_request=batched_request)
+    first_job = statement_jobs[0]
+    return StatementBatchJob(
+        source_part_path=first_job.source_part_path,
+        output_path=first_job.output_path,
+        part_file=first_job.part_file,
+        paper_id=first_job.paper_id,
+        statement_jobs=list(statement_jobs),
+        request_payload=request_payload,
+        request_char_count=request_payload_char_count(request_payload),
+        batched_request=batched_request,
+    )
+
+
+def build_statement_batch_jobs(statement_jobs: list[StatementJob], batch_char_limit: int | None) -> list[StatementBatchJob]:
+    if batch_char_limit is not None and batch_char_limit < 1:
+        raise ValueError("batch_char_limit must be a positive integer")
+
+    if batch_char_limit is None:
+        return [_make_statement_batch_job([job], batched_request=False) for job in statement_jobs]
+
+    batch_jobs: list[StatementBatchJob] = []
+    current_batch: list[StatementJob] = []
+
+    for statement_job in statement_jobs:
+        if not current_batch:
+            current_batch = [statement_job]
+            continue
+
+        candidate_jobs = [*current_batch, statement_job]
+        candidate_payload = build_batch_request_payload(candidate_jobs, batched_request=True)
+        if request_payload_char_count(candidate_payload) <= batch_char_limit:
+            current_batch = candidate_jobs
+            continue
+
+        batch_jobs.append(_make_statement_batch_job(current_batch, batched_request=True))
+        current_batch = [statement_job]
+
+    if current_batch:
+        batch_jobs.append(_make_statement_batch_job(current_batch, batched_request=True))
+
+    return batch_jobs
+
+
+def build_statement_result(
+    statement_job: StatementJob,
+    *,
+    raw_completion: dict[str, Any] | None,
+    response: Any,
+    audited_references: list[dict[str, Any]] | None,
+    audited_equations: list[str] | None,
+    usage: Any,
+    finish_reason: str | None,
+    error: str | None,
+) -> dict[str, Any]:
+    return {
+        "source_part_path": str(statement_job.source_part_path),
+        "statement_index": statement_job.statement_index,
+        "statement_name": statement_job.statement_name,
+        "type": statement_job.statement_type,
+        "author_label": statement_job.author_label,
+        "system_number": statement_job.system_number,
+        "request": statement_job.request_payload,
+        "raw_completion": raw_completion,
+        "response": response,
+        "audited_references": audited_references,
+        "audited_equations": audited_equations,
+        "usage": usage,
+        "finish_reason": finish_reason,
+        "error": error,
+    }
+
+
+def _extract_references_from_batched_item(item: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str | None]:
+    references = item.get("references")
+    if references is None:
+        return [], None
+    if not isinstance(references, list):
+        return None, "batched_response_references_not_list"
+    if not all(isinstance(ref, dict) for ref in references):
+        return None, "batched_response_references_contains_non_object_items"
+    return [dict(ref) for ref in references], None
+
+
+def _extract_equations_from_batched_item(item: dict[str, Any]) -> tuple[list[str] | None, str | None]:
+    equations = item.get("equations")
+    if equations is None:
+        return [], None
+    if not isinstance(equations, list):
+        return None, "batched_response_equations_not_list"
+    if not all(isinstance(equation, str) for equation in equations):
+        return None, "batched_response_equations_contains_non_string_items"
+    return normalize_string_list(equations), None
+
+
+def extract_audited_fields_from_item(
+    item: dict[str, Any],
+    *,
+    context: str,
+) -> tuple[list[dict[str, Any]] | None, list[str] | None, str | None]:
+    references = item.get("references")
+    if references is None:
+        normalized_references: list[dict[str, Any]] = []
+    elif isinstance(references, list) and all(isinstance(ref, dict) for ref in references):
+        normalized_references = [dict(ref) for ref in references]
+    elif context == "batched_item":
+        return None, None, "batched_response_references_not_list"
+    else:
+        return None, None, "response_references_not_list"
+
+    equations = item.get("equations")
+    if equations is None:
+        normalized_equations: list[str] = []
+    elif isinstance(equations, list) and all(isinstance(equation, str) for equation in equations):
+        normalized_equations = normalize_string_list(equations)
+    elif context == "batched_item":
+        return None, None, "batched_response_equations_not_list"
+    else:
+        return None, None, "response_equations_not_list"
+
+    return normalized_references, normalized_equations, None
+
+
+def extract_audited_fields_from_response_items(
+    response_items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]] | None, list[str] | None, str | None]:
+    audited_references: list[dict[str, Any]] = []
+    audited_equations: list[str] = []
+
+    for item in response_items:
+        references, equations, error = extract_audited_fields_from_item(item, context="response_item")
+        if error is not None:
+            return None, None, error
+        audited_references.extend(references or [])
+        audited_equations.extend(equations or [])
+
+    return audited_references, audited_equations, None
+
+
+def parse_batched_statement_results(
+    batch_job: StatementBatchJob,
+    parsed_response: list[dict[str, Any]],
+) -> tuple[dict[int, dict[str, Any]] | None, str | None]:
+    expected_indices = [statement_job.statement_index for statement_job in batch_job.statement_jobs]
+    expected_index_set = set(expected_indices)
+
+    if len(parsed_response) != len(batch_job.statement_jobs):
+        return None, "batched_response_length_mismatch"
+
+    if all(isinstance(item.get("statement_index"), int) for item in parsed_response):
+        parsed_by_index: dict[int, dict[str, Any]] = {}
+        for item in parsed_response:
+            statement_index = item["statement_index"]
+            references, error = _extract_references_from_batched_item(item)
+            if error is not None:
+                return None, error
+            equations, error = _extract_equations_from_batched_item(item)
+            if error is not None:
+                return None, error
+            parsed_by_index[statement_index] = {
+                "statement_index": statement_index,
+                "references": references or [],
+                "equations": equations or [],
+            }
+        if set(parsed_by_index) != expected_index_set:
+            return None, "batched_response_statement_indices_mismatch"
+        return parsed_by_index, None
+
+    parsed_by_index = {}
+    for statement_job, item in zip(batch_job.statement_jobs, parsed_response, strict=True):
+        references, error = _extract_references_from_batched_item(item)
+        if error is not None:
+            return None, error
+        equations, error = _extract_equations_from_batched_item(item)
+        if error is not None:
+            return None, error
+        parsed_by_index[statement_job.statement_index] = {
+            "statement_index": statement_job.statement_index,
+            "references": references or [],
+            "equations": equations or [],
+        }
+    return parsed_by_index, None
 
 
 def _build_part_jobs(
@@ -257,40 +503,48 @@ def _build_part_jobs(
     return state, jobs, None
 
 
-async def process_statement_job(
+async def process_statement_batch_job(
     client,
-    job: StatementJob,
+    batch_job: StatementBatchJob,
     system_prompt: str,
     model: str,
     semaphore: asyncio.Semaphore,
     idx: int,
     total: int,
     delay_after_request: float,
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     async with semaphore:
         if is_shutdown_requested():
-            return {
-                "source_part_path": str(job.source_part_path),
-                "statement_index": job.statement_index,
-                "statement_name": job.statement_name,
-                "type": job.statement_type,
-                "author_label": job.author_label,
-                "system_number": job.system_number,
-                "request": job.request_payload,
-                "raw_completion": None,
-                "response": None,
-                "usage": None,
-                "finish_reason": None,
-                "error": "Shutdown requested",
-            }
+            return [
+                build_statement_result(
+                    statement_job,
+                    raw_completion=None,
+                    response=None,
+                    audited_references=None,
+                    audited_equations=None,
+                    usage=None,
+                    finish_reason=None,
+                    error="Shutdown requested",
+                )
+                for statement_job in batch_job.statement_jobs
+            ]
 
-        logger.info("[%d/%d] Processing: %s[%d] %s", idx, total, job.part_file, job.statement_index, job.statement_name)
-        content = json.dumps(job.request_payload, indent=2, ensure_ascii=False)
+        statement_indices = [statement_job.statement_index for statement_job in batch_job.statement_jobs]
+        logger.info(
+            "[%d/%d] Processing: %s statements=%s batch_size=%d chars=%d",
+            idx,
+            total,
+            batch_job.part_file,
+            statement_indices,
+            batch_job.batch_size,
+            batch_job.request_char_count,
+        )
+        content = json.dumps(batch_job.request_payload, indent=2, ensure_ascii=False)
 
         try:
             start_time = time.monotonic()
             raw_completion = await send_to_openrouter(client, content, system_prompt, model)
-            response, normalized, parse_error = parse_reference_response(str(job.source_part_path), raw_completion)
+            parsed_response, normalized, parse_error = parse_reference_response(str(batch_job.source_part_path), raw_completion)
             elapsed = time.monotonic() - start_time
             usage = normalized.get("usage") if isinstance(normalized, dict) else extract_usage(raw_completion)
             finish_reason = (
@@ -305,44 +559,79 @@ async def process_statement_job(
             else:
                 token_info = f" ({elapsed:.1f}s)"
 
+            batched_results: dict[int, dict[str, Any]] | None = None
+            if parse_error is None and batch_job.batched_request:
+                assert parsed_response is not None
+                batched_results, parse_error = parse_batched_statement_results(batch_job, parsed_response)
+
             if parse_error is None:
-                logger.info("  -> Parsed: %s[%d]%s", job.part_file, job.statement_index, token_info)
+                logger.info("  -> Parsed: %s statements=%s%s", batch_job.part_file, statement_indices, token_info)
             else:
-                logger.warning("  -> Parse error: %s[%d]: %s%s", job.part_file, job.statement_index, parse_error, token_info)
+                logger.warning("  -> Parse error: %s statements=%s: %s%s", batch_job.part_file, statement_indices, parse_error, token_info)
 
             if delay_after_request > 0:
                 await asyncio.sleep(delay_after_request)
 
-            return {
-                "source_part_path": str(job.source_part_path),
-                "statement_index": job.statement_index,
-                "statement_name": job.statement_name,
-                "type": job.statement_type,
-                "author_label": job.author_label,
-                "system_number": job.system_number,
-                "request": job.request_payload,
-                "raw_completion": raw_completion,
-                "response": response,
-                "usage": usage,
-                "finish_reason": finish_reason,
-                "error": parse_error,
-            }
+            if parse_error is not None:
+                return [
+                    build_statement_result(
+                        statement_job,
+                        raw_completion=raw_completion,
+                        response=None,
+                        audited_references=None,
+                        audited_equations=None,
+                        usage=usage,
+                        finish_reason=finish_reason,
+                        error=parse_error,
+                    )
+                    for statement_job in batch_job.statement_jobs
+                ]
+
+            if batch_job.batched_request:
+                assert batched_results is not None
+                return [
+                    build_statement_result(
+                        statement_job,
+                        raw_completion=raw_completion,
+                        response=batched_results.get(statement_job.statement_index),
+                        audited_references=(batched_results.get(statement_job.statement_index) or {}).get("references"),
+                        audited_equations=(batched_results.get(statement_job.statement_index) or {}).get("equations"),
+                        usage=usage,
+                        finish_reason=finish_reason,
+                        error=None,
+                    )
+                    for statement_job in batch_job.statement_jobs
+                ]
+
+            assert parsed_response is not None
+            audited_references, audited_equations, audit_error = extract_audited_fields_from_response_items(parsed_response)
+            return [
+                build_statement_result(
+                    batch_job.statement_jobs[0],
+                    raw_completion=raw_completion,
+                    response=parsed_response,
+                    audited_references=audited_references,
+                    audited_equations=audited_equations,
+                    usage=usage,
+                    finish_reason=finish_reason,
+                    error=audit_error,
+                )
+            ]
         except Exception as exc:  # noqa: BLE001
-            logger.error("  -> Error processing %s[%d]: %s", job.part_file, job.statement_index, exc)
-            return {
-                "source_part_path": str(job.source_part_path),
-                "statement_index": job.statement_index,
-                "statement_name": job.statement_name,
-                "type": job.statement_type,
-                "author_label": job.author_label,
-                "system_number": job.system_number,
-                "request": job.request_payload,
-                "raw_completion": None,
-                "response": None,
-                "usage": None,
-                "finish_reason": None,
-                "error": str(exc),
-            }
+            logger.error("  -> Error processing %s statements=%s: %s", batch_job.part_file, statement_indices, exc)
+            return [
+                build_statement_result(
+                    statement_job,
+                    raw_completion=None,
+                    response=None,
+                    audited_references=None,
+                    audited_equations=None,
+                    usage=None,
+                    finish_reason=None,
+                    error=str(exc),
+                )
+                for statement_job in batch_job.statement_jobs
+            ]
 
 
 def write_part_audit(state: PartAuditState) -> tuple[int, int]:
@@ -376,20 +665,24 @@ async def process_files_async(
     delay: float = DEFAULT_DELAY_SECONDS,
     delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
     concurrency: int = DEFAULT_CONCURRENCY,
+    batch_char_limit: int | None = DEFAULT_BATCH_CHAR_LIMIT,
     dry_run: bool = False,
     skip_existing: bool = True,
 ) -> RunStats:
     if not prompt_file.exists():
         raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
 
-    system_prompt = prompt_file.read_text(encoding="utf-8").strip()
-    if not system_prompt:
+    prompt_text = prompt_file.read_text(encoding="utf-8").strip()
+    if not prompt_text:
         raise ValueError(f"Prompt file is empty: {prompt_file}")
+    system_prompt = build_system_prompt(prompt_text, batch_char_limit=batch_char_limit)
 
     selected_output_model = output_model or f"reference-audit-{sanitize_model_name(model)}"
     logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
     logger.info("Source model: %s", source_model)
     logger.info("Output model directory: %s", selected_output_model)
+    if batch_char_limit is not None:
+        logger.info("Batch character limit: %d", batch_char_limit)
 
     part_files = collect_source_part_files(input_paths, source_model)
     stats = RunStats(parts_found=len(part_files))
@@ -413,7 +706,7 @@ async def process_files_async(
     logger.info("Parts to process: %d (skipping %d existing)", len(parts_to_process), stats.parts_skipped)
 
     states: dict[Path, PartAuditState] = {}
-    jobs: list[StatementJob] = []
+    batch_jobs: list[StatementBatchJob] = []
     for part_file in parts_to_process:
         state, part_jobs, error = _build_part_jobs(
             part_file=part_file,
@@ -427,10 +720,12 @@ async def process_files_async(
             logger.error("Skipping source part %s: %s", part_file, error)
             continue
         assert state is not None
+        part_batch_jobs = build_statement_batch_jobs(part_jobs, batch_char_limit=batch_char_limit)
         states[part_file] = state
-        jobs.extend(part_jobs)
+        batch_jobs.extend(part_batch_jobs)
         stats.invalid_source_entries += state.invalid_source_entries
         stats.statements_total += len(part_jobs)
+        stats.request_batches_total += len(part_batch_jobs)
 
     if dry_run:
         print("\n=== DRY RUN ===")
@@ -439,8 +734,11 @@ async def process_files_async(
         print(f"Would process:      {len(states)}")
         print(f"Load errors:        {stats.parts_errors}")
         print(f"Statement requests: {stats.statements_total}")
+        print(f"API batches:        {stats.request_batches_total}")
         print(f"Invalid entries:    {stats.invalid_source_entries}")
         print(f"Concurrency:        {concurrency}")
+        if batch_char_limit is not None:
+            print(f"Batch char limit:   {batch_char_limit}")
         print()
         for part_file in list(states)[:20]:
             print(f"  {part_file}")
@@ -456,45 +754,50 @@ async def process_files_async(
     semaphore = asyncio.Semaphore(concurrency)
     tasks: list[asyncio.Task] = []
 
-    for idx, job in enumerate(jobs, start=1):
+    for idx, batch_job in enumerate(batch_jobs, start=1):
         if is_shutdown_requested():
             logger.info("Shutdown requested, stopping new task creation...")
             break
         tasks.append(
             asyncio.create_task(
-                process_statement_job(
+                process_statement_batch_job(
                     client=client,
-                    job=job,
+                    batch_job=batch_job,
                     system_prompt=system_prompt,
                     model=model,
                     semaphore=semaphore,
                     idx=idx,
-                    total=len(jobs),
+                    total=len(batch_jobs),
                     delay_after_request=delay_after_request,
                 )
             )
         )
-        if idx < len(jobs) and delay > 0:
+        if idx < len(batch_jobs) and delay > 0:
             await asyncio.sleep(delay)
 
     if tasks:
-        logger.info("Waiting for %d statement tasks to complete...", len(tasks))
+        logger.info("Waiting for %d statement batch tasks to complete...", len(tasks))
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for result in results:
             if isinstance(result, Exception):
                 stats.statements_failed += 1
                 logger.error("Statement task failed with exception: %s", result)
                 continue
-            part_path = Path(result["source_part_path"])
-            if part_path not in states:
+            if not isinstance(result, list):
                 stats.statements_failed += 1
-                logger.error("Could not map statement result back to source part: %s", result["request"])
+                logger.error("Statement batch task returned unexpected result type: %r", type(result))
                 continue
-            states[part_path].results_by_index[result["statement_index"]] = result
-            if result.get("error") is None:
-                stats.statements_succeeded += 1
-            elif result.get("error") != "Shutdown requested":
-                stats.statements_failed += 1
+            for statement_result in result:
+                part_path = Path(statement_result["source_part_path"])
+                if part_path not in states:
+                    stats.statements_failed += 1
+                    logger.error("Could not map statement result back to source part: %s", statement_result["request"])
+                    continue
+                states[part_path].results_by_index[statement_result["statement_index"]] = statement_result
+                if statement_result.get("error") is None:
+                    stats.statements_succeeded += 1
+                elif statement_result.get("error") != "Shutdown requested":
+                    stats.statements_failed += 1
 
     for state in states.values():
         expected_count = state.total_statements - state.invalid_source_entries
@@ -534,6 +837,9 @@ Examples:
 
     python scripts/pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
         processed_output/.../llm_output/GLM-5/2012.40078_part_002.json --prompt extract_ref_prompt.md --force
+
+    python scripts/pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+        processed_output/1-100 --prompt extract_ref_prompt.md --batch-char-limit 5000
         """,
     )
     parser.add_argument(
@@ -586,6 +892,16 @@ Examples:
         help=f"Delay after a request finishes before starting next (default: {DEFAULT_DELAY_AFTER_REQUEST})",
     )
     parser.add_argument(
+        "--batch-char-limit",
+        type=int,
+        default=DEFAULT_BATCH_CHAR_LIMIT,
+        help=(
+            "Greedily batch statements within each source part until the serialized request payload would exceed "
+            f"this character limit (default: {DEFAULT_BATCH_CHAR_LIMIT}). "
+            "A single oversized statement is still sent on its own."
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Show what would be processed without making API calls",
@@ -632,6 +948,7 @@ Examples:
                 delay=args.delay,
                 delay_after_request=args.delay_after_request,
                 concurrency=args.concurrency,
+                batch_char_limit=args.batch_char_limit,
                 dry_run=args.dry_run,
                 skip_existing=not args.force,
             )
@@ -651,6 +968,7 @@ Examples:
         print(f"Processed parts:  {stats.parts_processed}")
         print(f"Skipped parts:    {stats.parts_skipped}")
         print(f"Part errors:      {stats.parts_errors}")
+        print(f"API batches:      {stats.request_batches_total}")
         print(f"Statement total:  {stats.statements_total}")
         print(f"Statement success:{stats.statements_succeeded}")
         print(f"Statement failed: {stats.statements_failed}")

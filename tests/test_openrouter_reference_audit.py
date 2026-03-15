@@ -109,7 +109,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         "type": "Lemma",
                         "author_label": None,
                         "system_number": "4.1",
-                        "statement": "Second statement.",
+                        "statement": None,
                         "proof": "By Theorem 2.",
                         "references": [],
                     },
@@ -162,6 +162,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         delay=0,
                         delay_after_request=0,
                         concurrency=2,
+                        batch_char_limit=None,
                         dry_run=False,
                         skip_existing=True,
                     )
@@ -183,6 +184,8 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(written["invalid_source_entries"], 1)
             self.assertEqual([item["statement_index"] for item in written["results"]], [0, 2])
             self.assertEqual(written["results"][0]["response"][0]["target"], "3.1")
+            self.assertIsNone(written["results"][1]["request"]["statement"])
+            self.assertEqual(written["results"][1]["request"]["proof"], "By Theorem 2.")
             self.assertIsNone(written["results"][1]["response"])
             self.assertEqual(written["results"][1]["raw_completion"]["usage"]["total_tokens"], 12)
             self.assertIsNotNone(written["results"][1]["error"])
@@ -259,6 +262,133 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             self.assertEqual(forced_stats.parts_processed, 1)
             self.assertEqual(forced_stats.parts_skipped, 0)
+
+    def test_process_files_async_batches_multiple_statements_by_character_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            payload = {
+                "source_file": "dummy.md",
+                "response": [
+                    {
+                        "type": "Remark",
+                        "author_label": "1.1",
+                        "system_number": "1.1",
+                        "statement": "A" * 80,
+                        "proof": None,
+                        "references": [],
+                    },
+                    {
+                        "type": "Lemma",
+                        "author_label": "1.2",
+                        "system_number": "1.2",
+                        "statement": "B" * 80,
+                        "proof": None,
+                        "references": [],
+                    },
+                    {
+                        "type": "Theorem",
+                        "author_label": "1.3",
+                        "system_number": "1.3",
+                        "statement": "C" * 120,
+                        "proof": None,
+                        "references": [],
+                    },
+                ],
+            }
+            part_file.write_text(json.dumps(payload), encoding="utf-8")
+
+            first_batch_completion = {
+                "model": "GLM-5",
+                "usage": {"prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                [
+                                    {
+                                        "statement_index": 0,
+                                        "references": [{"raw": "Assumption 1.0", "kind": "absolute", "target": "1.0"}],
+                                    },
+                                    {
+                                        "statement_index": 1,
+                                        "references": [{"raw": "Lemma 0.9", "kind": "absolute", "target": "0.9"}],
+                                    },
+                                ]
+                            )
+                        },
+                    }
+                ],
+            }
+            second_batch_completion = {
+                "model": "GLM-5",
+                "usage": {"prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                [
+                                    {
+                                        "statement_index": 2,
+                                        "references": [{"raw": "Theorem 0.8", "kind": "absolute", "target": "0.8"}],
+                                    }
+                                ]
+                            )
+                        },
+                    }
+                ],
+            }
+
+            send_mock = AsyncMock(side_effect=[first_batch_completion, second_batch_completion])
+            with (
+                patch(
+                    "scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit.send_to_openrouter",
+                    new=send_mock,
+                ),
+            ):
+                stats = asyncio.run(
+                    process_files_async(
+                        input_paths=[root],
+                        prompt_file=prompt_file,
+                        model="GLM-5",
+                        source_model="GLM-5",
+                        output_model="reference-audit-GLM-5",
+                        delay=0,
+                        delay_after_request=0,
+                        concurrency=1,
+                        batch_char_limit=700,
+                        dry_run=False,
+                        skip_existing=True,
+                    )
+                )
+
+            self.assertEqual(stats.parts_processed, 1)
+            self.assertEqual(stats.parts_errors, 0)
+            self.assertEqual(stats.request_batches_total, 2)
+            self.assertEqual(stats.statements_total, 3)
+            self.assertEqual(stats.statements_succeeded, 3)
+            self.assertEqual(send_mock.await_count, 2)
+
+            first_request = json.loads(send_mock.await_args_list[0].args[1])
+            second_request = json.loads(send_mock.await_args_list[1].args[1])
+            self.assertEqual([item["statement_index"] for item in first_request["statements"]], [0, 1])
+            self.assertEqual([item["statement_index"] for item in second_request["statements"]], [2])
+
+            first_prompt = send_mock.await_args_list[0].args[2]
+            self.assertIn('JSON object with a "statements" array', first_prompt)
+
+            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            written = json.loads(audit_path.read_text(encoding="utf-8"))
+            self.assertEqual([item["statement_index"] for item in written["results"]], [0, 1, 2])
+            self.assertEqual(written["results"][0]["audited_references"][0]["target"], "1.0")
+            self.assertEqual(written["results"][1]["audited_references"][0]["target"], "0.9")
+            self.assertEqual(written["results"][2]["audited_references"][0]["target"], "0.8")
 
 
 if __name__ == "__main__":

@@ -110,12 +110,6 @@ source .venv/bin/activate
 uv run python -m scripts.pipeline.s05_postprocess.parse_llm_response_json processed_data/1-100
 ```
 
-Repair likely truncated statements (model subdirectories supported):
-
-```bash
-source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.repair_llm_outputs processed_data/1-100 --prompt prompt_variant.md
-```
 
 Resolve references across part files for one paper/model directory:
 
@@ -208,3 +202,14 @@ Each `references[]` entry may contain:
 - `ref_scope`: `math` or `non_math`
 - `out_of_scope_reason`: `figure`, `table`, `section`, `item`, or `null`
 - `confidence_tier`: `high`, `medium`, `low` (textual absolute refs)
+
+
+---
+for the references:
+```bash
+source .venv/bin/activate
+uv run python -m scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit \
+  processed_output/401-500 \
+  --prompt extract_ref_prompt.md
+
+```
