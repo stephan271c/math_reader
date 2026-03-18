@@ -20,10 +20,6 @@ from typing import Any, Iterable
 
 from llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
 from llm_io.openrouter import (
-    DEFAULT_CONCURRENCY,
-    DEFAULT_DELAY_AFTER_REQUEST,
-    DEFAULT_DELAY_SECONDS,
-    DEFAULT_PROMPT_FILE,
     get_client,
     is_shutdown_requested,
     reset_shutdown_requested,
@@ -33,7 +29,11 @@ from llm_io.openrouter import (
 from llm_io.payloads import normalize_llm_payload
 
 DEFAULT_MODEL = "GLM-5"
-DEFAULT_SOURCE_MODEL = "GLM-5"
+DEFAULT_SOURCE_MODEL = "GLM-5" # where to read the parts jsons
+DEFAULT_PROMPT_FILE = "extract_ref_prompt2.md"
+DEFAULT_DELAY_SECONDS = 15.0
+DEFAULT_DELAY_AFTER_REQUEST = 5.0
+DEFAULT_CONCURRENCY = 1
 DEFAULT_BATCH_CHAR_LIMIT = 20000
 PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 
