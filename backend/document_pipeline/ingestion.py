@@ -1,17 +1,34 @@
 from __future__ import annotations
 
-import argparse
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from .contracts import OCRConfig
-from .manifest import record_stage
+from .contracts import IngestionConfig
+from .manifest import ensure_manifest, record_stage
 from .paths import DocumentWorkspace
 
 
-def _format_command(workspace: DocumentWorkspace, command: list[str]) -> list[str]:
+def prepare_workspace(
+    document_id: str,
+    source_pdf: Path,
+    *,
+    root_dir: Path = Path("artifacts"),
+) -> DocumentWorkspace:
+    workspace = DocumentWorkspace(root=(root_dir / document_id).resolve(), document_id=document_id)
+    workspace.ensure_dirs()
+
+    source_pdf = source_pdf.resolve()
+    if source_pdf != workspace.input_pdf_path.resolve(strict=False):
+        shutil.copy2(source_pdf, workspace.input_pdf_path)
+
+    ensure_manifest(workspace)
+    return workspace
+
+
+def _format_ocr_command(workspace: DocumentWorkspace, command: list[str]) -> list[str]:
     values = {
         "input_pdf": str(workspace.input_pdf_path),
         "output_md": str(workspace.ocr_markdown_path),
@@ -22,7 +39,7 @@ def _format_command(workspace: DocumentWorkspace, command: list[str]) -> list[st
     return [part.format(**values) for part in command]
 
 
-def _validate_outputs(workspace: DocumentWorkspace) -> dict[str, Any]:
+def _validate_ocr_outputs(workspace: DocumentWorkspace) -> dict[str, Any]:
     if not workspace.ocr_markdown_path.exists():
         raise FileNotFoundError(f"OCR markdown output not found: {workspace.ocr_markdown_path}")
     if not workspace.ocr_blocks_path.exists():
@@ -38,30 +55,45 @@ def _validate_outputs(workspace: DocumentWorkspace) -> dict[str, Any]:
 
     block_count = len(blocks) if isinstance(blocks, list) else len(blocks.get("blocks", []))
     return {
+        "ocr_markdown_path": str(workspace.ocr_markdown_path),
+        "ocr_blocks_path": str(workspace.ocr_blocks_path),
         "markdown_chars": len(markdown),
         "block_count": block_count,
     }
 
 
-def run_ocr(workspace: DocumentWorkspace, config: OCRConfig) -> dict[str, Any]:
-    workspace.ensure_dirs()
+def run_ingestion(
+    document_id: str,
+    source_pdf: Path,
+    config: IngestionConfig,
+    *,
+    root_dir: Path = Path("artifacts"),
+) -> DocumentWorkspace:
+    workspace = prepare_workspace(document_id, source_pdf, root_dir=root_dir)
     if not workspace.input_pdf_path.exists():
         raise FileNotFoundError(f"Input PDF not found: {workspace.input_pdf_path}")
-    if not config.command:
+    if not config.ocr.command:
         raise ValueError("OCR command must not be empty")
 
-    command = _format_command(workspace, config.command)
-    record_stage(workspace, "ocr", status="running", details={"command": command})
+    source_pdf = source_pdf.resolve()
+    command = _format_ocr_command(workspace, config.ocr.command)
+    base_details = {
+        "source_pdf": str(source_pdf),
+        "workspace": str(workspace.root),
+        "input_pdf_path": str(workspace.input_pdf_path),
+        "ocr_command": command,
+    }
+    record_stage(workspace, "ingestion", status="running", details=base_details)
 
     completed = subprocess.run(command, capture_output=True, text=True, check=False)
     if completed.returncode != 0:
         details = {
-            "command": command,
+            **base_details,
             "returncode": completed.returncode,
             "stdout": completed.stdout,
             "stderr": completed.stderr,
         }
-        record_stage(workspace, "ocr", status="failed", details=details)
+        record_stage(workspace, "ingestion", status="failed", details=details)
         raise subprocess.CalledProcessError(
             completed.returncode,
             command,
@@ -70,34 +102,9 @@ def run_ocr(workspace: DocumentWorkspace, config: OCRConfig) -> dict[str, Any]:
         )
 
     details = {
-        "command": command,
+        **base_details,
         "returncode": completed.returncode,
-        "ocr_markdown_path": str(workspace.ocr_markdown_path),
-        "ocr_blocks_path": str(workspace.ocr_blocks_path),
-        **_validate_outputs(workspace),
+        **_validate_ocr_outputs(workspace),
     }
-    record_stage(workspace, "ocr", status="completed", details=details)
-    return details
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run OCR for a document workspace.")
-    parser.add_argument("workspace", type=Path, help="Path to an existing document workspace")
-    parser.add_argument(
-        "--ocr-command",
-        nargs="+",
-        required=True,
-        help="OCR command with placeholders: {input_pdf} {output_md} {output_blocks} {workspace} {document_id}",
-    )
-    return parser
-
-
-def main() -> int:
-    args = build_parser().parse_args()
-    workspace = DocumentWorkspace(root=args.workspace.resolve(), document_id=args.workspace.name)
-    run_ocr(workspace, OCRConfig(command=list(args.ocr_command)))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    record_stage(workspace, "ingestion", status="completed", details=details)
+    return workspace

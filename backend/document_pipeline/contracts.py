@@ -14,6 +14,11 @@ class OCRConfig:
 
 
 @dataclass(slots=True)
+class IngestionConfig:
+    ocr: OCRConfig = field(default_factory=OCRConfig)
+
+
+@dataclass(slots=True)
 class ExtractionConfig:
     provider: str = "openrouter"
     model: str = DEFAULT_MODEL
@@ -35,9 +40,20 @@ class EnrichmentConfig:
 
 
 @dataclass(slots=True)
-class DocumentPipelineConfig:
-    root_dir: Path = Path("artifacts")
-    chunk_limit: int = DEFAULT_CHUNK_LIMIT
-    ocr: OCRConfig = field(default_factory=OCRConfig)
+class StatementPipelineConfig:
+    extraction_chunk_limit: int = DEFAULT_CHUNK_LIMIT
     extraction: ExtractionConfig = field(default_factory=ExtractionConfig)
     enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
+
+
+@dataclass(slots=True)
+class RAGChunkingConfig:
+    pass
+
+
+@dataclass(slots=True)
+class DocumentPipelineConfig:
+    root_dir: Path = Path("artifacts")
+    ingestion: IngestionConfig = field(default_factory=IngestionConfig)
+    statements: StatementPipelineConfig = field(default_factory=StatementPipelineConfig)
+    rag: RAGChunkingConfig | None = None
