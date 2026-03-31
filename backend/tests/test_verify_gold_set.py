@@ -1075,7 +1075,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     "--data-dir",
                     str(data_dir),
                 ],
-                cwd=Path(__file__).resolve().parent.parent,
+                cwd=Path(__file__).resolve().parents[2],
                 capture_output=True,
                 text=True,
             )

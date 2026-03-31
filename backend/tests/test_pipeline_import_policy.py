@@ -4,7 +4,8 @@ import ast
 from pathlib import Path
 
 
-BACKEND_ROOT = Path(__file__).resolve().parent.parent / "backend"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_ROOT = REPO_ROOT / "backend"
 PIPELINE_ROOT = BACKEND_ROOT / "research_pipeline"
 LATEX_UTILS_ROOT = BACKEND_ROOT / "latex_utils"
 
@@ -14,7 +15,7 @@ def _iter_pipeline_python_files() -> list[Path]:
 
 
 def _relative_path(path: Path) -> str:
-    return str(path.relative_to(PIPELINE_ROOT.parent.parent))
+    return str(path.relative_to(REPO_ROOT))
 
 
 def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:

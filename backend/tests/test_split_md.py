@@ -7,6 +7,9 @@ from pathlib import Path
 import backend.research_pipeline.s03_ocr_prep.split_ocr_markdown as split_md
 
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
 class SplitMarkdownTests(unittest.TestCase):
     def test_parse_markdown_text_matches_file_parser(self) -> None:
         content = "\n".join(["Intro", "# One", "Body1", "## Two", "Body2", ""])
@@ -351,7 +354,7 @@ class SplitMarkdownTests(unittest.TestCase):
                     str(output_dir),
                     "--dry-run",
                 ],
-                cwd=Path(__file__).parent.parent,
+                cwd=REPO_ROOT,
                 check=False,
                 capture_output=True,
                 text=True,
@@ -366,7 +369,7 @@ class SplitMarkdownTests(unittest.TestCase):
     def test_cli_missing_file_exits_nonzero(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown", "does_not_exist.md"],
-            cwd=Path(__file__).parent.parent,
+            cwd=REPO_ROOT,
             check=False,
             capture_output=True,
             text=True,
@@ -378,7 +381,7 @@ class SplitMarkdownTests(unittest.TestCase):
     def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown", "does_not_exist.md"],
-            cwd=Path(__file__).parent.parent,
+            cwd=REPO_ROOT,
             check=False,
             capture_output=True,
             text=True,
@@ -389,7 +392,7 @@ class SplitMarkdownTests(unittest.TestCase):
     def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown", "--verbose", "does_not_exist.md"],
-            cwd=Path(__file__).parent.parent,
+            cwd=REPO_ROOT,
             check=False,
             capture_output=True,
             text=True,
