@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from latex_utils.aliases import STATEMENT_ENVIRONMENTS
+from latex_utils.patterns import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
 
 ALL_ENV_NAMES: list[str] = []
 for env_names in STATEMENT_ENVIRONMENTS.values():
@@ -39,12 +40,6 @@ EQUATION_ENV_PATTERN = re.compile(
 )
 
 TAG_RE = re.compile(r"\\tag\*?\{([^}]*)\}")
-LABEL_RE = re.compile(r"\\label\{([^}]*)\}")
-
-REF_COMMAND_RE = re.compile(r"\\(?P<cmd>eqref|ref|cref|Cref|autoref|vref|Vref)\{(?P<labels>[^}]+)\}")
-CITE_COMMAND_RE = re.compile(
-    r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
-)
 EQUATION_MENTION_RE = re.compile(
     r"(?:\b(?:Eq(?:uation)?|System|Formula|Identity|Estimate)s?\.?\s*)?"
     rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
@@ -52,7 +47,6 @@ EQUATION_MENTION_RE = re.compile(
     rf"(?:\s*(?:,|and|or|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*(?:\(\s*[a-zivxlcdm]+\s*\))?)*",
     re.IGNORECASE,
 )
-BIBITEM_RE = re.compile(r"\\bibitem(?:\[[^\]]*\])?\{([^}]*)\}")
 NEWTHEOREM_RE = re.compile(
     r"\\newtheorem\*?\{(?P<env>[^}]+)\}"
     r"(?:\[[^\]]+\])?"

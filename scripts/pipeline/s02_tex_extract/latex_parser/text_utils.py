@@ -5,27 +5,9 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 
+from latex_utils.text_normalization import is_position_commented
+
 from .constants import END_COMMAND_TO_ENV, PROOF_MARKERS, STATEMENT_DELIMITER_RE
-
-
-def _has_unescaped_percent(text: str) -> bool:
-    for idx, ch in enumerate(text):
-        if ch != "%":
-            continue
-        backslashes = 0
-        scan = idx - 1
-        while scan >= 0 and text[scan] == "\\":
-            backslashes += 1
-            scan -= 1
-        if backslashes % 2 == 0:
-            return True
-    return False
-
-
-def is_position_commented(text: str, pos: int) -> bool:
-    line_start = text.rfind("\n", 0, pos) + 1
-    prefix = text[line_start:pos]
-    return _has_unescaped_percent(prefix)
 
 
 def normalize_shorthand_env_endings(tex_content: str) -> str:

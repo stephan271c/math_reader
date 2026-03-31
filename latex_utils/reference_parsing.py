@@ -6,6 +6,7 @@ import re
 from typing import Any, Callable
 
 from .aliases import ABSOLUTE_TYPE_GROUP
+from .patterns import CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
 
 ABSOLUTE_REFERENCE_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
@@ -37,26 +38,16 @@ SUB_LOCATOR_RE = re.compile(
     r"\b(?P<label>item|case|part|step|clause)\s*\(?\s*(?P<value>[ivxlcdm]+|[a-z]|\d+)\s*\)?",
     re.IGNORECASE,
 )
-CITE_COMMAND_RE = re.compile(
-    r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?\{(?P<keys>[^}]+)\}"
-)
-MASKED_COMMAND_RE = re.compile(
-    r"\\(?:"
-    r"label"
-    r"|eqref|ref|cref|Cref|autoref|vref|Vref"
-    r"|cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)?(?:\[[^\]]*\]\s*)?"
-    r")\{[^}]*\}"
-)
-
 NormalizeTypeFn = Callable[[Any], str | None]
 NormalizeReferenceLabelFn = Callable[[Any], str | None]
 
 
 def _mask_structured_reference_commands(text: str) -> str:
     chars = list(text)
-    for match in MASKED_COMMAND_RE.finditer(text):
-        for idx in range(match.start(), match.end()):
-            chars[idx] = " "
+    for pattern in (LABEL_RE, REF_COMMAND_RE, CITE_COMMAND_RE):
+        for match in pattern.finditer(text):
+            for idx in range(match.start(), match.end()):
+                chars[idx] = " "
     return "".join(chars)
 
 

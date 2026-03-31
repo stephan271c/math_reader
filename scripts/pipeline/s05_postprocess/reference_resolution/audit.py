@@ -12,11 +12,11 @@ from latex_utils.normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
+from latex_utils.reference_mentions import extract_references_from_text
+from latex_utils.reference_policy import ReferencePolicy
 from latex_utils.reference_parsing import parse_absolute_reference
 from statement_verifier.normalize import normalize_statement_text
 
-from ...s02_tex_extract.latex_parser.policy import ReferencePolicy
-from ...s02_tex_extract.latex_parser.reference_extraction import extract_references_from_text
 from .classification import (
     _merge_citation_items,
     _parse_citation_statement_details,

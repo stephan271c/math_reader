@@ -18,8 +18,11 @@ from .normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
+from .patterns import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
 from .text_normalization import (
     LATEX_COMMAND_TOKEN_MAP,
+    has_unescaped_comment,
+    is_position_commented,
     join_spaced_letters,
     normalize_latex_text,
     normalize_operators,
@@ -40,12 +43,15 @@ from .reference_parsing import (
 
 __all__ = [
     "ABSOLUTE_TYPE_GROUP",
+    "BIBITEM_RE",
+    "CITE_COMMAND_RE",
     "STATEMENT_ENVIRONMENTS",
     "TYPE_ALIASES",
     "extract_citation_items",
     "extract_citation_token",
     "extract_locator_from_citation_group",
     "find_absolute_references",
+    "LABEL_RE",
     "normalize_label_canonical",
     "normalize_label_verbatim",
     "normalize_latex_text",
@@ -61,7 +67,10 @@ __all__ = [
     "parse_equation_labels",
     "parse_pure_citation",
     "parse_sub_locator",
+    "REF_COMMAND_RE",
     "LATEX_COMMAND_TOKEN_MAP",
+    "has_unescaped_comment",
+    "is_position_commented",
     "join_spaced_letters",
     "replace_latex_command",
     "strip_citations_and_refs",

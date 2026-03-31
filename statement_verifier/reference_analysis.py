@@ -7,6 +7,7 @@ from typing import Any
 
 from latex_utils.citation_parsing import extract_citation_items, extract_locator_from_citation_group, parse_citation_groups
 from latex_utils.normalization import normalize_reference_label_canonical, normalize_type
+from latex_utils.patterns import REF_COMMAND_RE
 from latex_utils.reference_parsing import parse_absolute_reference, parse_equation_labels
 
 from .types import (
@@ -18,8 +19,6 @@ from .types import (
     ReferenceStatementDiff,
     ReferenceSummary,
 )
-
-_REF_COMMAND_RE = re.compile(r"\\(?P<cmd>eqref|ref|autoref|cref|Cref)\s*\{(?P<labels>[^}]*)\}")
 
 _METRIC_KEYS = (
     "gold_total",
@@ -48,7 +47,7 @@ def _normalize_kind(value: Any) -> str:
 
 def _normalize_reference_raw(value: Any) -> str:
     text = unicodedata.normalize("NFKC", str(value or ""))
-    text = _REF_COMMAND_RE.sub(lambda match: f" {match.group('labels')} ", text)
+    text = REF_COMMAND_RE.sub(lambda match: f" {match.group('labels')} ", text)
     text = text.replace("\\", " ")
     text = text.lower()
     text = re.sub(r"[^a-z0-9.]+", " ", text)
@@ -84,7 +83,7 @@ def _equation_command_labels(raw: Any) -> list[str]:
         return []
     labels: list[str] = []
     seen: set[str] = set()
-    for match in _REF_COMMAND_RE.finditer(raw):
+    for match in REF_COMMAND_RE.finditer(raw):
         command = match.group("cmd").lower()
         for item in match.group("labels").split(","):
             normalized = normalize_reference_label_canonical(item)

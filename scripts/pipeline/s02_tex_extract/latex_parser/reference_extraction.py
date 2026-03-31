@@ -11,13 +11,14 @@ from latex_utils.normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
+from latex_utils.patterns import CITE_COMMAND_RE, REF_COMMAND_RE
 from latex_utils.reference_parsing import (
     find_absolute_references,
     parse_bracket_citation_items,
     parse_equation_labels,
 )
 
-from .constants import CITE_COMMAND_RE, EQUATION_MENTION_RE, REF_COMMAND_RE
+from .constants import EQUATION_MENTION_RE
 from .policy import ReferencePolicy
 
 TEXTUAL_LABEL_TOKEN = (
