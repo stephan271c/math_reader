@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.pipeline.s05_postprocess.resolve_statement_references import _locator_similarity, resolve_directory
+from research_pipeline.s05_postprocess.resolve_statement_references import _locator_similarity, resolve_directory
 
 
 def write_part_json(

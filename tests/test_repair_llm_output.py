@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from scripts.pipeline.s05_postprocess.repair_llm_outputs import (
+from research_pipeline.s05_postprocess.repair_llm_outputs import (
     build_repair_slice,
     find_statement_start_offset,
     is_suspicious_statement,
@@ -207,7 +207,7 @@ class RepairLlmOutputTests(unittest.TestCase):
             }
 
             with patch(
-                "scripts.pipeline.s05_postprocess.repair_llm_outputs.query_repair_response",
+                "research_pipeline.s05_postprocess.repair_llm_outputs.query_repair_response",
                 new=AsyncMock(return_value=repair_completion),
             ):
                 ok, replaced, reason = asyncio.run(

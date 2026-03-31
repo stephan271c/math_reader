@@ -829,16 +829,16 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python scripts/pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
         processed_output/1-100 --prompt extract_ref_prompt.md
 
-    python scripts/pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
         processed_output/1-100 --prompt extract_ref_prompt.md --source-model GLM-5
 
-    python scripts/pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
         processed_output/.../llm_output/GLM-5/2012.40078_part_002.json --prompt extract_ref_prompt.md --force
 
-    python scripts/pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
         processed_output/1-100 --prompt extract_ref_prompt.md --batch-char-limit 5000
         """,
     )

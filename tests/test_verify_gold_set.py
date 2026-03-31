@@ -1070,7 +1070,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "scripts.pipeline.s06_analysis.run_verify_gold_set",
+                    "research_pipeline.s06_analysis.run_verify_gold_set",
                     "--all",
                     "--data-dir",
                     str(data_dir),

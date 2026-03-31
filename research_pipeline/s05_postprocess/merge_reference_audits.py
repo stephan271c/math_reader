@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from latex_utils.citation_parsing import extract_citation_items
+from latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
 from latex_utils.normalization import normalize_reference_label_canonical, normalize_type
+from latex_utils.reference_policy import build_reference_policy
 from latex_utils.reference_parsing import parse_absolute_reference, parse_equation_labels
 from llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
-from scripts.pipeline.s02_tex_extract.latex_parser.policy import build_reference_policy
-from scripts.pipeline.s02_tex_extract.latex_parser.reference_extraction import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit import collect_source_part_files
+from ..s04_llm_inference.run_openrouter_reference_audit import collect_source_part_files
 
 
 def _canonical_ref(ref: dict[str, Any]) -> str:

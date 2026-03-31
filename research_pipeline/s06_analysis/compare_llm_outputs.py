@@ -8,13 +8,13 @@ Reuses the fuzzy-matching engine from the ``statement_verifier`` package.
 
 Usage
 -----
-    python scripts/pipeline/s06_analysis/compare_llm_outputs.py \
+    python research_pipeline/s06_analysis/compare_llm_outputs.py \
         --llm1 GLM-4.7 \
         --llm2 kimi-2.5 \
         --paper-id 2012.40007 \
         --processed-dir processed_data/1-100
 
-    python scripts/pipeline/s06_analysis/compare_llm_outputs.py \
+    python research_pipeline/s06_analysis/compare_llm_outputs.py \
         --llm1 GLM-4.7 \
         --llm2 kimi-2.5 \
         --all \

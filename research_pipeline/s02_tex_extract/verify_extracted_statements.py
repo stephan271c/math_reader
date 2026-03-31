@@ -6,8 +6,8 @@ This script compares parser-extractable statement counts in raw TeX files
 against what was extracted to statements.json.
 
 Usage:
-    python scripts/pipeline/s02_tex_extract/verify_extracted_statements.py --paper-id 2012.40007
-    python scripts/pipeline/s02_tex_extract/verify_extracted_statements.py --all
+    python research_pipeline/s02_tex_extract/verify_extracted_statements.py --paper-id 2012.40007
+    python research_pipeline/s02_tex_extract/verify_extracted_statements.py --all
 """
 
 import argparse

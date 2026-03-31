@@ -5,7 +5,7 @@ to a flattened format with usage, reasoning, and response fields, writing
 output to the corresponding processed_output/*/GLM-5/ directories.
 
 Usage:
-    python scripts/pipeline/s05_postprocess/convert_glm5_output_format.py [--dry-run] [--batch BATCH]
+    python research_pipeline/s05_postprocess/convert_glm5_output_format.py [--dry-run] [--batch BATCH]
 """
 
 import argparse

@@ -13,7 +13,7 @@ from statement_verifier.io import (
 )
 from statement_verifier.types import ThresholdConfig
 
-from scripts.pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
+from research_pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
 
 
 class TestCandidatesToGoldStatements(unittest.TestCase):

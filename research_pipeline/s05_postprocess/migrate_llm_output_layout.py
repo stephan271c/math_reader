@@ -6,13 +6,13 @@ used by run_openrouter_inference.py.
 
 Usage:
     # Dry run (preview what would be moved)
-    python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py --dry-run
+    python research_pipeline/s05_postprocess/migrate_llm_output_layout.py --dry-run
 
     # Actually move the files
-    python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py
+    python research_pipeline/s05_postprocess/migrate_llm_output_layout.py
 
     # Use a different model name
-    python scripts/pipeline/s05_postprocess/migrate_llm_output_layout.py --model "other/model-name"
+    python research_pipeline/s05_postprocess/migrate_llm_output_layout.py --model "other/model-name"
 """
 import argparse
 import shutil

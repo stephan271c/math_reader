@@ -46,13 +46,18 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
         source_path = _resolve_source_path(raw_source)
         if source_path is None:
             continue
-        if source_path.parent.name != "split":
-            continue
-        paper_dir = source_path.parent.parent
-        paper_id = paper_dir.name
-        bbox_file = paper_dir / f"{paper_id}.json"
-        if bbox_file.exists():
-            return paper_id, bbox_file
+        if source_path.parent.name == "split":
+            paper_dir = source_path.parent.parent
+            paper_id = paper_dir.name
+            bbox_file = paper_dir / f"{paper_id}.json"
+            if bbox_file.exists():
+                return paper_id, bbox_file
+        if source_path.parent.name == "chunks":
+            workspace_dir = source_path.parent.parent
+            document_id = workspace_dir.name
+            bbox_file = workspace_dir / "ocr" / "blocks.json"
+            if bbox_file.exists():
+                return document_id, bbox_file
     return None, None
 
 
@@ -77,7 +82,12 @@ def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
         logger.warning("Could not parse bbox file: %s", bbox_file)
         return None
 
-    if not isinstance(payload, list):
+    if isinstance(payload, dict):
+        raw_pages = payload.get("pages")
+    else:
+        raw_pages = payload
+
+    if not isinstance(raw_pages, list):
         logger.warning("Unexpected bbox schema in %s", bbox_file)
         return None
 
@@ -87,7 +97,7 @@ def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
     page_to_blocks: dict[int, list[int]] = defaultdict(list)
     block_position_in_page: dict[int, int] = {}
 
-    for page_index, page in enumerate(payload):
+    for page_index, page in enumerate(raw_pages):
         if not isinstance(page, list):
             continue
         for page_seq, raw_block in enumerate(page):

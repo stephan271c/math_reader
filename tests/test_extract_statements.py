@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 import tempfile
 
-from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
+from research_pipeline.s02_tex_extract.extract_statements_from_tex import (
     ReferencePolicy,
     _dedupe_statement_rows,
     build_global_label_index,
