@@ -2,176 +2,321 @@
 
 ## 1. System Overview
 
-This repository implements an offline, file-based pipeline for extracting mathematical statements from arXiv papers and evaluating LLM output quality against source-derived ground truth.
+This repository implements an offline, file-based pipeline for building and evaluating a dataset of mathematical statements extracted from arXiv papers.
 
-At a high level, the system has two parallel tracks:
+At a high level, the system now has four cooperating tracks:
 
 1. Gold extraction track (source TeX):
-- Downloads arXiv source archives.
-- Extracts theorem-like statements and links references directly from LaTeX.
-- Produces canonical `statements.json` files in `data/*/<paper_id>/`.
+- downloads source archives, extracts theorem-like statements and proofs, and links source-side references, equations, and bibliography objects into canonical `statements.json` artifacts under `data/`.
 
 2. LLM extraction track (OCR markdown):
-- Processes OCR markdown chunks through one of several LLM providers.
-- Parses/repairs/resolves model output into normalized JSON.
-- Stores results under `processed_data/` and `processed_output/`.
+- consumes OCR markdown chunks, sends them through provider-specific inference runners, and normalizes raw model payloads into per-part JSON artifacts under `processed_data/` or `processed_output/`.
 
-The `statement_verifier` package compares both tracks with fuzzy matching and policy controls, then emits per-paper verification reports and aggregate analysis.
+3. Reference resolution and audit track:
+- resolves intra-paper statement/equation references across part files, audits model-produced references against programmatic extraction, and can write corrected or merged part outputs into sibling `llm_output/<model>/` directories.
+- recent tracked changes added a dedicated OpenRouter-compatible reference-audit runner plus an audit-merge stage; current uncommitted work adds a targeted numeric-reference audit/repair utility for theorem/example labels.
+
+4. Verification and analysis track:
+- compares gold statements against candidate outputs, optionally incorporates resolved reference data, and emits per-paper verification reports plus aggregate diagnostics under `reports/`.
+
+The architecture remains contract-first and storage-driven: each stage reads artifacts from disk, writes deterministic next-stage artifacts, and can be rerun independently.
 
 ## 2. Core Components
 
 ### 2.1 Pipeline Stages (`scripts/pipeline`)
 
 #### `s01_ingest`
-- `select_open_license_math_papers.py`: scans arXiv metadata snapshot and filters open-license math papers.
-- `sample_papers_csv.py`: deterministic sampling for dataset subsets.
-- `download_arxiv_papers.py`: rate-limited, resumable downloader for PDF/source archives; stores papers in bucketed directories (`1-100`, `101-200`, ...).
+- `select_open_license_math_papers.py`: filters the arXiv metadata snapshot to open-license math papers.
+- `sample_papers_csv.py`: deterministic sampling for experiment subsets.
+- `download_arxiv_papers.py`: rate-limited, resumable downloader that stores paper assets in bucketed directories (`1-100`, `101-200`, ...).
 
 #### `s02_tex_extract`
-- `extract_statements_from_tex.py`: main gold extraction entrypoint.
-- `latex_parser/*`: statement parsing, theorem-environment discovery, equation/bibliography/reference extraction, and reference linking.
-- `source_archive_utils.py`: source archive detection/extraction and best-effort LaTeX compilation for AUX-derived label/bibliography mappings.
-- `verify_extracted_statements.py`: consistency check between raw TeX parsable counts and saved `statements.json`.
+- `extract_statements_from_tex.py`: gold extraction entrypoint; orchestrates source extraction, environment discovery, statement parsing, AUX compilation, equation candidate discovery, bibliography extraction, and reference linking.
+- `latex_parser/`: modular TeX parser package:
+  - `environment_discovery.py`: discovers theorem-like environments and maps them to canonical statement types.
+  - `statement_extraction.py` and `text_utils.py`: parse statements/proofs while tracking spans and line numbers.
+  - `reference_extraction.py`, `reference_linking.py`, `label_index.py`, and `equation_candidates.py`: extract raw mentions and link them to statements, equations, and `ref_objects`.
+  - `bibliography.py`, `non_math_labels.py`, `policy.py`, `constants.py`, and `cleanup.py`: bibliography registry, scope filtering, parser policy, and support code.
+- `source_archive_utils.py`: archive detection, extraction, TeX discovery, and best-effort AUX compilation.
+- `verify_extracted_statements.py`: consistency checks between raw TeX findings and persisted gold artifacts.
 
 #### `s03_ocr_prep`
-- `split_ocr_markdown.py`: splits OCR markdown into bounded chunks while preserving theorem/proof logical blocks.
-- `count_split_markdown.py`: utility counter for split artifacts.
+- `OCR_HANDOFF.md`: external OCR contract for how markdown is staged into the repository.
+- `split_ocr_markdown.py`: splits OCR markdown into bounded theorem-aware chunks.
+- `count_split_markdown.py`: utility for chunk inventories.
 
 #### `s04_llm_inference`
-- `run_openrouter_inference.py`: async OpenAI-compatible runner with retries, rate-limit handling, and per-model output directories.
-- `run_nvidia_inference.py`: async SSE-based NVIDIA runner with similar concurrency/retry behavior.
+- `run_openrouter_inference.py`: async OpenAI-compatible runner for statement extraction over split markdown.
+- `run_nvidia_inference.py`: async SSE-based inference runner with similar retry/concurrency behavior.
 - `run_gemini_inference.py`: Gemini CLI runner.
+- `run_openrouter_reference_audit.py`: secondary audit runner that reads normalized per-part LLM JSON, re-queries an audit model per statement or statement batch, and writes per-part `*.reference_audit.json` reports into sibling model directories.
 
 #### `s05_postprocess`
-- `parse_llm_response_json.py`: robust extraction of JSON response payloads from raw model output text/code fences.
-- `repair_llm_outputs.py`: targeted re-query/merge workflow for likely truncated statements.
-- `resolve_statement_references.py`: cross-part reference resolution and citation/equation enrichment.
-- `migrate_llm_output_layout.py` and `convert_glm5_output_format.py`: format/layout migration utilities.
+- `parse_llm_response_json.py`: extracts and normalizes response arrays from provider-specific raw payloads.
+- `repair_llm_outputs.py`: targeted re-query/merge workflow for truncated or malformed extractions.
+- `resolve_statement_references.py`: thin CLI facade for cross-part reference resolution.
+- `reference_resolution/`: modularized resolution subsystem introduced in recent commits:
+  - `resolver.py`: flattens part files, builds statement/equation registries, scores candidate targets, and resolves absolute, semantic, and equation references.
+  - `classification.py`: enriches extracted reference objects with analysis metadata and normalized variants.
+  - `grouped_mentions.py`: expands grouped references such as ranges or coordinated locators into atomic mentions.
+  - `equations.py`: optional bbox-assisted equation linking.
+  - `audit.py`: compares programmatic reference extraction against structured reference objects and emits mismatch diagnostics.
+- `merge_reference_audits.py`: merges `*.reference_audit.json` outputs back into sibling model directories, either treating audit output as authoritative or using it selectively to validate/repair internal references while optionally preserving citation extras.
+- `migrate_llm_output_layout.py` and `convert_glm5_output_format.py`: migration utilities for older artifact layouts.
 
 #### `s06_analysis`
-- `run_verify_gold_set.py`: pipeline entrypoint into verifier CLI.
-- `compare_llm_outputs.py`: LLM-vs-LLM comparison using verifier matching primitives.
-- `analyze_reference_quality.py`, `policy_eval.py` (via package), token/report utilities.
+- `run_verify_gold_set.py`: pipeline entrypoint into the verifier CLI.
+- `compare_llm_outputs.py`: LLM-vs-LLM comparison using verifier primitives.
+- `analyze_reference_quality.py`: aggregate gold/reference linkage quality reporting.
+- `analyze_resolved_reference_mismatches.py`: summarizes mismatch categories from `resolved_statements.json`.
+- `audit_numeric_reference_targets.py`: targeted audit/repair tool for numeric theorem/example targets in model outputs; currently uncommitted but structurally consistent with the analysis/remediation layer.
+- `calculate_token_usage.py`, `find_recent_reports.py`, and `migrate_gold_proof_schema.py`: operational utilities and schema migration support.
 
 ### 2.2 Shared Library: `llm_io`
 
-Cross-stage helpers for LLM artifact contracts:
-- `model_paths.py`: model name sanitization + canonical `llm_output/<model>/...` path building.
-- `discovery.py`: model-subdir-aware part-file and paper-id discovery.
-- `payloads.py`: response text extraction + normalization of provider raw payloads.
+Cross-stage helpers for LLM artifact contracts and provider integration:
+- `model_paths.py`: sanitizes model names and builds canonical paths for standard outputs and reference-audit outputs.
+- `discovery.py`: discovers part files, reports, and paper IDs from on-disk LLM artifacts.
+- `payloads.py`: extracts text from heterogeneous provider payloads, recovers embedded JSON, and normalizes parsed response arrays.
+- `openrouter.py`: shared OpenRouter-compatible client creation, retry logic, rate-limit logging, and graceful shutdown handling reused by multiple runners.
 
 ### 2.3 Shared Library: `latex_utils`
 
-Cross-cutting, pipeline-independent normalization/parsing helpers:
-- `normalization.py`: canonical/verbatim label and type normalization.
-- `reference_parsing.py`: absolute reference, equation label, and citation token parsing.
-- `aliases.py`: type alias groups used by multiple stages.
+Pipeline-independent normalization/parsing helpers:
+- `normalization.py`: canonical label/type normalization.
+- `reference_parsing.py`: absolute reference, sub-locator, and equation-label parsing.
+- `citation_parsing.py`: citation token/group parsing used by resolution, audits, and verifier reference analysis.
+- `aliases.py`: canonical type alias groups shared across parser and audits.
 
-This package is intentionally decoupled from `scripts.pipeline` (enforced by tests).
+This package is intentionally decoupled from `scripts.pipeline`; tests enforce that boundary.
 
 ### 2.4 Verification Engine: `statement_verifier`
 
-Reusable package for scoring and policy-driven matching:
-- `cli.py`: command-line interface and runtime config.
-- `io.py`: loads gold statements and candidate outputs from on-disk contracts.
-- `normalize.py`: LaTeX/text normalization for fair comparison.
-- `scoring.py`: RapidFuzz-based similarity and threshold checks.
-- `match.py`: ordered matching with lookahead and optional second-pass reorder recovery.
-- `recovery.py`: Hopcroft-Karp bipartite recovery for unmatched statements.
-- `report.py` and `types.py`: structured reports, summary metrics, and dataclasses.
-- `policy_eval.py`: multi-profile policy evaluation across dataset splits.
-- `reference_analysis.py`: optional reference-level comparison between gold links and model-resolved links.
+Reusable verification package for statement-level and reference-aware evaluation:
+- `cli.py` and `__main__.py`: CLI surface.
+- `engine.py`: orchestrates per-paper verification, optional resolved-reference loading, report generation, and status computation.
+- `io.py`: loads gold statements, candidate outputs, model directories, and resolved reference artifacts.
+- `normalize.py`, `scoring.py`, `match.py`, and `recovery.py`: normalization, fuzzy scoring, ordered matching, and reorder recovery.
+- `reference_analysis.py`: optional additive reference-aware analysis layered on top of statement matching.
+- `report.py` and `types.py`: structured report objects, summaries, and serialization.
+- `policy_eval.py`: multi-profile evaluation across dataset slices.
 
 ### 2.5 Test Suite (`tests/`)
 
-Unit/integration tests cover:
-- TeX extraction and reference linking edge cases.
-- Markdown splitting correctness.
-- Postprocessing parsers/repair logic.
-- Verifier behavior, thresholds, and report generation.
-- Import boundary policies (e.g., `latex_utils` must not depend on pipeline modules).
+Unit and integration tests cover:
+- TeX extraction, bibliography handling, and reference linking edge cases.
+- OCR chunking and LLM payload normalization.
+- Reference resolution classification, grouped mention expansion, equation linking, and mismatch audits.
+- Reference-audit runner behavior and audit merge policies.
+- Verifier matching, reference-aware analysis, and import boundary policies.
+- Current uncommitted work adds coverage for numeric reference target auditing/repair.
 
-## 3. Data Flow & Interactions
+## 3. File Tree
 
-### 3.1 End-to-End Flow
+Large dataset directories are shown at a high level; generated artifacts inside them are intentionally not expanded.
+
+```text
+.
+├── AGENTS.md                         # local repo instructions for this agent
+├── README.md                         # runbook and artifact contracts
+├── architecture.md                   # this document
+├── pyproject.toml                    # Python project metadata and dependencies
+├── uv.lock                           # dependency lockfile
+├── NEW.md                            # default statement-extraction prompt
+├── extract_ref_prompt.md             # original reference-audit prompt
+├── extract_ref_prompt2.md            # newer batched reference-audit prompt
+├── rerun_prompt2_shutdown_parts.sh   # reruns interrupted reference-audit parts (uncommitted)
+├── latex_utils/
+│   ├── aliases.py
+│   ├── citation_parsing.py
+│   ├── normalization.py
+│   └── reference_parsing.py
+├── llm_io/
+│   ├── discovery.py
+│   ├── model_paths.py
+│   ├── openrouter.py
+│   └── payloads.py
+├── scripts/
+│   ├── diagnostics/                  # one-off API/debug tooling
+│   │   ├── check_glm_api.py
+│   │   ├── check_nvidia_api.py
+│   │   ├── debug_llm_json.py
+│   │   └── inspect_snapshot_schema.py
+│   └── pipeline/
+│       ├── s01_ingest/
+│       │   ├── download_arxiv_papers.py
+│       │   ├── sample_papers_csv.py
+│       │   └── select_open_license_math_papers.py
+│       ├── s02_tex_extract/
+│       │   ├── extract_statements_from_tex.py
+│       │   ├── source_archive_utils.py
+│       │   ├── verify_extracted_statements.py
+│       │   └── latex_parser/
+│       │       ├── bibliography.py
+│       │       ├── environment_discovery.py
+│       │       ├── equation_candidates.py
+│       │       ├── label_index.py
+│       │       ├── non_math_labels.py
+│       │       ├── policy.py
+│       │       ├── reference_extraction.py
+│       │       ├── reference_linking.py
+│       │       ├── statement_extraction.py
+│       │       └── text_utils.py
+│       ├── s03_ocr_prep/
+│       │   ├── OCR_HANDOFF.md
+│       │   ├── count_split_markdown.py
+│       │   └── split_ocr_markdown.py
+│       ├── s04_llm_inference/
+│       │   ├── run_gemini_inference.py
+│       │   ├── run_nvidia_inference.py
+│       │   ├── run_openrouter_inference.py
+│       │   └── run_openrouter_reference_audit.py
+│       ├── s05_postprocess/
+│       │   ├── convert_glm5_output_format.py
+│       │   ├── merge_reference_audits.py
+│       │   ├── migrate_llm_output_layout.py
+│       │   ├── parse_llm_response_json.py
+│       │   ├── repair_llm_outputs.py
+│       │   ├── resolve_statement_references.py
+│       │   └── reference_resolution/
+│       │       ├── audit.py
+│       │       ├── classification.py
+│       │       ├── equations.py
+│       │       ├── grouped_mentions.py
+│       │       └── resolver.py
+│       └── s06_analysis/
+│           ├── analyze_reference_quality.py
+│           ├── analyze_resolved_reference_mismatches.py
+│           ├── audit_numeric_reference_targets.py
+│           ├── calculate_token_usage.py
+│           ├── compare_llm_outputs.py
+│           ├── find_recent_reports.py
+│           ├── migrate_gold_proof_schema.py
+│           ├── run_verify_gold_set.py
+│           └── run_verify_gold_set_1_100.sh
+├── statement_verifier/
+│   ├── __main__.py
+│   ├── cli.py
+│   ├── engine.py
+│   ├── io.py
+│   ├── match.py
+│   ├── normalize.py
+│   ├── policy_eval.py
+│   ├── recovery.py
+│   ├── reference_analysis.py
+│   ├── report.py
+│   ├── scoring.py
+│   └── types.py
+├── tests/
+│   ├── test_audit_numeric_reference_targets.py
+│   ├── test_extract_statements.py
+│   ├── test_merge_reference_audits.py
+│   ├── test_openrouter_reference_audit.py
+│   ├── test_reference_aware_verifier.py
+│   ├── test_reference_resolution_*.py
+│   └── test_verify_gold_set.py
+├── data/                             # source archives and gold `statements.json`
+├── processed_data/                   # OCR markdown, split parts, some LLM artifacts
+├── processed_output/                 # normalized, resolved, and merged LLM outputs
+├── reports/                          # aggregate analyses and benchmark outputs
+├── math_papers_open_license.csv      # filtered dataset manifest
+└── math_papers_sample_1000.csv       # experiment sample manifest
+```
+
+## 4. Data Flow & Interactions
+
+### 4.1 Primary End-to-End Flow
 
 1. Metadata filtering and sampling:
-- Input: arXiv metadata snapshot.
-- Output: `math_papers_open_license.csv`, `math_papers_sample_1000.csv`.
+- input: arXiv metadata snapshot.
+- output: `math_papers_open_license.csv`, `math_papers_sample_1000.csv`.
 
 2. Download and source staging:
-- Input: sampled CSV.
-- Output: `data/<bucket>/<paper_id>/` containing source archive (and optional PDF).
+- input: sampled CSV.
+- output: `data/<bucket>/<paper_id>/` containing source archive, extracted source tree, and optional PDF.
 
 3. Gold extraction from TeX:
-- Input: source archive.
-- Processing: extract TeX, discover theorem environments, parse statements/proofs, compile AUX mappings, extract/link references.
-- Output: `data/<bucket>/<paper_id>/statements.json` (gold statements + linked ref objects).
+- input: extracted source tree.
+- processing: discover theorem environments, parse statements/proofs, compile AUX mappings, extract/link references, build equation and bibliography registries.
+- output: `data/<bucket>/<paper_id>/statements.json` plus source-side `ref_objects`.
 
 4. OCR prep and chunking:
-- Input: OCR markdown under `processed_data/.../<paper_id>/`.
-- Output: `split/*_part_*.md` chunk files.
+- input: OCR markdown under `processed_data/.../<paper_id>/`.
+- output: `split/*_part_*.md` chunk files.
 
 5. LLM inference:
-- Input: split markdown chunks + prompt.
-- Output: raw per-chunk model JSON under `llm_output/<model>/`.
+- input: split markdown chunks plus prompt assets.
+- output: raw per-chunk provider payloads under `llm_output/<model>/`.
 
-6. Postprocessing:
-- Parse raw provider payloads into normalized `response` arrays.
-- Optionally repair truncated outputs.
-- Resolve references across parts and enrich semantic/equation linkage.
+6. Postprocess normalization:
+- processing: extract response text, recover JSON, normalize response arrays, optionally repair malformed/truncated outputs.
+- output: normalized part JSON with `response` arrays.
 
-7. Verification and analysis:
-- Input: gold `statements.json` + processed LLM outputs.
-- Output: per-paper `verification_report.json` and aggregate analysis reports in `reports/`.
+7. Cross-part reference resolution:
+- processing: flatten normalized part files, build per-paper statement/equation registries, resolve absolute/semantic/equation references, and attach audit diagnostics.
+- output: `resolved_statements.json` inside the target model directory.
 
-### 3.2 Primary On-Disk Contracts
+8. Verification and analysis:
+- input: gold `statements.json` plus normalized/resolved model outputs.
+- output: per-paper `verification_report.json` plus aggregate reports in `reports/`.
+
+### 4.2 Reference Audit and Remediation Flow
+
+1. `run_openrouter_reference_audit.py` reads normalized `llm_output/<source-model>/*_part_*.json`.
+2. It emits `llm_output/<audit-model>/*_part_*.reference_audit.json`, one aggregate audit report per source part.
+3. `merge_reference_audits.py` combines those audit reports with the source part JSON and writes a new sibling `llm_output/<output-model>/*_part_*.json` model directory.
+4. `audit_numeric_reference_targets.py` can analyze or conservatively rewrite numeric theorem/example targets either in place or into a mirrored output tree.
+5. `analyze_resolved_reference_mismatches.py` and `statement_verifier.reference_analysis` consume resolved artifacts for higher-level diagnostics.
+
+This branch is a sidecar remediation pipeline rather than a replacement for the primary extraction flow: it operates on existing model outputs and produces alternative, more-audited artifacts.
+
+### 4.3 Primary On-Disk Contracts
 
 - Gold statements: `data/*/<paper_id>/statements.json`
 - OCR chunks: `processed_data/*/<paper>/<paper>/<paper>/split/*_part_*.md`
-- Model output: `.../llm_output/<model>/*_part_*.json`
+- Raw or normalized model output: `.../llm_output/<model>/*_part_*.json`
+- Reference audit report: `.../llm_output/<audit-model>/*_part_*.reference_audit.json`
+- Merged audit output: `.../llm_output/<output-model>/*_part_*.json`
+- Resolved references report: `.../llm_output/<model>/resolved_statements.json`
 - Verification report: `.../llm_output/<model>/verification_report.json`
-- Reference-aware report extension: top-level `reference_analysis` object with:
-  - `enabled`, `status`, `reason`
-  - aggregate mention metrics (`gold_total`, `found_total`, `missing_total`, `extra_total`, `recall`)
-  - aggregate link metrics (`gold_link_total`, `correct_link_total`, `missing_link_total`, `extra_pred_link_total`, `link_recall`)
-  - availability counters (`gold_mention_unavailable_total`, `gold_link_unavailable_total`)
-  - breakdowns by `kind` and statement match result bucket
-  - optional per-match `reference_comparison`
+- Aggregate analysis outputs: `reports/**`
 
-The architecture is storage-contract driven: each stage reads prior artifacts from disk and emits deterministic next-stage artifacts, enabling resume/retry and partial reruns.
+`resolved_statements.json` is the key bridge artifact between postprocessing and reference-aware verification: it carries flattened statements, resolution summaries, and per-statement mismatch metadata that can be consumed independently of the original part files.
 
-### 3.3 Component Interactions
+### 4.4 Component Interactions
 
-- `s02_tex_extract` and `s05_postprocess` share canonical reference parsing via `latex_utils`.
-- `s04_llm_inference`, `s05_postprocess`, `s06_analysis`, and `statement_verifier` share LLM path/discovery/payload helpers via `llm_io`.
-- `s06_analysis` tools reuse the same matcher and scoring logic from `statement_verifier` to avoid duplicated evaluation behavior.
-- Reference analysis consumes `resolved_statements.json` from `s05_postprocess/resolve_statement_references.py`. It evaluates mention recovery separately from strict link correctness. Raw-label-only gold equation refs contribute to mention metrics but stay outside the link denominator. When the resolved artifact is unavailable, verifier degrades gracefully and marks reference metrics as unavailable without changing statement-level status.
-- Inference runners are provider-specific frontends that emit raw JSON envelopes consumed and normalized by postprocessing stages.
-- Tests enforce module boundaries and protect against architectural drift (e.g., forbidden legacy imports).
+- `s02_tex_extract` and `s05_postprocess` share canonical normalization and parsing through `latex_utils`.
+- `s04_llm_inference`, `s05_postprocess`, `s06_analysis`, and `statement_verifier` share path discovery and payload normalization through `llm_io`.
+- `run_openrouter_inference.py` and `run_openrouter_reference_audit.py` both depend on `llm_io.openrouter` for client setup, retry policy, and graceful shutdown handling.
+- The `s05` resolver reuses `s02` reference policy and extraction logic to compare model-produced references against programmatic surface extraction.
+- `statement_verifier.engine` loads resolved artifacts through `statement_verifier.io` and delegates optional reference-aware scoring to `reference_analysis.py` without changing base statement matching behavior.
+- Tests enforce package boundaries and protect against architectural drift, especially around shared utility packages.
 
-## 4. Tech Stack
+## 5. Tech Stack
 
-### 4.1 Languages and Runtime
+### 5.1 Languages and Runtime
 
 - Python `>=3.13`
 - CLI-first execution model (`python -m ...` scripts and package entrypoints)
+- Local `.venv` workflow with `uv` as the package/runtime tool
 
-### 4.2 Key Libraries
+### 5.2 Key Libraries
 
-- `rapidfuzz`: fuzzy matching/scoring for statement verification and repair heuristics.
-- `aiohttp`: async HTTP for NVIDIA inference runner.
-- `openai` + `httpx`: OpenAI-compatible async client for OpenRouter/Z.AI inference.
-- `python-dotenv`: environment variable loading for API credentials/config.
-- `pandas`: CSV sampling utilities.
-- `kagglehub`: dataset access for source metadata workflows.
-- `pytest`: test execution (plus `unittest`-style tests in tree).
+- `rapidfuzz`: fuzzy matching/scoring for statement verification and reference audit heuristics.
+- `aiohttp`: async HTTP support for the NVIDIA inference runner.
+- `openai` + `httpx`: OpenAI-compatible async client stack for OpenRouter/Z.AI runners.
+- `python-dotenv`: environment loading for API credentials and runtime config.
+- `pandas`: CSV filtering and sampling utilities.
+- `kagglehub`: dataset access for metadata workflows.
+- `pytest`: test execution.
 
-### 4.3 Architectural Patterns in Use
+### 5.3 Architectural Patterns in Use
 
-- Stage-based batch pipeline: clear stage boundaries (`s01`...`s06`) with explicit artifact contracts.
+- Stage-based batch pipeline: explicit `s01` to `s06` boundaries with stable artifact contracts.
 - File-system message bus: disk artifacts are the integration surface between stages.
-- Shared core domain library: `latex_utils` centralizes normalization/parsing primitives across stages.
-- Adapter-like provider runners: `s04` scripts adapt different LLM APIs/CLIs into a common output contract.
-- Policy-driven behavior: configurable strictness/reference policies in extraction and verification.
-- Resumable/idempotent operations: skip-existing behavior, migration utilities, and deterministic ordering for reproducible reruns.
+- Shared domain libraries: `latex_utils` and `llm_io` centralize parsing, normalization, discovery, and provider glue.
+- Adapter-style provider runners: provider-specific inference frontends converge on a common `response` contract.
+- Facade over subsystem: `resolve_statement_references.py` preserves the original CLI while delegating to `reference_resolution/*`.
+- Sidecar audit/remediation lane: reference-audit generation and merge stages produce alternative improved outputs without mutating the main extraction path by default.
+- Policy-driven behavior: parser and verifier strictness are controlled by explicit policy/config objects.
+- Resumable and idempotent execution: skip-existing behavior, deterministic file ordering, and sibling output model directories support partial reruns and comparative experiments.
