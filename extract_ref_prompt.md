@@ -103,7 +103,8 @@ If something is wrong, return a minimally corrected replacement list:
 - fix incorrect `raw`, `kind`, `citation`, or `target` values
 - keep all unaffected reference objects unchanged
 
-Do not rewrite the entire list unless necessary.
+When corrections are needed, make the smallest possible changes to the list.
+If the existing list is already correct, return it exactly as given, with the same objects, order, and duplicates.
 
 ## Reference Types
 
@@ -113,14 +114,14 @@ Use these `kind` values:
 |------|-------------|----------|
 | `absolute` | A reference with an explicit number, label, or tagged identifier | `"Theorem 2.3.1"`, `"Equation (3.5)"`, `"Assumption 1"`, `"(A.3)"` |
 | `relative` | A reference by position or location | `"the theorem above"`, `"the preceding lemma"`, `"the previous section"` |
-| `semantic` | A reference by name rather than number | `"Cauchy-Schwarz Inequality"`, `"Bayes' theorem"`, `"the dominated convergence theorem"` |
+| `semantic` | A reference by name rather than number, including citation-only literature mentions that are useful downstream | `"Cauchy-Schwarz Inequality"`, `"Bayes' theorem"`, `"the dominated convergence theorem"`, `"[12]"` |
 
 ## Reference Policy
 
 Audit references using these rules:
 
 1. Search both `statement` and `proof`.
-2. Be exhaustive, but only for actual references to other mathematical objects, equations, sections, items, or named results.
+2. Be exhaustive for actual references to other mathematical objects, equations, sections, items, named results, and citation mentions that are useful for downstream retrieval.
 3. Preserve compound references as written when the author groups them together, such as `"Assumptions 1, 4 and 5"`.
 4. Exclude self-references to the current statement's own label.
 5. Exclude references to equation tags that are defined locally in this same statement or proof and already listed in `equations`, unless the text is clearly referring to a different equation.
@@ -129,6 +130,29 @@ Audit references using these rules:
 8. If a reference is internal to the same paper, set `citation` to `null`.
 9. Set `target` only when it is directly supported by the reference text or by the provided statement metadata. Otherwise set `target` to `null`.
 10. Do not invent references that are not supported by the text.
+
+## Citation Policy
+
+Citation mentions are considered useful references in this audit.
+
+Include them even when they are not attached to a numbered theorem/equation label, as long as they are visibly present in the `statement` or `proof`.
+
+Rules for citation mentions:
+
+1. A bare citation marker like `[12]` or `[Smith20]` should be returned as a `semantic` reference when it functions as a literature mention or attribution in the text.
+2. A citation-attached named result like `"the dominated convergence theorem [12]"` should still be returned as one `semantic` reference with:
+   - `raw`: the named result phrase without surrounding prose
+   - `citation`: the bibliographic marker
+3. A citation-attached statement locator like `"Theorem 1 in [12]"` should be kept as a single reference object using the most specific natural phrase from the text, typically with:
+   - `kind`: `absolute` if the phrase contains an explicit theorem/lemma/equation/section label
+   - `citation`: the bibliographic marker
+4. If the text contains only a bare citation marker and no richer reference phrase, keep the bare marker itself as:
+   - `raw`: the citation marker, for example `"[12]"`
+   - `kind`: `semantic`
+   - `citation`: the same citation marker
+   - `target`: `null`
+5. Do not drop citation mentions merely because they are external, bibliographic, or not tied to an internal target.
+6. Do not add citation mentions that are not visibly present in the text.
 
 ## Idempotence Rule
 
@@ -236,6 +260,37 @@ Output:
 ]
 ```
 
+## Example: Bare Citation Mention Is Kept
+
+Input:
+
+```json
+{
+  "statement": "This argument also appears in [12].",
+  "proof": null,
+  "equations": [],
+  "references": []
+}
+```
+
+Output:
+
+```json
+[
+  {
+    "references": [
+      {
+        "raw": "[12]",
+        "kind": "semantic",
+        "citation": "[12]",
+        "target": null
+      }
+    ],
+    "equations": []
+  }
+]
+```
+
 ## Example: Correct the Reference List, Pass Through Equations
 
 Input:
@@ -250,7 +305,7 @@ Input:
   "author_label": "4.2",
   "system_number": "4.2",
   "statement": "Lemma 4.2. Under Definition 4.1, we obtain the estimate",
-  "proof": "Proof. Combining Proposition 3.7 with Equation (6.4), we get (4.8).",
+  "proof": "Proof. Combining Proposition 3.7 with Equation (6.4), we get (4.8). See also [12].",
   "equations": ["(4.8)"],
   "references": [
     {
@@ -292,6 +347,12 @@ Output:
         "kind": "absolute",
         "citation": null,
         "target": null
+      },
+      {
+        "raw": "[12]",
+        "kind": "semantic",
+        "citation": "[12]",
+        "target": null
       }
     ],
     "equations": ["(4.8)"]
@@ -299,4 +360,4 @@ Output:
 ]
 ```
 
-In this example, `(4.8)` is not a valid reference because it is a locally defined equation tag already listed in `equations`. `Proposition 3.7` and `Equation (6.4)` are valid references and must appear in the corrected list.
+In this example, `(4.8)` is not a valid reference because it is a locally defined equation tag already listed in `equations`. `Proposition 3.7`, `Equation (6.4)`, and `[12]` are valid references and must appear in the corrected list.
