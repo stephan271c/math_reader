@@ -30,7 +30,7 @@ from backend.llm_io.payloads import normalize_llm_payload
 
 DEFAULT_MODEL = "GLM-5"
 DEFAULT_SOURCE_MODEL = "GLM-5" # where to read the parts jsons
-DEFAULT_PROMPT_FILE = "extract_refs.md"
+DEFAULT_PROMPT_FILE = "backend/prompts/extract_refs.md"
 DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 1

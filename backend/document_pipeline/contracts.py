@@ -17,7 +17,7 @@ class OCRConfig:
 class ExtractionConfig:
     provider: str = "openrouter"
     model: str = DEFAULT_MODEL
-    prompt_file: Path = Path("extract_statements.md")
+    prompt_file: Path = Path("backend/prompts/extract_statements.md")
     concurrency: int = DEFAULT_CONCURRENCY
     delay_seconds: float = DEFAULT_DELAY_SECONDS
     delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST

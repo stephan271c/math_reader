@@ -12,7 +12,7 @@ from openai import APIConnectionError, APIStatusError, AsyncOpenAI, RateLimitErr
 
 load_dotenv()
 
-DEFAULT_PROMPT_FILE = "extract_statements.md"
+DEFAULT_PROMPT_FILE = "backend/prompts/extract_statements.md"
 DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 3
