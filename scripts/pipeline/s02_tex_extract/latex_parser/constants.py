@@ -1,10 +1,10 @@
-"""Constant mappings and regex patterns for statement parsing."""
+"""Source-extraction regex patterns and constant mappings for statement parsing."""
 
 from __future__ import annotations
 
 import re
 
-from latex_utils.aliases import ABSOLUTE_TYPE_GROUP, STATEMENT_ENVIRONMENTS, TYPE_ALIASES
+from latex_utils.aliases import STATEMENT_ENVIRONMENTS
 
 ALL_ENV_NAMES: list[str] = []
 for env_names in STATEMENT_ENVIRONMENTS.values():
@@ -15,37 +15,7 @@ for canonical, variants in STATEMENT_ENVIRONMENTS.items():
     for variant in variants:
         ENV_TO_TYPE[variant] = canonical
 
-ABSOLUTE_REFERENCE_RE = re.compile(
-    rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
-    r"\.?"
-    r"(?:\s+(?:no\.?|number))?"
-    r"\s*[:#]?\s*"
-    r"[\(\[]?\s*"
-    r"(?P<label>"
-    r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
-    r"|[A-Za-z]\.\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
-    r")"
-    r"\s*[\)\]]?",
-    re.IGNORECASE,
-)
-
-SUBITEM_TRAILING_RE = re.compile(
-    r"(?:\.\(\s*[a-zivxlcdm]+\s*\)|\(\s*[a-zivxlcdm]+\s*\))$",
-    re.IGNORECASE,
-)
-EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
 EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
-EQUATION_SUFFIX_STYLE_RE = re.compile(
-    rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
-    re.IGNORECASE,
-)
-EQUATION_STYLE_RE = re.compile(
-    r"^\s*(?:Eq(?:uation)?\.?\s*)?"
-    rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
-    rf"(?:\s*(?:,|and|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\))*\s*$",
-    re.IGNORECASE,
-)
-BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
 
 PROOF_MARKERS = (
     re.compile(r"\\begin\{proof\*?\}", re.IGNORECASE),
@@ -70,8 +40,6 @@ EQUATION_ENV_PATTERN = re.compile(
 
 TAG_RE = re.compile(r"\\tag\*?\{([^}]*)\}")
 LABEL_RE = re.compile(r"\\label\{([^}]*)\}")
-NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}")
-BIBCITE_RE = re.compile(r"\\bibcite\{([^}]*)\}\{([^}]*)\}")
 
 REF_COMMAND_RE = re.compile(r"\\(?P<cmd>eqref|ref|cref|Cref|autoref|vref|Vref)\{(?P<labels>[^}]+)\}")
 CITE_COMMAND_RE = re.compile(

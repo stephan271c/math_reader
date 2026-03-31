@@ -52,14 +52,6 @@ NormalizeTypeFn = Callable[[Any], str | None]
 NormalizeReferenceLabelFn = Callable[[Any], str | None]
 
 
-def _mask_citations(text: str) -> str:
-    chars = list(text)
-    for match in CITE_COMMAND_RE.finditer(text):
-        for idx in range(match.start(), match.end()):
-            chars[idx] = " "
-    return "".join(chars)
-
-
 def _mask_structured_reference_commands(text: str) -> str:
     chars = list(text)
     for match in MASKED_COMMAND_RE.finditer(text):
