@@ -11,11 +11,11 @@ from latex_utils.normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
+from latex_utils.reference_mentions import extract_references_from_text
+from latex_utils.reference_policy import ReferencePolicy
 from latex_utils.reference_parsing import parse_equation_labels
 
 from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
-from .policy import ReferencePolicy
-from .reference_extraction import extract_references_from_text
 
 TYPE_LABEL_PREFIX_RE = re.compile(r"^(?P<prefix>[A-Za-z]+)[:._-]+(?P<suffix>.+)$")
 

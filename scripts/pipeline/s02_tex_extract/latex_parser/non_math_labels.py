@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from latex_utils.normalization import normalize_reference_label_canonical
+from latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 from .constants import (
     FIGURE_CONTEXT_RE,
@@ -17,7 +18,6 @@ from .constants import (
     SECTION_CONTEXT_RE,
     TABLE_CONTEXT_RE,
 )
-from .text_utils import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 
 def _has_prefix_boundary(label: str, prefix: str) -> bool:

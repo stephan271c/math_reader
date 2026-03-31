@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.pipeline.s02_tex_extract.latex_parser.bibliography import extract_bibliography_registry
+from latex_utils.bibliography import extract_bibliography_registry
 
 
 class BibliographyRegistryTests(unittest.TestCase):

@@ -16,7 +16,7 @@ from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from scripts.pipeline.s02_tex_extract.latex_parser.text_utils import line_number_from_pos, line_positions
+from latex_utils.statement_text import line_number_from_pos, line_positions
 
 
 class ExtractStatementsTests(unittest.TestCase):

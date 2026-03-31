@@ -7,10 +7,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from latex_utils.environment_discovery import ALL_ENV_NAMES, ENV_TO_TYPE
 from latex_utils.normalization import normalize_reference_label_verbatim
-
-from .constants import ALL_ENV_NAMES, ENV_TO_TYPE, LABEL_RE
-from .text_utils import (
+from latex_utils.patterns import LABEL_RE
+from latex_utils.statement_text import (
     extract_trailing_proof_with_offset,
     is_position_commented,
     line_number_from_pos,

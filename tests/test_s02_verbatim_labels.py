@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.pipeline.s02_tex_extract.latex_parser.policy import ReferencePolicy
+from latex_utils.reference_policy import ReferencePolicy
 from scripts.pipeline.s02_tex_extract.latex_parser.reference_linking import link_references
 from scripts.pipeline.s02_tex_extract.latex_parser.statement_extraction import parse_statements
 

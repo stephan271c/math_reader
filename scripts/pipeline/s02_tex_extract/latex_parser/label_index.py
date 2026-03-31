@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from latex_utils.normalization import normalize_reference_label_canonical
+from latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 from .constants import LABEL_RE
-from .text_utils import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 
 def build_global_label_index(tex_contents: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
