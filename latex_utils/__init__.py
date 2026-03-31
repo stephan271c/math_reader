@@ -18,6 +18,18 @@ from .normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
+from .text_normalization import (
+    LATEX_COMMAND_TOKEN_MAP,
+    join_spaced_letters,
+    normalize_latex_text,
+    normalize_operators,
+    replace_latex_command,
+    strip_citations_and_refs,
+    strip_latex_comments,
+    strip_latex_delimiters,
+    strip_remaining_latex,
+    unwrap_format_commands,
+)
 from .reference_parsing import (
     find_absolute_references,
     parse_absolute_reference,
@@ -36,6 +48,8 @@ __all__ = [
     "find_absolute_references",
     "normalize_label_canonical",
     "normalize_label_verbatim",
+    "normalize_latex_text",
+    "normalize_operators",
     "normalize_reference_label_canonical",
     "normalize_reference_label_verbatim",
     "normalize_type",
@@ -47,5 +61,13 @@ __all__ = [
     "parse_equation_labels",
     "parse_pure_citation",
     "parse_sub_locator",
+    "LATEX_COMMAND_TOKEN_MAP",
+    "join_spaced_letters",
+    "replace_latex_command",
+    "strip_citations_and_refs",
+    "strip_latex_comments",
+    "strip_latex_delimiters",
+    "strip_remaining_latex",
     "should_skip_semantic_citation_parse",
+    "unwrap_format_commands",
 ]
