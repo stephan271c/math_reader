@@ -13,6 +13,7 @@ from .types import (
     GoldPaper,
     GoldStatement,
     ParseIssue,
+    ParseabilityError,
     ParseWarning,
     canonicalize_type,
     tokenize_norm,
@@ -62,12 +63,17 @@ def load_gold_paper(path: Path) -> GoldPaper:
     statements: list[GoldStatement] = []
 
     for idx, item in enumerate(data.get("statements", []), start=1):
-        # New schema supports separating proof from statement text.
-        # Fall back to legacy `content` when `statement` is unavailable.
         statement_text = item.get("statement")
         if not isinstance(statement_text, str) or not statement_text.strip():
-            statement_text = item.get("content", "")
-        raw = str(statement_text or "")
+            raise ParseabilityError(
+                [
+                    {
+                        "file": str(path),
+                        "error": f"invalid_gold_statement_schema: item {idx} is missing a non-empty 'statement' field",
+                    }
+                ]
+            )
+        raw = statement_text
         norm = normalize_statement_text(raw)
         raw_references = item.get("references")
         references: tuple[dict[str, Any], ...] = ()

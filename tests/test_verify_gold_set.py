@@ -81,7 +81,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "theorem",
                         "label": None,
-                        "content": (
+                        "statement": (
                             "For $n\\ge 1$, we have "
                             "\\begin{displaymath}\\mathrm{bel}_{n}=x^{n}.\\end{displaymath}"
                         ),
@@ -112,7 +112,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
 
-    def test_gold_statement_field_is_preferred_over_legacy_content(self) -> None:
+    def test_gold_statement_and_proof_schema_matches_on_statement_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paper_id = "9999.00001a"
@@ -124,10 +124,6 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "lemma",
                         "label": "L1",
-                        "content": (
-                            "Lemma statement text. "
-                            "\\begin{proof}This proof text should not be part of matching.\\end{proof}"
-                        ),
                         "statement": "Lemma statement text.",
                         "proof": "\\begin{proof}This proof text should not be part of matching.\\end{proof}",
                         "line_number": 7,
@@ -164,7 +160,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": long_stmt, "line_number": 3}],
+                [{"type": "theorem", "label": None, "statement": long_stmt, "line_number": 3}],
             )
             self._write_llm_part(
                 llm_output_dir,
@@ -192,7 +188,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "A full theorem statement.", "line_number": 5}],
+                [{"type": "theorem", "label": None, "statement": "A full theorem statement.", "line_number": 5}],
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, [])
 
@@ -214,7 +210,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
             text = "For all n, this exact expression is true."
             statements_path = self._write_statements(
-                data_dir, paper_id, [{"type": "theorem", "label": None, "content": text, "line_number": 1}]
+                data_dir, paper_id, [{"type": "theorem", "label": None, "statement": text, "line_number": 1}]
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, [{"type": "proposition", "statement": text}])
 
@@ -241,7 +237,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "theorem",
                         "label": None,
-                        "content": "This theorem appears in the later part file.",
+                        "statement": "This theorem appears in the later part file.",
                         "line_number": 10,
                     }
                 ],
@@ -299,7 +295,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "Needed theorem statement.", "line_number": 8}],
+                [{"type": "theorem", "label": None, "statement": "Needed theorem statement.", "line_number": 8}],
             )
             # No llm_output files created.
 
@@ -322,7 +318,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "Exact theorem statement.", "line_number": 9}],
+                [{"type": "theorem", "label": None, "statement": "Exact theorem statement.", "line_number": 9}],
             )
             self._write_llm_part(
                 llm_output_dir,
@@ -350,7 +346,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
             text = "A theorem that is still covered despite one bad output file."
             statements_path = self._write_statements(
-                data_dir, paper_id, [{"type": "theorem", "label": None, "content": text, "line_number": 4}]
+                data_dir, paper_id, [{"type": "theorem", "label": None, "statement": text, "line_number": 4}]
             )
             bad_file = llm_output_dir / f"{paper_id}_part_001.json"
             bad_file.write_text("{invalid json", encoding="utf-8")
@@ -374,7 +370,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "Exact theorem statement.", "line_number": 4}],
+                [{"type": "theorem", "label": None, "statement": "Exact theorem statement.", "line_number": 4}],
             )
 
             model_dir = llm_output_dir / "model_a"
@@ -412,7 +408,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "definition",
                         "label": None,
-                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 11,
                     }
                 ],
@@ -460,7 +456,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "definition",
                         "label": None,
-                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 11,
                     }
                 ],
@@ -506,7 +502,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "definition",
                         "label": None,
-                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 11,
                     }
                 ],
@@ -552,10 +548,10 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "theorem",
                         "label": "T1",
-                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 1,
                     },
-                    {"type": "theorem", "label": "T2", "content": "omega psi chi phi", "line_number": 2},
+                    {"type": "theorem", "label": "T2", "statement": "omega psi chi phi", "line_number": 2},
                 ],
             )
             self._write_llm_part(
@@ -602,10 +598,10 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "theorem",
                         "label": "T1",
-                        "content": "alpha beta gamma delta epsilon zeta eta theta",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 1,
                     },
-                    {"type": "theorem", "label": "T2", "content": "omega psi chi phi", "line_number": 2},
+                    {"type": "theorem", "label": "T2", "statement": "omega psi chi phi", "line_number": 2},
                 ],
             )
             self._write_llm_part(
@@ -652,7 +648,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "definition",
                         "label": None,
-                        "content": (
+                        "statement": (
                             "Definition 7 (Rotation Sequence). "
                             "For a pair $(\\alpha,\\beta)$ \\cite{ABC12} % noisy comment\n"
                             "the sequence is defined as in \\eqref{eq:rot}."
@@ -697,7 +693,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "theorem",
                         "label": None,
-                        "content": (
+                        "statement": (
                             "\\thlabel{th:fmt} For each $x\\in\\mathcal{X}$, let "
                             "$\\bm{v}=\\mathbf{y}$ in \\emph{normal form}; see \\Cref{sec:one}."
                         ),
@@ -736,7 +732,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "definition", "label": None, "content": "alpha beta gamma", "line_number": 1}],
+                [{"type": "definition", "label": None, "statement": "alpha beta gamma", "line_number": 1}],
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, "```json\\n[]\\n```")
 
@@ -763,12 +759,12 @@ class VerifyGoldSetTests(unittest.TestCase):
                     {
                         "type": "theorem",
                         "label": None,
-                        "content": "Theorem base statement with alpha beta gamma.",
+                        "statement": "Theorem base statement with alpha beta gamma.",
                         "line_number": 1,
                     },
-                    {"type": "proposition", "label": None, "content": "Proposition A exact.", "line_number": 2},
-                    {"type": "proposition", "label": None, "content": "Proposition B exact.", "line_number": 3},
-                    {"type": "proposition", "label": None, "content": "Proposition C exact.", "line_number": 4},
+                    {"type": "proposition", "label": None, "statement": "Proposition A exact.", "line_number": 2},
+                    {"type": "proposition", "label": None, "statement": "Proposition B exact.", "line_number": 3},
+                    {"type": "proposition", "label": None, "statement": "Proposition C exact.", "line_number": 4},
                 ],
             )
             self._write_llm_part(
@@ -822,8 +818,8 @@ class VerifyGoldSetTests(unittest.TestCase):
                 data_dir,
                 paper_id,
                 [
-                    {"type": "theorem", "label": None, "content": "alpha zephyr quokka lattice.", "line_number": 1},
-                    {"type": "theorem", "label": None, "content": "beta nebula vortex prism.", "line_number": 2},
+                    {"type": "theorem", "label": None, "statement": "alpha zephyr quokka lattice.", "line_number": 1},
+                    {"type": "theorem", "label": None, "statement": "beta nebula vortex prism.", "line_number": 2},
                 ],
             )
             self._write_llm_part(
@@ -878,7 +874,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "Exact theorem.", "line_number": 1}],
+                [{"type": "theorem", "label": None, "statement": "Exact theorem.", "line_number": 1}],
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, [{"type": "theorem", "statement": "Exact theorem."}])
 
@@ -909,7 +905,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "alpha beta", "line_number": 2}],
+                [{"type": "theorem", "label": None, "statement": "alpha beta", "line_number": 2}],
             )
             self._write_llm_part(
                 llm_output_dir,
@@ -963,7 +959,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "content": "alpha beta gamma", "line_number": 1}],
+                [{"type": "theorem", "label": None, "statement": "alpha beta gamma", "line_number": 1}],
             )
             self._write_llm_part(
                 llm_output_dir,
