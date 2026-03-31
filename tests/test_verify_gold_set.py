@@ -7,12 +7,12 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
-from statement_verifier import ParseabilityError, ThresholdConfig, verify_paper
-from statement_verifier.io import load_candidates
-from statement_verifier.match import compare_paper
-from statement_verifier.normalize import normalize_statement_text
-from statement_verifier.scoring import is_covered_match, is_full_match, score_candidate
-from statement_verifier.types import Candidate, GoldStatement, tokenize_norm
+from backend.statement_verifier import ParseabilityError, ThresholdConfig, verify_paper
+from backend.statement_verifier.io import load_candidates
+from backend.statement_verifier.match import compare_paper
+from backend.statement_verifier.normalize import normalize_statement_text
+from backend.statement_verifier.scoring import is_covered_match, is_full_match, score_candidate
+from backend.statement_verifier.types import Candidate, GoldStatement, tokenize_norm
 
 
 class VerifyGoldSetTests(unittest.TestCase):
@@ -1048,7 +1048,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             new_calls += 1
             return original_score_candidate(gold_stmt, cand)
 
-        with patch("statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
+        with patch("backend.statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
             compare_paper(
                 [gold],
                 candidates,
@@ -1070,7 +1070,7 @@ class VerifyGoldSetTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "research_pipeline.s06_analysis.run_verify_gold_set",
+                    "backend.research_pipeline.s06_analysis.run_verify_gold_set",
                     "--all",
                     "--data-dir",
                     str(data_dir),
@@ -1097,7 +1097,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             full_calls += 1
             return original_score_candidate(gold_stmt, cand)
 
-        with patch("statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
+        with patch("backend.statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
             compare_paper(
                 [gold],
                 candidates,

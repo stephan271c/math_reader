@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from latex_utils.normalization import (
+from backend.latex_utils.normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from latex_utils.patterns import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
-from latex_utils.text_normalization import is_position_commented, normalize_latex_text, strip_latex_comments
+from backend.latex_utils.patterns import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from backend.latex_utils.text_normalization import is_position_commented, normalize_latex_text, strip_latex_comments
 
 
 def test_normalize_type_aliases_and_plural() -> None:

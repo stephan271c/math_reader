@@ -4,8 +4,9 @@ import ast
 from pathlib import Path
 
 
-PIPELINE_ROOT = Path(__file__).resolve().parent.parent / "research_pipeline"
-LATEX_UTILS_ROOT = Path(__file__).resolve().parent.parent / "latex_utils"
+BACKEND_ROOT = Path(__file__).resolve().parent.parent / "backend"
+PIPELINE_ROOT = BACKEND_ROOT / "research_pipeline"
+LATEX_UTILS_ROOT = BACKEND_ROOT / "latex_utils"
 
 
 def _iter_pipeline_python_files() -> list[Path]:
@@ -28,11 +29,11 @@ def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if name == "research_pipeline" or name.startswith("research_pipeline."):
+                    if name == "backend.research_pipeline" or name.startswith("backend.research_pipeline."):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if module == "research_pipeline" or module.startswith("research_pipeline."):
+                if module == "backend.research_pipeline" or module.startswith("backend.research_pipeline."):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
     assert not violations, "Absolute pipeline imports are forbidden:\n" + "\n".join(violations)
@@ -65,8 +66,8 @@ def test_pipeline_does_not_bootstrap_sys_path() -> None:
 def test_pipeline_does_not_import_legacy_tex_parser_modules() -> None:
     violations: list[str] = []
     forbidden = {
-        "research_pipeline.s02_tex_extract.statement_parser",
-        "research_pipeline.s02_tex_extract.reference_parser",
+        "backend.research_pipeline.s02_tex_extract.statement_parser",
+        "backend.research_pipeline.s02_tex_extract.reference_parser",
     }
 
     for path in _iter_pipeline_python_files():
@@ -100,11 +101,11 @@ def test_latex_utils_does_not_depend_on_pipeline_modules() -> None:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if name == "research_pipeline" or name.startswith("research_pipeline."):
+                    if name == "backend.research_pipeline" or name.startswith("backend.research_pipeline."):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if module == "research_pipeline" or module.startswith("research_pipeline."):
+                if module == "backend.research_pipeline" or module.startswith("backend.research_pipeline."):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
     assert not violations, "latex_utils must not depend on pipeline modules:\n" + "\n".join(violations)

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from latex_utils.reference_policy import ReferencePolicy
-from research_pipeline.s02_tex_extract.latex_parser.reference_linking import link_references
-from research_pipeline.s02_tex_extract.latex_parser.statement_extraction import parse_statements
+from backend.latex_utils.reference_policy import ReferencePolicy
+from backend.research_pipeline.s02_tex_extract.latex_parser.reference_linking import link_references
+from backend.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import parse_statements
 
 
 def test_s02_statement_label_preserves_case() -> None:

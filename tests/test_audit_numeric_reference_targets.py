@@ -1,6 +1,6 @@
 import unittest
 
-from research_pipeline.s06_analysis.audit_numeric_reference_targets import (
+from backend.research_pipeline.s06_analysis.audit_numeric_reference_targets import (
     audit_response,
     extract_numeric_reference,
     repair_response,

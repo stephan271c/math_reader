@@ -1,4 +1,4 @@
-from research_pipeline.s05_postprocess.reference_resolution.grouped_mentions import (
+from backend.research_pipeline.s05_postprocess.reference_resolution.grouped_mentions import (
     expand_grouped_reference,
     split_grouped_reference_units,
 )

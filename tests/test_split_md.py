@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import research_pipeline.s03_ocr_prep.split_ocr_markdown as split_md
+import backend.research_pipeline.s03_ocr_prep.split_ocr_markdown as split_md
 
 
 class SplitMarkdownTests(unittest.TestCase):
@@ -343,7 +343,7 @@ class SplitMarkdownTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "research_pipeline.s03_ocr_prep.split_ocr_markdown",
+                    "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown",
                     str(input_path),
                     "--limit",
                     "10",
@@ -365,7 +365,7 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_exits_nonzero(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "-m", "research_pipeline.s03_ocr_prep.split_ocr_markdown", "does_not_exist.md"],
+            [sys.executable, "-m", "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown", "does_not_exist.md"],
             cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
@@ -377,7 +377,7 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "-m", "research_pipeline.s03_ocr_prep.split_ocr_markdown", "does_not_exist.md"],
+            [sys.executable, "-m", "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown", "does_not_exist.md"],
             cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,
@@ -388,7 +388,7 @@ class SplitMarkdownTests(unittest.TestCase):
 
     def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
         proc = subprocess.run(
-            [sys.executable, "-m", "research_pipeline.s03_ocr_prep.split_ocr_markdown", "--verbose", "does_not_exist.md"],
+            [sys.executable, "-m", "backend.research_pipeline.s03_ocr_prep.split_ocr_markdown", "--verbose", "does_not_exist.md"],
             cwd=Path(__file__).parent.parent,
             check=False,
             capture_output=True,

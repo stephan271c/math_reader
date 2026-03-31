@@ -6,14 +6,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from statement_verifier.io import (
+from backend.statement_verifier.io import (
     candidates_to_gold_statements,
     find_llm_subdir,
     load_candidates,
 )
-from statement_verifier.types import ThresholdConfig
+from backend.statement_verifier.types import ThresholdConfig
 
-from research_pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
+from backend.research_pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
 
 
 class TestCandidatesToGoldStatements(unittest.TestCase):

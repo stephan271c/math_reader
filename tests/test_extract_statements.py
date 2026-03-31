@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 import tempfile
 
-from research_pipeline.s02_tex_extract.extract_statements_from_tex import (
+from backend.research_pipeline.s02_tex_extract.extract_statements_from_tex import (
     ReferencePolicy,
     _dedupe_statement_rows,
     build_global_label_index,
@@ -16,7 +16,7 @@ from research_pipeline.s02_tex_extract.extract_statements_from_tex import (
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from latex_utils.statement_text import line_number_from_pos, line_positions
+from backend.latex_utils.statement_text import line_number_from_pos, line_positions
 
 
 class ExtractStatementsTests(unittest.TestCase):
