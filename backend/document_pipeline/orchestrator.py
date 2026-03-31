@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk-limit", type=int, default=30_000)
     parser.add_argument("--provider", default="openrouter", choices=["openrouter", "fixture"])
     parser.add_argument("--model", default=ExtractionConfig().model)
-    parser.add_argument("--prompt", type=Path, default=Path("NEW.md"))
+    parser.add_argument("--prompt", type=Path, default=Path("extract_statements.md"))
     parser.add_argument("--concurrency", type=int, default=ExtractionConfig().concurrency)
     parser.add_argument("--delay-seconds", type=float, default=ExtractionConfig().delay_seconds)
     parser.add_argument("--delay-after-request", type=float, default=ExtractionConfig().delay_after_request)

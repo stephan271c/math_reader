@@ -84,14 +84,14 @@ OpenRouter-compatible runner:
 
 ```bash
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s04_llm_inference.run_openrouter_inference processed_data/1-100 --prompt NEW.md
+uv run python -m scripts.pipeline.s04_llm_inference.run_openrouter_inference processed_data/1-100 --prompt extract_statements.md
 ```
 
 NVIDIA runner:
 
 ```bash
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s04_llm_inference.run_nvidia_inference processed_data/1-100 --prompt NEW.md
+uv run python -m scripts.pipeline.s04_llm_inference.run_nvidia_inference processed_data/1-100 --prompt extract_statements.md
 ```
 
 Gemini CLI runner:
@@ -133,7 +133,7 @@ Verify against gold set (policy settings):
 
 ```bash
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier \
   --all \
   --data-dir data/1-100 \
   --processed-dir processed_output/1-100 \
@@ -146,7 +146,7 @@ Enable reference-aware analysis (uses `<model>/resolved_statements.json` produce
 
 ```bash
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier \
   --all \
   --data-dir data/1-100 \
   --processed-dir processed_output/1-100 \
@@ -169,10 +169,10 @@ Generate policy evaluation report:
 
 ```bash
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier.policy_eval \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier.policy_eval \
   --data-dir data/1-100 \
   --processed-dir processed_output/1-100 \
-  --output-json reports/statement_verifier/1-100/policy_evaluation.json
+  --output-json reports/backend/statement_verifier/1-100/policy_evaluation.json
 ```
 
 Other analysis scripts:
