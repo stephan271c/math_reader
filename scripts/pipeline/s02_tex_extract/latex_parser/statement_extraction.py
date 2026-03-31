@@ -11,10 +11,10 @@ from latex_utils.normalization import normalize_reference_label_verbatim
 
 from .constants import ALL_ENV_NAMES, ENV_TO_TYPE, LABEL_RE
 from .text_utils import (
-    _line_number_from_pos,
-    _line_positions,
     extract_trailing_proof_with_offset,
     is_position_commented,
+    line_number_from_pos,
+    line_positions,
     normalize_shorthand_env_endings,
     split_statement_and_proof_with_offset,
 )
@@ -44,10 +44,10 @@ def parse_statements(
         re.DOTALL | re.IGNORECASE,
     )
 
-    lines, line_positions = _line_positions(normalized)
+    _, line_positions_index = line_positions(normalized)
 
     def get_line_number(pos: int) -> int:
-        return _line_number_from_pos(line_positions, pos)
+        return line_number_from_pos(line_positions_index, pos)
 
     def is_commented_out(content: str) -> bool:
         stripped = content.strip()

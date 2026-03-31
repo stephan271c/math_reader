@@ -9,12 +9,18 @@ from latex_utils.reference_parsing import parse_equation_labels
 
 from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
 from .text_utils import (
-    _extract_line_context,
-    _line_number_from_pos,
-    _line_positions,
-    _span_overlaps,
+    extract_line_context,
     is_position_commented,
+    line_number_from_pos,
+    line_positions,
 )
+
+
+def _span_overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    for s_start, s_end in spans:
+        if start < s_end and s_start < end:
+            return True
+    return False
 
 
 def extract_equation_candidates(
@@ -24,10 +30,10 @@ def extract_equation_candidates(
     blocked_spans: list[tuple[int, int]],
     aux_label_to_number: dict[str, str],
 ) -> list[dict[str, Any]]:
-    lines, line_positions = _line_positions(tex_content)
+    lines, line_positions_index = line_positions(tex_content)
 
     def line_number(pos: int) -> int:
-        return _line_number_from_pos(line_positions, pos)
+        return line_number_from_pos(line_positions_index, pos)
 
     candidates: list[dict[str, Any]] = []
     canonical_source_file_rel = source_file_rel or source_file
@@ -68,7 +74,7 @@ def extract_equation_candidates(
             continue
 
         stmt_line = line_number(start)
-        line_context = _extract_line_context(lines, stmt_line)
+        line_context = extract_line_context(lines, stmt_line)
 
         candidates.append(
             {

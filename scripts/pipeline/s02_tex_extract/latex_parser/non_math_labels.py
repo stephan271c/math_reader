@@ -17,7 +17,7 @@ from .constants import (
     SECTION_CONTEXT_RE,
     TABLE_CONTEXT_RE,
 )
-from .text_utils import _extract_line_context, _line_number_from_pos, _line_positions, is_position_commented
+from .text_utils import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 
 def _has_prefix_boundary(label: str, prefix: str) -> bool:
@@ -81,7 +81,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
 
     for source_file_rel, content in tex_contents.items():
         source_file = Path(source_file_rel).name
-        lines, line_positions = _line_positions(content)
+        lines, line_positions_index = line_positions(content)
         for match in LABEL_RE.finditer(content):
             if is_position_commented(content, match.start()):
                 continue
@@ -96,7 +96,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
             if not reason:
                 continue
 
-            line_number = _line_number_from_pos(line_positions, match.start())
+            line_number = line_number_from_pos(line_positions_index, match.start())
             key = (normalized_label, source_file_rel, line_number, reason)
             if key in seen:
                 continue
@@ -109,7 +109,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
                     "source_file": source_file,
                     "source_file_rel": source_file_rel,
                     "line_number": line_number,
-                    "line_context": _extract_line_context(lines, line_number),
+                    "line_context": extract_line_context(lines, line_number),
                     "content_excerpt": context.strip()[:220],
                 }
             )

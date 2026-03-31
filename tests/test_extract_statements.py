@@ -16,7 +16,7 @@ from scripts.pipeline.s02_tex_extract.extract_statements_from_tex import (
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from scripts.pipeline.s02_tex_extract.latex_parser.text_utils import _line_number_from_pos, _line_positions
+from scripts.pipeline.s02_tex_extract.latex_parser.text_utils import line_number_from_pos, line_positions
 
 
 class ExtractStatementsTests(unittest.TestCase):
@@ -247,13 +247,13 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(len(unique), 1)
 
     def test_line_number_lookup_matches_expected_boundaries(self) -> None:
-        _, positions = _line_positions("aa\nbb\ncc")
-        self.assertEqual(_line_number_from_pos(positions, 0), 1)
-        self.assertEqual(_line_number_from_pos(positions, 1), 1)
-        self.assertEqual(_line_number_from_pos(positions, 2), 1)
-        self.assertEqual(_line_number_from_pos(positions, 3), 2)
-        self.assertEqual(_line_number_from_pos(positions, 5), 2)
-        self.assertEqual(_line_number_from_pos(positions, 6), 3)
+        _, positions = line_positions("aa\nbb\ncc")
+        self.assertEqual(line_number_from_pos(positions, 0), 1)
+        self.assertEqual(line_number_from_pos(positions, 1), 1)
+        self.assertEqual(line_number_from_pos(positions, 2), 1)
+        self.assertEqual(line_number_from_pos(positions, 3), 2)
+        self.assertEqual(line_number_from_pos(positions, 5), 2)
+        self.assertEqual(line_number_from_pos(positions, 6), 3)
 
 
 class ReferenceLinkingTests(unittest.TestCase):
