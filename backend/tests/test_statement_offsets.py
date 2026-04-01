@@ -1,0 +1,26 @@
+import unittest
+
+from backend.document_pipeline.statement_offsets import find_statement_start_offset
+
+
+class StatementOffsetsTests(unittest.TestCase):
+    def test_find_statement_start_offset_matches_whitespace_variation(self) -> None:
+        markdown = "Header\n\nIf f is smooth,\nthen f vanishes at 0.\n\nFooter"
+        statement = "If f is smooth, then"
+        start = find_statement_start_offset(markdown, statement)
+        self.assertIsNotNone(start)
+        self.assertEqual(markdown[start : start + 2], "If")
+
+    def test_find_statement_start_offset_matches_case_insensitively(self) -> None:
+        markdown = "Header\n\nIF F IS SMOOTH, THEN f vanishes at 0.\n\nFooter"
+        statement = "If f is smooth, then"
+        start = find_statement_start_offset(markdown, statement)
+        self.assertIsNotNone(start)
+        self.assertEqual(markdown[start : start + 2], "IF")
+
+    def test_find_statement_start_offset_returns_none_for_blank_statement(self) -> None:
+        self.assertIsNone(find_statement_start_offset("content", "   "))
+
+
+if __name__ == "__main__":
+    unittest.main()

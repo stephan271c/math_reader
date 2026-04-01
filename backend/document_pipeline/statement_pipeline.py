@@ -15,13 +15,13 @@ from backend.research_pipeline.s04_llm_inference.run_openrouter_inference import
 from backend.research_pipeline.s05_postprocess.parse_llm_response_json import process_file
 from backend.research_pipeline.s05_postprocess.reference_resolution.equations import load_bbox_index
 from backend.research_pipeline.s05_postprocess.resolve_statement_references import resolve_directory
-from backend.research_pipeline.s05_postprocess.repair_llm_outputs import find_statement_start_offset
 from backend.statement_verifier.normalize import normalize_statement_text
 from backend.statement_verifier.scoring import score_statements
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
 from .manifest import record_stage
 from .paths import DocumentWorkspace
+from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
 
