@@ -253,12 +253,14 @@ def _match_highlight_regions(
 def _attach_statement_highlights(
     result: dict[str, Any],
     *,
+    document_markdown: str,
     part_sources: dict[str, Path],
     bbox_index: dict[str, Any] | None,
     config: EnrichmentConfig,
 ) -> list[dict[str, Any]]:
     highlights: list[dict[str, Any]] = []
     chunk_cache: dict[Path, str] = {}
+    document_cursor = 0
 
     for statement in result.get("statements", []):
         part_file = statement.get("part_file")
@@ -270,6 +272,19 @@ def _attach_statement_highlights(
         statement_text = statement.get("statement", "") if isinstance(statement.get("statement"), str) else ""
         start = find_statement_start_offset(chunk_text, statement_text) if chunk_text and statement_text else None
         end = (start + len(statement_text)) if isinstance(start, int) else None
+        document_start = None
+        if document_markdown and statement_text:
+            document_start = find_statement_start_offset(
+                document_markdown,
+                statement_text,
+                start_at=document_cursor,
+            )
+            if document_start is None:
+                document_start = find_statement_start_offset(document_markdown, statement_text)
+        document_end = (document_start + len(statement_text)) if isinstance(document_start, int) else None
+        if isinstance(document_end, int):
+            document_cursor = max(document_cursor, document_end)
+
         highlight_regions = _match_highlight_regions(
             statement_text,
             bbox_index,
@@ -279,8 +294,10 @@ def _attach_statement_highlights(
 
         source_chunk = str(chunk_path) if chunk_path else None
         source_offsets = {"start": start, "end": end}
+        document_offsets = {"start": document_start, "end": document_end}
         statement["source_chunk"] = source_chunk
         statement["source_offsets"] = source_offsets
+        statement["document_offsets"] = document_offsets
         statement["highlight_regions"] = highlight_regions
 
         highlights.append(
@@ -289,6 +306,7 @@ def _attach_statement_highlights(
                 "part_file": part_file,
                 "source_chunk": source_chunk,
                 "source_offsets": source_offsets,
+                "document_offsets": document_offsets,
                 "highlight_regions": highlight_regions,
             }
         )
@@ -309,6 +327,7 @@ def _run_enrichment(
     part_sources = _part_source_map(normalized_dir)
     source_files = [str(path) for path in part_sources.values()]
     bbox_index = load_bbox_index(source_files) if source_files else None
+    document_markdown = workspace.ocr_markdown_path.read_text(encoding="utf-8")
 
     result = resolve_directory(
         normalized_dir,
@@ -319,6 +338,7 @@ def _run_enrichment(
     )
     highlights = _attach_statement_highlights(
         result,
+        document_markdown=document_markdown,
         part_sources=part_sources,
         bbox_index=bbox_index,
         config=config,

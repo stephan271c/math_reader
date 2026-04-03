@@ -30,24 +30,27 @@ def _statement_search_candidates(statement: str) -> list[str]:
     return unique
 
 
-def find_statement_start_offset(markdown_text: str, statement: str) -> int | None:
+def find_statement_start_offset(markdown_text: str, statement: str, *, start_at: int = 0) -> int | None:
     if not statement.strip():
         return None
 
-    direct = markdown_text.find(statement)
-    if direct >= 0:
-        return direct
+    start_at = max(0, min(start_at, len(markdown_text)))
+    haystack = markdown_text[start_at:]
 
-    lowered_direct = markdown_text.lower().find(statement.lower())
+    direct = haystack.find(statement)
+    if direct >= 0:
+        return start_at + direct
+
+    lowered_direct = haystack.lower().find(statement.lower())
     if lowered_direct >= 0:
-        return lowered_direct
+        return start_at + lowered_direct
 
     for candidate in _statement_search_candidates(statement):
         tokens = [re.escape(token) for token in candidate.split() if token]
         if not tokens:
             continue
         pattern = r"\s+".join(tokens)
-        match = re.search(pattern, markdown_text, flags=re.IGNORECASE)
+        match = re.search(pattern, haystack, flags=re.IGNORECASE)
         if match:
-            return match.start()
+            return start_at + match.start()
     return None

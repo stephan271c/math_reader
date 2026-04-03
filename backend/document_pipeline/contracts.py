@@ -48,7 +48,9 @@ class StatementPipelineConfig:
 
 @dataclass(slots=True)
 class RAGChunkingConfig:
-    pass
+    model: str = DEFAULT_MODEL
+    max_chars: int = 4_000
+    min_chunk_chars: int = 1_000
 
 
 @dataclass(slots=True)

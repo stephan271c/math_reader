@@ -21,6 +21,16 @@ class StatementOffsetsTests(unittest.TestCase):
     def test_find_statement_start_offset_returns_none_for_blank_statement(self) -> None:
         self.assertIsNone(find_statement_start_offset("content", "   "))
 
+    def test_find_statement_start_offset_honors_start_at(self) -> None:
+        markdown = "Header\n\nRepeat statement.\n\nMiddle\n\nRepeat statement.\n"
+        statement = "Repeat statement."
+        first = find_statement_start_offset(markdown, statement)
+        self.assertIsNotNone(first)
+
+        second = find_statement_start_offset(markdown, statement, start_at=first + 1)
+        self.assertIsNotNone(second)
+        self.assertGreater(second, first)
+
 
 if __name__ == "__main__":
     unittest.main()

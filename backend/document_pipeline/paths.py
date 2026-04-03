@@ -65,3 +65,12 @@ class DocumentWorkspace:
 
     def enriched_highlights_path(self, model: str) -> Path:
         return self.enriched_dir(model) / "highlight_regions.json"
+
+    def rag_dir(self, model: str) -> Path:
+        return self.root / "rag" / sanitize_model_name(model)
+
+    def rag_chunks_dir(self, model: str) -> Path:
+        return self.rag_dir(model) / "chunks"
+
+    def rag_manifest_path(self, model: str) -> Path:
+        return self.rag_dir(model) / "chunks.json"
