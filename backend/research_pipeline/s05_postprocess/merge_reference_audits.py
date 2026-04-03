@@ -18,7 +18,7 @@ from backend.latex_utils.reference_parsing import (
     parse_equation_labels,
 )
 from backend.llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
-from ..s04_llm_inference.run_openrouter_reference_audit import collect_source_part_files
+from ..s04_llm_inference.run_llm_reference_audit import collect_source_part_files
 
 
 def _canonical_ref(ref: dict[str, Any]) -> str:

@@ -23,11 +23,11 @@ from backend.llm_io.model_paths import (
     llm_output_path_for_reference_audit,
     sanitize_model_name,
 )
-from backend.llm_io.openrouter import (
+from backend.llm_io.litellm_client import (
     get_client,
     is_shutdown_requested,
     reset_shutdown_requested,
-    send_to_openrouter,
+    send_llm_request,
     setup_signal_handlers,
 )
 from backend.llm_io.payloads import extract_response_text, normalize_llm_payload
@@ -546,7 +546,7 @@ async def process_statement_batch_job(
 
         try:
             start_time = time.monotonic()
-            completion = await send_to_openrouter(
+            completion = await send_llm_request(
                 client,
                 content,
                 system_prompt,
@@ -844,16 +844,16 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python backend/research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
         processed_output/1-100 --prompt extract_ref_prompt.md
 
-    python backend/research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
         processed_output/1-100 --prompt extract_ref_prompt.md --source-model GLM-5
 
-    python backend/research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
         processed_output/.../llm_output/GLM-5/2012.40078_part_002.json --prompt extract_ref_prompt.md --force
 
-    python backend/research_pipeline/s04_llm_inference/run_openrouter_reference_audit.py \\
+    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
         processed_output/1-100 --prompt extract_ref_prompt.md --batch-char-limit 5000
         """,
     )

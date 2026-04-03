@@ -7,6 +7,7 @@ requires-python = ">=3.13"
 dependencies = [
     "aiohttp>=3.13.3",
     "kagglehub>=0.3.13",
+    "litellm>=1.83.0",
     "openai>=2.17.0",
     "pandas>=3.0.0",
     "python-dotenv>=1.2.1",

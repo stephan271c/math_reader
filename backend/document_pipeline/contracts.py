@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from backend.llm_io.openrouter import DEFAULT_CONCURRENCY, DEFAULT_DELAY_AFTER_REQUEST, DEFAULT_DELAY_SECONDS
+from backend.llm_io.litellm_client import DEFAULT_CONCURRENCY, DEFAULT_DELAY_AFTER_REQUEST, DEFAULT_DELAY_SECONDS
 from backend.research_pipeline.s03_ocr_prep.split_ocr_markdown import DEFAULT_CHUNK_LIMIT
-from backend.research_pipeline.s04_llm_inference.run_openrouter_inference import DEFAULT_MODEL
+from backend.research_pipeline.s04_llm_inference.run_llm_inference import DEFAULT_MODEL
 
 
 @dataclass(slots=True)
@@ -20,7 +20,7 @@ class IngestionConfig:
 
 @dataclass(slots=True)
 class ExtractionConfig:
-    provider: str = "openrouter"
+    provider: str = "llm"
     model: str = DEFAULT_MODEL
     prompt_file: Path = Path("backend/prompts/extract_statements.md")
     concurrency: int = DEFAULT_CONCURRENCY

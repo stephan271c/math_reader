@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from backend.research_pipeline.s04_llm_inference.run_openrouter_inference import process_single_file
+from backend.research_pipeline.s04_llm_inference.run_llm_inference import process_single_file
 
 
 class OpenRouterInferenceTests(unittest.TestCase):
@@ -46,7 +46,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             send_mock = AsyncMock(return_value=completion)
             with patch(
-                "backend.research_pipeline.s04_llm_inference.run_openrouter_inference.send_to_openrouter",
+                "backend.research_pipeline.s04_llm_inference.run_llm_inference.send_llm_request",
                 new=send_mock,
             ):
                 success, error = asyncio.run(
@@ -105,7 +105,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.research_pipeline.s04_llm_inference.run_openrouter_inference.send_to_openrouter",
+                "backend.research_pipeline.s04_llm_inference.run_llm_inference.send_llm_request",
                 new=AsyncMock(return_value=completion),
             ):
                 success, error = asyncio.run(

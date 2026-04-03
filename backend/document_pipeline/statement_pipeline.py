@@ -6,12 +6,12 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from backend.llm_io.openrouter import get_client
+from backend.llm_io.litellm_client import get_client
 from backend.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     DEFAULT_CHUNK_LIMIT,
     split_markdown_file_to_files,
 )
-from backend.research_pipeline.s04_llm_inference.run_openrouter_inference import process_single_file
+from backend.research_pipeline.s04_llm_inference.run_llm_inference import process_single_file
 from backend.research_pipeline.s05_postprocess.parse_llm_response_json import process_file
 from backend.research_pipeline.s05_postprocess.reference_resolution.equations import load_bbox_index
 from backend.research_pipeline.s05_postprocess.resolve_statement_references import resolve_directory
@@ -60,7 +60,7 @@ def _normalized_output_path(workspace: DocumentWorkspace, model: str, raw_file: 
     return workspace.llm_normalized_dir(model) / raw_file.name
 
 
-async def _run_openrouter_raw(
+async def _run_llm_raw(
     workspace: DocumentWorkspace,
     config: ExtractionConfig,
 ) -> dict[str, int]:
@@ -148,8 +148,8 @@ def _normalize_raw_outputs(workspace: DocumentWorkspace, model: str) -> dict[str
 
 async def _run_extraction_async(workspace: DocumentWorkspace, config: ExtractionConfig) -> dict[str, Any]:
     provider = config.provider.strip().lower()
-    if provider == "openrouter":
-        raw_summary = await _run_openrouter_raw(workspace, config)
+    if provider in {"llm", "litellm", "openrouter"}:
+        raw_summary = await _run_llm_raw(workspace, config)
     elif provider == "fixture":
         raw_summary = {"processed": 0, "skipped": 0, "errors": 0}
     else:

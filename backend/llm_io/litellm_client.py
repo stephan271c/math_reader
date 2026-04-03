@@ -88,7 +88,7 @@ def get_client() -> LiteLLMClientConfig:
     )
 
 
-async def send_to_openrouter(
+async def send_llm_request(
     client: LiteLLMClientConfig,
     content: str,
     system_prompt: str,
@@ -185,6 +185,6 @@ __all__ = [
     "get_client",
     "is_shutdown_requested",
     "reset_shutdown_requested",
-    "send_to_openrouter",
+    "send_llm_request",
     "setup_signal_handlers",
 ]
