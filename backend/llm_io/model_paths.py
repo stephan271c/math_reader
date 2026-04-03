@@ -11,17 +11,13 @@ def sanitize_model_name(model: str) -> str:
     return model.replace("/", "_")
 
 
-def extract_paper_id_from_part_stem(part_stem: str) -> str:
-    """Extract the paper id from a split/output part stem."""
+def extract_paper_id_from_part(part: str | Path) -> str:
+    """Extract the paper id from a split/output part stem or path."""
+    part_stem = part.stem if isinstance(part, Path) else part
     match = PART_FILE_RE.fullmatch(part_stem)
     if match is None:
         raise ValueError(f"Unsupported part file stem: {part_stem}")
     return match.group("paper_id")
-
-
-def extract_paper_id_from_part_path(part_path: Path) -> str:
-    """Extract the paper id from a split/output part path."""
-    return extract_paper_id_from_part_stem(part_path.stem)
 
 
 def find_paper_dir(processed_dir: Path, paper_id: str) -> Path | None:
@@ -38,33 +34,12 @@ def find_paper_dir(processed_dir: Path, paper_id: str) -> Path | None:
     return None
 
 
-def build_paper_dir(processed_dir: Path, paper_id: str, bucket: str | None = None) -> Path:
-    """Build a flat paper directory path from a processed root or bucket directory."""
-    existing = find_paper_dir(processed_dir, paper_id)
-    if existing is not None:
-        return existing
-
-    if bucket and processed_dir.name != bucket:
-        return processed_dir / bucket / paper_id
-    return processed_dir / paper_id
-
-
-def llm_output_dir_for_paper_dir(paper_dir: Path) -> Path:
-    """Return the llm_output directory for a flat paper directory."""
-    return paper_dir / "llm_output"
-
-
-def llm_model_dir_for_paper_dir(paper_dir: Path, model: str) -> Path:
-    """Return a model directory under a paper's llm_output directory."""
-    return llm_output_dir_for_paper_dir(paper_dir) / sanitize_model_name(model)
-
-
 def find_llm_output_dir(processed_dir: Path, paper_id: str) -> Path | None:
     """Find the llm_output directory for a paper from a processed root or bucket."""
     paper_dir = find_paper_dir(processed_dir, paper_id)
     if paper_dir is None:
         return None
-    llm_output_dir = llm_output_dir_for_paper_dir(paper_dir)
+    llm_output_dir = paper_dir / "llm_output"
     return llm_output_dir if llm_output_dir.is_dir() else None
 
 
@@ -84,8 +59,13 @@ def default_report_path(
     bucket: str | None = None,
 ) -> Path:
     """Build a default report path under the paper's llm_output directory."""
-    paper_dir = build_paper_dir(processed_dir, paper_id, bucket=bucket)
-    return llm_output_dir_for_paper_dir(paper_dir) / report_name
+    paper_dir = find_paper_dir(processed_dir, paper_id)
+    if paper_dir is None:
+        if bucket and processed_dir.name != bucket:
+            paper_dir = processed_dir / bucket / paper_id
+        else:
+            paper_dir = processed_dir / paper_id
+    return paper_dir / "llm_output" / report_name
 
 
 def llm_output_path_for_split(split_file: Path, model: str, output_model: str | None = None) -> Path:
@@ -95,14 +75,14 @@ def llm_output_path_for_split(split_file: Path, model: str, output_model: str | 
         raise ValueError(f"Split file must live under a split/ directory: {split_file}")
 
     paper_dir = split_dir.parent
-    paper_id = extract_paper_id_from_part_path(split_file)
+    paper_id = extract_paper_id_from_part(split_file)
     if paper_dir.name != paper_id:
         raise ValueError(
             f"Split file paper id {paper_id!r} does not match parent paper directory {paper_dir.name!r}"
         )
 
     selected_model = output_model if output_model else model
-    output_dir = llm_model_dir_for_paper_dir(paper_dir, selected_model)
+    output_dir = paper_dir / "llm_output" / sanitize_model_name(selected_model)
     return output_dir / f"{split_file.stem}.json"
 
 

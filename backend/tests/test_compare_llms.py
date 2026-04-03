@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from backend.llm_io.model_paths import find_llm_model_dir
 from backend.statement_verifier.io import (
     candidates_to_gold_statements,
-    find_llm_subdir,
     load_candidates,
 )
 from backend.statement_verifier.types import ThresholdConfig
@@ -51,8 +51,8 @@ class TestCandidatesToGoldStatements(unittest.TestCase):
         self.assertEqual(gold, [])
 
 
-class TestFindLlmSubdir(unittest.TestCase):
-    """Test the LLM subdirectory locator."""
+class TestFindLlmModelDir(unittest.TestCase):
+    """Test the LLM model directory locator."""
 
     def test_finds_existing_dir(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -60,13 +60,13 @@ class TestFindLlmSubdir(unittest.TestCase):
             llm_dir = Path(tmpdir) / "1-100" / paper_id / "llm_output" / "MyLLM"
             llm_dir.mkdir(parents=True)
 
-            result = find_llm_subdir(paper_id, Path(tmpdir), "MyLLM")
+            result = find_llm_model_dir(Path(tmpdir), paper_id, "MyLLM")
             self.assertIsNotNone(result)
             self.assertEqual(result, llm_dir)
 
     def test_returns_none_for_missing(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = find_llm_subdir("nonexistent", Path(tmpdir), "NoLLM")
+            result = find_llm_model_dir(Path(tmpdir), "nonexistent", "NoLLM")
             self.assertIsNone(result)
 
 

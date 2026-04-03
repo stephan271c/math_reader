@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Iterator
 
-from .model_paths import extract_paper_id_from_part_path
+from .model_paths import extract_paper_id_from_part
 
 PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 
@@ -39,7 +39,7 @@ def discover_paper_ids_from_llm_parts(processed_dir: Path) -> list[str]:
     paper_ids: set[str] = set()
     for path in iter_llm_part_json_files(processed_dir):
         try:
-            paper_ids.add(extract_paper_id_from_part_path(path))
+            paper_ids.add(extract_paper_id_from_part(path))
         except ValueError:
             continue
     return sorted(paper_ids)

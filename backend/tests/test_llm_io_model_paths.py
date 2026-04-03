@@ -5,14 +5,12 @@ import unittest
 from pathlib import Path
 
 from backend.llm_io.model_paths import (
-    build_paper_dir,
     default_report_path,
-    extract_paper_id_from_part_path,
+    extract_paper_id_from_part,
     find_llm_model_dir,
     find_llm_output_dir,
     llm_output_path_for_split,
 )
-from backend.statement_verifier.io import find_llm_output_dirs, find_llm_subdir
 from backend.statement_verifier.report import resolve_report_path
 
 
@@ -29,7 +27,8 @@ class LlmIoModelPathsTests(unittest.TestCase):
 
     def test_extract_paper_id_from_part_path(self) -> None:
         part_path = Path("/tmp/2012.40009_part_001.md")
-        self.assertEqual(extract_paper_id_from_part_path(part_path), "2012.40009")
+        self.assertEqual(extract_paper_id_from_part(part_path), "2012.40009")
+        self.assertEqual(extract_paper_id_from_part("2012.40009_part_001"), "2012.40009")
 
     def test_llm_output_path_for_split_uses_flat_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -67,10 +66,6 @@ class LlmIoModelPathsTests(unittest.TestCase):
             self.assertEqual(find_llm_output_dir(bucket_dir, "2012.40009"), llm_output_dir)
             self.assertEqual(find_llm_model_dir(processed_root, "2012.40009", "GLM-5"), model_dir)
             self.assertEqual(find_llm_model_dir(bucket_dir, "2012.40009", "GLM-5"), model_dir)
-            self.assertEqual(find_llm_output_dirs("2012.40009", processed_root), [llm_output_dir])
-            self.assertEqual(find_llm_output_dirs("2012.40009", bucket_dir), [llm_output_dir])
-            self.assertEqual(find_llm_subdir("2012.40009", processed_root, "GLM-5"), model_dir)
-            self.assertEqual(find_llm_subdir("2012.40009", bucket_dir, "GLM-5"), model_dir)
 
     def test_build_report_paths_support_processed_root_and_bucket_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -99,14 +94,14 @@ class LlmIoModelPathsTests(unittest.TestCase):
                 expected,
             )
 
-    def test_build_paper_dir_uses_bucket_hint_for_missing_paper(self) -> None:
+    def test_default_report_path_uses_bucket_hint_for_missing_paper(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             processed_root = Path(tmpdir) / "processed_data"
             processed_root.mkdir(parents=True, exist_ok=True)
 
             self.assertEqual(
-                build_paper_dir(processed_root, "2012.40009", bucket="201-300"),
-                processed_root / "201-300" / "2012.40009",
+                default_report_path(processed_root, "2012.40009", "verification_report.json", bucket="201-300"),
+                processed_root / "201-300" / "2012.40009" / "llm_output" / "verification_report.json",
             )
 
 

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from backend.llm_io.model_paths import (
-    extract_paper_id_from_part_path,
+    extract_paper_id_from_part,
     llm_output_path_for_reference_audit,
     sanitize_model_name,
 )
@@ -145,11 +145,6 @@ def collect_source_part_files(input_paths: list[Path], source_model: str) -> lis
 
     return sorted(source_files)
 
-
-def extract_paper_id(source_part_path: Path) -> str:
-    return extract_paper_id_from_part_path(source_part_path)
-
-
 def normalize_optional_str(value: Any) -> str | None:
     if isinstance(value, str):
         stripped = value.strip()
@@ -207,7 +202,7 @@ def build_statement_request_payload(source_part_path: Path, statement: dict[str,
     equations = normalize_string_list(statement.get("equations"))
 
     return {
-        "paper_id": extract_paper_id(source_part_path),
+        "paper_id": extract_paper_id_from_part(source_part_path),
         "part_file": part_file,
         "statement_index": statement_index,
         "statement_name": build_statement_name(statement, part_file, statement_index),
@@ -494,7 +489,7 @@ def _build_part_jobs(
                 source_part_path=part_file,
                 output_path=output_path,
                 part_file=part_file.name,
-                paper_id=extract_paper_id(part_file),
+                paper_id=extract_paper_id_from_part(part_file),
                 statement_index=statement_index,
                 statement_name=request_payload["statement_name"],
                 statement_type=request_payload["type"],

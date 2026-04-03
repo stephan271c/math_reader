@@ -5,9 +5,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from backend.llm_io.model_paths import find_llm_model_dir, find_llm_output_dir
+
 from .io import (
-    find_llm_output_dirs,
-    find_llm_subdir,
     load_candidates,
     load_gold_paper,
     load_resolved_reference_data,
@@ -54,12 +54,13 @@ class Verifier:
         gold_paper = load_gold_paper(statements_path)
         gold = list(gold_paper.statements)
         if model:
-            model_dir = find_llm_subdir(paper_id, processed_dir, model)
+            model_dir = find_llm_model_dir(processed_dir, paper_id, model)
             if model_dir is None:
                 raise ParseabilityError([{"file": str(processed_dir), "error": f"Model directory {model} not found for {paper_id}"}])
             llm_output_dirs = [model_dir]
         else:
-            llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
+            llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
+            llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
 
         candidates, parse_errors, file_count, parse_warnings = load_candidates(llm_output_dirs)
 

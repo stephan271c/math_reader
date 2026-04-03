@@ -30,9 +30,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.llm_io.discovery import discover_paper_ids_from_llm_parts
+from backend.llm_io.model_paths import find_llm_model_dir
 from backend.statement_verifier.io import (
     candidates_to_gold_statements,
-    find_llm_subdir,
     load_candidates,
 )
 from backend.statement_verifier.match import compare_paper
@@ -79,8 +79,8 @@ def compare_llms_for_paper(
 ) -> ComparisonResult:
     """Compare two LLMs' extracted statements for a single paper."""
 
-    llm1_dir = find_llm_subdir(paper_id, processed_dir, llm1_name)
-    llm2_dir = find_llm_subdir(paper_id, processed_dir, llm2_name)
+    llm1_dir = find_llm_model_dir(processed_dir, paper_id, llm1_name)
+    llm2_dir = find_llm_model_dir(processed_dir, paper_id, llm2_name)
 
     if llm1_dir is None:
         raise FileNotFoundError(

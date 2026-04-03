@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from backend.llm_io.model_paths import find_llm_output_dir
+
 from .io import (
     find_all_statements_files,
-    find_llm_output_dirs,
     load_candidates,
     load_gold_statements,
 )
@@ -59,7 +60,8 @@ def load_papers(data_dir: Path, processed_dir: Path) -> list[LoadedPaper]:
     for statements_path in find_all_statements_files(data_dir):
         paper_id = statements_path.parent.name
         gold = load_gold_statements(statements_path)
-        llm_output_dirs = find_llm_output_dirs(paper_id, processed_dir)
+        llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
+        llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
         candidates, parse_errors, output_files, parse_warnings = load_candidates(llm_output_dirs)
 
         if parse_errors:
