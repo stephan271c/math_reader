@@ -124,7 +124,9 @@ def main() -> int:
             first = exc.errors[0]
             print(
                 "Error: found unparseable llm_output file(s). "
-                "Run python backend/research_pipeline/s05_postprocess/parse_llm_response_json.py on this processed tree before verify.\n"
+                "If these are legacy raw completions, run "
+                "python backend/research_pipeline/s05_postprocess/parse_llm_response_json.py "
+                "on this processed tree before verify.\n"
                 f"First issue: {first['file']} -> {first['error']}"
             )
             return 1

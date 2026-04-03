@@ -1,7 +1,7 @@
-"""Process split markdown files using OpenRouter API with concurrent requests.
+"""Process split markdown files with LiteLLM against an OpenAI-compatible API.
 
 This script reads split markdown chunks from arXiv papers and sends them
-to the OpenRouter API for LLM processing (e.g., extraction, summarization).
+to the configured LLM endpoint for statement extraction.
 
 Features:
     - Concurrent requests for faster processing
@@ -19,7 +19,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from backend.llm_io.model_paths import llm_output_path_for_split
 from backend.llm_io.openrouter import (
@@ -33,13 +33,120 @@ from backend.llm_io.openrouter import (
     send_to_openrouter,
     setup_signal_handlers,
 )
+from backend.llm_io.payloads import normalize_llm_payload
 
 # Default configuration
-# Old OpenRouter default:
+# Old endpoint default:
 # DEFAULT_MODEL = "stepfun/step-3.5-flash:free"
 DEFAULT_MODEL = "GLM-5"
 
 logger = logging.getLogger(__name__)
+
+STATEMENT_TYPES = {
+    "Definition",
+    "Notation",
+    "Algorithm",
+    "Example",
+    "Remark",
+    "Assumption",
+    "Observation",
+    "Lemma",
+    "Proposition",
+    "Theorem",
+    "Corollary",
+    "Conjecture",
+    "Claim",
+    "Problem",
+    "Exercise",
+}
+
+REFERENCE_KINDS = {"absolute", "relative", "semantic"}
+
+
+def _is_optional_string(value: Any) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _validate_reference_item(item: Any, *, statement_index: int, reference_index: int) -> None:
+    if not isinstance(item, dict):
+        raise ValueError(f"Statement {statement_index} reference {reference_index} is not an object")
+
+    expected_keys = {"raw", "kind", "citation", "target"}
+    actual_keys = set(item)
+    if actual_keys != expected_keys:
+        raise ValueError(
+            f"Statement {statement_index} reference {reference_index} keys mismatch: "
+            f"expected {sorted(expected_keys)}, got {sorted(actual_keys)}"
+        )
+
+    if not isinstance(item.get("raw"), str):
+        raise ValueError(f"Statement {statement_index} reference {reference_index} raw is not a string")
+    if item.get("kind") not in REFERENCE_KINDS:
+        raise ValueError(f"Statement {statement_index} reference {reference_index} has invalid kind")
+    if not _is_optional_string(item.get("citation")):
+        raise ValueError(f"Statement {statement_index} reference {reference_index} citation is not string|null")
+    if not _is_optional_string(item.get("target")):
+        raise ValueError(f"Statement {statement_index} reference {reference_index} target is not string|null")
+
+
+def _validate_statement_item(item: Any, *, statement_index: int) -> None:
+    if not isinstance(item, dict):
+        raise ValueError(f"Statement {statement_index} is not an object")
+
+    expected_keys = {
+        "type",
+        "author_label",
+        "system_number",
+        "inferred",
+        "statement",
+        "proof",
+        "equations",
+        "references",
+    }
+    actual_keys = set(item)
+    if actual_keys != expected_keys:
+        raise ValueError(
+            f"Statement {statement_index} keys mismatch: "
+            f"expected {sorted(expected_keys)}, got {sorted(actual_keys)}"
+        )
+
+    if item.get("type") not in STATEMENT_TYPES:
+        raise ValueError(f"Statement {statement_index} has invalid type")
+    if not _is_optional_string(item.get("author_label")):
+        raise ValueError(f"Statement {statement_index} author_label is not string|null")
+    if not _is_optional_string(item.get("system_number")):
+        raise ValueError(f"Statement {statement_index} system_number is not string|null")
+    if not isinstance(item.get("inferred"), bool):
+        raise ValueError(f"Statement {statement_index} inferred is not boolean")
+    if not isinstance(item.get("statement"), str):
+        raise ValueError(f"Statement {statement_index} statement is not a string")
+    if not _is_optional_string(item.get("proof")):
+        raise ValueError(f"Statement {statement_index} proof is not string|null")
+
+    equations = item.get("equations")
+    if not isinstance(equations, list) or not all(isinstance(equation, str) for equation in equations):
+        raise ValueError(f"Statement {statement_index} equations is not a string list")
+
+    references = item.get("references")
+    if not isinstance(references, list):
+        raise ValueError(f"Statement {statement_index} references is not a list")
+    for reference_index, reference in enumerate(references):
+        _validate_reference_item(reference, statement_index=statement_index, reference_index=reference_index)
+
+
+def _normalize_extraction_completion(source_file: Path, completion: dict[str, Any]) -> dict[str, Any]:
+    normalized = normalize_llm_payload(
+        {
+            "source_file": str(source_file),
+            "raw_completion": completion,
+        }
+    )
+    response = normalized.get("response")
+    if not isinstance(response, list):
+        raise ValueError("Normalized extraction response is not a list")
+    for statement_index, item in enumerate(response):
+        _validate_statement_item(item, statement_index=statement_index)
+    return normalized
 
 
 def find_split_files(input_path: Path) -> Iterator[Path]:
@@ -98,24 +205,26 @@ async def process_single_file(
 
             # Send to API and track time
             start_time = time.monotonic()
-            raw_completion = await send_to_openrouter(client, content, system_prompt, model)
+            completion = await send_to_openrouter(
+                client,
+                content,
+                system_prompt,
+                model,
+            )
+            normalized_output = _normalize_extraction_completion(split_file, completion)
 
-            # Save raw completion with source metadata
+            # Save normalized completion payload directly.
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_data = {
-                "source_file": str(split_file),
-                "raw_completion": raw_completion,
-            }
             output_path.write_text(
-                json.dumps(output_data, indent=2, ensure_ascii=False),
+                json.dumps(normalized_output, indent=2, ensure_ascii=False),
                 encoding="utf-8"
             )
             elapsed = time.monotonic() - start_time
 
             # Log useful summary
-            usage = raw_completion.get("usage")
+            usage = normalized_output.get("usage")
             token_info = ""
-            if usage:
+            if isinstance(usage, dict):
                 pt = usage.get("prompt_tokens", "?")
                 ct = usage.get("completion_tokens", "?")
                 token_info = f" (prompt: {pt}, completion: {ct}, {elapsed:.1f}s)"
@@ -252,7 +361,7 @@ async def process_files_async(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Process split markdown files using OpenRouter API.",
+        description="Process split markdown files using LiteLLM.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -293,7 +402,7 @@ Examples:
     parser.add_argument(
         "--model", "-m",
         default=DEFAULT_MODEL,
-        help=f"OpenRouter model to use (default: {DEFAULT_MODEL})",
+        help=f"Model to use via LiteLLM (default: {DEFAULT_MODEL})",
     )
     parser.add_argument(
         "--concurrency", "-c",

@@ -5,10 +5,12 @@ import logging
 import os
 import signal
 import sys
+from dataclasses import dataclass
+from typing import Any
 
-import httpx
 from dotenv import load_dotenv
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI, RateLimitError
+from litellm import acompletion
+from litellm.exceptions import APIConnectionError, APIError, RateLimitError
 
 load_dotenv()
 
@@ -24,17 +26,17 @@ logger = logging.getLogger(__name__)
 _shutdown_requested = False
 
 
-class HeaderLoggingTransport(httpx.AsyncHTTPTransport):
-    """Log retry hints when the API responds with rate limits."""
+@dataclass(slots=True)
+class LiteLLMClientConfig:
+    api_key: str
+    base_url: str
+    extra_headers: dict[str, str]
+    custom_llm_provider: str = "openai"
+    timeout: float = 1200.0
+    thinking: dict[str, Any] | None = None
 
-    async def handle_async_request(self, request):
-        response = await super().handle_async_request(request)
-        if response.status_code == 429:
-            logger.warning("429 Response headers: %s", dict(response.headers))
-            retry_after = response.headers.get("retry-after") or response.headers.get("Retry-After")
-            if retry_after:
-                logger.warning("  -> Retry-After header: %s", retry_after)
-        return response
+    async def close(self) -> None:
+        return None
 
 
 def reset_shutdown_requested() -> None:
@@ -63,8 +65,8 @@ def setup_signal_handlers(active_logger: logging.Logger | None = None) -> None:
     signal.signal(signal.SIGTERM, signal_handler)
 
 
-def get_client() -> AsyncOpenAI:
-    """Create an AsyncOpenAI client using the repo's environment settings."""
+def get_client() -> LiteLLMClientConfig:
+    """Create a LiteLLM client config using the repo's environment settings."""
     api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         raise ValueError(
@@ -73,41 +75,42 @@ def get_client() -> AsyncOpenAI:
         )
 
     base_url = os.getenv("LLM_BASE_URL", "https://api.z.ai/api/coding/paas/v4")
-    http_client = httpx.AsyncClient(
-        transport=HeaderLoggingTransport(),
-        timeout=httpx.Timeout(1200.0, connect=30.0),
-    )
-
-    return AsyncOpenAI(
-        base_url=base_url,
+    custom_llm_provider = os.getenv("LITELLM_CUSTOM_PROVIDER", "openai")
+    return LiteLLMClientConfig(
         api_key=api_key,
-        max_retries=0,
-        http_client=http_client,
+        base_url=base_url,
+        extra_headers={
+            "HTTP-Referer": "https://github.com/arxiv-coding-agent",
+            "X-Title": "ArXiv Coding Agent",
+        },
+        custom_llm_provider=custom_llm_provider,
+        thinking={"type": "enabled"},
     )
 
 
 async def send_to_openrouter(
-    client: AsyncOpenAI,
+    client: LiteLLMClientConfig,
     content: str,
     system_prompt: str,
     model: str,
 ) -> dict:
-    """Send a request to the OpenRouter-compatible endpoint with retries."""
+    """Send a request to the OpenAI-compatible endpoint with retries."""
     retry_delay = INITIAL_RETRY_DELAY
 
     for attempt in range(MAX_RETRIES):
         try:
-            completion = await client.chat.completions.create(
-                extra_headers={
-                    "HTTP-Referer": "https://github.com/arxiv-coding-agent",
-                    "X-Title": "ArXiv Coding Agent",
-                },
+            completion = await acompletion(
+                custom_llm_provider=client.custom_llm_provider,
+                base_url=client.base_url,
+                api_key=client.api_key,
+                timeout=client.timeout,
+                extra_headers=client.extra_headers,
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": content},
                 ],
-                extra_body={"thinking": {"type": "enabled"}},
+                extra_body={"thinking": client.thinking} if client.thinking else None,
             )
             return completion.model_dump()
 
@@ -129,7 +132,7 @@ async def send_to_openrouter(
                 continue
             raise
 
-        except APIStatusError as exc:
+        except APIError as exc:
             if attempt < MAX_RETRIES - 1 and exc.status_code >= 500:
                 logger.warning(
                     "API error %d (attempt %d/%d). Retrying in %.1fs...",

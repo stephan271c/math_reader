@@ -185,7 +185,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertIsNone(written["results"][1]["request"]["statement"])
             self.assertEqual(written["results"][1]["request"]["proof"], "By Theorem 2.")
             self.assertIsNone(written["results"][1]["response"])
-            self.assertEqual(written["results"][1]["raw_completion"]["usage"]["total_tokens"], 12)
+            self.assertEqual(written["results"][1]["usage"]["total_tokens"], 12)
+            self.assertEqual(written["results"][1]["finish_reason"], "stop")
+            self.assertGreater(written["results"][1]["raw_response_chars"], 0)
             self.assertIsNotNone(written["results"][1]["error"])
 
     def test_process_files_async_skip_existing_and_force_reprocess(self) -> None:

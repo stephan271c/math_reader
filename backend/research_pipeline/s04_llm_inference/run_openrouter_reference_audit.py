@@ -1,4 +1,4 @@
-"""Audit statement reference objects with OpenRouter-compatible requests.
+"""Audit statement reference objects with LiteLLM against an OpenAI-compatible API.
 
 This script reads normalized statement extraction payloads from
 ``llm_output/<source-model>/*_part_*.json``, sends one request per statement or
@@ -30,10 +30,10 @@ from backend.llm_io.openrouter import (
     send_to_openrouter,
     setup_signal_handlers,
 )
-from backend.llm_io.payloads import normalize_llm_payload
+from backend.llm_io.payloads import extract_response_text, normalize_llm_payload
 
 DEFAULT_MODEL = "GLM-5"
-DEFAULT_SOURCE_MODEL = "GLM-5" # where to read the parts jsons
+DEFAULT_SOURCE_MODEL = "GLM-5"  # where to read the parts jsons
 DEFAULT_PROMPT_FILE = "backend/prompts/extract_refs.md"
 DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
@@ -216,22 +216,9 @@ def build_statement_request_payload(source_part_path: Path, statement: dict[str,
     }
 
 
-def extract_usage(raw_completion: dict[str, Any]) -> Any:
-    usage = raw_completion.get("usage")
-    return usage if isinstance(usage, dict) else None
-
-
-def extract_finish_reason(raw_completion: dict[str, Any]) -> str | None:
-    choices = raw_completion.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return None
-    finish_reason = choices[0].get("finish_reason")
-    return finish_reason if isinstance(finish_reason, str) else None
-
-
-def parse_reference_response(source_file: str, raw_completion: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None, str | None]:
+def parse_reference_response(source_file: str, completion: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None, str | None]:
     try:
-        normalized = normalize_llm_payload({"source_file": source_file, "raw_completion": raw_completion})
+        normalized = normalize_llm_payload({"source_file": source_file, "raw_completion": completion})
     except Exception as exc:  # noqa: BLE001
         return None, None, str(exc)
 
@@ -241,6 +228,23 @@ def parse_reference_response(source_file: str, raw_completion: dict[str, Any]) -
     if not all(isinstance(item, dict) for item in response):
         return None, normalized, "parsed_response_contains_non_object_items"
     return [dict(item) for item in response], normalized, None
+
+
+def extract_completion_metadata(completion: dict[str, Any]) -> tuple[Any, str | None, int | None]:
+    usage = completion.get("usage")
+    if not isinstance(usage, dict):
+        usage = None
+
+    finish_reason = None
+    choices = completion.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        choice_finish_reason = choices[0].get("finish_reason")
+        if isinstance(choice_finish_reason, str):
+            finish_reason = choice_finish_reason
+
+    raw_response_text = extract_response_text(completion)
+    raw_response_chars = len(raw_response_text) if isinstance(raw_response_text, str) else None
+    return usage, finish_reason, raw_response_chars
 
 
 def build_system_prompt(prompt_text: str, batch_char_limit: int | None) -> str:
@@ -311,12 +315,12 @@ def build_statement_batch_jobs(statement_jobs: list[StatementJob], batch_char_li
 def build_statement_result(
     statement_job: StatementJob,
     *,
-    raw_completion: dict[str, Any] | None,
     response: Any,
     audited_references: list[dict[str, Any]] | None,
     audited_equations: list[str] | None,
     usage: Any,
     finish_reason: str | None,
+    raw_response_chars: int | None,
     error: str | None,
 ) -> dict[str, Any]:
     return {
@@ -327,12 +331,12 @@ def build_statement_result(
         "author_label": statement_job.author_label,
         "system_number": statement_job.system_number,
         "request": statement_job.request_payload,
-        "raw_completion": raw_completion,
         "response": response,
         "audited_references": audited_references,
         "audited_equations": audited_equations,
         "usage": usage,
         "finish_reason": finish_reason,
+        "raw_response_chars": raw_response_chars,
         "error": error,
     }
 
@@ -517,12 +521,12 @@ async def process_statement_batch_job(
             return [
                 build_statement_result(
                     statement_job,
-                    raw_completion=None,
                     response=None,
                     audited_references=None,
                     audited_equations=None,
                     usage=None,
                     finish_reason=None,
+                    raw_response_chars=None,
                     error="Shutdown requested",
                 )
                 for statement_job in batch_job.statement_jobs
@@ -542,12 +546,24 @@ async def process_statement_batch_job(
 
         try:
             start_time = time.monotonic()
-            raw_completion = await send_to_openrouter(client, content, system_prompt, model)
-            parsed_response, normalized, parse_error = parse_reference_response(str(batch_job.source_part_path), raw_completion)
+            completion = await send_to_openrouter(
+                client,
+                content,
+                system_prompt,
+                model,
+            )
+            parsed_response, normalized, parse_error = parse_reference_response(
+                str(batch_job.source_part_path),
+                completion,
+            )
             elapsed = time.monotonic() - start_time
-            usage = normalized.get("usage") if isinstance(normalized, dict) else extract_usage(raw_completion)
+            fallback_usage, fallback_finish_reason, fallback_raw_response_chars = extract_completion_metadata(completion)
+            usage = normalized.get("usage") if isinstance(normalized, dict) else fallback_usage
             finish_reason = (
-                normalized.get("finish_reason") if isinstance(normalized, dict) else extract_finish_reason(raw_completion)
+                normalized.get("finish_reason") if isinstance(normalized, dict) else fallback_finish_reason
+            )
+            raw_response_chars = (
+                normalized.get("raw_response_chars") if isinstance(normalized, dict) else fallback_raw_response_chars
             )
 
             token_info = ""
@@ -575,12 +591,12 @@ async def process_statement_batch_job(
                 return [
                     build_statement_result(
                         statement_job,
-                        raw_completion=raw_completion,
                         response=None,
                         audited_references=None,
                         audited_equations=None,
                         usage=usage,
                         finish_reason=finish_reason,
+                        raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
                         error=parse_error,
                     )
                     for statement_job in batch_job.statement_jobs
@@ -591,12 +607,12 @@ async def process_statement_batch_job(
                 return [
                     build_statement_result(
                         statement_job,
-                        raw_completion=raw_completion,
                         response=batched_results.get(statement_job.statement_index),
                         audited_references=(batched_results.get(statement_job.statement_index) or {}).get("references"),
                         audited_equations=(batched_results.get(statement_job.statement_index) or {}).get("equations"),
                         usage=usage,
                         finish_reason=finish_reason,
+                        raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
                         error=None,
                     )
                     for statement_job in batch_job.statement_jobs
@@ -607,12 +623,12 @@ async def process_statement_batch_job(
             return [
                 build_statement_result(
                     batch_job.statement_jobs[0],
-                    raw_completion=raw_completion,
                     response=parsed_response,
                     audited_references=audited_references,
                     audited_equations=audited_equations,
                     usage=usage,
                     finish_reason=finish_reason,
+                    raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
                     error=audit_error,
                 )
             ]
@@ -621,12 +637,12 @@ async def process_statement_batch_job(
             return [
                 build_statement_result(
                     statement_job,
-                    raw_completion=None,
                     response=None,
                     audited_references=None,
                     audited_equations=None,
                     usage=None,
                     finish_reason=None,
+                    raw_response_chars=None,
                     error=str(exc),
                 )
                 for statement_job in batch_job.statement_jobs
@@ -824,7 +840,7 @@ async def process_files_async(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Audit statement reference objects with concurrent OpenRouter requests.",
+        description="Audit statement reference objects with concurrent LiteLLM requests.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -858,7 +874,7 @@ Examples:
         "--model",
         "-m",
         default=DEFAULT_MODEL,
-        help=f"OpenRouter model to use (default: {DEFAULT_MODEL})",
+        help=f"Model to use via LiteLLM (default: {DEFAULT_MODEL})",
     )
     parser.add_argument(
         "--source-model",
