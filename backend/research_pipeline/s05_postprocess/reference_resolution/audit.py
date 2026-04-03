@@ -7,7 +7,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP, ReferencePolicy
-from backend.latex_utils.normalization import (
+from backend.latex_utils.reference_normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )

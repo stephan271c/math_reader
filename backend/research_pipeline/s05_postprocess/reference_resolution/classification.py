@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP
-from backend.latex_utils.normalization import (
+from backend.latex_utils.reference_normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )

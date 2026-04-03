@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from backend.latex_utils.normalization import normalize_label_canonical as normalize_label
+from backend.latex_utils.reference_normalization import normalize_label_canonical as normalize_label
 from backend.statement_verifier.normalize import normalize_statement_text
 from backend.statement_verifier.scoring import score_statements
 

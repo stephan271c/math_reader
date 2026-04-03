@@ -9,7 +9,7 @@ from typing import Any
 
 from backend.latex_utils.core import LABEL_RE
 from backend.latex_utils.environment_discovery import ALL_ENV_NAMES, ENV_TO_TYPE
-from backend.latex_utils.normalization import normalize_reference_label_verbatim
+from backend.latex_utils.reference_normalization import normalize_reference_label_verbatim
 from backend.latex_utils.statement_text import (
     extract_trailing_proof_with_offset,
     is_position_commented,

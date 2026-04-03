@@ -13,7 +13,7 @@ from .core import (
 )
 from .bibliography import extract_bibliography_registry
 from .environment_discovery import discover_statement_environments
-from .normalization import (
+from .reference_normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
     normalize_reference_label_canonical,
@@ -21,7 +21,7 @@ from .normalization import (
     normalize_type,
 )
 from .reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from .text_normalization import (
+from .tex_normalization import (
     LATEX_COMMAND_TOKEN_MAP,
     has_unescaped_comment,
     is_position_commented,

@@ -4,8 +4,8 @@ import re
 from typing import Any
 
 from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP
-from backend.latex_utils.normalization import normalize_reference_label_canonical as normalize_reference_label
-from backend.latex_utils.normalization import normalize_type
+from backend.latex_utils.reference_normalization import normalize_reference_label_canonical as normalize_reference_label
+from backend.latex_utils.reference_normalization import normalize_type
 from backend.latex_utils.reference_parsing import parse_equation_labels
 
 TYPE_TOKEN_RE = re.compile(

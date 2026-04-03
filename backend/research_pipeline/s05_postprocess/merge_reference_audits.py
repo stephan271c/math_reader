@@ -11,7 +11,7 @@ from typing import Any
 
 from backend.latex_utils.core import build_reference_policy
 from backend.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from backend.latex_utils.normalization import normalize_reference_label_canonical, normalize_type
+from backend.latex_utils.reference_normalization import normalize_reference_label_canonical, normalize_type
 from backend.latex_utils.reference_parsing import (
     extract_citation_items,
     parse_absolute_reference,

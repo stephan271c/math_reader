@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from backend.latex_utils.normalization import (
+from backend.latex_utils.reference_normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,

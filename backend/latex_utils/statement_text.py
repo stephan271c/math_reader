@@ -6,7 +6,7 @@ import re
 from bisect import bisect_right
 
 from .grammar import ALL_ENV_NAMES, END_COMMAND_TO_ENV, PROOF_MARKERS, STATEMENT_DELIMITER_RE
-from .text_normalization import is_position_commented
+from .tex_normalization import is_position_commented
 
 
 def normalize_shorthand_env_endings(tex_content: str) -> str:

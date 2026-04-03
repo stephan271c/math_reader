@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from typing import Any
 
 LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
@@ -140,9 +141,16 @@ def strip_remaining_latex(text: str) -> str:
     return text
 
 
-def normalize_latex_text(text: Any) -> str:
+def normalize_latex_text(
+    text: Any,
+    *,
+    preprocess: Callable[[str], str] | None = None,
+) -> str:
     normalized = unicodedata.normalize("NFKC", str(text or ""))
-    normalized = strip_latex_comments(normalized)
+    if preprocess is not None:
+        normalized = preprocess(normalized)
+    else:
+        normalized = strip_latex_comments(normalized)
     normalized = strip_citations_and_refs(normalized)
     normalized = normalized.lower().replace("\n", " ")
     normalized = normalize_operators(normalized)

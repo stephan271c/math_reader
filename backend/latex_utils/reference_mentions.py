@@ -7,7 +7,7 @@ from typing import Any
 
 from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, ReferencePolicy, REF_COMMAND_RE
 from .grammar import EQUATION_LABEL_GROUP, EQUATION_MENTION_RE
-from .normalization import (
+from .reference_normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,

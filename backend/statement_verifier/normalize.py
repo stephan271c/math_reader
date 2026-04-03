@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from typing import Any
 
-from backend.latex_utils.text_normalization import (
+from backend.latex_utils.tex_normalization import (
     LATEX_COMMAND_TOKEN_MAP,
     RE as LATEX_TEXT_RE,
-    join_spaced_letters,
+    normalize_latex_text,
     normalize_operators,
     replace_latex_command,
     strip_citations_and_refs,
@@ -35,24 +34,12 @@ def strip_comments_and_labels(text: str) -> str:
 
 
 def normalize_statement_text(text: Any) -> str:
-    normalized = unicodedata.normalize("NFKC", str(text or ""))
-    normalized = strip_comments_and_labels(normalized)
-    normalized = strip_citations_and_refs(normalized)
-    normalized = normalized.lower().replace("\n", " ")
-    normalized = normalize_operators(normalized)
-    normalized = strip_latex_delimiters(normalized)
-    normalized = unwrap_format_commands(normalized)
-    normalized = strip_remaining_latex(normalized)
-    normalized = RE["spaced_letters"].sub(join_spaced_letters, normalized)
-    normalized = re.sub(r"[^a-z0-9_]+", " ", normalized)
-    normalized = re.sub(r"\s+", " ", normalized).strip()
-    return normalized
+    return normalize_latex_text(text, preprocess=strip_comments_and_labels)
 
 
 __all__ = [
     "LATEX_COMMAND_TOKEN_MAP",
     "RE",
-    "join_spaced_letters",
     "normalize_operators",
     "normalize_statement_text",
     "replace_latex_command",

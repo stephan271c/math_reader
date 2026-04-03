@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from backend.latex_utils.normalization import (
+from backend.latex_utils.reference_normalization import (
     normalize_label_canonical as normalize_label,
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,

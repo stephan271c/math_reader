@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from backend.latex_utils.core import REF_COMMAND_RE
-from backend.latex_utils.normalization import normalize_reference_label_canonical, normalize_type
+from backend.latex_utils.reference_normalization import normalize_reference_label_canonical, normalize_type
 from backend.latex_utils.reference_parsing import (
     extract_citation_items,
     extract_locator_from_citation_group,

@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
 from .grammar import BRACKET_GROUP_RE, EQUATION_LABEL_GROUP
-from .normalization import normalize_reference_label_canonical
+from .reference_normalization import normalize_reference_label_canonical
 
 ABSOLUTE_REFERENCE_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"

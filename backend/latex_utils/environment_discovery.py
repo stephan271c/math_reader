@@ -11,8 +11,8 @@ from .grammar import (
     NEWTHEOREM_RE,
     SPNEWTHEOREM_RE,
 )
-from .normalization import normalize_type
-from .text_normalization import is_position_commented
+from .reference_normalization import normalize_type
+from .tex_normalization import is_position_commented
 
 
 def _declaretheorem_title(options: str) -> str | None:
