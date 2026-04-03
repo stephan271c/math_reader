@@ -6,14 +6,17 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from backend.latex_utils.citation_parsing import extract_citation_token, parse_citation_groups
 from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP, ReferencePolicy
 from backend.latex_utils.normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
 from backend.latex_utils.reference_mentions import extract_references_from_text
-from backend.latex_utils.reference_parsing import parse_absolute_reference
+from backend.latex_utils.reference_parsing import (
+    extract_citation_token,
+    parse_absolute_reference,
+    parse_citation_groups,
+)
 from backend.statement_verifier.normalize import normalize_statement_text
 
 from .classification import (

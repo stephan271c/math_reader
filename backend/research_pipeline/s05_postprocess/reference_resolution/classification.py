@@ -3,19 +3,20 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from backend.latex_utils.citation_parsing import (
-    extract_citation_items,
-    extract_citation_token,
-    extract_locator_from_citation_group,
-    parse_citation_groups,
-    should_skip_semantic_citation_parse,
-)
 from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP
 from backend.latex_utils.normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from backend.latex_utils.reference_parsing import parse_absolute_reference, parse_equation_labels
+from backend.latex_utils.reference_parsing import (
+    extract_citation_items,
+    extract_citation_token,
+    extract_locator_from_citation_group,
+    parse_absolute_reference,
+    parse_citation_groups,
+    parse_equation_labels,
+    should_skip_semantic_citation_parse,
+)
 
 TYPE_KEYWORD_RE = re.compile(rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})\b", re.IGNORECASE)
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from backend.latex_utils.citation_parsing import (
+from backend.latex_utils.reference_parsing import (
     extract_citation_items,
     extract_citation_token,
     extract_locator_from_citation_group,

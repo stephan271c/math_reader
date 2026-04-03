@@ -366,7 +366,7 @@ def _resolve_primary_absolute_reference(
         selected_labels = [target_label]
         method = "absolute_target_registry"
     elif parsed_type == "assumption":
-        from backend.latex_utils.citation_parsing import parse_assumption_labels
+        from backend.latex_utils.reference_parsing import parse_assumption_labels
 
         assumption_labels = [normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))]
         selected_labels = [lbl for lbl in assumption_labels if lbl]

@@ -11,16 +11,6 @@ from .core import (
     TYPE_ALIASES,
     build_reference_policy,
 )
-from .citation_parsing import (
-    extract_citation_items,
-    extract_citation_token,
-    extract_locator_from_citation_group,
-    parse_assumption_labels,
-    parse_citation_command_items,
-    parse_citation_groups,
-    parse_pure_citation,
-    should_skip_semantic_citation_parse,
-)
 from .bibliography import extract_bibliography_registry
 from .environment_discovery import discover_statement_environments
 from .normalization import (
@@ -54,11 +44,19 @@ from .statement_text import (
     split_statement_and_proof_with_offset,
 )
 from .reference_parsing import (
+    extract_citation_items,
+    extract_citation_token,
+    extract_locator_from_citation_group,
     find_absolute_references,
+    parse_assumption_labels,
     parse_absolute_reference,
     parse_bracket_citation_items,
+    parse_citation_command_items,
+    parse_citation_groups,
     parse_equation_labels,
+    parse_pure_citation,
     parse_sub_locator,
+    should_skip_semantic_citation_parse,
 )
 
 __all__ = [
