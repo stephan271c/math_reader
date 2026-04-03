@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.latex_utils.citation_parsing import extract_citation_items
+from backend.latex_utils.core import build_reference_policy
 from backend.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
 from backend.latex_utils.normalization import normalize_reference_label_canonical, normalize_type
-from backend.latex_utils.reference_policy import build_reference_policy
 from backend.latex_utils.reference_parsing import parse_absolute_reference, parse_equation_labels
 from backend.llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
 from ..s04_llm_inference.run_openrouter_reference_audit import collect_source_part_files

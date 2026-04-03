@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from backend.latex_utils.aliases import ABSOLUTE_TYPE_GROUP
 from backend.latex_utils.citation_parsing import (
     extract_citation_items,
     extract_citation_token,
@@ -11,6 +10,7 @@ from backend.latex_utils.citation_parsing import (
     parse_citation_groups,
     should_skip_semantic_citation_parse,
 )
+from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP
 from backend.latex_utils.normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,

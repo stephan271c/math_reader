@@ -5,33 +5,8 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 
-from .aliases import STATEMENT_ENVIRONMENTS
+from .grammar import ALL_ENV_NAMES, END_COMMAND_TO_ENV, PROOF_MARKERS, STATEMENT_DELIMITER_RE
 from .text_normalization import is_position_commented
-
-ALL_ENV_NAMES: list[str] = []
-for env_names in STATEMENT_ENVIRONMENTS.values():
-    ALL_ENV_NAMES.extend(env_names)
-
-PROOF_MARKERS = (
-    re.compile(r"\\begin\{proof\*?\}", re.IGNORECASE),
-    re.compile(r"\\proof\b", re.IGNORECASE),
-    re.compile(r"(?:^|\n)\s*proof\.?(?=\s|$)", re.IGNORECASE),
-)
-
-END_COMMAND_TO_ENV = {
-    "et": "theorem",
-    "el": "lemma",
-    "ep": "proposition",
-    "ec": "corollary",
-    "ed": "definition",
-}
-
-STATEMENT_DELIMITER_RE = re.compile(
-    r"\\(?:begin|end)\{(?:"
-    + "|".join(re.escape(name) for name in ALL_ENV_NAMES)
-    + r"|proof\*?)\}",
-    re.IGNORECASE,
-)
 
 
 def normalize_shorthand_env_endings(tex_content: str) -> str:

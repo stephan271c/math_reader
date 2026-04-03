@@ -5,13 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .aliases import ABSOLUTE_TYPE_GROUP
+from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE
+from .grammar import BRACKET_GROUP_RE
 from .normalization import normalize_reference_label_canonical
-from .patterns import CITE_COMMAND_RE
 
 SIMPLE_NUMERIC_CITATION_RE = re.compile(r"^\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]$")
 PURE_CITATION_RE = re.compile(r"^\[\s*([^\]]+)\s*\]$")
-BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
 ASSUMPTION_BLOCK_RE = re.compile(r"^\s*assumptions?\b(?P<body>.*)$", re.IGNORECASE)
 ASSUMPTION_RANGE_RE = re.compile(r"(?P<start>\d+)\s*-\s*(?P<end>\d+)")
 TYPE_WITH_LABEL_RE = re.compile(

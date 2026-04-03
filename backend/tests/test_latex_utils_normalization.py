@@ -7,7 +7,7 @@ from backend.latex_utils.normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from backend.latex_utils.patterns import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from backend.latex_utils.core import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
 from backend.latex_utils.text_normalization import is_position_commented, normalize_latex_text, strip_latex_comments
 
 

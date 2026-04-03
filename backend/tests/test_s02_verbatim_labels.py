@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.latex_utils.reference_policy import ReferencePolicy
+from backend.latex_utils.core import ReferencePolicy
 from backend.research_pipeline.s02_tex_extract.latex_parser.reference_linking import link_references
 from backend.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import parse_statements
 

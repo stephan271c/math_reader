@@ -5,27 +5,17 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .aliases import ABSOLUTE_TYPE_GROUP
+from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, ReferencePolicy, REF_COMMAND_RE
+from .grammar import EQUATION_LABEL_GROUP, EQUATION_MENTION_RE
 from .normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from .patterns import CITE_COMMAND_RE, REF_COMMAND_RE
 from .reference_parsing import (
     find_absolute_references,
     parse_bracket_citation_items,
     parse_equation_labels,
-)
-from .reference_policy import ReferencePolicy
-
-EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
-EQUATION_MENTION_RE = re.compile(
-    r"(?:\b(?:Eq(?:uation)?|System|Formula|Identity|Estimate)s?\.?\s*)?"
-    rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
-    rf"(?:\s*\(\s*[a-zivxlcdm]+\s*\))?"
-    rf"(?:\s*(?:,|and|or|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*(?:\(\s*[a-zivxlcdm]+\s*\))?)*",
-    re.IGNORECASE,
 )
 TEXTUAL_LABEL_TOKEN = (
     r"(?:"

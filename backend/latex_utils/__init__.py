@@ -1,6 +1,16 @@
 """Shared LaTeX normalization and reference parsing helpers."""
 
-from .aliases import ABSOLUTE_TYPE_GROUP, STATEMENT_ENVIRONMENTS, TYPE_ALIASES
+from .core import (
+    ABSOLUTE_TYPE_GROUP,
+    BIBITEM_RE,
+    CITE_COMMAND_RE,
+    LABEL_RE,
+    REF_COMMAND_RE,
+    ReferencePolicy,
+    STATEMENT_ENVIRONMENTS,
+    TYPE_ALIASES,
+    build_reference_policy,
+)
 from .citation_parsing import (
     extract_citation_items,
     extract_citation_token,
@@ -20,9 +30,7 @@ from .normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from .patterns import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
 from .reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from .reference_policy import ReferencePolicy, build_reference_policy
 from .text_normalization import (
     LATEX_COMMAND_TOKEN_MAP,
     has_unescaped_comment,

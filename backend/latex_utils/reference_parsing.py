@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from .aliases import ABSOLUTE_TYPE_GROUP
-from .patterns import CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from .grammar import BRACKET_GROUP_RE, EQUATION_LABEL_GROUP
 
 ABSOLUTE_REFERENCE_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"
@@ -22,7 +22,6 @@ ABSOLUTE_REFERENCE_RE = re.compile(
     re.IGNORECASE,
 )
 EQUATION_PAREN_SEGMENT_RE = re.compile(r"\(\s*([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\s*\)")
-EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
 EQUATION_SUFFIX_STYLE_RE = re.compile(
     rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*(?:[ivxlcdm]+|[a-z])\s*\)\s*$",
     re.IGNORECASE,
@@ -33,7 +32,6 @@ EQUATION_STYLE_RE = re.compile(
     rf"(?:\s*(?:,|and|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\))*\s*$",
     re.IGNORECASE,
 )
-BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
 SUB_LOCATOR_RE = re.compile(
     r"\b(?P<label>item|case|part|step|clause)\s*\(?\s*(?P<value>[ivxlcdm]+|[a-z]|\d+)\s*\)?",
     re.IGNORECASE,

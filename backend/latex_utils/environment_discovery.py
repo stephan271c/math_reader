@@ -2,49 +2,17 @@
 
 from __future__ import annotations
 
-import re
-
-from .aliases import STATEMENT_ENVIRONMENTS
+from .grammar import (
+    ALL_ENV_NAMES,
+    DECLARETHEOREM_NAME_RE,
+    DECLARETHEOREM_RE,
+    ENV_TO_TYPE,
+    NEWMDTHEOREMENV_RE,
+    NEWTHEOREM_RE,
+    SPNEWTHEOREM_RE,
+)
 from .normalization import normalize_type
 from .text_normalization import is_position_commented
-
-ALL_ENV_NAMES: list[str] = []
-for env_names in STATEMENT_ENVIRONMENTS.values():
-    ALL_ENV_NAMES.extend(env_names)
-
-ENV_TO_TYPE: dict[str, str] = {}
-for canonical, variants in STATEMENT_ENVIRONMENTS.items():
-    for variant in variants:
-        ENV_TO_TYPE[variant] = canonical
-
-NEWTHEOREM_RE = re.compile(
-    r"\\newtheorem\*?\{(?P<env>[^}]+)\}"
-    r"(?:\[[^\]]+\])?"
-    r"\{(?P<title>[^}]*)\}"
-    r"(?:\[[^\]]+\])?",
-    re.IGNORECASE,
-)
-DECLARETHEOREM_RE = re.compile(
-    r"\\declaretheorem(?:\[(?P<options>[^\]]*)\])?\{(?P<env>[^}]+)\}",
-    re.IGNORECASE,
-)
-DECLARETHEOREM_NAME_RE = re.compile(
-    r"(?:^|,)\s*name\s*=\s*(?P<value>\{[^{}]*\}|[^,\]]+)",
-    re.IGNORECASE,
-)
-SPNEWTHEOREM_RE = re.compile(
-    r"\\spnewtheorem\*?\{(?P<env>[^}]+)\}\{(?P<title>[^}]*)\}",
-    re.IGNORECASE,
-)
-NEWMDTHEOREMENV_RE = re.compile(
-    r"\\newmdtheoremenv\*?"
-    r"(?:\[[^\]]+\])?"
-    r"\{(?P<env>[^}]+)\}"
-    r"(?:\[[^\]]+\])?"
-    r"\{(?P<title>[^}]*)\}"
-    r"(?:\[[^\]]+\])?",
-    re.IGNORECASE,
-)
 
 
 def _declaretheorem_title(options: str) -> str | None:

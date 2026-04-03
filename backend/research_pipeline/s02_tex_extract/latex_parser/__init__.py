@@ -22,8 +22,8 @@ __all__ = [
 ]
 
 _EXPORT_MODULES = {
-    "ReferencePolicy": "backend.latex_utils.reference_policy",
-    "build_reference_policy": "backend.latex_utils.reference_policy",
+    "ReferencePolicy": "backend.latex_utils.core",
+    "build_reference_policy": "backend.latex_utils.core",
     "build_global_label_index": ".label_index",
     "_collect_blocked_spans": ".statement_extraction",
     "_strip_internal_statement_fields": ".cleanup",
