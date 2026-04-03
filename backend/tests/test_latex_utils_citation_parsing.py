@@ -29,6 +29,17 @@ def test_multi_bracket_citation_groups_are_preserved() -> None:
     assert [group["citation_items"] for group in groups] == [["17"], ["15"]]
 
 
+def test_parse_citation_groups_accepts_colon_keys() -> None:
+    groups = parse_citation_groups("[foo:bar, Thm. 1.6]")
+    assert groups == [
+        {
+            "payload": "foo:bar, Thm. 1.6",
+            "citation_items": ["foo:bar"],
+            "locator_text": "Thm. 1.6",
+        }
+    ]
+
+
 def test_extract_citation_token_uses_existing_or_first_group() -> None:
     assert extract_citation_token("[AB16, Thm. 1.6]", "[AB16]") == "[AB16]"
     assert extract_citation_token("[AB16, Thm. 1.6]", None) == "[AB16, Thm. 1.6]"

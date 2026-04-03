@@ -8,7 +8,6 @@ from backend.latex_utils.normalization import (
 from backend.latex_utils.reference_parsing import (
     find_absolute_references,
     parse_absolute_reference,
-    parse_bracket_citation_items,
     parse_equation_labels,
     parse_sub_locator,
 )
@@ -78,11 +77,6 @@ def test_parse_equation_labels_uses_given_normalizer() -> None:
 
     assert canonical == ["a.2"]
     assert verbatim == ["A.2"]
-
-
-def test_parse_bracket_citation_items() -> None:
-    assert parse_bracket_citation_items("[AB16, 12, nope-!, CD-7]") == ["AB16", "12", "CD-7"]
-
 
 def test_parse_sub_locator_extracts_item_marker() -> None:
     assert parse_sub_locator("Lemma 4, item iii)") == "item iii"

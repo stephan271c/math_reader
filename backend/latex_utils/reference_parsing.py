@@ -100,7 +100,7 @@ def _is_citation_id_token(token: str) -> bool:
     stripped = token.strip()
     if not stripped:
         return False
-    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*|\d+", stripped))
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9:-]*|\d+", stripped))
 
 
 def _is_locator_token(token: str) -> bool:
@@ -226,26 +226,6 @@ def parse_equation_labels(
         return labels
 
     return []
-
-
-def parse_bracket_citation_items(raw_text: Any) -> list[str]:
-    if not isinstance(raw_text, str):
-        return []
-
-    items: list[str] = []
-    seen: set[str] = set()
-    for payload in _extract_bracket_groups(raw_text):
-        tokens = [token.strip() for token in payload.split(",") if token.strip()]
-        if not tokens:
-            continue
-        for token in tokens:
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9:-]*|\d+", token):
-                continue
-            if token not in seen:
-                seen.add(token)
-                items.append(token)
-
-    return items
 
 
 def parse_sub_locator(raw_text: Any) -> str | None:

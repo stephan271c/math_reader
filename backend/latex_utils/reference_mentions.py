@@ -14,7 +14,7 @@ from .normalization import (
 )
 from .reference_parsing import (
     find_absolute_references,
-    parse_bracket_citation_items,
+    parse_citation_groups,
     parse_equation_labels,
 )
 TEXTUAL_LABEL_TOKEN = (
@@ -222,16 +222,22 @@ def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy
             )
 
     if reference_policy.enable_bracket_citations:
-        for item in parse_bracket_citation_items(text):
-            refs.append(
-                {
-                    "raw": f"[{item}]",
-                    "kind": "semantic",
-                    "citation": f"[{item}]",
-                    "target": None,
-                    "_citation_item": item,
-                }
-            )
+        seen_items: set[str] = set()
+        for group in parse_citation_groups(text):
+            for item in group.get("citation_items", []):
+                normalized_item = str(item).strip()
+                if not normalized_item or normalized_item in seen_items:
+                    continue
+                seen_items.add(normalized_item)
+                refs.append(
+                    {
+                        "raw": f"[{normalized_item}]",
+                        "kind": "semantic",
+                        "citation": f"[{normalized_item}]",
+                        "target": None,
+                        "_citation_item": normalized_item,
+                    }
+                )
 
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str | None]] = set()
