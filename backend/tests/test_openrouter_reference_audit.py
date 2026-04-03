@@ -24,8 +24,6 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             / "processed_output"
             / "1-100"
             / "1234.56789"
-            / "1234.56789"
-            / "1234.56789"
             / "llm_output"
             / "GLM-5"
         )

@@ -17,8 +17,6 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             / "processed_output"
             / bucket
             / paper_id
-            / paper_id
-            / paper_id
             / "llm_output"
             / "GLM-5"
         )

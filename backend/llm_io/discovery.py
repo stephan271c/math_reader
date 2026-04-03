@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 from typing import Iterator
 
+from .model_paths import extract_paper_id_from_part_path
+
 PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 
 
@@ -33,14 +35,11 @@ def iter_llm_part_json_files(input_path: Path, include_reports: bool = False) ->
 
 
 def discover_paper_ids_from_llm_parts(processed_dir: Path) -> list[str]:
-    """Discover paper IDs from paths containing llm_output/*_part_*.json artifacts."""
+    """Discover paper IDs from llm_output part filenames."""
     paper_ids: set[str] = set()
     for path in iter_llm_part_json_files(processed_dir):
-        llm_idx: int | None = None
-        for idx, part in enumerate(path.parts):
-            if part == "llm_output":
-                llm_idx = idx
-        if llm_idx is None or llm_idx == 0:
+        try:
+            paper_ids.add(extract_paper_id_from_part_path(path))
+        except ValueError:
             continue
-        paper_ids.add(path.parts[llm_idx - 1])
     return sorted(paper_ids)

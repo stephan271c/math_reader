@@ -18,7 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from backend.llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
+from backend.llm_io.model_paths import (
+    extract_paper_id_from_part_path,
+    llm_output_path_for_reference_audit,
+    sanitize_model_name,
+)
 from backend.llm_io.openrouter import (
     get_client,
     is_shutdown_requested,
@@ -143,7 +147,7 @@ def collect_source_part_files(input_paths: list[Path], source_model: str) -> lis
 
 
 def extract_paper_id(source_part_path: Path) -> str:
-    return source_part_path.stem.split("_part_", 1)[0]
+    return extract_paper_id_from_part_path(source_part_path)
 
 
 def normalize_optional_str(value: Any) -> str | None:

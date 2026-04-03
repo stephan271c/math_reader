@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from backend.llm_io.discovery import iter_llm_part_json_files
+from backend.llm_io.model_paths import find_llm_model_dir, find_llm_output_dir
 
 from .normalize import RE, normalize_statement_text
 from .types import (
@@ -45,17 +46,8 @@ def find_all_statements_files(data_dir: Path) -> list[Path]:
 
 
 def find_llm_output_dirs(paper_id: str, processed_dir: Path) -> list[Path]:
-    return sorted(
-        {
-            path
-            for pattern in (
-                f"{paper_id}/{paper_id}/{paper_id}/llm_output",
-                f"*/{paper_id}/{paper_id}/{paper_id}/llm_output",
-            )
-            for path in processed_dir.glob(pattern)
-            if path.is_dir()
-        }
-    )
+    llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
+    return [llm_output_dir] if llm_output_dir is not None else []
 
 
 def load_gold_paper(path: Path) -> GoldPaper:
@@ -211,17 +203,10 @@ def candidates_to_gold_statements(candidates: list[Candidate]) -> list[GoldState
 def find_llm_subdir(paper_id: str, processed_dir: Path, llm_name: str) -> Path | None:
     """Locate a specific LLM's output directory for a paper.
 
-    Searches patterns like ``<processed_dir>/*/<paper>/<paper>/<paper>/llm_output/<llm_name>``
-    and returns the first matching directory, or ``None`` if not found.
+    Searches flat-layout paths like ``<processed_dir>/<bucket>/<paper>/llm_output/<llm_name>``
+    or ``<processed_dir>/<paper>/llm_output/<llm_name>`` and returns the first match.
     """
-    for pattern in (
-        f"{paper_id}/{paper_id}/{paper_id}/llm_output/{llm_name}",
-        f"*/{paper_id}/{paper_id}/{paper_id}/llm_output/{llm_name}",
-    ):
-        matches = sorted(p for p in processed_dir.glob(pattern) if p.is_dir())
-        if matches:
-            return matches[0]
-    return None
+    return find_llm_model_dir(processed_dir, paper_id, llm_name)
 
 
 def load_resolved_reference_data(

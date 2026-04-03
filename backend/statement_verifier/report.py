@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from backend.llm_io.model_paths import default_report_path
+
 from .scoring import is_covered_match, is_full_match
 from .types import (
     CandidateReport,
@@ -81,6 +83,7 @@ def resolve_report_path(
         return llm_output_dirs[0] / report_name
 
     bucket = statements_path.parent.parent.name
-    output_dir = processed_dir / bucket / paper_id / paper_id / paper_id / "llm_output"
+    output_path = default_report_path(processed_dir, paper_id, report_name, bucket=bucket)
+    output_dir = output_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
-    return output_dir / report_name
+    return output_path

@@ -18,7 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--processed-dir",
         type=Path,
         required=True,
-        help="Path to processed tree containing */<paper>/<paper>/<paper>/llm_output/*.json",
+        help="Path to processed tree containing <bucket>/<paper>/llm_output/*.json",
     )
     parser.add_argument("--model", type=str, help="Specific model subdirectory in llm_output to verify (e.g., GLM-5).")
     parser.add_argument("--report-name", default="verification_report.json")

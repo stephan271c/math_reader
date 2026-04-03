@@ -57,7 +57,7 @@ class TestFindLlmSubdir(unittest.TestCase):
     def test_finds_existing_dir(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paper_id = "1234.56789"
-            llm_dir = Path(tmpdir) / paper_id / paper_id / paper_id / "llm_output" / "MyLLM"
+            llm_dir = Path(tmpdir) / "1-100" / paper_id / "llm_output" / "MyLLM"
             llm_dir.mkdir(parents=True)
 
             result = find_llm_subdir(paper_id, Path(tmpdir), "MyLLM")
@@ -74,7 +74,7 @@ class TestCompareLlmsForPaper(unittest.TestCase):
     """End-to-end test of the per-paper comparison function."""
 
     def _setup_paper(self, tmpdir: str, paper_id: str, llm_name: str, statements: list[dict]) -> None:
-        llm_dir = Path(tmpdir) / paper_id / paper_id / paper_id / "llm_output" / llm_name
+        llm_dir = Path(tmpdir) / "1-100" / paper_id / "llm_output" / llm_name
         llm_dir.mkdir(parents=True, exist_ok=True)
         payload = {"response": statements}
         (llm_dir / f"{paper_id}_part_001.json").write_text(

@@ -23,8 +23,6 @@ class VerifyGoldSetTests(unittest.TestCase):
             / "processed_output"
             / bucket
             / paper_id
-            / paper_id
-            / paper_id
             / "llm_output"
         )
         data_paper_dir.mkdir(parents=True, exist_ok=True)

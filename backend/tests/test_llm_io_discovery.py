@@ -9,8 +9,8 @@ from backend.llm_io.discovery import discover_paper_ids_from_llm_parts, iter_llm
 
 class DiscoveryTests(unittest.TestCase):
     def _setup_tree(self, root: Path) -> tuple[Path, Path, Path, Path]:
-        model_a = root / "processed_output" / "1-100" / "1234.56789" / "1234.56789" / "1234.56789" / "llm_output" / "A"
-        model_b = root / "processed_output" / "1-100" / "9999.00001" / "9999.00001" / "9999.00001" / "llm_output" / "B"
+        model_a = root / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "A"
+        model_b = root / "processed_output" / "1-100" / "9999.00001" / "llm_output" / "B"
         llm_output = model_a.parent
 
         model_a.mkdir(parents=True, exist_ok=True)
