@@ -12,19 +12,18 @@ from backend.latex_utils.reference_normalization import (
     normalize_type,
 )
 from backend.latex_utils.reference_mentions import extract_references_from_text
+from backend.latex_utils.reference_expansion import expand_grouped_reference
 from backend.latex_utils.reference_parsing import (
     extract_citation_token,
     parse_absolute_reference,
     parse_citation_groups,
 )
-from backend.statement_verifier.normalize import normalize_statement_text
-
-from .classification import (
-    _merge_citation_items,
-    _parse_citation_statement_details,
+from backend.latex_utils.reference_semantics import (
     enrich_reference_classification,
+    merge_citation_items,
+    parse_citation_statement_details,
 )
-from .grouped_mentions import expand_grouped_reference
+from backend.statement_verifier.normalize import normalize_statement_text
 
 BRACKET_GROUP_RE = re.compile(r"\[[^\]]+\]")
 TEXTUAL_LABEL_TOKEN = (
@@ -122,8 +121,8 @@ def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, 
 
         citation_groups = parse_citation_groups(raw)
         citation_token = extract_citation_token(raw, None)
-        details = _parse_citation_statement_details(raw, citation_token, citation_groups)
-        citation_items = _merge_citation_items([], citation_groups, raw, citation_token)
+        details = parse_citation_statement_details(raw, citation_token, citation_groups)
+        citation_items = merge_citation_items([], citation_groups, raw, citation_token)
         if (
             "citation_statement_type" not in details
             or "citation_statement_number" not in details

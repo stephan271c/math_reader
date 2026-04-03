@@ -13,13 +13,17 @@ from backend.latex_utils.reference_normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
+from backend.latex_utils.reference_expansion import expand_grouped_reference
 from backend.latex_utils.reference_parsing import parse_absolute_reference, parse_sub_locator
+from backend.latex_utils.reference_semantics import (
+    enrich_reference_classification,
+    expand_reference_variants,
+)
 from backend.statement_verifier.normalize import normalize_statement_text
 
 from .audit import audit_references_for_statement
-from .classification import assign_analysis_status, enrich_reference_classification, expand_reference_variants
+from .classification import assign_analysis_status
 from .equations import _link_equation_reference, load_bbox_index
-from .grouped_mentions import expand_grouped_reference
 
 logger = logging.getLogger(__name__)
 

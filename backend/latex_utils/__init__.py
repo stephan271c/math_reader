@@ -21,6 +21,7 @@ from .reference_normalization import (
     normalize_type,
 )
 from .reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
+from .reference_expansion import expand_grouped_reference, split_grouped_reference_units
 from .tex_normalization import (
     LATEX_COMMAND_TOKEN_MAP,
     has_unescaped_comment,
@@ -57,6 +58,13 @@ from .reference_parsing import (
     parse_sub_locator,
     should_skip_semantic_citation_parse,
 )
+from .reference_semantics import (
+    enrich_reference_classification,
+    expand_reference_variants,
+    merge_citation_items,
+    parse_citation_statement_details,
+    parse_citation_statement_name,
+)
 
 __all__ = [
     "ABSOLUTE_TYPE_GROUP",
@@ -73,6 +81,8 @@ __all__ = [
     "extract_citation_token",
     "extract_locator_from_citation_group",
     "extract_references_from_text",
+    "expand_grouped_reference",
+    "expand_reference_variants",
     "extract_trailing_proof",
     "extract_trailing_proof_with_offset",
     "find_absolute_references",
@@ -98,9 +108,13 @@ __all__ = [
     "has_unescaped_comment",
     "is_position_commented",
     "join_spaced_letters",
+    "merge_citation_items",
     "replace_latex_command",
+    "parse_citation_statement_details",
+    "parse_citation_statement_name",
     "split_statement_and_proof",
     "split_statement_and_proof_with_offset",
+    "split_grouped_reference_units",
     "strip_citations_and_refs",
     "strip_latex_comments",
     "strip_latex_delimiters",
