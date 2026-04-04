@@ -51,9 +51,6 @@ class DocumentWorkspace:
     def llm_dir(self, model: str) -> Path:
         return self.root / "llm" / sanitize_model_name(model)
 
-    def llm_raw_dir(self, model: str) -> Path:
-        return self.llm_dir(model) / "raw"
-
     def llm_normalized_dir(self, model: str) -> Path:
         return self.llm_dir(model) / "normalized"
 

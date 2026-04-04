@@ -12,7 +12,6 @@ from backend.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     split_markdown_file_to_files,
 )
 from backend.research_pipeline.s04_llm_inference.run_llm_inference import process_single_file
-from backend.research_pipeline.s05_postprocess.parse_llm_response_json import process_file
 from backend.research_pipeline.s05_postprocess.reference_resolution.equations import load_bbox_index
 from backend.research_pipeline.s05_postprocess.resolve_statement_references import resolve_directory
 from backend.statement_verifier.normalize import normalize_statement_text
@@ -52,12 +51,8 @@ def _iter_chunk_files(workspace: DocumentWorkspace) -> list[Path]:
     return sorted(path for path in workspace.chunks_dir.glob("*.md") if path.is_file())
 
 
-def _raw_output_path(workspace: DocumentWorkspace, model: str, chunk_file: Path) -> Path:
-    return workspace.llm_raw_dir(model) / f"{chunk_file.stem}.json"
-
-
-def _normalized_output_path(workspace: DocumentWorkspace, model: str, raw_file: Path) -> Path:
-    return workspace.llm_normalized_dir(model) / raw_file.name
+def _extraction_output_path(workspace: DocumentWorkspace, model: str, chunk_file: Path) -> Path:
+    return workspace.llm_normalized_dir(model) / f"{chunk_file.stem}.json"
 
 
 async def _run_llm_raw(
@@ -76,13 +71,13 @@ async def _run_llm_raw(
     if not chunk_files:
         raise FileNotFoundError(f"No chunk files found in {workspace.chunks_dir}")
 
-    raw_dir = workspace.llm_raw_dir(config.model)
-    raw_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = workspace.llm_normalized_dir(config.model)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     files_to_process: list[tuple[int, Path, Path]] = []
     skipped = 0
     for idx, chunk_file in enumerate(chunk_files, start=1):
-        output_path = _raw_output_path(workspace, config.model, chunk_file)
+        output_path = _extraction_output_path(workspace, config.model, chunk_file)
         if config.skip_existing and output_path.exists():
             skipped += 1
             continue
@@ -134,18 +129,6 @@ async def _run_llm_raw(
     return {"processed": processed, "skipped": skipped, "errors": errors}
 
 
-def _normalize_raw_outputs(workspace: DocumentWorkspace, model: str) -> dict[str, int]:
-    raw_dir = workspace.llm_raw_dir(model)
-    normalized_dir = workspace.llm_normalized_dir(model)
-    normalized_dir.mkdir(parents=True, exist_ok=True)
-
-    processed = 0
-    for raw_file in sorted(raw_dir.glob("*.json")):
-        process_file(raw_file, _normalized_output_path(workspace, model, raw_file))
-        processed += 1
-    return {"normalized": processed}
-
-
 async def _run_extraction_async(workspace: DocumentWorkspace, config: ExtractionConfig) -> dict[str, Any]:
     provider = config.provider.strip().lower()
     if provider in {"llm", "litellm", "openrouter"}:
@@ -155,15 +138,12 @@ async def _run_extraction_async(workspace: DocumentWorkspace, config: Extraction
     else:
         raise ValueError(f"Unsupported extraction provider: {config.provider}")
 
-    normalized_summary = _normalize_raw_outputs(workspace, config.model)
     return {
         "provider": config.provider,
         "model": config.model,
         "prompt_file": str(config.prompt_file),
-        "raw_dir": str(workspace.llm_raw_dir(config.model)),
-        "normalized_dir": str(workspace.llm_normalized_dir(config.model)),
+        "output_dir": str(workspace.llm_normalized_dir(config.model)),
         **raw_summary,
-        **normalized_summary,
     }
 
 
