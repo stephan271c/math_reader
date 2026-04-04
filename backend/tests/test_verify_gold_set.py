@@ -11,8 +11,10 @@ from backend.statement_verifier import ParseabilityError, ThresholdConfig, verif
 from backend.statement_verifier.io import load_candidates
 from backend.statement_verifier.match import compare_paper
 from backend.statement_verifier.normalize import normalize_statement_text
+from backend.statement_verifier.policy_eval import LoadedPaper, Profile, evaluate_profile
+from backend.statement_verifier.report import compute_verification_statuses, summarize_matches
 from backend.statement_verifier.scoring import is_covered_match, is_full_match, score_candidate
-from backend.statement_verifier.types import Candidate, GoldStatement, tokenize_norm
+from backend.statement_verifier.types import Candidate, GoldStatement, MatchResult, tokenize_norm
 
 
 class VerifyGoldSetTests(unittest.TestCase):
@@ -67,6 +69,22 @@ class VerifyGoldSetTests(unittest.TestCase):
             index_in_part=idx,
         )
 
+    def _mk_match(self, result: str, match_quality: str = "none") -> MatchResult:
+        return MatchResult(
+            gold_index=1,
+            gold_type="definition",
+            gold_label=None,
+            gold_line_number=1,
+            gold_excerpt="alpha beta gamma",
+            result=result,
+            reason=f"test_{result}",
+            match_quality=match_quality,
+            coverage_metrics=None,
+            recovered_out_of_window=False,
+            best_same_type_candidate=None,
+            best_cross_type_candidate=None,
+        )
+
     def test_equivalent_theorem_formatting_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -109,6 +127,23 @@ class VerifyGoldSetTests(unittest.TestCase):
             )
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
+
+    def test_report_helpers_share_summary_status_and_config_metadata(self) -> None:
+        summary = summarize_matches(
+            [self._mk_match("covered", match_quality="covered")],
+            output_total=5,
+            output_files=2,
+            parse_errors=1,
+            skipped_candidates=3,
+        )
+
+        self.assertEqual(summary.matched_covered, 1)
+        self.assertEqual(summary.output_total, 5)
+        self.assertEqual(summary.output_files, 2)
+        self.assertEqual(summary.parse_errors, 1)
+        self.assertEqual(summary.skipped_candidates, 3)
+        self.assertEqual(compute_verification_statuses(summary, accept_covered=False), ("fail", "pass"))
+        self.assertEqual(compute_verification_statuses(summary, accept_covered=True), ("pass", "pass"))
 
     def test_gold_statement_and_proof_schema_matches_on_statement_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -441,6 +476,58 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["unmatched_total"], 0)
             self.assertEqual(report["matches"][0]["match_quality"], "covered")
             self.assertEqual(report["matches"][0]["coverage_metrics"]["accepted_by"], "coverage_tier")
+
+    def test_policy_eval_accept_covered_uses_shared_status_logic(self) -> None:
+        paper = LoadedPaper(
+            paper_id="9999.10050",
+            gold=[self._mk_gold(1, "definition", "alpha beta gamma delta epsilon zeta eta theta")],
+            candidates=[
+                self._mk_candidate(
+                    0,
+                    "definition",
+                    "theta eta zeta epsilon delta gamma beta alpha iota kappa lambda mu",
+                )
+            ],
+            output_files=1,
+            skipped_candidates=0,
+        )
+
+        failing = evaluate_profile(
+            [paper],
+            Profile(
+                name="balanced_disallow_covered",
+                strictness="balanced",
+                accept_covered=False,
+                reorder_recovery=False,
+            ),
+            lookahead=120,
+            selection="earliest_acceptable",
+            include_diagnostics=True,
+        )
+        passing = evaluate_profile(
+            [paper],
+            Profile(
+                name="balanced_allow_covered",
+                strictness="balanced",
+                accept_covered=True,
+                reorder_recovery=False,
+            ),
+            lookahead=120,
+            selection="earliest_acceptable",
+            include_diagnostics=True,
+        )
+
+        self.assertEqual(failing["summary"]["pass"], 0)
+        self.assertEqual(failing["summary"]["fail"], 1)
+        self.assertEqual(failing["paper_summaries"][paper.paper_id]["status"], "fail")
+        self.assertEqual(failing["paper_summaries"][paper.paper_id]["matched_covered"], 1)
+        self.assertFalse(failing["config"]["accept_covered"])
+
+        self.assertEqual(passing["summary"]["pass"], 1)
+        self.assertEqual(passing["summary"]["fail"], 0)
+        self.assertEqual(passing["paper_summaries"][paper.paper_id]["status"], "pass")
+        self.assertEqual(passing["paper_summaries"][paper.paper_id]["matched_covered"], 1)
+        self.assertTrue(passing["config"]["accept_covered"])
 
     def test_lenient_default_accepts_covered(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

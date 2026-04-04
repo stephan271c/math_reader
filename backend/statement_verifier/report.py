@@ -54,8 +54,21 @@ def build_coverage_metrics(scored: ScoredCandidate | None, cfg: ThresholdConfig)
     )
 
 
-def summarize_matches(matches: list[MatchResult]) -> VerificationSummary:
-    summary = VerificationSummary(gold_total=len(matches))
+def summarize_matches(
+    matches: list[MatchResult],
+    *,
+    output_total: int = 0,
+    output_files: int = 0,
+    parse_errors: int = 0,
+    skipped_candidates: int = 0,
+) -> VerificationSummary:
+    summary = VerificationSummary(
+        gold_total=len(matches),
+        output_total=output_total,
+        output_files=output_files,
+        parse_errors=parse_errors,
+        skipped_candidates=skipped_candidates,
+    )
     buckets = {
         "matched": ["matched_exact", "matched_full", "matched_total"],
         "covered": ["matched_covered", "matched_total"],
@@ -70,6 +83,40 @@ def summarize_matches(matches: list[MatchResult]) -> VerificationSummary:
 
     summary.unmatched_total = summary.gold_total - summary.matched_total
     return summary
+
+
+def compute_verification_statuses(summary: VerificationSummary, *, accept_covered: bool) -> tuple[str, str]:
+    has_issues = summary.missing or summary.truncated_like or summary.type_mismatch_only
+    status_strict = "fail" if (has_issues or (summary.matched_covered and not accept_covered)) else "pass"
+    status_coverage = "fail" if has_issues else "pass"
+    return status_strict, status_coverage
+
+
+def strictness_thresholds(cfg: ThresholdConfig) -> dict[str, float]:
+    return {
+        "min_composite": cfg.min_composite,
+        "min_token_set": cfg.min_token_set,
+        "min_partial": cfg.min_partial,
+        "min_len_ratio": cfg.min_len_ratio,
+    }
+
+
+def coverage_thresholds(cfg: ThresholdConfig) -> dict[str, float]:
+    return {
+        "min_composite": cfg.cov_min_composite,
+        "min_token_set": cfg.cov_min_token_set,
+        "min_token_recall": cfg.cov_min_recall,
+        "min_len_ratio": cfg.min_len_ratio,
+    }
+
+
+def flat_thresholds(cfg: ThresholdConfig) -> dict[str, float]:
+    return {
+        **strictness_thresholds(cfg),
+        "cov_min_composite": cfg.cov_min_composite,
+        "cov_min_token_set": cfg.cov_min_token_set,
+        "cov_min_recall": cfg.cov_min_recall,
+    }
 
 
 def resolve_report_path(

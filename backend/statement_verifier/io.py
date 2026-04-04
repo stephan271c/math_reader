@@ -44,6 +44,13 @@ def find_all_statements_files(data_dir: Path) -> list[Path]:
     return sorted(path for path in data_dir.rglob("statements.json") if path.is_file())
 
 
+def _normalized_statement_fields(raw_statement: str, raw_type: Any) -> tuple[str, str, frozenset[str], int]:
+    statement_type = canonicalize_type(raw_type)
+    statement_norm = normalize_statement_text(raw_statement)
+    tokens = tokenize_norm(statement_norm)
+    return statement_type, statement_norm, tokens, len(statement_norm)
+
+
 def load_gold_paper(path: Path) -> GoldPaper:
     data = json.loads(path.read_text(encoding="utf-8"))
     statements: list[GoldStatement] = []
@@ -60,7 +67,7 @@ def load_gold_paper(path: Path) -> GoldPaper:
                 ]
             )
         raw = statement_text
-        norm = normalize_statement_text(raw)
+        statement_type, norm, tokens, norm_len = _normalized_statement_fields(raw, item.get("type", ""))
         raw_references = item.get("references")
         references: tuple[dict[str, Any], ...] = ()
         if isinstance(raw_references, list):
@@ -68,11 +75,11 @@ def load_gold_paper(path: Path) -> GoldPaper:
         statements.append(
             GoldStatement(
                 index=idx,
-                statement_type=canonicalize_type(item.get("type", "")),
+                statement_type=statement_type,
                 content_raw=raw,
                 content_norm=norm,
-                tokens=tokenize_norm(norm),
-                norm_len=len(norm),
+                tokens=tokens,
+                norm_len=norm_len,
                 label=item.get("label"),
                 line_number=item.get("line_number"),
                 references=references,
@@ -152,15 +159,15 @@ def load_candidates(
 
                 statement = item["statement"]
                 statement_type = item["type"]
-                norm = normalize_statement_text(statement)
+                canonical_type, norm, tokens, norm_len = _normalized_statement_fields(statement, statement_type)
                 candidates.append(
                     Candidate(
                         global_index=0,
-                        statement_type=canonicalize_type(statement_type),
+                        statement_type=canonical_type,
                         statement_raw=statement,
                         statement_norm=norm,
-                        tokens=tokenize_norm(norm),
-                        norm_len=len(norm),
+                        tokens=tokens,
+                        norm_len=norm_len,
                         part_file=json_path.name,
                         part_number=part_number,
                         index_in_part=idx,

@@ -14,7 +14,13 @@ from .io import (
 )
 from .match import compare_paper
 from .reference_analysis import analyze_references
-from .report import resolve_report_path, summarize_matches
+from .report import (
+    coverage_thresholds,
+    compute_verification_statuses,
+    resolve_report_path,
+    strictness_thresholds,
+    summarize_matches,
+)
 from .types import (
     ParseabilityError,
     ReferenceAnalysisReport,
@@ -94,15 +100,17 @@ class Verifier:
                 by_result_bucket={},
             )
 
-        summary = summarize_matches(matches)
-        summary.output_total = len(candidates)
-        summary.output_files = file_count
-        summary.parse_errors = len(parse_errors)
-        summary.skipped_candidates = len(parse_warnings)
-
-        has_issues = summary.missing or summary.truncated_like or summary.type_mismatch_only
-        status_strict = "fail" if (has_issues or (summary.matched_covered and not self.config.accept_covered)) else "pass"
-        status_coverage = "fail" if has_issues else "pass"
+        summary = summarize_matches(
+            matches,
+            output_total=len(candidates),
+            output_files=file_count,
+            parse_errors=len(parse_errors),
+            skipped_candidates=len(parse_warnings),
+        )
+        status_strict, status_coverage = compute_verification_statuses(
+            summary,
+            accept_covered=self.config.accept_covered,
+        )
 
         report_path = resolve_report_path(paper_id, statements_path, processed_dir, llm_output_dirs, report_name)
         report = VerificationReport(
@@ -112,18 +120,8 @@ class Verifier:
             status_coverage=status_coverage,
             summary=summary,
             config={
-                "strictness_thresholds": {
-                    "min_composite": self.config.thresholds.min_composite,
-                    "min_token_set": self.config.thresholds.min_token_set,
-                    "min_partial": self.config.thresholds.min_partial,
-                    "min_len_ratio": self.config.thresholds.min_len_ratio,
-                },
-                "coverage_thresholds": {
-                    "min_composite": self.config.thresholds.cov_min_composite,
-                    "min_token_set": self.config.thresholds.cov_min_token_set,
-                    "min_token_recall": self.config.thresholds.cov_min_recall,
-                    "min_len_ratio": self.config.thresholds.min_len_ratio,
-                },
+                "strictness_thresholds": strictness_thresholds(self.config.thresholds),
+                "coverage_thresholds": coverage_thresholds(self.config.thresholds),
                 "lookahead": self.config.lookahead,
                 "in_window_selection": self.config.selection_mode,
                 "strictness": strictness,

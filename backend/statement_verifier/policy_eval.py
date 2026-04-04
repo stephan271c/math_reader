@@ -16,8 +16,8 @@ from .io import (
     load_gold_statements,
 )
 from .match import compare_paper
-from .report import summarize_matches
-from .types import ParseabilityError, ThresholdConfig, VerificationSummary
+from .report import compute_verification_statuses, flat_thresholds, summarize_matches
+from .types import ParseabilityError, ThresholdConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,12 +39,6 @@ class Profile:
 
     def thresholds(self) -> ThresholdConfig:
         return ThresholdConfig.from_preset(self.strictness, min_partial=self.min_partial)
-
-
-def _status(summary: VerificationSummary, accept_covered: bool) -> str:
-    has_issues = summary.missing or summary.truncated_like or summary.type_mismatch_only
-    return "fail" if (has_issues or (summary.matched_covered and not accept_covered)) else "pass"
-
 
 def _to_sorted_counts(counter: Counter[str], limit: int = 20) -> list[dict[str, int | str]]:
     return [
@@ -113,13 +107,15 @@ def evaluate_profile(
             accept_covered=profile.accept_covered,
             include_diagnostics=include_diagnostics,
         )
-        summary = summarize_matches(matches)
-        summary.output_total = len(paper.candidates)
-        summary.output_files = paper.output_files
-        summary.parse_errors = 0
-        summary.skipped_candidates = paper.skipped_candidates
+        summary = summarize_matches(
+            matches,
+            output_total=len(paper.candidates),
+            output_files=paper.output_files,
+            parse_errors=0,
+            skipped_candidates=paper.skipped_candidates,
+        )
 
-        status = _status(summary, profile.accept_covered)
+        status, _ = compute_verification_statuses(summary, accept_covered=profile.accept_covered)
         if status == "pass":
             pass_count += 1
         else:
@@ -172,15 +168,7 @@ def evaluate_profile(
             "accept_covered": profile.accept_covered,
             "reorder_recovery": profile.reorder_recovery,
             "min_partial": profile.min_partial,
-            "thresholds": {
-                "min_composite": thresholds.min_composite,
-                "min_token_set": thresholds.min_token_set,
-                "min_partial": thresholds.min_partial,
-                "min_len_ratio": thresholds.min_len_ratio,
-                "cov_min_composite": thresholds.cov_min_composite,
-                "cov_min_token_set": thresholds.cov_min_token_set,
-                "cov_min_recall": thresholds.cov_min_recall,
-            },
+            "thresholds": flat_thresholds(thresholds),
             "lookahead": lookahead,
             "selection": selection,
             "include_diagnostics": include_diagnostics,
