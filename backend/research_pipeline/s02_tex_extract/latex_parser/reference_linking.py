@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from backend.latex_utils.label_classification import parse_typed_label_suffix
 from backend.latex_utils.reference_normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
@@ -15,8 +16,6 @@ from backend.latex_utils.core import LABEL_RE, ReferencePolicy
 from backend.latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
 from backend.latex_utils.reference_mentions import extract_references_from_text
 from backend.latex_utils.reference_parsing import parse_equation_labels
-
-TYPE_LABEL_PREFIX_RE = re.compile(r"^(?P<prefix>[A-Za-z]+)[:._-]+(?P<suffix>.+)$")
 
 
 def _extract_statement_equation_numbers(
@@ -59,17 +58,7 @@ def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
 
 
 def _typed_label_suffix(label_key: str) -> tuple[str, str] | None:
-    match = TYPE_LABEL_PREFIX_RE.match(label_key)
-    if not match:
-        return None
-
-    prefix = normalize_type(match.group("prefix"))
-    suffix = normalize_reference_label_canonical(match.group("suffix"))
-    if not prefix or not suffix:
-        return None
-    if not any(ch.isdigit() for ch in suffix):
-        return None
-    return prefix, suffix
+    return parse_typed_label_suffix(label_key)
 
 
 def build_statement_registries(

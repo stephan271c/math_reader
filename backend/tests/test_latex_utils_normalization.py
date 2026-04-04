@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.latex_utils.label_classification import infer_non_math_label_reason, parse_typed_label_suffix
 from backend.latex_utils.reference_normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
@@ -25,6 +26,17 @@ def test_label_normalization_modes() -> None:
 def test_reference_normalization_strips_subitem_and_preserves_mode() -> None:
     assert normalize_reference_label_canonical("A.2 (i)") == "a.2"
     assert normalize_reference_label_verbatim("A.2 (i)") == "A.2"
+
+
+def test_parse_typed_label_suffix_normalizes_prefix_and_suffix() -> None:
+    assert parse_typed_label_suffix("Thm:1.2(a)") == ("theorem", "1.2")
+    assert parse_typed_label_suffix("remark:intro") is None
+
+
+def test_infer_non_math_label_reason_prefers_context_then_prefix_boundaries() -> None:
+    assert infer_non_math_label_reason("fig:main", r"\begin{figure}\label{fig:main}") == "figure"
+    assert infer_non_math_label_reason("sec2", r"\label{sec2}") == "section"
+    assert infer_non_math_label_reason("fight:main", r"\label{fight:main}") is None
 
 
 def test_strip_latex_comments_preserves_escaped_percent() -> None:

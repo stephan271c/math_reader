@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend.latex_utils.core import LABEL_RE
+from backend.latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
 from backend.latex_utils.reference_normalization import normalize_reference_label_canonical
 from backend.latex_utils.reference_parsing import parse_equation_labels
 from backend.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
-
-from .constants import EQUATION_ENV_PATTERN, LABEL_RE, TAG_RE
 
 
 def _span_overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:

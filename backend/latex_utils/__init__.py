@@ -13,6 +13,17 @@ from .core import (
 )
 from .bibliography import extract_bibliography_registry
 from .environment_discovery import discover_statement_environments
+from .label_classification import (
+    FIGURE_CONTEXT_RE,
+    ITEM_CONTEXT_RE,
+    NON_MATH_LABEL_PREFIXES,
+    NON_MATH_REASON_PRIORITY,
+    SECTION_CONTEXT_RE,
+    TABLE_CONTEXT_RE,
+    TYPE_LABEL_PREFIX_RE,
+    infer_non_math_label_reason,
+    parse_typed_label_suffix,
+)
 from .reference_normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
@@ -70,9 +81,16 @@ __all__ = [
     "ABSOLUTE_TYPE_GROUP",
     "BIBITEM_RE",
     "CITE_COMMAND_RE",
+    "FIGURE_CONTEXT_RE",
+    "ITEM_CONTEXT_RE",
+    "NON_MATH_LABEL_PREFIXES",
+    "NON_MATH_REASON_PRIORITY",
     "ReferencePolicy",
+    "SECTION_CONTEXT_RE",
     "STATEMENT_ENVIRONMENTS",
+    "TABLE_CONTEXT_RE",
     "TEXTUAL_LABEL_TOKEN",
+    "TYPE_LABEL_PREFIX_RE",
     "TYPE_ALIASES",
     "build_reference_policy",
     "discover_statement_environments",
@@ -87,6 +105,7 @@ __all__ = [
     "extract_trailing_proof_with_offset",
     "find_absolute_references",
     "find_first_proof_marker",
+    "infer_non_math_label_reason",
     "LABEL_RE",
     "normalize_label_canonical",
     "normalize_label_verbatim",
@@ -101,6 +120,7 @@ __all__ = [
     "parse_citation_command_items",
     "parse_citation_groups",
     "parse_equation_labels",
+    "parse_typed_label_suffix",
     "parse_pure_citation",
     "parse_sub_locator",
     "REF_COMMAND_RE",

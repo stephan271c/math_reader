@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from backend.latex_utils.grammar import TAG_RE
 from backend.latex_utils.reference_normalization import normalize_label_canonical as normalize_label
 from backend.statement_verifier.normalize import normalize_statement_text
 from backend.statement_verifier.scoring import score_statements
@@ -16,7 +17,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TAG_RE = re.compile(r"\\tag\s*\{([^}]+)\}")
 PAREN_BBOX_EQ_RE = re.compile(r"\(\s*([A-Za-z]?\d+(?:\.\d+)+)\s*\)")
 MATHY_CONTENT_RE = re.compile(
     r"(?:\\tag\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+\-*/^_])",

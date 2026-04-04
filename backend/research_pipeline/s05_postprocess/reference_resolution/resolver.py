@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from backend.latex_utils.label_classification import parse_typed_label_suffix
 from backend.latex_utils.reference_normalization import (
     normalize_label_canonical as normalize_label,
     normalize_reference_label_canonical as normalize_reference_label,
@@ -172,12 +172,8 @@ def _typed_label_suffix_match(statement: dict[str, Any], parsed_type: str | None
         return False
 
     for raw_label in _statement_label_keys(statement):
-        match = re.match(r"^(?P<prefix>[A-Za-z]+)[:._-]+(?P<suffix>.+)$", raw_label)
-        if not match:
-            continue
-        prefix = normalize_type(match.group("prefix"))
-        suffix = normalize_reference_label(match.group("suffix"))
-        if prefix == parsed_type and suffix == parsed_label:
+        typed_suffix = parse_typed_label_suffix(raw_label)
+        if typed_suffix == (parsed_type, parsed_label):
             return True
     return False
 

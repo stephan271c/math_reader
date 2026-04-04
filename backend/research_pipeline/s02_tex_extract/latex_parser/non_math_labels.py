@@ -6,46 +6,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from backend.latex_utils.core import LABEL_RE
+from backend.latex_utils.label_classification import NON_MATH_REASON_PRIORITY, infer_non_math_label_reason
 from backend.latex_utils.reference_normalization import normalize_reference_label_canonical
 from backend.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
-
-from .constants import (
-    FIGURE_CONTEXT_RE,
-    ITEM_CONTEXT_RE,
-    LABEL_RE,
-    NON_MATH_LABEL_PREFIXES,
-    NON_MATH_REASON_PRIORITY,
-    SECTION_CONTEXT_RE,
-    TABLE_CONTEXT_RE,
-)
-
-
-def _has_prefix_boundary(label: str, prefix: str) -> bool:
-    if label == prefix:
-        return True
-    if not label.startswith(prefix):
-        return False
-    next_idx = len(prefix)
-    if next_idx >= len(label):
-        return True
-    return label[next_idx] in {":", ".", "_", "-"} or label[next_idx].isdigit()
-
-
-def _non_math_reason_from_context(label: str, context: str) -> str | None:
-    if FIGURE_CONTEXT_RE.search(context):
-        return "figure"
-    if TABLE_CONTEXT_RE.search(context):
-        return "table"
-    if SECTION_CONTEXT_RE.search(context):
-        return "section"
-    if ITEM_CONTEXT_RE.search(context):
-        return "item"
-
-    compact = label.lower()
-    for reason, prefixes in NON_MATH_LABEL_PREFIXES.items():
-        if any(_has_prefix_boundary(compact, prefix) for prefix in prefixes):
-            return reason
-    return None
 
 
 def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str]:
@@ -60,7 +24,7 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
             window_start = max(0, match.start() - 220)
             window_end = min(len(content), match.end() + 220)
             context = content[window_start:window_end]
-            reason = _non_math_reason_from_context(normalized_label, context)
+            reason = infer_non_math_label_reason(normalized_label, context)
             if not reason:
                 continue
 
@@ -92,7 +56,7 @@ def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, li
             window_start = max(0, match.start() - 220)
             window_end = min(len(content), match.end() + 220)
             context = content[window_start:window_end]
-            reason = _non_math_reason_from_context(normalized_label, context)
+            reason = infer_non_math_label_reason(normalized_label, context)
             if not reason:
                 continue
 

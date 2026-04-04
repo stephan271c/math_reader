@@ -7,12 +7,13 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP, ReferencePolicy
+from backend.latex_utils.grammar import BRACKET_GROUP_RE
 from backend.latex_utils.reference_normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from backend.latex_utils.reference_mentions import extract_references_from_text
 from backend.latex_utils.reference_expansion import expand_grouped_reference
+from backend.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
 from backend.latex_utils.reference_parsing import (
     extract_citation_token,
     parse_absolute_reference,
@@ -25,13 +26,6 @@ from backend.latex_utils.reference_semantics import (
 )
 from backend.statement_verifier.normalize import normalize_statement_text
 
-BRACKET_GROUP_RE = re.compile(r"\[[^\]]+\]")
-TEXTUAL_LABEL_TOKEN = (
-    r"(?:"
-    r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
-    r"|[A-Za-z]\.\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
-    r")"
-)
 TYPE_TRAILING_SEGMENT_RE = re.compile(
     rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",
     re.IGNORECASE,
