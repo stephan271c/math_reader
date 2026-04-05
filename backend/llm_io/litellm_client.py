@@ -12,9 +12,11 @@ from dotenv import load_dotenv
 from litellm import acompletion
 from litellm.exceptions import APIConnectionError, APIError, RateLimitError
 
-load_dotenv()
+from project_paths import PROMPTS_ROOT, WORKSPACE_ROOT
 
-DEFAULT_PROMPT_FILE = "backend/prompts/extract_statements.md"
+load_dotenv(WORKSPACE_ROOT / ".env")
+
+DEFAULT_PROMPT_FILE = PROMPTS_ROOT / "extract_statements.md"
 DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 3

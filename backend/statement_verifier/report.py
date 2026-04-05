@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.llm_io.model_paths import default_report_path
+from llm_io.model_paths import default_report_path
 
 from .scoring import is_covered_match, is_full_match
 from .types import (

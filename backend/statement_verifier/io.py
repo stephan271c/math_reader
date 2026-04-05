@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable
 
-from backend.llm_io.discovery import iter_llm_part_json_files
+from llm_io.discovery import iter_llm_part_json_files
 
 from .normalize import RE, normalize_statement_text
 from .types import (

@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from project_paths import ARTIFACTS_ROOT
+
 from .contracts import IngestionConfig
 from .manifest import ensure_manifest, record_stage
 from .paths import DocumentWorkspace
@@ -15,7 +17,7 @@ def prepare_workspace(
     document_id: str,
     source_pdf: Path,
     *,
-    root_dir: Path = Path("artifacts"),
+    root_dir: Path = ARTIFACTS_ROOT,
 ) -> DocumentWorkspace:
     workspace = DocumentWorkspace(root=(root_dir / document_id).resolve(), document_id=document_id)
     workspace.ensure_dirs()
@@ -67,7 +69,7 @@ def run_ingestion(
     source_pdf: Path,
     config: IngestionConfig,
     *,
-    root_dir: Path = Path("artifacts"),
+    root_dir: Path = ARTIFACTS_ROOT,
 ) -> DocumentWorkspace:
     workspace = prepare_workspace(document_id, source_pdf, root_dir=root_dir)
     if not workspace.input_pdf_path.exists():

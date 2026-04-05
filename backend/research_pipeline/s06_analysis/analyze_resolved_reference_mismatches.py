@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from project_paths import PROCESSED_OUTPUT_ROOT
+
 SUMMARY_KEYS = (
     "programmatic_reference_total",
     "structured_comparable_reference_total",
@@ -178,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--processed-dir",
         type=Path,
-        default=Path("processed_output"),
+        default=PROCESSED_OUTPUT_ROOT,
         help="Root processed output directory",
     )
     parser.add_argument("--model", default="GLM-5", help="Model directory under llm_output")

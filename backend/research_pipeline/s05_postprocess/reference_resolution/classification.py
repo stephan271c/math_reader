@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from backend.latex_utils.reference_semantics import (
+from latex_utils.reference_semantics import (
     enrich_reference_classification,
     expand_reference_variants,
 )

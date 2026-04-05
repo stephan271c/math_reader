@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.llm_io.model_paths import sanitize_model_name
+from llm_io.model_paths import sanitize_model_name
 
 
 @dataclass(frozen=True)

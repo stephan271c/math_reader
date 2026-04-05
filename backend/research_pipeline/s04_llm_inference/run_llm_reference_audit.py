@@ -18,23 +18,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from backend.llm_io.model_paths import (
+from llm_io.model_paths import (
     extract_paper_id_from_part,
     llm_output_path_for_reference_audit,
     sanitize_model_name,
 )
-from backend.llm_io.litellm_client import (
+from llm_io.litellm_client import (
     get_client,
     is_shutdown_requested,
     reset_shutdown_requested,
     send_llm_request,
     setup_signal_handlers,
 )
-from backend.llm_io.payloads import extract_response_text, normalize_llm_payload
+from llm_io.payloads import extract_response_text, normalize_llm_payload
+from project_paths import PROMPTS_ROOT
 
 DEFAULT_MODEL = "GLM-5"
 DEFAULT_SOURCE_MODEL = "GLM-5"  # where to read the parts jsons
-DEFAULT_PROMPT_FILE = "backend/prompts/extract_refs.md"
+DEFAULT_PROMPT_FILE = PROMPTS_ROOT / "extract_refs.md"
 DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 1
@@ -844,17 +845,17 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
-        processed_output/1-100 --prompt extract_ref_prompt.md
+    python -m research_pipeline.s04_llm_inference.run_llm_reference_audit \\
+        ../processed_output/1-100 --prompt prompts/extract_refs.md
 
-    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
-        processed_output/1-100 --prompt extract_ref_prompt.md --source-model GLM-5
+    python -m research_pipeline.s04_llm_inference.run_llm_reference_audit \\
+        ../processed_output/1-100 --prompt prompts/extract_refs.md --source-model GLM-5
 
-    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
-        processed_output/.../llm_output/GLM-5/2012.40078_part_002.json --prompt extract_ref_prompt.md --force
+    python -m research_pipeline.s04_llm_inference.run_llm_reference_audit \\
+        ../processed_output/.../llm_output/GLM-5/2012.40078_part_002.json --prompt prompts/extract_refs.md --force
 
-    python backend/research_pipeline/s04_llm_inference/run_llm_reference_audit.py \\
-        processed_output/1-100 --prompt extract_ref_prompt.md --batch-char-limit 5000
+    python -m research_pipeline.s04_llm_inference.run_llm_reference_audit \\
+        ../processed_output/1-100 --prompt prompts/extract_refs.md --batch-char-limit 5000
         """,
     )
     parser.add_argument(

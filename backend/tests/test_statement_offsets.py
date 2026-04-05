@@ -1,6 +1,6 @@
 import unittest
 
-from backend.document_pipeline.statement_offsets import find_statement_start_offset
+from document_pipeline.statement_offsets import find_statement_start_offset
 
 
 class StatementOffsetsTests(unittest.TestCase):

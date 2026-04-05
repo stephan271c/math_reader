@@ -6,10 +6,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from backend.latex_utils.core import LABEL_RE
-from backend.latex_utils.label_classification import NON_MATH_REASON_PRIORITY, infer_non_math_label_reason
-from backend.latex_utils.reference_normalization import normalize_reference_label_canonical
-from backend.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
+from latex_utils.core import LABEL_RE
+from latex_utils.label_classification import NON_MATH_REASON_PRIORITY, infer_non_math_label_reason
+from latex_utils.reference_normalization import normalize_reference_label_canonical
+from latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 
 def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str]:

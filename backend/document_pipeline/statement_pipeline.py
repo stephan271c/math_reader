@@ -6,16 +6,16 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from backend.llm_io.litellm_client import get_client
-from backend.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
+from llm_io.litellm_client import get_client
+from research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     DEFAULT_CHUNK_LIMIT,
     split_markdown_file_to_files,
 )
-from backend.research_pipeline.s04_llm_inference.run_llm_inference import process_single_file
-from backend.research_pipeline.s05_postprocess.reference_resolution.equations import load_bbox_index
-from backend.research_pipeline.s05_postprocess.resolve_statement_references import resolve_directory
-from backend.statement_verifier.normalize import normalize_statement_text
-from backend.statement_verifier.scoring import score_statements
+from research_pipeline.s04_llm_inference.run_llm_inference import process_single_file
+from research_pipeline.s05_postprocess.reference_resolution.equations import load_bbox_index
+from research_pipeline.s05_postprocess.resolve_statement_references import resolve_directory
+from statement_verifier.normalize import normalize_statement_text
+from statement_verifier.scoring import score_statements
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
 from .manifest import record_stage

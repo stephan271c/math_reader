@@ -9,14 +9,11 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 import re
-import sys
 from typing import Any
 
-if __package__ in {None, ""}:
-    sys.path.append(str(Path(__file__).resolve().parents[3]))
-
-from backend.llm_io.discovery import iter_llm_part_json_files
-from backend.llm_io.payloads import parse_response_entries
+from llm_io.discovery import iter_llm_part_json_files
+from llm_io.payloads import parse_response_entries
+from project_paths import PROCESSED_OUTPUT_ROOT
 
 DEFAULT_TRACKED_TYPES = ("theorem", "example")
 NUMERIC_LABEL_RE = re.compile(r"\d+(?:\.\d+)*")
@@ -337,7 +334,7 @@ def render_text(report: dict[str, Any]) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Audit numeric theorem/example target fields in GLM part JSON files")
-    parser.add_argument("--input", type=Path, default=Path("processed_output"), help="Root input path or single file")
+    parser.add_argument("--input", type=Path, default=PROCESSED_OUTPUT_ROOT, help="Root input path or single file")
     parser.add_argument("--model", default="GLM-5", help="Model directory under llm_output")
     parser.add_argument(
         "--types",

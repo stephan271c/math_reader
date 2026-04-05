@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.llm_io.model_paths import find_llm_output_dir
+from llm_io.model_paths import find_llm_output_dir
+from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from .io import (
     find_all_statements_files,
@@ -200,12 +201,12 @@ def compare_profiles(baseline: dict[str, Any], target: dict[str, Any]) -> dict[s
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Evaluate statement_verifier policy on a dataset split.")
-    parser.add_argument("--data-dir", type=Path, default=Path("data/1-100"))
-    parser.add_argument("--processed-dir", type=Path, default=Path("processed_output/1-100"))
+    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT / "1-100")
+    parser.add_argument("--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100")
     parser.add_argument(
         "--output-json",
         type=Path,
-        default=Path("reports/backend/statement_verifier/1-100/policy_evaluation.json"),
+        default=REPORTS_ROOT / "statement_verifier" / "1-100" / "policy_evaluation.json",
     )
     parser.add_argument("--lookahead", type=int, default=120)
     parser.add_argument(

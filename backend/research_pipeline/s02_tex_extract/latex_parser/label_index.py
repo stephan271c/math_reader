@@ -6,9 +6,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from backend.latex_utils.core import LABEL_RE
-from backend.latex_utils.reference_normalization import normalize_reference_label_canonical
-from backend.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
+from latex_utils.core import LABEL_RE
+from latex_utils.reference_normalization import normalize_reference_label_canonical
+from latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
 
 
 def build_global_label_index(tex_contents: dict[str, str]) -> dict[str, list[dict[str, Any]]]:

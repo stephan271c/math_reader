@@ -9,15 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from backend.latex_utils.core import build_reference_policy
-from backend.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from backend.latex_utils.reference_normalization import normalize_reference_label_canonical, normalize_type
-from backend.latex_utils.reference_parsing import (
+from latex_utils.core import build_reference_policy
+from latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
+from latex_utils.reference_normalization import normalize_reference_label_canonical, normalize_type
+from latex_utils.reference_parsing import (
     extract_citation_items,
     parse_absolute_reference,
     parse_equation_labels,
 )
-from backend.llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
+from llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
 from ..s04_llm_inference.run_llm_reference_audit import collect_source_part_files
 
 

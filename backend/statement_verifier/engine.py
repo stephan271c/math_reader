@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from backend.llm_io.model_paths import find_llm_model_dir, find_llm_output_dir
+from llm_io.model_paths import find_llm_model_dir, find_llm_output_dir
 
 from .io import (
     load_candidates,

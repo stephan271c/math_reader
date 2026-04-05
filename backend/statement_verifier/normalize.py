@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from backend.latex_utils.tex_normalization import (
+from latex_utils.tex_normalization import (
     LATEX_COMMAND_TOKEN_MAP,
     RE as LATEX_TEXT_RE,
     normalize_latex_text,

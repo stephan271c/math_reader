@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from backend.latex_utils.label_classification import infer_non_math_label_reason, parse_typed_label_suffix
-from backend.latex_utils.reference_normalization import (
+from latex_utils.label_classification import infer_non_math_label_reason, parse_typed_label_suffix
+from latex_utils.reference_normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from backend.latex_utils.core import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
-from backend.latex_utils.tex_normalization import is_position_commented, normalize_latex_text, strip_latex_comments
+from latex_utils.core import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from latex_utils.tex_normalization import is_position_commented, normalize_latex_text, strip_latex_comments
 
 
 def test_normalize_type_aliases_and_plural() -> None:

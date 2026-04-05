@@ -19,6 +19,8 @@ from pathlib import Path
 
 import requests
 
+from project_paths import DATA_ROOT
+
 # URLs for arXiv export server
 PDF_URL_TEMPLATE = "https://export.arxiv.org/pdf/{paper_id}"
 SRC_URL_TEMPLATE = "https://export.arxiv.org/src/{paper_id}"
@@ -215,7 +217,7 @@ def main():
     )
     parser.add_argument(
         "--data-dir",
-        default="data",
+        default=str(DATA_ROOT),
         help="Directory to store downloaded papers (default: data)"
     )
     parser.add_argument(

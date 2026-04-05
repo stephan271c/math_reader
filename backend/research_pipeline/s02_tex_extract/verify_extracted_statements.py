@@ -6,13 +6,15 @@ This script compares parser-extractable statement counts in raw TeX files
 against what was extracted to statements.json.
 
 Usage:
-    python backend/research_pipeline/s02_tex_extract/verify_extracted_statements.py --paper-id 2012.40007
-    python backend/research_pipeline/s02_tex_extract/verify_extracted_statements.py --all
+    python -m research_pipeline.s02_tex_extract.verify_extracted_statements --paper-id 2012.40007
+    python -m research_pipeline.s02_tex_extract.verify_extracted_statements --all
 """
 
 import argparse
 import json
 from pathlib import Path
+
+from project_paths import DATA_ROOT
 
 # Import parsing helpers from extract_statements
 from .extract_statements_from_tex import parse_statements
@@ -219,7 +221,7 @@ def main():
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[3] / "data",
+        default=DATA_ROOT,
         help="Path to the data directory"
     )
     

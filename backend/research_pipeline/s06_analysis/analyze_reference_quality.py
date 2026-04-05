@@ -9,6 +9,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from project_paths import DATA_ROOT
+
 
 def _infer_resolution_status(ref: dict[str, Any]) -> str:
     status = ref.get("resolution_status")
@@ -76,7 +78,7 @@ def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze reference-link quality from statements.json outputs")
-    parser.add_argument("--data-dir", type=Path, default=Path("data"), help="Root data dir containing bucket folders")
+    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT, help="Root data dir containing bucket folders")
     parser.add_argument("--top-n", type=int, default=25, help="How many noisy raw patterns to show")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
     args = parser.parse_args()

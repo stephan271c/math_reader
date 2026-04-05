@@ -8,17 +8,17 @@ Reuses the fuzzy-matching engine from the ``statement_verifier`` package.
 
 Usage
 -----
-    python backend/research_pipeline/s06_analysis/compare_llm_outputs.py \
+    python -m research_pipeline.s06_analysis.compare_llm_outputs \
         --llm1 GLM-4.7 \
         --llm2 kimi-2.5 \
         --paper-id 2012.40007 \
-        --processed-dir processed_data/1-100
+        --processed-dir ../processed_data/1-100
 
-    python backend/research_pipeline/s06_analysis/compare_llm_outputs.py \
+    python -m research_pipeline.s06_analysis.compare_llm_outputs \
         --llm1 GLM-4.7 \
         --llm2 kimi-2.5 \
         --all \
-        --processed-dir processed_data/1-100
+        --processed-dir ../processed_data/1-100
 """
 from __future__ import annotations
 
@@ -29,15 +29,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from backend.llm_io.discovery import discover_paper_ids_from_llm_parts
-from backend.llm_io.model_paths import find_llm_model_dir
-from backend.statement_verifier.io import (
+from llm_io.discovery import discover_paper_ids_from_llm_parts
+from llm_io.model_paths import find_llm_model_dir
+from statement_verifier.io import (
     candidates_to_gold_statements,
     load_candidates,
 )
-from backend.statement_verifier.match import compare_paper
-from backend.statement_verifier.report import summarize_matches
-from backend.statement_verifier.types import ThresholdConfig
+from statement_verifier.match import compare_paper
+from statement_verifier.report import summarize_matches
+from statement_verifier.types import ThresholdConfig
 
 
 @dataclass(slots=True)
@@ -165,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--processed-dir",
         type=Path,
         required=True,
-        help="Path to processed tree (e.g. processed_data/1-100)",
+        help="Path to processed tree (e.g. ../processed_data/1-100)",
     )
     parser.add_argument("--lookahead", type=int, default=120)
     parser.add_argument(

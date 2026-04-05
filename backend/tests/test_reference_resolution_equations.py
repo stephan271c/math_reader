@@ -1,12 +1,12 @@
 import unittest
 
-from backend.research_pipeline.s05_postprocess.reference_resolution.equations import (
+from research_pipeline.s05_postprocess.reference_resolution.equations import (
     _build_anchor_candidates,
     _dedupe_bbox_refs,
     _link_equation_reference,
     _match_equation_label_to_bboxes,
 )
-from backend.research_pipeline.s05_postprocess.reference_resolution.resolver import ResolutionContext
+from research_pipeline.s05_postprocess.reference_resolution.resolver import ResolutionContext
 
 
 def make_bbox_index() -> dict:

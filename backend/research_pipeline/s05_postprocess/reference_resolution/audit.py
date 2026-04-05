@@ -6,25 +6,25 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from backend.latex_utils.core import ABSOLUTE_TYPE_GROUP, ReferencePolicy
-from backend.latex_utils.grammar import BRACKET_GROUP_RE
-from backend.latex_utils.reference_normalization import (
+from latex_utils.core import ABSOLUTE_TYPE_GROUP, ReferencePolicy
+from latex_utils.grammar import BRACKET_GROUP_RE
+from latex_utils.reference_normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from backend.latex_utils.reference_expansion import expand_grouped_reference
-from backend.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from backend.latex_utils.reference_parsing import (
+from latex_utils.reference_expansion import expand_grouped_reference
+from latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
+from latex_utils.reference_parsing import (
     extract_citation_token,
     parse_absolute_reference,
     parse_citation_groups,
 )
-from backend.latex_utils.reference_semantics import (
+from latex_utils.reference_semantics import (
     enrich_reference_classification,
     merge_citation_items,
     parse_citation_statement_details,
 )
-from backend.statement_verifier.normalize import normalize_statement_text
+from statement_verifier.normalize import normalize_statement_text
 
 TYPE_TRAILING_SEGMENT_RE = re.compile(
     rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",

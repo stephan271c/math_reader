@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage-6 script entrypoint for statement verification CLI."""
 
-from backend.statement_verifier.cli import main
+from statement_verifier.cli import main
 
 
 if __name__ == "__main__":

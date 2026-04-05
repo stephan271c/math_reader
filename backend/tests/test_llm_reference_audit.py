@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from backend.llm_io.discovery import iter_llm_part_json_files
-from backend.llm_io.model_paths import llm_output_path_for_reference_audit
-from backend.research_pipeline.s04_llm_inference.run_llm_reference_audit import (
+from llm_io.discovery import iter_llm_part_json_files
+from llm_io.model_paths import llm_output_path_for_reference_audit
+from research_pipeline.s04_llm_inference.run_llm_reference_audit import (
     build_statement_name,
     build_statement_request_payload,
     collect_source_part_files,
@@ -142,11 +142,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             with (
                 patch(
-                    "backend.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
                     return_value=object(),
                 ),
                 patch(
-                    "backend.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
                     new=AsyncMock(side_effect=[success_completion, parse_failure_completion]),
                 ),
             ):
@@ -237,11 +237,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             }
             with (
                 patch(
-                    "backend.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
                     return_value=object(),
                 ),
                 patch(
-                    "backend.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
                     new=AsyncMock(return_value=completion),
                 ),
             ):
@@ -344,11 +344,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             send_mock = AsyncMock(side_effect=[first_batch_completion, second_batch_completion])
             with (
                 patch(
-                    "backend.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
                     return_value=object(),
                 ),
                 patch(
-                    "backend.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
                     new=send_mock,
                 ),
             ):

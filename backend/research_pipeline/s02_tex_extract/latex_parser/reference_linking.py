@@ -6,16 +6,16 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from backend.latex_utils.label_classification import parse_typed_label_suffix
-from backend.latex_utils.reference_normalization import (
+from latex_utils.label_classification import parse_typed_label_suffix
+from latex_utils.reference_normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from backend.latex_utils.core import LABEL_RE, ReferencePolicy
-from backend.latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
-from backend.latex_utils.reference_mentions import extract_references_from_text
-from backend.latex_utils.reference_parsing import parse_equation_labels
+from latex_utils.core import LABEL_RE, ReferencePolicy
+from latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
+from latex_utils.reference_mentions import extract_references_from_text
+from latex_utils.reference_parsing import parse_equation_labels
 
 
 def _extract_statement_equation_numbers(

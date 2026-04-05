@@ -4,14 +4,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.llm_io.model_paths import (
+from llm_io.model_paths import (
     default_report_path,
     extract_paper_id_from_part,
     find_llm_model_dir,
     find_llm_output_dir,
     llm_output_path_for_split,
 )
-from backend.statement_verifier.report import resolve_report_path
+from statement_verifier.report import resolve_report_path
 
 
 class LlmIoModelPathsTests(unittest.TestCase):

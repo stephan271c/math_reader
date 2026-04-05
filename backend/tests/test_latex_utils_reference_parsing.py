@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from backend.latex_utils.reference_normalization import (
+from latex_utils.reference_normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from backend.latex_utils.reference_parsing import (
+from latex_utils.reference_parsing import (
     find_absolute_references,
     parse_absolute_reference,
     parse_equation_labels,

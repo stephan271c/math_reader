@@ -7,7 +7,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any
 
-from backend.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
+from research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     _is_closing_fence,
     _opening_fence,
 )

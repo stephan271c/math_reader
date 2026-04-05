@@ -15,3 +15,5 @@ wheels/
 # Data
 data/
 processed*/
+
+priv_docs/

@@ -8,6 +8,8 @@ import json
 import shutil
 from pathlib import Path
 from typing import Any
+
+from project_paths import DATA_ROOT
 from .latex_parser import (
     ReferencePolicy,
     _collect_blocked_spans,
@@ -269,7 +271,7 @@ def main() -> int:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[3] / "data",
+        default=DATA_ROOT,
         help="Path to the data directory (default: ./data)",
     )
     parser.add_argument(

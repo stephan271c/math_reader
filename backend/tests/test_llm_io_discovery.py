@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.llm_io.discovery import discover_paper_ids_from_llm_parts, iter_llm_part_json_files
+from llm_io.discovery import discover_paper_ids_from_llm_parts, iter_llm_part_json_files
 
 
 class DiscoveryTests(unittest.TestCase):

@@ -1,6 +1,6 @@
 import unittest
 
-from backend.document_pipeline.rag_chunking import build_rag_chunks
+from document_pipeline.rag_chunking import build_rag_chunks
 
 
 class RagChunkingTests(unittest.TestCase):

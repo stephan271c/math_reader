@@ -7,19 +7,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from backend.latex_utils.label_classification import parse_typed_label_suffix
-from backend.latex_utils.reference_normalization import (
+from latex_utils.label_classification import parse_typed_label_suffix
+from latex_utils.reference_normalization import (
     normalize_label_canonical as normalize_label,
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from backend.latex_utils.reference_expansion import expand_grouped_reference
-from backend.latex_utils.reference_parsing import parse_absolute_reference, parse_sub_locator
-from backend.latex_utils.reference_semantics import (
+from latex_utils.reference_expansion import expand_grouped_reference
+from latex_utils.reference_parsing import parse_absolute_reference, parse_sub_locator
+from latex_utils.reference_semantics import (
     enrich_reference_classification,
     expand_reference_variants,
 )
-from backend.statement_verifier.normalize import normalize_statement_text
+from statement_verifier.normalize import normalize_statement_text
 
 from .audit import audit_references_for_statement
 from .classification import assign_analysis_status
@@ -366,7 +366,7 @@ def _resolve_primary_absolute_reference(
         selected_labels = [target_label]
         method = "absolute_target_registry"
     elif parsed_type == "assumption":
-        from backend.latex_utils.reference_parsing import parse_assumption_labels
+        from latex_utils.reference_parsing import parse_assumption_labels
 
         assumption_labels = [normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))]
         selected_labels = [lbl for lbl in assumption_labels if lbl]

@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.statement_verifier import ThresholdConfig, verify_paper
-from backend.statement_verifier.cli import build_parser
+from statement_verifier import ThresholdConfig, verify_paper
+from statement_verifier.cli import build_parser
 
 
 class ReferenceAwareVerifierTests(unittest.TestCase):

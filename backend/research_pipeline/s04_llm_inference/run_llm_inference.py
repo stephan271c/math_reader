@@ -9,20 +9,21 @@ Features:
     - Graceful interruption: Ctrl+C waits for in-flight requests to complete
 
 Usage:
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100 --prompt prompt.md
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100 --prompt prompt.md --dry-run
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/401-500 --prompt prompt.md --concurrency 18
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md --dry-run
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/401-500 --prompt prompts/extract_statements.md --concurrency 18
 """
 import argparse
 import asyncio
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from backend.llm_io.model_paths import llm_output_path_for_split
-from backend.llm_io.litellm_client import (
+from llm_io.model_paths import llm_output_path_for_split
+from llm_io.litellm_client import (
     DEFAULT_CONCURRENCY,
     DEFAULT_DELAY_AFTER_REQUEST,
     DEFAULT_DELAY_SECONDS,
@@ -33,7 +34,7 @@ from backend.llm_io.litellm_client import (
     send_llm_request,
     setup_signal_handlers,
 )
-from backend.llm_io.payloads import normalize_llm_payload
+from llm_io.payloads import normalize_llm_payload
 
 # Default configuration
 # Old endpoint default:
@@ -366,24 +367,24 @@ def main() -> int:
         epilog="""
 Examples:
     # Process all papers with concurrent requests
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100 --prompt prompt.md
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md
     
     # Use 10 concurrent requests
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100 --prompt prompt.md -c 10
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md -c 10
     
     # Dry run to see what would be processed
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100 --prompt prompt.md --dry-run
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md --dry-run
     
     # Process single paper directory
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100/2012.40044 --prompt prompt.md
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100/2012.40044 --prompt prompts/extract_statements.md
 
     # Process multiple specific split files in one run
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py \\
-        processed_data/.../split/2012.40082_part_001.md \\
-        processed_data/.../split/2012.40040_part_007.md --prompt prompt.md --force
+    python -m research_pipeline.s04_llm_inference.run_llm_inference \\
+        ../processed_data/.../split/2012.40082_part_001.md \\
+        ../processed_data/.../split/2012.40040_part_007.md --prompt prompts/extract_statements.md --force
     
     # Use different model with verbose output
-    python backend/research_pipeline/s04_llm_inference/run_llm_inference.py processed_data/1-100 --prompt prompt.md \\
+    python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md \\
         --model google/gemini-2.0-flash-001 -v
         """,
     )
