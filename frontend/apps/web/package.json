@@ -8,6 +8,7 @@
     "build": "turbo build:internal --filter=web",
     "build:internal": "next build",
     "start": "next start",
+    "test": "node --test --import tsx src/**/*.test.ts",
     "lint": "next lint",
     "lint:fix": "next lint --fix",
     "format": "prettier --write .",

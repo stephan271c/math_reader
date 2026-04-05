@@ -35,6 +35,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "../ui/tooltip";
+import { useProject, useSelection } from "@/providers/Project";
+import {
+  buildConfigurableScope,
+  buildSubmitPayload,
+} from "@/lib/chat-scope";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -108,6 +113,8 @@ export function Thread() {
   const [input, setInput] = useState("");
   const [firstTokenReceived, setFirstTokenReceived] = useState(false);
   const isLargeScreen = useMediaQuery("(min-width: 1024px)");
+  const { projectId, selectedDocumentIds } = useProject();
+  const { pendingSelection, setPendingSelection } = useSelection();
 
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -169,9 +176,13 @@ export function Thread() {
     };
 
     const toolMessages = ensureToolCallsHaveResponses(stream.messages);
+    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
     stream.submit(
-      { messages: [...toolMessages, newHumanMessage] },
+      buildSubmitPayload([...toolMessages, newHumanMessage], pendingSelection),
       {
+        config: {
+          configurable: scope,
+        },
         streamMode: ["values"],
         optimisticValues: (prev) => ({
           ...prev,
@@ -185,6 +196,7 @@ export function Thread() {
     );
 
     setInput("");
+    setPendingSelection(null);
   };
 
   const handleRegenerate = (
@@ -193,8 +205,12 @@ export function Thread() {
     // Do this so the loading state is correct
     prevMessageLength.current = prevMessageLength.current - 1;
     setFirstTokenReceived(false);
+    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,
+      config: {
+        configurable: scope,
+      },
       streamMode: ["values"],
     });
   };
@@ -205,7 +221,7 @@ export function Thread() {
   );
 
   return (
-    <div className="flex w-full h-screen overflow-hidden">
+    <div className="flex w-full h-full overflow-hidden">
       <div className="relative lg:flex hidden">
         <motion.div
           className="absolute h-full border-r bg-white overflow-hidden z-20"

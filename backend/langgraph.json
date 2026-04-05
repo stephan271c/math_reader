@@ -1,0 +1,13 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "pdf_chat": "./app/langgraph/pdf_chat.py:graph"
+  },
+  "env": "../.env",
+  "http": {
+    "app": "./app/langgraph/webapp.py:app"
+  },
+  "checkpointer": {
+    "path": "./app/langgraph/checkpointer.py:generate_checkpointer"
+  }
+}

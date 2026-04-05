@@ -9,6 +9,7 @@ from project_paths import WORKSPACE_ROOT
 class Settings(BaseSettings):
     app_name: str = "ArXiv PDF Chat API"
     api_v1_prefix: str = "/api/v1"
+    langgraph_assistant_id: str = "pdf_chat"
     database_url: str = Field(
         default="postgresql+asyncpg://postgres:postgres@localhost:5432/arxiv_metadata"
     )
@@ -34,8 +35,14 @@ class Settings(BaseSettings):
             .replace("sqlite+aiosqlite://", "sqlite://")
         )
 
+    @property
+    def langgraph_checkpointer_url(self) -> str:
+        return (
+            self.database_url.replace("postgresql+asyncpg://", "postgresql://")
+            .replace("postgresql+psycopg://", "postgresql://")
+        )
+
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

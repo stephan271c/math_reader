@@ -1,7 +1,6 @@
 import { validate } from "uuid";
 import { getApiKey } from "@/lib/api-key";
 import { Thread } from "@langchain/langgraph-sdk";
-import { useQueryState } from "nuqs";
 import {
   createContext,
   useContext,
@@ -12,6 +11,7 @@ import {
   SetStateAction,
 } from "react";
 import { createClient } from "./client";
+import { useProject } from "./Project";
 
 interface ThreadContextType {
   getThreads: () => Promise<Thread[]>;
@@ -34,24 +34,24 @@ function getThreadSearchMetadata(
 }
 
 export function ThreadProvider({ children }: { children: ReactNode }) {
-  const [apiUrl] = useQueryState("apiUrl");
-  const [assistantId] = useQueryState("assistantId");
+  const { apiUrl, assistantId, projectId } = useProject();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
 
   const getThreads = useCallback(async (): Promise<Thread[]> => {
-    if (!apiUrl || !assistantId) return [];
+    if (!apiUrl || !assistantId || !projectId) return [];
     const client = createClient(apiUrl, getApiKey() ?? undefined);
 
     const threads = await client.threads.search({
       metadata: {
         ...getThreadSearchMetadata(assistantId),
+        project_id: projectId,
       },
       limit: 100,
     });
 
     return threads;
-  }, [apiUrl, assistantId]);
+  }, [apiUrl, assistantId, projectId]);
 
   const value = {
     getThreads,
