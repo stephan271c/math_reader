@@ -106,75 +106,9 @@ def upgrade() -> None:
         sa.UniqueConstraint("document_id", "chunk_id", name="uq_document_chunk_id"),
     )
     op.create_index("ix_document_chunks_document_id", "document_chunks", ["document_id"])
-    op.create_table(
-        "chat_threads",
-        sa.Column("id", sa.Uuid(), nullable=False),
-        sa.Column("project_id", sa.Uuid(), nullable=False),
-        sa.Column("title", sa.String(length=255), nullable=True),
-        sa.Column("created_at", timestamp, server_default=now, nullable=False),
-        sa.Column("updated_at", timestamp, server_default=now, nullable=False),
-        sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index("ix_chat_threads_project_id", "chat_threads", ["project_id"])
-    op.create_table(
-        "thread_documents",
-        sa.Column("thread_id", sa.Uuid(), nullable=False),
-        sa.Column("document_id", sa.Uuid(), nullable=False),
-        sa.Column("created_at", timestamp, server_default=now, nullable=False),
-        sa.Column("updated_at", timestamp, server_default=now, nullable=False),
-        sa.ForeignKeyConstraint(["document_id"], ["documents.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["thread_id"], ["chat_threads.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("thread_id", "document_id"),
-        sa.UniqueConstraint("thread_id", "document_id", name="uq_thread_document"),
-    )
-    op.create_table(
-        "chat_messages",
-        sa.Column("id", sa.Uuid(), nullable=False),
-        sa.Column("thread_id", sa.Uuid(), nullable=False),
-        sa.Column("role", sa.String(length=32), nullable=False),
-        sa.Column("content", sa.Text(), nullable=False),
-        sa.Column("selection_payload", json_type, nullable=True),
-        sa.Column("selection_context", json_type, nullable=True),
-        sa.Column("created_at", timestamp, server_default=now, nullable=False),
-        sa.Column("updated_at", timestamp, server_default=now, nullable=False),
-        sa.ForeignKeyConstraint(["thread_id"], ["chat_threads.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index(
-        "ix_chat_messages_thread_id_created_at",
-        "chat_messages",
-        ["thread_id", "created_at"],
-    )
-    op.create_table(
-        "chat_runs",
-        sa.Column("id", sa.Uuid(), nullable=False),
-        sa.Column("thread_id", sa.Uuid(), nullable=False),
-        sa.Column("user_message_id", sa.Uuid(), nullable=True),
-        sa.Column("assistant_message_id", sa.Uuid(), nullable=True),
-        sa.Column("run_type", sa.String(length=32), nullable=False),
-        sa.Column("status", sa.String(length=32), nullable=False),
-        sa.Column("checkpoint_key", sa.String(length=255), nullable=False),
-        sa.Column("request_payload", json_type, nullable=True),
-        sa.Column("error_text", sa.Text(), nullable=True),
-        sa.Column("created_at", timestamp, server_default=now, nullable=False),
-        sa.Column("updated_at", timestamp, server_default=now, nullable=False),
-        sa.ForeignKeyConstraint(["assistant_message_id"], ["chat_messages.id"], ondelete="SET NULL"),
-        sa.ForeignKeyConstraint(["thread_id"], ["chat_threads.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["user_message_id"], ["chat_messages.id"], ondelete="SET NULL"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index("ix_chat_runs_thread_id_created_at", "chat_runs", ["thread_id", "created_at"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_chat_runs_thread_id_created_at", table_name="chat_runs")
-    op.drop_table("chat_runs")
-    op.drop_index("ix_chat_messages_thread_id_created_at", table_name="chat_messages")
-    op.drop_table("chat_messages")
-    op.drop_table("thread_documents")
-    op.drop_index("ix_chat_threads_project_id", table_name="chat_threads")
-    op.drop_table("chat_threads")
     op.drop_index("ix_document_chunks_document_id", table_name="document_chunks")
     op.drop_table("document_chunks")
     op.drop_table("document_artifacts")
@@ -183,4 +117,3 @@ def downgrade() -> None:
     op.drop_index("ix_documents_status", table_name="documents")
     op.drop_table("documents")
     op.drop_table("projects")
-

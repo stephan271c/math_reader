@@ -8,21 +8,3 @@ class DocumentStatus(StrEnum):
     chunks_pending = "chunks_pending"
     indexed = "indexed"
     failed = "failed"
-
-
-class ChatMessageRole(StrEnum):
-    user = "user"
-    assistant = "assistant"
-
-
-class ChatRunStatus(StrEnum):
-    running = "running"
-    completed = "completed"
-    failed = "failed"
-
-
-class ChatRunType(StrEnum):
-    chat = "chat"
-    selection = "selection"
-    resume = "resume"
-

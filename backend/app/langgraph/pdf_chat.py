@@ -16,7 +16,7 @@ from app.db.session import get_session_factory
 from app.models.document import Document
 from app.models.enums import DocumentStatus
 from app.repositories.projects import ProjectsRepository
-from app.schemas.threads import SelectionRunRequest
+from app.schemas.selection import SelectionRunRequest
 from app.services.retrieval import RetrievalService
 from app.services.selection_resolution import SelectionResolutionService
 from app.langgraph.scope import ChatScope, extract_scope

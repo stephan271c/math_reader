@@ -8,7 +8,6 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
-    from app.models.chat import ChatThread
     from app.models.document import Document
 
 
@@ -19,10 +18,6 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     description: Mapped[str | None] = mapped_column(String(2000), nullable=True)
 
     document_links: Mapped[list["ProjectDocument"]] = relationship(
-        back_populates="project",
-        cascade="all, delete-orphan",
-    )
-    threads: Mapped[list["ChatThread"]] = relationship(
         back_populates="project",
         cascade="all, delete-orphan",
     )
@@ -43,4 +38,3 @@ class ProjectDocument(TimestampMixin, Base):
 
     project: Mapped["Project"] = relationship(back_populates="document_links")
     document: Mapped["Document"] = relationship(back_populates="project_links")
-

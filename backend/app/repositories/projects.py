@@ -7,7 +7,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.chat import ChatThread, ThreadDocument
 from app.models.document import Document
 from app.models.project import Project, ProjectDocument
 
@@ -69,14 +68,6 @@ class ProjectsRepository:
         await self.session.flush()
 
     async def remove_document(self, project_id: UUID, document_id: UUID) -> None:
-        await self.session.execute(
-            delete(ThreadDocument).where(
-                ThreadDocument.document_id == document_id,
-                ThreadDocument.thread_id.in_(
-                    select(ChatThread.id).where(ChatThread.project_id == project_id)
-                ),
-            )
-        )
         await self.session.execute(
             delete(ProjectDocument).where(
                 ProjectDocument.project_id == project_id,

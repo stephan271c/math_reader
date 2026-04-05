@@ -26,8 +26,4 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "project_documents",
         "document_artifacts",
         "document_chunks",
-        "chat_threads",
-        "thread_documents",
-        "chat_messages",
-        "chat_runs",
     }.issubset(tables)

@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from app.models.document import Document
-from app.schemas.threads import SelectionRunRequest
+from app.schemas.selection import SelectionRunRequest
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -99,4 +99,3 @@ class SelectionResolutionService:
             "source_offsets": {"start": original_start, "end": original_end},
             "text_match_score": round(best_score, 4),
         }
-

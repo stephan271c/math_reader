@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from app.models.document import Document, DocumentArtifact
 from app.models.enums import DocumentStatus
-from app.schemas.threads import SelectionRunRequest
+from app.schemas.selection import SelectionRunRequest
 from app.services.selection_resolution import SelectionResolutionService
 
 
@@ -45,4 +45,3 @@ def test_selection_resolution_matches_ocr_artifacts() -> None:
     assert result["matched_block_indices"] == [7]
     assert result["matched_page_index"] == 0
     assert "Important theorem statement appears here." in result["snippet"]
-

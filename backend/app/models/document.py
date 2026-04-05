@@ -11,7 +11,6 @@ from app.db.types import embedding_vector_type
 from app.models.enums import DocumentStatus
 
 if TYPE_CHECKING:
-    from app.models.chat import ThreadDocument
     from app.models.project import ProjectDocument
 
 
@@ -43,7 +42,6 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
     )
     project_links: Mapped[list["ProjectDocument"]] = relationship(back_populates="document")
-    thread_links: Mapped[list["ThreadDocument"]] = relationship(back_populates="document")
 
 
 class DocumentArtifact(TimestampMixin, Base):
