@@ -133,7 +133,12 @@ wheels = [
 name = "arxiv-metadata"
 version = "0.1.0"
 source = { virtual = "." }
-dependencies = [
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+research = [
     { name = "aiohttp" },
     { name = "kagglehub" },
     { name = "litellm" },
@@ -143,13 +148,11 @@ dependencies = [
     { name = "rapidfuzz" },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
 [package.metadata]
-requires-dist = [
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=9.0.2" }]
+research = [
     { name = "aiohttp", specifier = ">=3.13.3" },
     { name = "kagglehub", specifier = ">=0.3.13" },
     { name = "litellm", specifier = ">=1.83.0" },
@@ -158,9 +161,6 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2.1" },
     { name = "rapidfuzz", specifier = ">=3.14.3" },
 ]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.0.2" }]
 
 [[package]]
 name = "attrs"

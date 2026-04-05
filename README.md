@@ -21,23 +21,23 @@
 
 ## Pipeline Layout
 
-- `scripts/pipeline/s01_ingest`: paper selection and download
-- `scripts/pipeline/s02_tex_extract`: source `.tex` extraction + gold statement generation
-- `scripts/pipeline/s03_ocr_prep`: OCR handoff contract + markdown splitting
-- `scripts/pipeline/s04_llm_inference`: provider runners (OpenRouter/NVIDIA/Gemini)
-- `scripts/pipeline/s05_postprocess`: parse/repair/resolve/migrate LLM outputs
-- `scripts/pipeline/s06_analysis`: verification, comparison, reporting utilities
-- `scripts/diagnostics`: one-off diagnostics and connectivity checks
+- `backend/research_pipeline/s01_ingest`: paper selection and download
+- `backend/research_pipeline/s02_tex_extract`: source `.tex` extraction + gold statement generation
+- `backend/research_pipeline/s03_ocr_prep`: OCR handoff contract + markdown splitting
+- `backend/research_pipeline/s04_llm_inference`: LLM runners and audit entrypoints
+- `backend/research_pipeline/s05_postprocess`: parse/repair/resolve/migrate LLM outputs
+- `backend/research_pipeline/s06_analysis`: verification, comparison, reporting utilities
 
 ## End-to-End Runbook
 
 ### 1) Ingest: Select + Sample + Download
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s01_ingest.select_open_license_math_papers
-uv run python -m scripts.pipeline.s01_ingest.sample_papers_csv
-uv run python -m scripts.pipeline.s01_ingest.download_arxiv_papers math_papers_sample_1000.csv --data-dir data
+uv run python -m research_pipeline.s01_ingest.select_open_license_math_papers
+uv run python -m research_pipeline.s01_ingest.sample_papers_csv
+uv run python -m research_pipeline.s01_ingest.download_arxiv_papers ../math_papers_sample_1000.csv --data-dir ../data
 ```
 
 ### 2) TeX Extraction (gold statements from source)
@@ -45,86 +45,89 @@ uv run python -m scripts.pipeline.s01_ingest.download_arxiv_papers math_papers_s
 Run extraction:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-profile gold
+uv run python -m research_pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir ../data --reference-profile gold
 ```
 
 Useful variants:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-scope math
-uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-scope all
-uv run python -m scripts.pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir data --reference-profile legacy
+uv run python -m research_pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir ../data --reference-scope math
+uv run python -m research_pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir ../data --reference-scope all
+uv run python -m research_pipeline.s02_tex_extract.extract_statements_from_tex --all --data-dir ../data --reference-profile legacy
 ```
 
 Verify extracted statement counts against source environments:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s02_tex_extract.verify_extracted_statements --all --data-dir data
+uv run python -m research_pipeline.s02_tex_extract.verify_extracted_statements --all --data-dir ../data
 ```
 
 ### 3) OCR Handoff + Markdown Split
 
 OCR is external to this repository. Contract is documented in:
 
-- `scripts/pipeline/s03_ocr_prep/OCR_HANDOFF.md`
+- `backend/research_pipeline/s03_ocr_prep/OCR_HANDOFF.md`
 
 After OCR markdown files are produced, split them into <=30k chunks:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s03_ocr_prep.split_ocr_markdown processed_data/1-100
+uv run python -m research_pipeline.s03_ocr_prep.split_ocr_markdown ../processed_data/1-100
 ```
 
 ### 4) LLM Inference
 
-OpenRouter-compatible runner:
+LiteLLM-based runner:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s04_llm_inference.run_openrouter_inference processed_data/1-100 --prompt extract_statements.md
+uv run python -m research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md
 ```
 
 NVIDIA runner:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s04_llm_inference.run_nvidia_inference processed_data/1-100 --prompt extract_statements.md
+uv run python -m research_pipeline.s04_llm_inference.run_nvidia_inference ../processed_data/1-100 --prompt prompts/extract_statements.md
 ```
 
 Gemini CLI runner:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s04_llm_inference.run_gemini_inference processed_data/1-100
+uv run python -m research_pipeline.s04_llm_inference.run_gemini_inference ../processed_data/1-100
 ```
 
 ### 5) Postprocess LLM Output
 
-Parse raw model payloads into normalized JSON (supports `llm_output/<model>/*_part_*.json`):
-
-```bash
-source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.parse_llm_response_json processed_data/1-100
-```
-
+`run_llm_inference` now writes normalized JSON directly, so there is no separate parse/repair step in the active pipeline.
 
 Resolve references across part files for one paper/model directory:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.resolve_statement_references \
-  --input processed_output/1-100/<paper>/<paper>/<paper>/llm_output/<model>
+uv run python -m research_pipeline.s05_postprocess.resolve_statement_references \
+  --input ../processed_output/1-100/<paper>/<paper>/<paper>/llm_output/<model>
 ```
 
-Optional migration/format utilities:
+Optional legacy migration/format utilities:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s05_postprocess.migrate_llm_output_layout --dry-run
-uv run python -m scripts.pipeline.s05_postprocess.convert_glm5_output_format --dry-run
+uv run python -m research_pipeline.s05_postprocess.migrate_llm_output_layout --dry-run
+uv run python -m research_pipeline.s05_postprocess.convert_glm5_output_format --dry-run
 ```
 
 ### 6) Analysis + Verification
@@ -132,11 +135,12 @@ uv run python -m scripts.pipeline.s05_postprocess.convert_glm5_output_format --d
 Verify against gold set (policy settings):
 
 ```bash
+cd backend
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
   --all \
-  --data-dir data/1-100 \
-  --processed-dir processed_output/1-100 \
+  --data-dir ../data/1-100 \
+  --processed-dir ../processed_output/1-100 \
   --accept-covered \
   --reorder-recovery \
   --min-partial 75
@@ -145,11 +149,12 @@ UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier \
 Enable reference-aware analysis (uses `<model>/resolved_statements.json` produced by stage `s05`):
 
 ```bash
+cd backend
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier \
   --all \
-  --data-dir data/1-100 \
-  --processed-dir processed_output/1-100 \
+  --data-dir ../data/1-100 \
+  --processed-dir ../processed_output/1-100 \
   --model GLM-5 \
   --reference-analysis
 ```
@@ -162,27 +167,30 @@ Notes:
 Equivalent helper:
 
 ```bash
-./scripts/pipeline/s06_analysis/run_verify_gold_set_1_100.sh
+cd backend
+./research_pipeline/s06_analysis/run_verify_gold_set_1_100.sh
 ```
 
 Generate policy evaluation report:
 
 ```bash
+cd backend
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m backend.statement_verifier.policy_eval \
-  --data-dir data/1-100 \
-  --processed-dir processed_output/1-100 \
-  --output-json reports/backend/statement_verifier/1-100/policy_evaluation.json
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m statement_verifier.policy_eval \
+  --data-dir ../data/1-100 \
+  --processed-dir ../processed_output/1-100 \
+  --output-json ../reports/statement_verifier/1-100/policy_evaluation.json
 ```
 
 Other analysis scripts:
 
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s06_analysis.analyze_reference_quality --data-dir data
-uv run python -m scripts.pipeline.s06_analysis.analyze_resolved_reference_mismatches --processed-dir processed_output --model GLM-5
-uv run python -m scripts.pipeline.s06_analysis.compare_llm_outputs --llm1 GLM-4.7 --llm2 kimi-2.5 --all --processed-dir processed_data/1-100
-uv run python -m scripts.pipeline.s06_analysis.migrate_gold_proof_schema --data-dir data/1-100 --dry-run --rewrite-content --ensure-statement
+uv run python -m research_pipeline.s06_analysis.analyze_reference_quality --data-dir ../data
+uv run python -m research_pipeline.s06_analysis.analyze_resolved_reference_mismatches --processed-dir ../processed_output --model GLM-5
+uv run python -m research_pipeline.s06_analysis.compare_llm_outputs --llm1 GLM-4.7 --llm2 kimi-2.5 --all --processed-dir ../processed_data/1-100
+uv run python -m research_pipeline.s06_analysis.migrate_gold_proof_schema --data-dir ../data/1-100 --dry-run --rewrite-content --ensure-statement
 ```
 
 ## `statements.json` Output Schema
@@ -207,9 +215,10 @@ Each `references[]` entry may contain:
 ---
 for the references:
 ```bash
+cd backend
 source .venv/bin/activate
-uv run python -m scripts.pipeline.s04_llm_inference.run_openrouter_reference_audit \
-  processed_output/401-500 \
-  --prompt extract_ref_prompt.md
+uv run python -m research_pipeline.s04_llm_inference.run_llm_reference_audit \
+  ../processed_output/401-500 \
+  --prompt prompts/extract_refs.md
 
 ```

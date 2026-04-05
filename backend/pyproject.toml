@@ -4,7 +4,13 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "../README.md"
 requires-python = ">=3.13"
-dependencies = [
+dependencies = []
+
+[tool.uv]
+default-groups = "all"
+
+[dependency-groups]
+research = [
     "aiohttp>=3.13.3",
     "kagglehub>=0.3.13",
     "litellm>=1.83.0",
@@ -13,8 +19,6 @@ dependencies = [
     "python-dotenv>=1.2.1",
     "rapidfuzz>=3.14.3",
 ]
-
-[dependency-groups]
 dev = [
     "pytest>=9.0.2",
 ]
