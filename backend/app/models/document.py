@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import JSON, Enum, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.types import embedding_vector_type
+from app.models.enums import DocumentStatus
+
+if TYPE_CHECKING:
+    from app.models.chat import ThreadDocument
+    from app.models.project import ProjectDocument
+
+
+class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_status", "status"),
+        Index("ix_documents_checksum_sha256", "checksum_sha256"),
+    )
+
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[DocumentStatus] = mapped_column(
+        Enum(DocumentStatus, native_enum=False),
+        default=DocumentStatus.uploaded,
+        nullable=False,
+    )
+
+    artifact: Mapped["DocumentArtifact | None"] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
+    project_links: Mapped[list["ProjectDocument"]] = relationship(back_populates="document")
+    thread_links: Mapped[list["ThreadDocument"]] = relationship(back_populates="document")
+
+
+class DocumentArtifact(TimestampMixin, Base):
+    __tablename__ = "document_artifacts"
+
+    document_id: Mapped[object] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    source_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    ocr_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_blocks_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    artifact_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+    document: Mapped["Document"] = relationship(back_populates="artifact")
+
+
+class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_id", name="uq_document_chunk_id"),
+        Index("ix_document_chunks_document_id", "document_id"),
+    )
+
+    document_id: Mapped[object] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    chunk_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_offsets: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    embedding: Mapped[object | None] = mapped_column(embedding_vector_type(), nullable=True)
+
+    document: Mapped["Document"] = relationship(back_populates="chunks")

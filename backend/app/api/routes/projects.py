@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import get_session
+from app.repositories.documents import DocumentsRepository
+from app.repositories.projects import ProjectsRepository
+from app.schemas.documents import DocumentRead, LinkExistingDocumentsRequest
+from app.schemas.projects import ProjectCreate, ProjectRead, ProjectUpdate
+from app.services.document_ingest import DocumentIngestService
+
+router = APIRouter()
+
+
+async def _serialize_document(session: AsyncSession, document_id: UUID) -> DocumentRead:
+    documents = DocumentsRepository(session)
+    document = await documents.get(document_id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+    project_ids = await documents.list_project_ids(document.id)
+    return DocumentRead.model_validate(document).model_copy(update={"project_ids": project_ids})
+
+
+@router.post("/projects", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
+async def create_project(
+    payload: ProjectCreate,
+    session: AsyncSession = Depends(get_session),
+) -> ProjectRead:
+    project = await ProjectsRepository(session).create(name=payload.name, description=payload.description)
+    await session.commit()
+    return ProjectRead.model_validate(project)
+
+
+@router.get("/projects", response_model=list[ProjectRead])
+async def list_projects(session: AsyncSession = Depends(get_session)) -> list[ProjectRead]:
+    projects = await ProjectsRepository(session).list()
+    return [ProjectRead.model_validate(project) for project in projects]
+
+
+@router.get("/projects/{project_id}", response_model=ProjectRead)
+async def get_project(project_id: UUID, session: AsyncSession = Depends(get_session)) -> ProjectRead:
+    project = await ProjectsRepository(session).get(project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    return ProjectRead.model_validate(project)
+
+
+@router.patch("/projects/{project_id}", response_model=ProjectRead)
+async def update_project(
+    project_id: UUID,
+    payload: ProjectUpdate,
+    session: AsyncSession = Depends(get_session),
+) -> ProjectRead:
+    repository = ProjectsRepository(session)
+    project = await repository.get(project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = await repository.update(project, name=payload.name, description=payload.description)
+    await session.commit()
+    return ProjectRead.model_validate(project)
+
+
+@router.get("/projects/{project_id}/documents", response_model=list[DocumentRead])
+async def list_project_documents(
+    project_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> list[DocumentRead]:
+    repository = ProjectsRepository(session)
+    project = await repository.get(project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    documents = await repository.list_documents(project_id)
+    result: list[DocumentRead] = []
+    for document in documents:
+        project_ids = [link.project_id for link in document.project_links]
+        if not project_ids:
+            project_ids = await DocumentsRepository(session).list_project_ids(document.id)
+        result.append(DocumentRead.model_validate(document).model_copy(update={"project_ids": project_ids}))
+    return result
+
+
+@router.post(
+    "/projects/{project_id}/documents/upload",
+    response_model=DocumentRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_project_document(
+    project_id: UUID,
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> DocumentRead:
+    repository = ProjectsRepository(session)
+    project = await repository.get(project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    document = await DocumentIngestService(session).register_upload(
+        project_id=project_id,
+        upload=file,
+        title=title,
+    )
+    return await _serialize_document(session, document.id)
+
+
+@router.post("/projects/{project_id}/documents/link-existing", response_model=list[DocumentRead])
+async def link_existing_documents(
+    project_id: UUID,
+    payload: LinkExistingDocumentsRequest,
+    session: AsyncSession = Depends(get_session),
+) -> list[DocumentRead]:
+    repository = ProjectsRepository(session)
+    project = await repository.get(project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    try:
+        documents = await DocumentIngestService(session).link_existing_documents(
+            project_id=project_id,
+            document_ids=payload.document_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    serialized: list[DocumentRead] = []
+    for document in documents:
+        serialized.append(await _serialize_document(session, document.id))
+    return serialized
+
+
+@router.delete("/projects/{project_id}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_project_document(
+    project_id: UUID,
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    projects = ProjectsRepository(session)
+    project = await projects.get(project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    document = await DocumentsRepository(session).get(document_id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+    await projects.remove_document(project_id, document_id)
+    await session.commit()
