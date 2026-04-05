@@ -11,7 +11,7 @@ PROCESSED_DATA_ROOT = WORKSPACE_ROOT / "processed_data"
 PROCESSED_OUTPUT_ROOT = WORKSPACE_ROOT / "processed_output"
 REPORTS_ROOT = WORKSPACE_ROOT / "reports"
 ARTIFACTS_ROOT = WORKSPACE_ROOT / "artifacts"
-PROMPTS_ROOT = PROJECT_ROOT / "prompts"
+PROMPTS_ROOT = PROJECT_ROOT / "doc_processing" / "prompts"
 
 
 def project_path(*parts: str) -> Path:

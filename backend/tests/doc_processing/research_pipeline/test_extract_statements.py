@@ -1,0 +1,680 @@
+import unittest
+from pathlib import Path
+import tempfile
+
+from doc_processing.research_pipeline.s02_tex_extract.extract_statements_from_tex import (
+    ReferencePolicy,
+    _dedupe_statement_rows,
+    build_global_label_index,
+    collect_non_math_label_objects,
+    collect_non_math_label_scopes,
+    discover_statement_environments,
+    extract_bibliography_registry,
+    extract_equation_candidates,
+    extract_references_from_text,
+    link_references,
+    normalize_shorthand_env_endings,
+    parse_statements,
+)
+from doc_processing.latex_utils.statement_text import line_number_from_pos, line_positions
+
+
+class ExtractStatementsTests(unittest.TestCase):
+    def test_statement_only_environment(self) -> None:
+        tex = r"\begin{theorem}Every finite group is complete.\end{theorem}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        item = statements[0]
+        self.assertEqual(item["statement"], "Every finite group is complete.")
+        self.assertNotIn("content", item)
+        self.assertIsNone(item["proof"])
+
+    def test_inline_begin_proof_is_split(self) -> None:
+        tex = (
+            r"\begin{lemma}A statement."
+            r"\begin{proof}A proof body.\end{proof}"
+            r"\end{lemma}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        item = statements[0]
+        self.assertEqual(item["statement"], "A statement.")
+        self.assertTrue(item["proof"].startswith(r"\begin{proof}"))
+
+    def test_inline_backslash_proof_endproof_is_split(self) -> None:
+        tex = r"\begin{lemma}A statement. \proof Work follows. \endproof\end{lemma}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        item = statements[0]
+        self.assertEqual(item["statement"], "A statement.")
+        self.assertTrue(item["proof"].startswith(r"\proof"))
+
+    def test_inline_line_start_proof_is_split(self) -> None:
+        tex = "\\begin{lemma}A statement.\nProof. Details follow.\n\\end{lemma}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        item = statements[0]
+        self.assertEqual(item["statement"], "A statement.")
+        self.assertTrue(item["proof"].startswith("Proof."))
+
+    def test_trailing_begin_proof_attached(self) -> None:
+        tex = (
+            "\\begin{theorem}A theorem statement.\\end{theorem}\n"
+            "% comment before proof\n"
+            "\\begin{proof}Proof text.\\end{proof}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        item = statements[0]
+        self.assertEqual(item["statement"], "A theorem statement.")
+        self.assertTrue(item["proof"].startswith(r"\begin{proof}"))
+
+    def test_commented_out_marker_does_not_split(self) -> None:
+        tex = (
+            "\\begin{lemma}\n"
+            "A statement.\n"
+            "% \\begin{proof}\n"
+            "Still statement text.\n"
+            "\\end{lemma}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        item = statements[0]
+        self.assertIn("Still statement text.", item["statement"])
+        self.assertIsNone(item["proof"])
+
+    def test_plain_word_proof_does_not_split(self) -> None:
+        tex = "\\begin{remark}This is a proof of concept only.\\end{remark}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertIsNone(statements[0]["proof"])
+        self.assertIn("proof of concept", statements[0]["statement"])
+
+    def test_two_consecutive_theorems_pair_with_their_own_proofs(self) -> None:
+        tex = (
+            "\\begin{theorem}A.\\end{theorem}\n"
+            "\\begin{proof}PA\\end{proof}\n"
+            "\\begin{theorem}B.\\end{theorem}\n"
+            "\\begin{proof}PB\\end{proof}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 2)
+        self.assertEqual(statements[0]["statement"], "A.")
+        self.assertEqual(statements[1]["statement"], "B.")
+        self.assertIn("PA", statements[0]["proof"])
+        self.assertIn("PB", statements[1]["proof"])
+
+    def test_missing_prompt_types_are_extracted(self) -> None:
+        tex = (
+            "\\begin{notation}N.\\end{notation}\n"
+            "\\begin{algorithm}A.\\end{algorithm}\n"
+            "\\begin{observation*}O.\\end{observation*}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 3)
+        self.assertEqual([item["type"] for item in statements], ["notation", "algorithm", "observation"])
+        self.assertEqual([item["statement"] for item in statements], ["N.", "A.", "O."])
+
+    def test_shorthand_theorem_end_does_not_swallow_following_env(self) -> None:
+        tex = (
+            "\\begin{theorem}A theorem.\\et\n"
+            "\\begin{definition}A definition.\\end{definition}\n"
+            "\\begin{theorem}Another theorem.\\end{theorem}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 3)
+        self.assertEqual([item["type"] for item in statements], ["theorem", "definition", "theorem"])
+        self.assertEqual([item["statement"] for item in statements], ["A theorem.", "A definition.", "Another theorem."])
+
+    def test_bracket_header_not_used_as_label(self) -> None:
+        tex = r"\begin{theorem}[Fixture Attribution]\label{thm:g}Text.\end{theorem}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["label"], "thm:g")
+
+    def test_label_with_whitespace_after_begin_is_captured(self) -> None:
+        tex = "\\begin{lemma}\n  \\label{lem:space}\nBody.\\end{lemma}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["label"], "lem:space")
+
+    def test_custom_newtheorem_env_is_parsed(self) -> None:
+        tex = "\\newtheorem{teor}{Theorem}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
+    def test_custom_declaretheorem_env_is_parsed(self) -> None:
+        tex = "\\declaretheorem[name={Theorem}]{teor}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
+    def test_custom_spnewtheorem_env_is_parsed(self) -> None:
+        tex = "\\spnewtheorem{teor}{Theorem}{\\bfseries}{\\itshape}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
+    def test_custom_newmdtheoremenv_env_is_parsed(self) -> None:
+        tex = "\\newmdtheoremenv{teor}{Theorem}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["label"], "t:1")
+
+    def test_statement_emits_source_file_rel(self) -> None:
+        tex = r"\begin{theorem}\label{thm:x}Body.\end{theorem}"
+        statements = parse_statements(tex, Path("subdir/paper.tex"), source_file_rel="subdir/paper.tex")
+        self.assertEqual(statements[0]["source_file"], "paper.tex")
+        self.assertEqual(statements[0]["source_file_rel"], "subdir/paper.tex")
+
+    def test_statement_dedupe_keeps_same_text_with_different_spans(self) -> None:
+        rows = [
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": None,
+                "source_file_rel": "main.tex",
+                "_statement_span": (10, 50),
+                "_statement_line_span": (2, 4),
+                "_proof_span": None,
+            },
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": None,
+                "source_file_rel": "main.tex",
+                "_statement_span": (200, 240),
+                "_statement_line_span": (25, 27),
+                "_proof_span": None,
+            },
+        ]
+        unique, duplicate_count = _dedupe_statement_rows(rows)
+        self.assertEqual(duplicate_count, 0)
+        self.assertEqual(len(unique), 2)
+
+    def test_statement_dedupe_removes_exact_duplicate_spans(self) -> None:
+        rows = [
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": "thm:1",
+                "source_file_rel": "main.tex",
+                "_statement_span": (10, 50),
+                "_statement_line_span": (2, 4),
+                "_proof_span": None,
+            },
+            {
+                "type": "theorem",
+                "statement": "Repeated statement text.",
+                "label": "thm:1",
+                "source_file_rel": "main.tex",
+                "_statement_span": (10, 50),
+                "_statement_line_span": (2, 4),
+                "_proof_span": None,
+            },
+        ]
+        unique, duplicate_count = _dedupe_statement_rows(rows)
+        self.assertEqual(duplicate_count, 1)
+        self.assertEqual(len(unique), 1)
+
+    def test_line_number_lookup_matches_expected_boundaries(self) -> None:
+        _, positions = line_positions("aa\nbb\ncc")
+        self.assertEqual(line_number_from_pos(positions, 0), 1)
+        self.assertEqual(line_number_from_pos(positions, 1), 1)
+        self.assertEqual(line_number_from_pos(positions, 2), 1)
+        self.assertEqual(line_number_from_pos(positions, 3), 2)
+        self.assertEqual(line_number_from_pos(positions, 5), 2)
+        self.assertEqual(line_number_from_pos(positions, 6), 3)
+
+
+class ReferenceLinkingTests(unittest.TestCase):
+    def _blocked_spans(self, statements: list[dict]) -> list[tuple[int, int]]:
+        spans: list[tuple[int, int]] = []
+        for stmt in statements:
+            span = stmt.get("_statement_span")
+            if isinstance(span, tuple):
+                spans.append((int(span[0]), int(span[1])))
+            proof_span = stmt.get("_proof_span")
+            if isinstance(proof_span, tuple):
+                spans.append((int(proof_span[0]), int(proof_span[1])))
+        return spans
+
+    def _link(
+        self,
+        tex: str,
+        *,
+        aux_compile_available: bool = True,
+        aux_label_to_number: dict[str, str] | None = None,
+        aux_bib_key_to_marker: dict[str, str] | None = None,
+        bibliography_registry: dict[str, dict[str, str]] | None = None,
+        reference_policy: ReferencePolicy | None = None,
+        non_math_label_scopes: dict[str, str] | None = None,
+        non_math_label_objects: dict[str, list[dict]] | None = None,
+    ) -> tuple[list[dict], list[dict]]:
+        path = Path("paper.tex")
+        normalized = normalize_shorthand_env_endings(tex)
+        statements = parse_statements(tex, path, normalized_content=normalized)
+        for idx, stmt in enumerate(statements):
+            stmt["index"] = idx
+        effective_aux_label_to_number = aux_label_to_number or {}
+        equation_candidates = extract_equation_candidates(
+            normalized,
+            source_file=path.name,
+            source_file_rel=path.name,
+            blocked_spans=self._blocked_spans(statements),
+            aux_label_to_number=effective_aux_label_to_number,
+        )
+        global_label_index = build_global_label_index({path.name: normalized})
+        ref_objects = link_references(
+            statements,
+            equation_candidates=equation_candidates,
+            bibliography_registry=bibliography_registry
+            or {
+                "smith24": {
+                    "bib_key": "smith24",
+                    "citation_marker": "12",
+                    "entry_text": "Smith, 2024.",
+                    "source_file": "paper.tex",
+                }
+            },
+            non_math_label_scopes=non_math_label_scopes or {},
+            non_math_label_objects=non_math_label_objects or {},
+            aux_label_to_number=effective_aux_label_to_number,
+            aux_bib_key_to_marker=aux_bib_key_to_marker or {"smith24": "12"},
+            aux_compile_available=aux_compile_available,
+            reference_policy=reference_policy or ReferencePolicy(),
+            global_label_index=global_label_index,
+        )
+        return statements, ref_objects
+
+    def test_equation_number_in_statement_prefers_statement_link(self) -> None:
+        tex = (
+            "\\begin{theorem}\\label{thm:one}Assume:\n"
+            "\\begin{equation}\\tag{7.1}x=y\\end{equation}\n"
+            "\\end{theorem}\n"
+            "\\begin{remark}By (7.1), done.\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex)
+        remark_refs = statements[1]["references"]
+        self.assertEqual(len(remark_refs), 1)
+        self.assertEqual(remark_refs[0]["target_collection"], "statements")
+        self.assertEqual(remark_refs[0]["target_index"], 0)
+        self.assertFalse(remark_refs[0]["orphaned"])
+        self.assertEqual(ref_objects, [])
+
+    def test_standalone_equation_creates_ref_object_with_clipped_context(self) -> None:
+        tex = (
+            "\\begin{theorem}\\label{thm:one}A.\\end{theorem}\n"
+            "\\begin{equation}\\label{eq:out}\\tag{2.4} x=y\\end{equation}\n"
+            "\\begin{remark}By \\\\eqref{eq:out}.\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex)
+        remark_refs = statements[1]["references"]
+        self.assertEqual(remark_refs[0]["target_collection"], "ref_objects")
+        self.assertEqual(remark_refs[0]["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "equation")
+        self.assertEqual(ref_objects[0]["display_number"], "2.4")
+        self.assertEqual(ref_objects[0]["line_context"]["prev"], "")
+
+    def test_eqref_to_equation_inside_statement_links_to_statement(self) -> None:
+        tex = (
+            "\\begin{theorem}\\label{thm:one}Statement "
+            "\\begin{equation}\\label{eq:in_stmt}x=y\\end{equation}"
+            "\\end{theorem}\n"
+            "\\begin{remark}By \\\\eqref{eq:in_stmt}.\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex)
+        ref = statements[1]["references"][0]
+        self.assertEqual(ref["target_collection"], "statements")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects, [])
+
+    def test_alignat_equation_reference_is_discoverable(self) -> None:
+        tex = (
+            "\\begin{alignat}{2}\\label{eq:alignat}x&=y\\end{alignat}\n"
+            "\\begin{remark}See \\\\eqref{eq:alignat}.\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex)
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "equation")
+        self.assertEqual(ref_objects[0]["latex_label"], "eq:alignat")
+
+    def test_ambiguous_equation_reference_is_orphaned(self) -> None:
+        tex = (
+            "\\begin{equation}\\tag{2.4}x=y\\end{equation}\n"
+            "\\begin{equation}\\tag{2.4}y=z\\end{equation}\n"
+            "\\begin{remark}As in (2.4).\\end{remark}\n"
+        )
+        statements, _ = self._link(tex)
+        ref = statements[0]["references"][0]
+        self.assertTrue(ref["orphaned"])
+        self.assertEqual(ref["orphan_reason"], "ambiguous")
+        self.assertEqual(ref["candidate_count"], 2)
+        self.assertIsNone(ref["target_collection"])
+        self.assertIsNone(ref["target_index"])
+
+    def test_citation_semantic_links_to_bibliography_ref_object(self) -> None:
+        tex = "\\begin{remark}By \\\\cite{smith24}.\\end{remark}\n"
+        statements, ref_objects = self._link(tex)
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["kind"], "semantic")
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "smith24")
+
+    def test_citation_semantic_case_insensitive_lookup_links(self) -> None:
+        tex = "\\begin{remark}By \\\\cite{Smith24}.\\end{remark}\n"
+        statements, ref_objects = self._link(tex)
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["bib_key"], "smith24")
+
+    def test_citation_semantic_links_using_biblatex_bbl_entry_registry(self) -> None:
+        tex = "\\begin{remark}By \\\\cite{stacks-project}.\\end{remark}\n"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "main.bbl").write_text(r"\\entry{fixture-biblatex-entry}{misc}{}{}", encoding="utf-8")
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": ""},
+                aux_bib_key_to_marker={},
+            )
+        statements, ref_objects = self._link(tex, bibliography_registry=registry, aux_bib_key_to_marker={})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "fixture-biblatex-entry")
+        self.assertEqual(ref_objects[0]["provenance"], "source_registry")
+
+    def test_citation_semantic_links_to_aux_bibliography_object_when_registry_missing(self) -> None:
+        tex = "\\begin{remark}By \\\\cite{stacks-project}.\\end{remark}\n"
+        statements, ref_objects = self._link(
+            tex,
+            bibliography_registry={},
+            aux_bib_key_to_marker={"fixture-biblatex-entry": "77"},
+        )
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "fixture-biblatex-entry")
+        self.assertEqual(ref_objects[0]["source_file"], "_aux")
+        self.assertEqual(ref_objects[0]["source_file_rel"], "_aux")
+        self.assertEqual(ref_objects[0]["provenance"], "aux_bibcite")
+
+    def test_eqref_command_links_to_aux_equation_object_when_missing_in_source(self) -> None:
+        tex = "\\begin{remark}By \\\\eqref{eq:aux}.\\end{remark}\n"
+        statements, ref_objects = self._link(tex, aux_label_to_number={"eq:aux": "3.14"})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "equation")
+        self.assertEqual(ref_objects[0]["latex_label"], "eq:aux")
+        self.assertEqual(ref_objects[0]["display_number"], "3.14")
+        self.assertEqual(ref_objects[0]["source_file"], "_aux")
+        self.assertEqual(ref_objects[0]["source_file_rel"], "_aux")
+        self.assertEqual(ref_objects[0]["provenance"], "aux_label")
+
+    def test_ref_command_does_not_link_to_aux_equation_object(self) -> None:
+        tex = "\\begin{remark}By \\\\ref{eq:aux}.\\end{remark}\n"
+        statements, _ = self._link(tex, aux_label_to_number={"eq:aux": "3.14"})
+        ref = statements[0]["references"][0]
+        self.assertIsNone(ref["target_collection"])
+        self.assertIsNone(ref["target_index"])
+        self.assertEqual(ref["resolution_status"], "unlinked")
+        self.assertEqual(ref["orphan_reason"], "not_found")
+
+    def test_unresolved_label_marks_compile_unavailable_when_aux_missing(self) -> None:
+        tex = "\\begin{remark}By \\\\ref{missing-label}.\\end{remark}\n"
+        statements, _ = self._link(tex, aux_compile_available=False)
+        ref = statements[0]["references"][0]
+        self.assertTrue(ref["orphaned"])
+        self.assertEqual(ref["orphan_reason"], "compile_unavailable")
+        self.assertEqual(ref["candidate_count"], 0)
+        self.assertEqual(ref["resolution_status"], "unlinked")
+        self.assertEqual(ref["ref_scope"], "math")
+
+    def test_gold_profile_disables_generic_bracket_citations(self) -> None:
+        text = "Intervals like [a,b], [0,T], [-1,0], [T] should not become citations."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        semantic = [ref for ref in refs if ref["kind"] == "semantic"]
+        self.assertEqual(semantic, [])
+
+    def test_legacy_profile_keeps_generic_bracket_citations(self) -> None:
+        text = "See [12] and [smith24]."
+        refs = extract_references_from_text(
+            text,
+            reference_policy=ReferencePolicy(profile="legacy", enable_bracket_citations=True, textual_absolute_mode="legacy"),
+        )
+        semantic_raw = sorted(ref["raw"] for ref in refs if ref["kind"] == "semantic")
+        self.assertEqual(semantic_raw, ["[12]", "[smith24]"])
+
+    def test_cite_command_still_parsed_in_gold_profile(self) -> None:
+        text = r"By \cite{smith24}."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        semantic_raw = [ref["raw"] for ref in refs if ref["kind"] == "semantic"]
+        self.assertEqual(semantic_raw, [r"\cite{smith24}"])
+
+    def test_guarded_textual_mode_masks_cite_optional_argument(self) -> None:
+        text = r"\cite[Theorem 3.1]{foo} and Theorem 4.2."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Theorem 4.2", absolute_raw)
+        self.assertNotIn("Theorem 3.1", absolute_raw)
+
+    def test_guarded_textual_mode_rejects_low_confidence_label(self) -> None:
+        text = "By Theorem 1], we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertEqual(absolute_raw, [])
+
+    def test_guarded_textual_mode_does_not_truncate_hyphenated_ref_args(self) -> None:
+        text = r"See \ref{defn:3-parameter-labelings}."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertEqual(absolute_raw, [r"\ref{defn:3-parameter-labelings}"])
+
+    def test_guarded_textual_mode_accepts_integer_label(self) -> None:
+        text = "By Theorem 12 we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Theorem 12", absolute_raw)
+
+    def test_guarded_textual_mode_keeps_grouped_assumption_range_raw(self) -> None:
+        text = "Under Assumptions 1-3 we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Assumptions 1-3", absolute_raw)
+        self.assertNotIn("Assumptions 1", absolute_raw)
+
+    def test_guarded_textual_mode_keeps_grouped_decimal_range_raw(self) -> None:
+        text = "Assumptions 1.1-1.4 and Theorems 2.1 and 2.2 are in force."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Assumptions 1.1-1.4", absolute_raw)
+        self.assertIn("Theorems 2.1 and 2.2", absolute_raw)
+        self.assertNotIn("Assumptions 1.1", absolute_raw)
+
+    def test_guarded_textual_mode_extracts_algorithm_surface_reference(self) -> None:
+        text = "By Algorithm 1 we conclude."
+        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
+        self.assertIn("Algorithm 1", absolute_raw)
+
+    def test_equation_surface_extractor_supports_system_and_appendix_labels(self) -> None:
+        refs = extract_references_from_text(
+            "System (2.1) follows from (A.1) and (B.6).",
+            reference_policy=ReferencePolicy(profile="gold"),
+        )
+        equation_refs = [ref for ref in refs if ref.get("_equation_labels")]
+        self.assertEqual(len(equation_refs), 2)
+        self.assertEqual(equation_refs[0]["raw"], "System (2.1)")
+        self.assertEqual(equation_refs[0]["_equation_labels"], ["2.1"])
+        self.assertEqual(equation_refs[1]["_equation_labels"], ["A.1", "B.6"])
+
+    def test_textual_reference_falls_back_to_typed_label_suffix(self) -> None:
+        tex = (
+            "\\begin{theorem}\\label{thm:1}Main theorem.\\end{theorem}\n"
+            "\\begin{remark}By Theorem 1 we conclude.\\end{remark}\n"
+        )
+        statements, _ = self._link(tex)
+        ref = statements[1]["references"][0]
+        self.assertEqual(ref["target_collection"], "statements")
+        self.assertEqual(ref["target_index"], 0)
+
+    def test_typed_label_suffix_ambiguity_remains_unlinked(self) -> None:
+        tex = (
+            "\\begin{theorem}\\label{thm:1}A.\\end{theorem}\n"
+            "\\begin{theorem}\\label{thm-1}B.\\end{theorem}\n"
+            "\\begin{remark}By Theorem 1 we conclude.\\end{remark}\n"
+        )
+        statements, _ = self._link(tex)
+        ref = statements[2]["references"][0]
+        self.assertEqual(ref["resolution_status"], "unlinked")
+        self.assertEqual(ref["orphan_reason"], "ambiguous")
+        self.assertEqual(ref["candidate_count"], 2)
+
+    def test_global_label_index_fallback_links_command_ref(self) -> None:
+        tex = (
+            "\\begin{mystery}\\label{m:1}Hidden label.\\end{mystery}\n"
+            "\\begin{remark}See \\\\ref{m:1}.\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex)
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "label")
+
+    def test_textual_reference_emits_confidence_tier(self) -> None:
+        tex = "\\begin{remark}By Theorem 1] we conclude.\\end{remark}\n"
+        policy = ReferencePolicy(profile="legacy", textual_absolute_mode="legacy")
+        statements, _ = self._link(tex, reference_policy=policy)
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["confidence_tier"], "low")
+        self.assertEqual(ref["resolution_status"], "unlinked")
+
+    def test_low_confidence_textual_unlinked_can_be_suppressed(self) -> None:
+        tex = "\\begin{remark}By Theorem 1] we conclude.\\end{remark}\n"
+        policy = ReferencePolicy(
+            profile="legacy",
+            textual_absolute_mode="legacy",
+            suppress_low_confidence_textual_unlinked=True,
+        )
+        statements, _ = self._link(tex, reference_policy=policy)
+        self.assertEqual(statements[0]["references"], [])
+
+    def test_non_math_command_ref_marked_out_of_scope(self) -> None:
+        tex = "\\begin{remark}See \\\\ref{fig:main}.\\end{remark}\n"
+        statements, _ = self._link(tex, non_math_label_scopes={"fig:main": "figure"})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["resolution_status"], "out_of_scope")
+        self.assertEqual(ref["ref_scope"], "non_math")
+        self.assertEqual(ref["out_of_scope_reason"], "figure")
+        self.assertEqual(ref["orphan_reason"], "out_of_scope")
+
+    def test_non_math_command_ref_links_when_scope_all(self) -> None:
+        tex = "\\begin{remark}See \\\\ref{fig:main}.\\end{remark}\n"
+        objects = {
+            "fig:main": [
+                {
+                    "object_type": "figure",
+                    "latex_label": "fig:main",
+                    "source_file": "paper.tex",
+                    "line_number": 12,
+                    "line_context": {"prev": "", "line": "line", "next": ""},
+                    "content_excerpt": "figure context",
+                }
+            ]
+        }
+        statements, ref_objects = self._link(
+            tex,
+            reference_policy=ReferencePolicy(reference_scope="all"),
+            non_math_label_scopes={"fig:main": "figure"},
+            non_math_label_objects=objects,
+        )
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref["ref_scope"], "non_math")
+        self.assertEqual(ref_objects[0]["object_type"], "figure")
+
+    def test_collect_non_math_label_objects_extracts_context(self) -> None:
+        tex = "\\begin{figure}\\caption{A}\\label{fig:main}\\end{figure}"
+        objects = collect_non_math_label_objects({"paper.tex": tex})
+        self.assertIn("fig:main", objects)
+        self.assertEqual(objects["fig:main"][0]["object_type"], "figure")
+
+    def test_collect_non_math_labels_ignore_commented_labels(self) -> None:
+        tex = "% \\label{fig:ghost}\n\\label{thm:real}"
+        scopes = collect_non_math_label_scopes({"paper.tex": tex})
+        objects = collect_non_math_label_objects({"paper.tex": tex})
+        self.assertNotIn("fig:ghost", scopes)
+        self.assertNotIn("fig:ghost", objects)
+
+    def test_non_math_prefix_boundary_does_not_match_partial_word(self) -> None:
+        tex = "\\label{fight:main}"
+        scopes = collect_non_math_label_scopes({"paper.tex": tex})
+        self.assertNotIn("fight:main", scopes)
+
+    def test_equation_number_uses_aux_reverse_mapping_to_label_index(self) -> None:
+        tex = (
+            "\\begin{subequations}\\label{eq:sys}\n"
+            "\\begin{align}x=y\\end{align}\n"
+            "\\end{subequations}\n"
+            "\\begin{remark}See (3.1).\\end{remark}\n"
+        )
+        statements, ref_objects = self._link(tex, aux_label_to_number={"eq:sys": "3.1"})
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertEqual(ref_objects[0]["object_type"], "label")
+        self.assertEqual(ref_objects[0]["latex_label"], "eq:sys")
+
+    def test_ambiguous_remains_unlinked(self) -> None:
+        tex = (
+            "\\begin{equation}\\tag{2.4}x=y\\end{equation}\n"
+            "\\begin{equation}\\tag{2.4}y=z\\end{equation}\n"
+            "\\begin{remark}As in (2.4).\\end{remark}\n"
+        )
+        statements, _ = self._link(tex)
+        ref = statements[0]["references"][0]
+        self.assertEqual(ref["resolution_status"], "unlinked")
+        self.assertEqual(ref["orphan_reason"], "ambiguous")
+
+
+if __name__ == "__main__":
+    unittest.main()
