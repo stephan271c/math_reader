@@ -3,7 +3,7 @@
   "author": "Your Name",
   "private": true,
   "scripts": {
-    "dev": "turbo dev --filter=web",
+    "dev": "turbo dev --filter=app",
     "build": "turbo build",
     "turbo:command": "turbo",
     "format": "turbo format",
