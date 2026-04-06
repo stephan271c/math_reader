@@ -1,0 +1,319 @@
+"use client";
+
+import { v4 as uuidv4 } from "uuid";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { ArrowDown, LoaderCircle, SquarePen } from "lucide-react";
+import { Checkpoint, Message } from "@langchain/langgraph-sdk";
+import { parseAsBoolean, useQueryState } from "nuqs";
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { LangGraphLogoSVG } from "@/components/icons/langgraph";
+import {
+  AssistantMessage,
+  AssistantMessageLoading,
+} from "@/components/thread/messages/ai";
+import { HumanMessage } from "@/components/thread/messages/human";
+import {
+  DO_NOT_RENDER_ID_PREFIX,
+  ensureToolCallsHaveResponses,
+} from "@/lib/ensure-tool-responses";
+import { buildConfigurableScope, buildSubmitPayload } from "@/lib/chat-scope";
+import { cn } from "@/lib/utils";
+import { useProject, useSelection } from "@/providers/Project";
+import { useStreamContext, type StateType } from "@/providers/Stream";
+
+function StickyToBottomContent(props: {
+  content: ReactNode;
+  footer?: ReactNode;
+  className?: string;
+  contentClassName?: string;
+}) {
+  const context = useStickToBottomContext();
+
+  return (
+    <div
+      ref={context.scrollRef}
+      style={{ width: "100%", height: "100%" }}
+      className={props.className}
+    >
+      <div ref={context.contentRef} className={props.contentClassName}>
+        {props.content}
+      </div>
+      {props.footer}
+    </div>
+  );
+}
+
+function ScrollToBottom(props: { className?: string }) {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+  if (isAtBottom) return null;
+
+  return (
+    <Button
+      variant="outline"
+      className={props.className}
+      onClick={() => scrollToBottom()}
+    >
+      <ArrowDown className="h-4 w-4" />
+      <span>Scroll to bottom</span>
+    </Button>
+  );
+}
+
+export function ChatPanel() {
+  const [threadId, setThreadId] = useQueryState("threadId");
+  const [hideToolCalls, setHideToolCalls] = useQueryState(
+    "hideToolCalls",
+    parseAsBoolean.withDefault(false),
+  );
+  const [input, setInput] = useState("");
+  const [firstTokenReceived, setFirstTokenReceived] = useState(false);
+  const { projectId, selectedDocumentIds } = useProject();
+  const { pendingSelection, setPendingSelection } = useSelection();
+
+  const stream = useStreamContext();
+  const messages = stream.messages;
+  const isLoading = stream.isLoading;
+
+  const lastError = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!stream.error) {
+      lastError.current = undefined;
+      return;
+    }
+
+    try {
+      const message = (stream.error as { message?: string }).message;
+      if (!message || lastError.current === message) {
+        return;
+      }
+
+      lastError.current = message;
+      toast.error("An error occurred. Please try again.", {
+        description: (
+          <p>
+            <strong>Error:</strong> <code>{message}</code>
+          </p>
+        ),
+        richColors: true,
+        closeButton: true,
+      });
+    } catch {
+      // no-op
+    }
+  }, [stream.error]);
+
+  const prevMessageLength = useRef(0);
+  useEffect(() => {
+    if (
+      messages.length !== prevMessageLength.current &&
+      messages.length &&
+      messages[messages.length - 1].type === "ai"
+    ) {
+      setFirstTokenReceived(true);
+    }
+
+    prevMessageLength.current = messages.length;
+  }, [messages]);
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!input.trim() || isLoading) return;
+
+    setFirstTokenReceived(false);
+
+    const newHumanMessage: Message = {
+      id: uuidv4(),
+      type: "human",
+      content: input,
+    };
+
+    const toolMessages = ensureToolCallsHaveResponses(stream.messages);
+    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
+
+    stream.submit(
+      buildSubmitPayload([...toolMessages, newHumanMessage], pendingSelection),
+      {
+        config: {
+          configurable: scope,
+        },
+        streamMode: ["values"],
+        optimisticValues: (prev: StateType) => ({
+          ...prev,
+          messages: [
+            ...(prev.messages ?? []),
+            ...toolMessages,
+            newHumanMessage,
+          ],
+        }),
+      },
+    );
+
+    setInput("");
+    setPendingSelection(null);
+  };
+
+  const handleRegenerate = (
+    parentCheckpoint: Checkpoint | null | undefined,
+  ) => {
+    prevMessageLength.current = prevMessageLength.current - 1;
+    setFirstTokenReceived(false);
+
+    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
+    stream.submit(undefined, {
+      checkpoint: parentCheckpoint,
+      config: {
+        configurable: scope,
+      },
+      streamMode: ["values"],
+    });
+  };
+
+  const chatStarted = !!threadId || !!messages.length;
+  const hasNoAIOrToolMessages = !messages.find(
+    (message: Message) => message.type === "ai" || message.type === "tool",
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white">
+      <div className="border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2">
+              <LangGraphLogoSVG width={24} height={24} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold uppercase tracking-[0.24em] text-slate-500">
+                Research Chat
+              </h2>
+              <p className="truncate text-base font-semibold text-slate-900">
+                Agent Chat
+              </p>
+            </div>
+          </div>
+
+          <Button variant="ghost" size="icon" onClick={() => setThreadId(null)}>
+            <SquarePen className="size-4" />
+          </Button>
+        </div>
+      </div>
+
+      <StickToBottom className="relative flex-1 overflow-hidden">
+        <StickyToBottomContent
+          className={cn(
+            "absolute inset-0 overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5",
+            !chatStarted && "flex flex-col items-stretch pt-24",
+          )}
+          contentClassName="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6 pb-20"
+          content={
+            <>
+              {messages
+                .filter(
+                  (message: Message) =>
+                    !message.id?.startsWith(DO_NOT_RENDER_ID_PREFIX),
+                )
+                .map((message: Message, index: number) =>
+                  message.type === "human" ? (
+                    <HumanMessage
+                      key={message.id || `${message.type}-${index}`}
+                      message={message}
+                      isLoading={isLoading}
+                    />
+                  ) : (
+                    <AssistantMessage
+                      key={message.id || `${message.type}-${index}`}
+                      message={message}
+                      isLoading={isLoading}
+                      handleRegenerate={handleRegenerate}
+                    />
+                  ),
+                )}
+              {hasNoAIOrToolMessages && !!stream.interrupt && (
+                <AssistantMessage
+                  key="interrupt-msg"
+                  message={undefined}
+                  isLoading={isLoading}
+                  handleRegenerate={handleRegenerate}
+                />
+              )}
+              {isLoading && !firstTokenReceived && <AssistantMessageLoading />}
+            </>
+          }
+          footer={
+            <div className="sticky bottom-0 flex flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
+              {!chatStarted && (
+                <div className="flex items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                  Ask questions about the open PDFs. Active viewer tabs define
+                  the document scope for this thread.
+                </div>
+              )}
+
+              <ScrollToBottom className="absolute bottom-full mb-4 animate-in fade-in-0 zoom-in-95" />
+
+              <div className="w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
+                <form
+                  onSubmit={handleSubmit}
+                  className="grid grid-rows-[1fr_auto] gap-2"
+                >
+                  <textarea
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.metaKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        const element = event.target as HTMLElement | undefined;
+                        element?.closest("form")?.requestSubmit();
+                      }
+                    }}
+                    placeholder="Ask about the open PDFs..."
+                    className="field-sizing-content resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
+                  />
+
+                  <div className="flex items-center justify-between gap-3 px-3 pt-2 pb-3">
+                    <div className="flex items-center space-x-2">
+                      <Switch
+                        id="render-tool-calls"
+                        checked={hideToolCalls ?? false}
+                        onCheckedChange={setHideToolCalls}
+                      />
+                      <Label
+                        htmlFor="render-tool-calls"
+                        className="text-sm text-slate-600"
+                      >
+                        Hide Tool Calls
+                      </Label>
+                    </div>
+
+                    {stream.isLoading ? (
+                      <Button onClick={() => stream.stop()}>
+                        <LoaderCircle className="h-4 w-4 animate-spin" />
+                        Cancel
+                      </Button>
+                    ) : (
+                      <Button
+                        type="submit"
+                        disabled={isLoading || !input.trim()}
+                      >
+                        Send
+                      </Button>
+                    )}
+                  </div>
+                </form>
+              </div>
+            </div>
+          }
+        />
+      </StickToBottom>
+    </div>
+  );
+}

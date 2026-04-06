@@ -1,0 +1,70 @@
+"use client";
+
+import { FileText, PanelsTopLeft } from "lucide-react";
+import { PDFViewer } from "@embedpdf/react-pdf-viewer";
+
+import { usePdfViewer } from "@/providers/PdfViewer";
+
+export function PdfViewerCenter() {
+  const { viewerKey, viewerRef, viewerState, onViewerReady } = usePdfViewer();
+
+  return (
+    <div className="relative h-full overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
+      <PDFViewer
+        key={viewerKey}
+        ref={viewerRef}
+        className="h-full w-full"
+        style={{ height: "100%", width: "100%" }}
+        onReady={onViewerReady}
+        config={{
+          tabBar: "multiple",
+          theme: {
+            preference: "system",
+            light: {
+              accent: {
+                primary: "#2F6868",
+                primaryHover: "#275858",
+                primaryActive: "#214a4a",
+                primaryLight: "#dfeeee",
+                primaryForeground: "#ffffff",
+              },
+            },
+            dark: {
+              accent: {
+                primary: "#73b3b1",
+                primaryHover: "#5ca3a0",
+                primaryActive: "#4a8f8c",
+                primaryLight: "#173334",
+                primaryForeground: "#071314",
+              },
+            },
+          },
+          documentManager: {
+            maxDocuments: 12,
+          },
+        }}
+      />
+
+      {viewerState.openDocumentIds.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]">
+          <div className="max-w-md rounded-3xl border border-dashed border-slate-300 bg-white/90 px-6 py-7 text-center shadow-sm backdrop-blur">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#2F6868]/10 text-[#2F6868]">
+              <PanelsTopLeft className="size-7" />
+            </div>
+            <h2 className="mt-4 text-xl font-semibold text-slate-900">
+              Open a paper to start reading
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              Use the left sidebar to open project documents. Each open tab
+              stays in the chat scope until you close it.
+            </p>
+            <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
+              <FileText className="size-4" />
+              Multi-document reader
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -37,3 +37,27 @@ async def get_document(document_id: UUID, session: AsyncSession = Depends(get_se
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
     project_ids = await repository.list_project_ids(document.id)
     return _serialize_document(document, project_ids)
+
+
+@router.get("/documents/{document_id}/pdf")
+async def get_document_pdf(
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    repository = DocumentsRepository(session)
+    document = await repository.get(document_id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+    if document.artifact is None or document.artifact.source_pdf is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document PDF not found.",
+        )
+
+    return Response(
+        content=document.artifact.source_pdf,
+        media_type=document.content_type or "application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{document.original_filename}"',
+        },
+    )

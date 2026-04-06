@@ -30,3 +30,20 @@ export async function fetchProjectDocuments(
     `${apiUrl}/api/v1/projects/${projectId}/documents`,
   );
 }
+
+export async function fetchDocumentPdfBuffer(
+  documentId: string,
+  apiUrl: string,
+): Promise<ArrayBuffer> {
+  const target = new URL(
+    `/api/documents/${documentId}/pdf`,
+    window.location.origin,
+  );
+  target.searchParams.set("apiUrl", apiUrl);
+
+  const response = await fetch(target.toString());
+  if (!response.ok) {
+    throw new Error(`PDF request failed: ${response.status}`);
+  }
+  return response.arrayBuffer();
+}

@@ -1,0 +1,305 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useQueryState } from "nuqs";
+import {
+  ArrowLeft,
+  ExternalLink,
+  FolderOpen,
+  MessageSquareText,
+  SquarePen,
+  X,
+} from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useProject } from "@/providers/Project";
+import { useThreads } from "@/providers/Thread";
+import { usePdfViewer } from "@/providers/PdfViewer";
+import { getContentString } from "@/components/thread/utils";
+import { cn } from "@/lib/utils";
+
+type SidebarMode = "threads" | "projects";
+
+export function NavigationSidebar(props: { onNavigate?: () => void }) {
+  const [mode, setMode] = useState<SidebarMode>("threads");
+  const [threadId, setThreadId] = useQueryState("threadId");
+  const { projectId, setProjectId, projects, projectDocuments, loading } =
+    useProject();
+  const { getThreads, threads, setThreads, threadsLoading, setThreadsLoading } =
+    useThreads();
+  const {
+    viewerState,
+    openDocument,
+    activateDocument,
+    closeDocument,
+    isReady,
+  } = usePdfViewer();
+
+  useEffect(() => {
+    let cancelled = false;
+    setThreadsLoading(true);
+    getThreads()
+      .then((items) => {
+        if (!cancelled) {
+          setThreads(items);
+        }
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (!cancelled) {
+          setThreadsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getThreads, setThreads, setThreadsLoading]);
+
+  const threadItems = useMemo(
+    () =>
+      threads.map((thread) => {
+        let preview = thread.thread_id;
+        if (
+          typeof thread.values === "object" &&
+          thread.values &&
+          "messages" in thread.values &&
+          Array.isArray(thread.values.messages) &&
+          thread.values.messages.length > 0
+        ) {
+          preview = getContentString(thread.values.messages[0].content);
+        }
+        return {
+          id: thread.thread_id,
+          preview,
+        };
+      }),
+    [threads],
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-white/90">
+      {mode === "threads" ? (
+        <>
+          <div className="border-b border-slate-200 px-4 py-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-[0.24em] text-slate-500">
+                  Navigation
+                </p>
+                <h2 className="text-xl font-semibold text-slate-900">
+                  Threads
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setThreadId(null)}
+                >
+                  <SquarePen className="size-4" />
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setMode("projects")}
+                >
+                  <FolderOpen className="size-4" />
+                  Projects
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+            <div className="flex flex-col gap-2">
+              {threadsLoading &&
+                Array.from({ length: 10 }).map((_, index) => (
+                  <Skeleton key={index} className="h-16 w-full rounded-2xl" />
+                ))}
+
+              {!threadsLoading && threadItems.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm text-slate-600">
+                  No threads yet for this project.
+                </div>
+              )}
+
+              {threadItems.map((thread) => (
+                <button
+                  key={thread.id}
+                  type="button"
+                  onClick={() => {
+                    setThreadId(thread.id);
+                    props.onNavigate?.();
+                  }}
+                  className={cn(
+                    "rounded-2xl border px-4 py-3 text-left transition-colors",
+                    thread.id === threadId
+                      ? "border-[#2F6868] bg-[#2F6868]/8"
+                      : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50",
+                  )}
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="mt-0.5 rounded-xl bg-slate-100 p-2 text-slate-600">
+                      <MessageSquareText className="size-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="line-clamp-2 text-sm font-medium text-slate-900">
+                        {thread.preview}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Thread {thread.id.slice(0, 8)}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="border-b border-slate-200 px-4 py-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setMode("threads")}
+                >
+                  <ArrowLeft className="size-4" />
+                </Button>
+                <div>
+                  <p className="text-sm font-semibold uppercase tracking-[0.24em] text-slate-500">
+                    Project Scope
+                  </p>
+                  <h2 className="text-xl font-semibold text-slate-900">
+                    Documents
+                  </h2>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <label
+                htmlFor="projectId"
+                className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500"
+              >
+                Current Project
+              </label>
+              <select
+                id="projectId"
+                className="mt-2 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                value={projectId}
+                onChange={(event) => setProjectId(event.target.value)}
+                disabled={loading}
+              >
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-3">
+              {projectDocuments.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-5 text-sm text-slate-600">
+                  No documents are linked to this project yet.
+                </div>
+              )}
+
+              {projectDocuments.map((document) => {
+                const isOpen = viewerState.openDocumentIds.includes(
+                  document.id,
+                );
+                const isActive = viewerState.activeDocumentId === document.id;
+                const viewerDocument = viewerState.documents[document.id];
+
+                return (
+                  <div
+                    key={document.id}
+                    className={cn(
+                      "rounded-2xl border bg-white p-4 shadow-sm transition-colors",
+                      isActive
+                        ? "border-[#2F6868]/50 bg-[#2F6868]/6"
+                        : "border-slate-200",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">
+                          {document.title}
+                        </p>
+                        <p className="mt-1 text-xs uppercase tracking-[0.16em] text-slate-500">
+                          {viewerDocument?.status || document.status}
+                        </p>
+                        {viewerDocument?.error && (
+                          <p className="mt-2 text-xs text-rose-600">
+                            {viewerDocument.error}
+                          </p>
+                        )}
+                      </div>
+
+                      {isOpen && (
+                        <button
+                          type="button"
+                          className="rounded-full p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                          onClick={() => void closeDocument(document.id)}
+                          aria-label={`Close ${document.title}`}
+                        >
+                          <X className="size-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-4 flex items-center gap-2">
+                      {!isOpen ? (
+                        <Button
+                          size="sm"
+                          className="bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
+                          disabled={!isReady}
+                          onClick={() => {
+                            void openDocument(document);
+                            props.onNavigate?.();
+                          }}
+                        >
+                          <ExternalLink className="size-4" />
+                          Open
+                        </Button>
+                      ) : isActive ? (
+                        <Button size="sm" variant="secondary" disabled>
+                          Active
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            activateDocument(document.id);
+                            props.onNavigate?.();
+                          }}
+                        >
+                          Activate
+                        </Button>
+                      )}
+
+                      {isOpen && (
+                        <p className="text-xs text-slate-500">
+                          Open tabs define chat scope.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
