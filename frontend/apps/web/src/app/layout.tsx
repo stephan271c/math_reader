@@ -11,8 +11,8 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Agent Inbox",
-  description: "Agent Inbox UX by LangChain",
+  title: "Math Reader",
+  description: "Math Reader UI for reading and chatting with math papers",
 };
 
 export default function RootLayout({

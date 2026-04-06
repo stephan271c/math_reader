@@ -1,6 +1,6 @@
-# ArXiv PDF Chat UI
+# Math Reader UI
 
-This web app is the frontend client for the backend LangGraph server in this repository. It connects to the backend `pdf_chat` assistant, manages project/document scope, and submits chat turns with an optional PDF selection payload.
+This web app is the frontend client for the backend LangGraph server in this repository. It connects to the backend `pdf_chat` assistant, manages project/document scope, and submits chat turns with an optional PDF selection payload for Math Reader.
 
 ## Setup
 

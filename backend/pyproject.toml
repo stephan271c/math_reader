@@ -1,7 +1,7 @@
 [project]
-name = "arxiv-metadata"
+name = "math_reader"
 version = "0.1.0"
-description = "Add your description here"
+description = "Math Reader backend for reading and analyzing math papers"
 readme = "../README.md"
 requires-python = ">=3.13"
 dependencies = [

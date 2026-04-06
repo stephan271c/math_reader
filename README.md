@@ -1,4 +1,6 @@
-# arXiv Metadata Pipeline
+# Math Reader
+
+Math Reader is a math-paper PDF reader and processing workspace. The repository still includes the arXiv-derived research dataset and evaluation pipeline that feed the reader experience.
 
 ## Snapshot Schema (`arxiv-metadata-oai-snapshot.json`)
 

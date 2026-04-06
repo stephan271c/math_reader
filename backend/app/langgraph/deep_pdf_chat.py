@@ -127,7 +127,7 @@ def create_chat_model(
         use_responses_api=False,
         default_headers={
             "HTTP-Referer": "https://github.com/arxiv-coding-agent",
-            "X-Title": "ArXiv PDF Chat",
+            "X-Title": "Math Reader",
         },
     )
 

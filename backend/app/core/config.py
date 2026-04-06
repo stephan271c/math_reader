@@ -7,11 +7,11 @@ from project_paths import WORKSPACE_ROOT
 
 
 class Settings(BaseSettings):
-    app_name: str = "ArXiv PDF Chat API"
+    app_name: str = "Math Reader API"
     api_v1_prefix: str = "/api/v1"
     langgraph_assistant_id: str = "pdf_chat"
     database_url: str = Field(
-        default="postgresql+asyncpg://postgres:postgres@localhost:5432/arxiv_metadata"
+        default="postgresql+asyncpg://postgres:postgres@localhost:5432/math_reader"
     )
     sync_database_url: str | None = None
     sql_echo: bool = False
