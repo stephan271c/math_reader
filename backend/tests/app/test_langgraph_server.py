@@ -48,6 +48,7 @@ async def test_langgraph_dev_server_exposes_info_and_mounted_fastapi(tmp_path: P
     env = os.environ | {
         "DATABASE_URL": database_url,
         "SYNC_DATABASE_URL": sync_database_url,
+        "PDF_CHAT_TEST_MODE": "echo",
     }
     process = await asyncio.create_subprocess_exec(
         str(Path.cwd() / ".venv" / "bin" / "langgraph"),
@@ -89,24 +90,36 @@ async def test_langgraph_dev_server_exposes_info_and_mounted_fastapi(tmp_path: P
                 json={
                     "assistant_id": "pdf_chat",
                     "input": {"messages": [{"role": "user", "content": "Hello graph"}]},
+                    "config": {
+                        "configurable": {
+                            "project_id": project["id"],
+                            "document_ids": [],
+                        }
+                    },
                     "stream_mode": ["values"],
                 },
             )
             assert first.status_code == 200
             assert "event: values" in first.text
-            assert "Hello graph" in first.text
+            assert "Echo: Hello graph" in first.text
 
             second = await client.post(
                 f"/threads/{thread['thread_id']}/runs/stream",
                 json={
                     "assistant_id": "pdf_chat",
                     "input": {"messages": [{"role": "user", "content": "Second turn"}]},
+                    "config": {
+                        "configurable": {
+                            "project_id": project["id"],
+                            "document_ids": [],
+                        }
+                    },
                     "stream_mode": ["values"],
                 },
             )
             assert second.status_code == 200
-            assert "Second turn" in second.text
-            assert "Hello graph" in second.text
+            assert "Echo: Second turn" in second.text
+            assert "Echo: Hello graph" in second.text
     finally:
         if process.returncode is None:
             process.terminate()

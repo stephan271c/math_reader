@@ -1,18 +1,11 @@
-# Agent Chat UI
+# ArXiv PDF Chat UI
 
-Agent Chat UI is a Vite + React application which enables chatting with any LangGraph server with a `messages` key through a chat interface.
+This web app is the frontend client for the backend LangGraph server in this repository. It connects to the backend `pdf_chat` assistant, manages project/document scope, and submits chat turns with an optional PDF selection payload.
 
 ## Setup
 
-> [!TIP]
-> Don't want to run the app locally? Use the deployed site here: [agent-chat-ui.vercel.app](https://agentchat.vercel.app)!
-
-First, clone the repository:
-
 ```bash
-git clone https://github.com/langchain-ai/agent-chat-ui.git
-
-cd agent-chat-ui
+cd frontend
 ```
 
 Install dependencies:
@@ -27,14 +20,18 @@ Run the app:
 pnpm dev
 ```
 
-The app will be available at `http://localhost:5173`.
+The app will be available at `http://localhost:3000` by default.
 
 ## Usage
 
-Once the app is running (or if using the deployed site), you'll be prompted to enter:
+The web app expects the backend LangGraph server to be running separately from `backend/`. Configure `NEXT_PUBLIC_API_URL` if needed, or use the default of `http://localhost:2024`.
 
-- **Deployment URL**: The URL of the LangGraph server you want to chat with. This can be a production or development URL.
-- **Assistant/Graph ID**: The name of the graph, or ID of the assistant to use when fetching, and submitting runs via the chat interface.
-- **LangSmith API Key**: (only required for connecting to deployed LangGraph servers) Your LangSmith API key to use when authenticating requests sent to LangGraph servers.
+Typical local workflow:
 
-After entering these values, click `Continue`. You'll then be redirected to a chat interface where you can start chatting with your LangGraph server.
+```bash
+cd backend
+source .venv/bin/activate
+uv run langgraph dev --config langgraph.json --port 2024 --no-browser
+```
+
+Then start the frontend in a separate terminal and open the app in your browser.
