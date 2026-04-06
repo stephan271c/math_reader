@@ -7,7 +7,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { useQueryState } from "nuqs";
 
@@ -149,7 +151,7 @@ export function useProject() {
 
 interface SelectionContextType {
   pendingSelection: PendingSelection | null;
-  setPendingSelection: (selection: PendingSelection | null) => void;
+  setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
 }
 
 const SelectionContext = createContext<SelectionContextType | undefined>(

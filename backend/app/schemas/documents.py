@@ -37,8 +37,9 @@ class DocumentArtifactUpdate(BaseModel):
 class SelectionContextResponse(BaseModel):
     document_id: UUID
     matched_page_index: int
+    matched_page_indices: list[int]
     matched_block_indices: list[int]
+    matched_blocks_by_page: list[dict[str, Any]]
     snippet: str
     source_offsets: dict[str, int | None]
     text_match_score: float
-

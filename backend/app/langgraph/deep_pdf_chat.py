@@ -37,10 +37,14 @@ class RectInput(TypedDict):
     y1: float
 
 
-class SelectionInput(TypedDict):
-    document_id: str
+class SelectionPageInput(TypedDict):
     page_index: int
     rects: list[RectInput]
+
+
+class SelectionInput(TypedDict):
+    document_id: str
+    pages: list[SelectionPageInput]
     text: str
 
 
@@ -49,7 +53,9 @@ class SelectionToolResult(TypedDict, total=False):
     message: str
     document_id: str
     matched_page_index: int
+    matched_page_indices: list[int]
     matched_block_indices: list[int]
+    matched_blocks_by_page: list[dict[str, Any]]
     snippet: str
     source_offsets: dict[str, Any] | None
     text_match_score: float
@@ -234,7 +240,9 @@ async def resolve_active_selection_impl(
         "selection_available": True,
         "document_id": str(resolved["document_id"]),
         "matched_page_index": resolved["matched_page_index"],
+        "matched_page_indices": resolved["matched_page_indices"],
         "matched_block_indices": resolved["matched_block_indices"],
+        "matched_blocks_by_page": resolved["matched_blocks_by_page"],
         "snippet": resolved["snippet"],
         "source_offsets": resolved["source_offsets"],
         "text_match_score": resolved["text_match_score"],

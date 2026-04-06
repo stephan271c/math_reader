@@ -21,7 +21,11 @@ import {
   DO_NOT_RENDER_ID_PREFIX,
   ensureToolCallsHaveResponses,
 } from "@/lib/ensure-tool-responses";
-import { buildConfigurableScope, buildSubmitPayload } from "@/lib/chat-scope";
+import {
+  buildConfigurableScope,
+  buildSubmitPayload,
+  formatSelectionPages,
+} from "@/lib/chat-scope";
 import { cn } from "@/lib/utils";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
@@ -250,6 +254,36 @@ export function ChatPanel() {
                 <div className="flex items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
                   Ask questions about the open PDFs. Active viewer tabs define
                   the document scope for this thread.
+                </div>
+              )}
+
+              {pendingSelection && (
+                <div className="w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-4 py-3 text-sm text-slate-700 shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#2F6868]">
+                        Pending selection
+                      </p>
+                      <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">
+                        {pendingSelection.text}
+                      </p>
+                      <p className="mt-2 text-xs text-slate-500">
+                        Document {pendingSelection.document_id},{" "}
+                        {formatSelectionPages(pendingSelection.pages)}. This
+                        selection will be sent with your next message.
+                      </p>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0 text-slate-500 hover:text-slate-900"
+                      onClick={() => setPendingSelection(null)}
+                    >
+                      Clear
+                    </Button>
+                  </div>
                 </div>
               )}
 

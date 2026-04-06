@@ -11,11 +11,38 @@ export interface SelectionRect {
   y1: number;
 }
 
-export interface PendingSelection {
-  document_id: string;
+export interface SelectionPage {
   page_index: number;
   rects: SelectionRect[];
+}
+
+export interface PendingSelection {
+  document_id: string;
+  pages: SelectionPage[];
   text: string;
+}
+
+export function formatSelectionPages(pages: SelectionPage[]): string {
+  if (!pages.length) {
+    return "no pages";
+  }
+
+  const pageNumbers = [...new Set(pages.map((page) => page.page_index + 1))].sort(
+    (left, right) => left - right,
+  );
+
+  if (pageNumbers.length === 1) {
+    return `page ${pageNumbers[0]}`;
+  }
+
+  const isContiguous = pageNumbers.every((page, index) =>
+    index === 0 ? true : page === pageNumbers[index - 1] + 1,
+  );
+  if (isContiguous) {
+    return `pages ${pageNumbers[0]}-${pageNumbers[pageNumbers.length - 1]}`;
+  }
+
+  return `pages ${pageNumbers.join(", ")}`;
 }
 
 export function parseDocumentIds(value: string): string[] {

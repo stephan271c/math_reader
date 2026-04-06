@@ -22,8 +22,10 @@ import { useProject } from "./Project";
 
 export type SelectionInput = {
   document_id: string;
-  page_index: number;
-  rects: { x0: number; y0: number; x1: number; y1: number }[];
+  pages: {
+    page_index: number;
+    rects: { x0: number; y0: number; x1: number; y1: number }[];
+  }[];
   text: string;
 };
 

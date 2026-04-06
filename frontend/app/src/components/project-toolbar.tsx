@@ -3,6 +3,7 @@
 import { useProject, useSelection } from "@/providers/Project";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { formatSelectionPages } from "@/lib/chat-scope";
 
 export function ProjectToolbar() {
   const {
@@ -81,8 +82,8 @@ export function ProjectToolbar() {
               <>
                 <p className="font-medium">{pendingSelection.text}</p>
                 <p className="mt-1 text-muted-foreground">
-                  Document {pendingSelection.document_id}, page{" "}
-                  {pendingSelection.page_index}
+                  Document {pendingSelection.document_id},{" "}
+                  {formatSelectionPages(pendingSelection.pages)}
                 </p>
                 <Button
                   variant="outline"
@@ -95,8 +96,8 @@ export function ProjectToolbar() {
               </>
             ) : (
               <p className="text-muted-foreground">
-                Future PDF-viewer components can push one-shot selection payloads
-                into chat through the selection provider.
+                Select text in the PDF viewer to stage it for your next chat
+                message.
               </p>
             )}
           </div>

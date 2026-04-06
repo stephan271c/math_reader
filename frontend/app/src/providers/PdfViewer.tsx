@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 
 import { fetchDocumentPdfBuffer, type DocumentRead } from "@/lib/backend-api";
+import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import {
   applyViewerActiveDocument,
   applyViewerClosedDocument,
@@ -28,7 +29,7 @@ import {
   type ViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { useProject } from "@/providers/Project";
+import { useProject, useSelection } from "@/providers/Project";
 
 interface PdfViewerContextType {
   viewerKey: string;
@@ -58,6 +59,45 @@ interface EmbedPdfDocumentErrorEvent {
   message: string;
 }
 
+interface EmbedPdfRect {
+  origin?: {
+    x: number;
+    y: number;
+  };
+  size?: {
+    width: number;
+    height: number;
+  };
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+interface EmbedPdfFormattedSelection {
+  pageIndex: number;
+  rect: EmbedPdfRect;
+  segmentRects: EmbedPdfRect[];
+}
+
+interface EmbedPdfSelectionScope {
+  getFormattedSelection: () => EmbedPdfFormattedSelection[];
+  getSelectedText: () => {
+    toPromise: () => Promise<string[]>;
+  };
+}
+
+interface EmbedPdfSelectionCapability {
+  forDocument: (documentId: string) => EmbedPdfSelectionScope;
+  onSelectionChange: (
+    listener: (event: {
+      documentId: string;
+      selection: unknown | null;
+      modeId: string;
+    }) => void,
+  ) => () => void;
+}
+
 function toViewerDocument(
   document: EmbedPdfDocumentState,
 ): ViewerDocumentSnapshot {
@@ -75,6 +115,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const unsubscribeRef = useRef<(() => void)[]>([]);
   const hydratedProjectRef = useRef<string | null>(null);
   const openingRef = useRef<Set<string>>(new Set());
+  const selectionRequestRef = useRef(0);
 
   const {
     apiUrl,
@@ -83,6 +124,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     selectedDocumentIds,
     setSelectedDocumentIds,
   } = useProject();
+  const { pendingSelection, setPendingSelection } = useSelection();
 
   const [viewerState, setViewerState] =
     useState<ViewerState>(createViewerState());
@@ -140,6 +182,61 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const clearPendingSelectionForDocument = useCallback(
+    (documentId: string) => {
+      selectionRequestRef.current += 1;
+      setPendingSelection((current) =>
+        current?.document_id === documentId ? null : current,
+      );
+    },
+    [setPendingSelection],
+  );
+
+  const syncPendingSelection = useCallback(
+    async (
+      capability: EmbedPdfSelectionCapability,
+      documentId: string,
+      hasSelection: boolean,
+    ) => {
+      if (!hasSelection) {
+        clearPendingSelectionForDocument(documentId);
+        return;
+      }
+
+      const requestId = selectionRequestRef.current + 1;
+      selectionRequestRef.current = requestId;
+
+      try {
+        const scope = capability.forDocument(documentId);
+        const formattedSelections = scope.getFormattedSelection();
+        const textSegments = await scope.getSelectedText().toPromise();
+
+        if (selectionRequestRef.current !== requestId) {
+          return;
+        }
+
+        const nextSelection = buildPendingSelectionFromEmbedPdf(
+          documentId,
+          formattedSelections,
+          textSegments,
+        );
+
+        setPendingSelection((current) => {
+          if (selectionRequestRef.current !== requestId) {
+            return current;
+          }
+          return nextSelection;
+        });
+      } catch {
+        if (selectionRequestRef.current !== requestId) {
+          return;
+        }
+        clearPendingSelectionForDocument(documentId);
+      }
+    },
+    [clearPendingSelectionForDocument, setPendingSelection],
+  );
+
   const onViewerReady = useCallback(
     (registry: PluginRegistry) => {
       clearSubscriptions();
@@ -156,9 +253,16 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       docManagerRef.current = docManager;
       setIsReady(true);
 
+      const selectionCapability = (
+        registry.getPlugin("selection") as {
+          provides(): EmbedPdfSelectionCapability;
+        } | null
+      )?.provides();
+
       unsubscribeRef.current = [
         docManager.onDocumentOpened(() => syncFromManager()),
         docManager.onDocumentClosed((documentId) => {
+          clearPendingSelectionForDocument(documentId);
           setViewerState((current) =>
             applyViewerClosedDocument(current, documentId),
           );
@@ -170,11 +274,28 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           registerDocumentError(event);
           syncFromManager();
         }),
+        ...(selectionCapability
+          ? [
+              selectionCapability.onSelectionChange((event) => {
+                void syncPendingSelection(
+                  selectionCapability,
+                  event.documentId,
+                  event.selection !== null,
+                );
+              }),
+            ]
+          : []),
       ];
 
       syncFromManager();
     },
-    [clearSubscriptions, registerDocumentError, syncFromManager],
+    [
+      clearPendingSelectionForDocument,
+      clearSubscriptions,
+      registerDocumentError,
+      syncFromManager,
+      syncPendingSelection,
+    ],
   );
 
   const openDocument = useCallback(
@@ -269,9 +390,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     docManagerRef.current = null;
     openingRef.current.clear();
     hydratedProjectRef.current = null;
+    selectionRequestRef.current += 1;
+    setPendingSelection(null);
     setIsReady(false);
     setViewerState(createViewerState());
-  }, [clearSubscriptions, projectId]);
+  }, [clearSubscriptions, projectId, setPendingSelection]);
 
   useEffect(() => {
     if (!isReady || hydratedProjectRef.current === projectId) {
@@ -301,6 +424,15 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     },
     [clearSubscriptions],
   );
+
+  useEffect(() => {
+    if (
+      pendingSelection &&
+      !viewerState.openDocumentIds.includes(pendingSelection.document_id)
+    ) {
+      setPendingSelection(null);
+    }
+  }, [pendingSelection, setPendingSelection, viewerState.openDocumentIds]);
 
   const value = useMemo(
     () => ({

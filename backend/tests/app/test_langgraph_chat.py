@@ -84,8 +84,12 @@ def test_extract_selection_reads_optional_selection() -> None:
             "configurable": {
                 "selection": {
                     "document_id": "doc-1",
-                    "page_index": 1,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                    "pages": [
+                        {
+                            "page_index": 1,
+                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
                     "text": "hello",
                 }
             }
@@ -261,8 +265,12 @@ async def test_graph_uses_selection_tool_and_persists_messages(
             "messages": [HumanMessage(content="Use the selected snippet")],
             "selection": {
                 "document_id": document["id"],
-                "page_index": 0,
-                "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
+                    }
+                ],
                 "text": "Selected text",
             },
         },

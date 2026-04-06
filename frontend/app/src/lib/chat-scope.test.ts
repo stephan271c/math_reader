@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { Message } from "@langchain/langgraph-sdk";
 
 import {
   buildConfigurableScope,
@@ -33,22 +34,26 @@ test("thread metadata merges project scope without dropping existing keys", () =
 });
 
 test("submit payload includes selection only when present", () => {
-  assert.deepEqual(buildSubmitPayload([{ id: "m1" }], null), {
-    messages: [{ id: "m1" }],
+  const message: Message = {
+    id: "m1",
+    type: "human",
+    content: "Hello",
+  };
+
+  assert.deepEqual(buildSubmitPayload([message], null), {
+    messages: [message],
   });
   assert.deepEqual(
-    buildSubmitPayload([{ id: "m1" }], {
+    buildSubmitPayload([message], {
       document_id: "doc-1",
-      page_index: 0,
-      rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+      pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
       text: "Selected text",
     }),
     {
-      messages: [{ id: "m1" }],
+      messages: [message],
       selection: {
         document_id: "doc-1",
-        page_index: 0,
-        rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
         text: "Selected text",
       },
     },

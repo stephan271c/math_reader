@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { buildPendingSelectionFromEmbedPdf } from "./embedpdf-selection";
+
+test("maps EmbedPDF selection geometry and selected text into chat payload", () => {
+  assert.deepEqual(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-1",
+      [
+        {
+          pageIndex: 2,
+          rect: {
+            origin: { x: 4, y: 8 },
+            size: { width: 20, height: 10 },
+          },
+          segmentRects: [
+            {
+              origin: { x: 4, y: 8 },
+              size: { width: 12, height: 10 },
+            },
+            {
+              origin: { x: 18, y: 8 },
+              size: { width: 6, height: 10 },
+            },
+          ],
+        },
+      ],
+      ["First line", "Second line"],
+    ),
+    {
+      document_id: "doc-1",
+      pages: [
+        {
+          page_index: 2,
+          rects: [
+            { x0: 4, y0: 8, x1: 16, y1: 18 },
+            { x0: 18, y0: 8, x1: 24, y1: 18 },
+          ],
+        },
+      ],
+      text: "First line\nSecond line",
+    },
+  );
+});
+
+test("falls back to the selection bounding rect when segment rects are unavailable", () => {
+  assert.deepEqual(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-2",
+      [
+        {
+          pageIndex: 0,
+          rect: {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 12,
+          },
+          segmentRects: [],
+        },
+      ],
+      ["  A selected theorem statement.  "],
+    ),
+    {
+      document_id: "doc-2",
+      pages: [{ page_index: 0, rects: [{ x0: 10, y0: 20, x1: 40, y1: 32 }] }],
+      text: "A selected theorem statement.",
+    },
+  );
+});
+
+test("preserves geometry across multiple selected pages", () => {
+  assert.deepEqual(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-4",
+      [
+        {
+          pageIndex: 1,
+          rect: {
+            origin: { x: 2, y: 4 },
+            size: { width: 10, height: 6 },
+          },
+          segmentRects: [],
+        },
+        {
+          pageIndex: 3,
+          rect: {
+            origin: { x: 1, y: 2 },
+            size: { width: 8, height: 5 },
+          },
+          segmentRects: [],
+        },
+      ],
+      ["Across", "pages"],
+    ),
+    {
+      document_id: "doc-4",
+      pages: [
+        { page_index: 1, rects: [{ x0: 2, y0: 4, x1: 12, y1: 10 }] },
+        { page_index: 3, rects: [{ x0: 1, y0: 2, x1: 9, y1: 7 }] },
+      ],
+      text: "Across\npages",
+    },
+  );
+});
+
+test("returns null when EmbedPDF selection data is incomplete", () => {
+  assert.equal(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-3",
+      [
+        {
+          pageIndex: 0,
+          rect: {},
+          segmentRects: [],
+        },
+      ],
+      [""],
+    ),
+    null,
+  );
+});

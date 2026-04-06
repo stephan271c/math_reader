@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import re
 from difflib import SequenceMatcher
 from typing import Any
@@ -37,35 +36,49 @@ class SelectionResolutionService:
             raise ValueError("Document does not have OCR artifacts available.")
 
         pages = artifact.ocr_blocks_json.get("pages") if isinstance(artifact.ocr_blocks_json, dict) else artifact.ocr_blocks_json
-        if not isinstance(pages, list) or selection.page_index >= len(pages):
-            raise ValueError("Requested page is outside the OCR artifact bounds.")
-
-        page = pages[selection.page_index]
-        if not isinstance(page, list):
-            raise ValueError("Unexpected OCR blocks schema for selected page.")
+        if not isinstance(pages, list):
+            raise ValueError("Unexpected OCR blocks schema for selected selection.")
 
         requested_text = _normalize_text(selection.text)
-        rects = [(rect.x0, rect.y0, rect.x1, rect.y1) for rect in selection.rects]
-        scored_candidates: list[tuple[float, int, dict[str, Any]]] = []
-        for idx, block in enumerate(page):
-            if not isinstance(block, dict):
-                continue
-            block_text = str(block.get("content") or "")
-            if not block_text.strip():
-                continue
-            bbox = block.get("bbox_2d")
-            overlap_score = 0.0
-            if isinstance(bbox, list) and len(bbox) == 4:
-                block_rect = tuple(float(item) for item in bbox)
-                overlap_score = max((_rect_overlap(block_rect, rect) for rect in rects), default=0.0)
-            text_score = SequenceMatcher(None, requested_text, _normalize_text(block_text)).ratio()
-            scored_candidates.append((text_score + overlap_score, idx, block))
+        scored_candidates: list[tuple[float, int, int, dict[str, Any]]] = []
+        best_blocks_by_page: dict[int, tuple[float, int, dict[str, Any]]] = {}
+
+        for selection_page in selection.pages:
+            if selection_page.page_index >= len(pages):
+                raise ValueError("Requested page is outside the OCR artifact bounds.")
+
+            page = pages[selection_page.page_index]
+            if not isinstance(page, list):
+                raise ValueError("Unexpected OCR blocks schema for selected page.")
+
+            rects = [(rect.x0, rect.y0, rect.x1, rect.y1) for rect in selection_page.rects]
+            for idx, block in enumerate(page):
+                if not isinstance(block, dict):
+                    continue
+                block_text = str(block.get("content") or "")
+                if not block_text.strip():
+                    continue
+                bbox = block.get("bbox_2d")
+                overlap_score = 0.0
+                if isinstance(bbox, list) and len(bbox) == 4:
+                    block_rect = tuple(float(item) for item in bbox)
+                    overlap_score = max(
+                        (_rect_overlap(block_rect, rect) for rect in rects),
+                        default=0.0,
+                    )
+                text_score = SequenceMatcher(None, requested_text, _normalize_text(block_text)).ratio()
+                total_score = text_score + overlap_score
+                scored_candidates.append((total_score, selection_page.page_index, idx, block))
+
+                best_on_page = best_blocks_by_page.get(selection_page.page_index)
+                if best_on_page is None or total_score > best_on_page[0]:
+                    best_blocks_by_page[selection_page.page_index] = (total_score, idx, block)
 
         if not scored_candidates:
-            raise ValueError("No OCR blocks were available on the requested page.")
+            raise ValueError("No OCR blocks were available on the requested pages.")
 
         scored_candidates.sort(key=lambda item: item[0], reverse=True)
-        best_score, best_idx, best_block = scored_candidates[0]
+        best_score, best_page_index, best_idx, best_block = scored_candidates[0]
 
         block_text = str(best_block.get("content") or selection.text)
         markdown = artifact.ocr_markdown
@@ -91,10 +104,21 @@ class SelectionResolutionService:
                 snippet_end = min(len(markdown), original_end + 160)
                 snippet = markdown[snippet_start:snippet_end]
 
+        matched_pages = sorted(best_blocks_by_page)
+        matched_blocks_by_page = [
+            {
+                "page_index": page_index,
+                "block_indices": [int(block.get("index", idx))],
+            }
+            for page_index, (_, idx, block) in sorted(best_blocks_by_page.items())
+        ]
+
         return {
             "document_id": document.id,
-            "matched_page_index": selection.page_index,
+            "matched_page_index": best_page_index,
+            "matched_page_indices": matched_pages,
             "matched_block_indices": [int(best_block.get("index", best_idx))],
+            "matched_blocks_by_page": matched_blocks_by_page,
             "snippet": snippet,
             "source_offsets": {"start": original_start, "end": original_end},
             "text_match_score": round(best_score, 4),
