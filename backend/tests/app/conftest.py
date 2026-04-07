@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 import app.models  # noqa: F401
 from app.api.dependencies import get_session
+from app.core.config import get_settings
 from app.db.base import Base
 from app.main import create_app
 
@@ -29,7 +30,11 @@ async def session_factory(tmp_path: Path) -> AsyncIterator[async_sessionmaker[As
 
 
 @pytest_asyncio.fixture
-async def app(session_factory: async_sessionmaker[AsyncSession]):
+async def app(session_factory: async_sessionmaker[AsyncSession], monkeypatch):
+    monkeypatch.setenv("OCR_ENABLED", "false")
+    monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
+    monkeypatch.setattr("app.services.document_ingest.enqueue_document_ocr", lambda document_id: None)
+    get_settings.cache_clear()
     test_app = create_app()
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:
@@ -37,7 +42,11 @@ async def app(session_factory: async_sessionmaker[AsyncSession]):
             yield session
 
     test_app.dependency_overrides[get_session] = override_get_session
-    return test_app
+    try:
+        yield test_app
+    finally:
+        test_app.dependency_overrides.clear()
+        get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture
@@ -52,4 +61,3 @@ async def client(app) -> AsyncIterator[AsyncClient]:
 @pytest.fixture
 def pdf_bytes() -> bytes:
     return b"%PDF-1.4 scaffold test file"
-

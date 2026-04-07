@@ -1,9 +1,10 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from project_paths import WORKSPACE_ROOT
+from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
 
 
 class Settings(BaseSettings):
@@ -18,12 +19,32 @@ class Settings(BaseSettings):
     pgvector_dimensions: int = 1536
     llm_model: str | None = None
     llm_api_key: str | None = None
-    llm_base_url: str = "https://api.z.ai/api/coding/paas/v4"
+    llm_base_url: str = "example.com"
     llm_timeout_seconds: float = 1200.0
     pdf_chat_test_mode: str | None = None
     stub_assistant_message: str = (
         "Agent execution is not implemented yet. This is a scaffold response."
     )
+    redis_url: str = "redis://localhost:6379/0"
+    celery_broker_url: str | None = None
+    celery_result_backend: str | None = None
+    ocr_queue_name: str = "math_reader.ocr"
+    ocr_task_soft_time_limit_seconds: int = 1800
+    ocr_task_time_limit_seconds: int = 2100
+    ocr_enabled: bool = True
+    ocr_manage_container: bool = True
+    ocr_auto_process_on_upload: bool = True
+    ocr_image_name: str = "math-reader-glmocr"
+    ocr_container_name: str = "math-reader-glmocr"
+    ocr_api_host: str = "127.0.0.1"
+    ocr_api_port: int = 8080
+    ocr_startup_timeout_seconds: int = 120
+    ocr_startup_poll_interval_seconds: float = 2.0
+    ocr_enable_layout: bool = True
+    ocr_layout_device: str = "cpu"
+    ocr_hf_cache_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "huggingface")
+    ocr_vllm_cache_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "vllm")
+    ocr_hf_token: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=str(WORKSPACE_ROOT / ".env"),
@@ -46,6 +67,22 @@ class Settings(BaseSettings):
             self.database_url.replace("postgresql+asyncpg://", "postgresql://")
             .replace("postgresql+psycopg://", "postgresql://")
         )
+
+    @property
+    def resolved_celery_broker_url(self) -> str:
+        return self.celery_broker_url or self.redis_url
+
+    @property
+    def resolved_celery_result_backend(self) -> str:
+        return self.celery_result_backend or self.redis_url
+
+    @property
+    def ocr_artifacts_mount_dir(self) -> Path:
+        return ARTIFACTS_ROOT
+
+    @property
+    def ocr_build_script_path(self) -> Path:
+        return WORKSPACE_ROOT / "scripts" / "build_glmocr_image.sh"
 
 
 @lru_cache

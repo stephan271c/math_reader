@@ -7,10 +7,12 @@ from uuid import UUID
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.document import Document
 from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
+from app.tasks.document_ocr import enqueue_document_ocr
 
 
 class DocumentIngestService:
@@ -18,6 +20,7 @@ class DocumentIngestService:
         self.session = session
         self.documents = DocumentsRepository(session)
         self.projects = ProjectsRepository(session)
+        self.settings = get_settings()
 
     async def register_upload(
         self,
@@ -29,17 +32,29 @@ class DocumentIngestService:
         payload = await upload.read()
         checksum = hashlib.sha256(payload).hexdigest()
         inferred_title = title or Path(upload.filename or "document.pdf").stem
+        initial_status = (
+            DocumentStatus.ocr_pending
+            if self.settings.ocr_auto_process_on_upload
+            else DocumentStatus.uploaded
+        )
         document = await self.documents.create_document(
             title=inferred_title,
             original_filename=upload.filename or "document.pdf",
             content_type=upload.content_type,
             file_size=len(payload),
             checksum_sha256=checksum,
-            status=DocumentStatus.uploaded,
+            status=initial_status,
         )
         await self.documents.create_artifact(document_id=document.id, source_pdf=payload)
         await self.projects.add_documents(project_id, [document.id])
         await self.session.commit()
+        if self.settings.ocr_auto_process_on_upload:
+            try:
+                enqueue_document_ocr(document.id)
+            except Exception:
+                await self.documents.update_status(document.id, DocumentStatus.failed)
+                await self.session.commit()
+                raise
         return document
 
     async def link_existing_documents(self, *, project_id: UUID, document_ids: list[UUID]) -> list[Document]:
@@ -52,4 +67,3 @@ class DocumentIngestService:
         await self.projects.add_documents(project_id, document_ids)
         await self.session.commit()
         return documents
-

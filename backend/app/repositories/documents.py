@@ -61,6 +61,48 @@ class DocumentsRepository:
         await self.session.refresh(artifact)
         return artifact
 
+    async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:
+        return await self.session.get(DocumentArtifact, document_id)
+
+    async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
+        artifact = await self.get_artifact(document_id)
+        if artifact is None:
+            artifact = DocumentArtifact(document_id=document_id)
+            self.session.add(artifact)
+            await self.session.flush()
+            await self.session.refresh(artifact)
+        return artifact
+
+    async def update_status(self, document_id: UUID, status: DocumentStatus) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+        document.status = status
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
+
+    async def store_ocr_result(
+        self,
+        *,
+        document_id: UUID,
+        ocr_markdown: str,
+        ocr_blocks_json: dict[str, Any] | list[Any],
+        status: DocumentStatus,
+    ) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+
+        artifact = await self.get_or_create_artifact(document_id)
+        artifact.ocr_markdown = ocr_markdown
+        artifact.ocr_blocks_json = ocr_blocks_json
+        artifact.artifact_version += 1
+        document.status = status
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
+
     async def get(self, document_id: UUID) -> Document | None:
         result = await self.session.scalar(
             select(Document)
