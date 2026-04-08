@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import re
 from bisect import bisect_left, bisect_right
@@ -13,8 +12,6 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
 )
 
 from .contracts import RAGChunkingConfig
-from .manifest import record_stage
-from .paths import DocumentWorkspace
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -435,6 +432,43 @@ def _merge_adjacent_spans(
     return merged
 
 
+def _chunk_bbox_regions(
+    resolved_payload: dict[str, Any],
+    statement_indices: list[int],
+) -> list[dict[str, Any]]:
+    by_statement: dict[int, list[dict[str, Any]]] = {}
+    for statement in resolved_payload.get("statements", []):
+        if not isinstance(statement, dict):
+            continue
+        index = statement.get("index")
+        highlight_regions = statement.get("highlight_regions")
+        if not isinstance(index, int) or not isinstance(highlight_regions, list):
+            continue
+        by_statement[index] = [region for region in highlight_regions if isinstance(region, dict)]
+
+    seen: set[tuple[Any, ...]] = set()
+    regions: list[dict[str, Any]] = []
+    for statement_index in statement_indices:
+        for region in by_statement.get(statement_index, []):
+            key = (
+                region.get("page_index"),
+                region.get("block_index"),
+                region.get("global_block_index"),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            regions.append(region)
+    regions.sort(
+        key=lambda item: (
+            item.get("page_index", -1),
+            item.get("global_block_index", -1),
+            item.get("block_index", -1),
+        )
+    )
+    return regions
+
+
 def build_rag_chunks(
     text: str,
     resolved_payload: dict[str, Any],
@@ -485,95 +519,66 @@ def build_rag_chunks(
             for interval in math_intervals
             if interval.start < span.end and interval.end > span.start
         ]
+        statement_indices = sorted(set(overlapping_statements))
+        bbox_regions = _chunk_bbox_regions(resolved_payload, statement_indices)
+        metadata = {
+            "statement_indices": statement_indices,
+            "math_spans": overlapping_math,
+            "oversized": (span.end - span.start) > max_chars,
+            "bbox_regions": bbox_regions,
+        }
         chunks.append(
             {
                 "chunk_id": f"chunk_{idx:03d}",
                 "source_offsets": {"start": span.start, "end": span.end},
                 "text": text[span.start : span.end],
-                "statement_indices": sorted(set(overlapping_statements)),
+                "statement_indices": statement_indices,
                 "math_spans": overlapping_math,
-                "oversized": (span.end - span.start) > max_chars,
+                "oversized": metadata["oversized"],
+                "bbox_regions": bbox_regions,
+                "metadata_json": metadata,
             }
         )
     return chunks
 
 
-def run_rag_chunking(workspace: DocumentWorkspace, config: RAGChunkingConfig) -> dict[str, Any]:
-    record_stage(
-        workspace,
-        "rag_chunking",
-        status="running",
-        details={
-            "model": config.model,
-            "max_chars": config.max_chars,
-            "min_chunk_chars": config.min_chunk_chars,
-        },
+def run_rag_chunking(
+    *,
+    document_id: str,
+    markdown_text: str,
+    resolved_payload: dict[str, Any],
+    config: RAGChunkingConfig,
+) -> dict[str, Any]:
+    chunks = build_rag_chunks(
+        markdown_text,
+        resolved_payload,
+        max_chars=config.max_chars,
+        min_chunk_chars=config.min_chunk_chars,
     )
 
-    try:
-        markdown_path = workspace.ocr_markdown_path
-        if not markdown_path.exists():
-            raise FileNotFoundError(f"OCR markdown output not found: {markdown_path}")
-
-        resolved_path = workspace.enriched_resolved_path(config.model)
-        if not resolved_path.exists():
-            raise FileNotFoundError(f"Resolved statements not found: {resolved_path}")
-
-        markdown_text = markdown_path.read_text(encoding="utf-8")
-        resolved_payload = json.loads(resolved_path.read_text(encoding="utf-8"))
-        chunks = build_rag_chunks(
-            markdown_text,
-            resolved_payload,
-            max_chars=config.max_chars,
-            min_chunk_chars=config.min_chunk_chars,
-        )
-
-        rag_dir = workspace.rag_dir(config.model)
-        chunks_dir = workspace.rag_chunks_dir(config.model)
-        rag_dir.mkdir(parents=True, exist_ok=True)
-        chunks_dir.mkdir(parents=True, exist_ok=True)
-
-        for chunk in chunks:
-            chunk_path = chunks_dir / f"{chunk['chunk_id']}.md"
-            chunk_text = chunk["text"]
-            chunk_path.write_text(
-                chunk_text if chunk_text.endswith("\n") else f"{chunk_text}\n",
-                encoding="utf-8",
-            )
-            chunk["path"] = str(chunk_path)
-
-        manifest = {
-            "model": config.model,
-            "source_markdown_path": str(markdown_path),
-            "resolved_statements_path": str(resolved_path),
-            "max_chars": config.max_chars,
-            "min_chunk_chars": config.min_chunk_chars,
-            "chunk_count": len(chunks),
-            "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
-            "chunks": chunks,
-        }
-        manifest_path = workspace.rag_manifest_path(config.model)
-        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-
-        details = {
-            "model": config.model,
-            "rag_manifest_path": str(manifest_path),
-            "chunks_dir": str(chunks_dir),
-            "chunk_count": manifest["chunk_count"],
-            "oversized_chunk_count": manifest["oversized_chunk_count"],
-        }
-        record_stage(workspace, "rag_chunking", status="completed", details=details)
-        return details
-    except Exception as exc:
-        record_stage(
-            workspace,
-            "rag_chunking",
-            status="failed",
-            details={
-                "model": config.model,
-                "max_chars": config.max_chars,
-                "min_chunk_chars": config.min_chunk_chars,
-                "error": str(exc),
-            },
-        )
-        raise
+    manifest = {
+        "document_id": document_id,
+        "model": config.model,
+        "max_chars": config.max_chars,
+        "min_chunk_chars": config.min_chunk_chars,
+        "chunk_count": len(chunks),
+        "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
+        "chunks": [
+            {
+                "chunk_id": chunk["chunk_id"],
+                "source_offsets": chunk["source_offsets"],
+                "statement_indices": chunk["statement_indices"],
+                "math_spans": chunk["math_spans"],
+                "oversized": chunk["oversized"],
+                "bbox_regions": chunk["bbox_regions"],
+            }
+            for chunk in chunks
+        ],
+    }
+    return {
+        "model": config.model,
+        "chunk_count": manifest["chunk_count"],
+        "oversized_chunk_count": manifest["oversized_chunk_count"],
+        "chunks": chunks,
+        "rag_manifest": manifest,
+    }

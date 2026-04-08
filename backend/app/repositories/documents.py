@@ -4,11 +4,11 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.document import Document, DocumentArtifact
+from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
 from app.models.project import ProjectDocument
 
@@ -47,6 +47,8 @@ class DocumentsRepository:
         source_pdf: bytes | None = None,
         ocr_markdown: str | None = None,
         ocr_blocks_json: dict[str, Any] | list[Any] | None = None,
+        resolved_statements_json: dict[str, Any] | None = None,
+        statement_highlights_json: list[dict[str, Any]] | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
         artifact = DocumentArtifact(
@@ -54,6 +56,8 @@ class DocumentsRepository:
             source_pdf=source_pdf,
             ocr_markdown=ocr_markdown,
             ocr_blocks_json=ocr_blocks_json,
+            resolved_statements_json=resolved_statements_json,
+            statement_highlights_json=statement_highlights_json,
             rag_manifest_json=rag_manifest_json,
         )
         self.session.add(artifact)
@@ -98,6 +102,69 @@ class DocumentsRepository:
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
         artifact.artifact_version += 1
+        document.status = status
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
+
+    async def store_statement_pipeline_result(
+        self,
+        *,
+        document_id: UUID,
+        resolved_statements_json: dict[str, Any],
+        statement_highlights_json: list[dict[str, Any]],
+        status: DocumentStatus,
+    ) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+
+        artifact = await self.get_or_create_artifact(document_id)
+        artifact.resolved_statements_json = resolved_statements_json
+        artifact.statement_highlights_json = statement_highlights_json
+        artifact.artifact_version += 1
+        document.status = status
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
+
+    async def replace_document_chunks(
+        self,
+        *,
+        document_id: UUID,
+        chunks: Sequence[dict[str, Any]],
+    ) -> None:
+        await self.session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        for chunk in chunks:
+            self.session.add(
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id=str(chunk["chunk_id"]),
+                    text=str(chunk["text"]),
+                    source_offsets=chunk.get("source_offsets"),
+                    metadata_json=chunk.get("metadata_json"),
+                )
+            )
+        await self.session.flush()
+
+    async def store_rag_result(
+        self,
+        *,
+        document_id: UUID,
+        rag_manifest_json: dict[str, Any],
+        chunks: Sequence[dict[str, Any]],
+        status: DocumentStatus,
+    ) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+
+        artifact = await self.get_or_create_artifact(document_id)
+        artifact.rag_manifest_json = rag_manifest_json
+        artifact.artifact_version += 1
+        await self.replace_document_chunks(document_id=document_id, chunks=chunks)
         document.status = status
         await self.session.flush()
         await self.session.refresh(document)

@@ -4,20 +4,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from doc_processing.llm_io.litellm_client import DEFAULT_CONCURRENCY, DEFAULT_DELAY_AFTER_REQUEST, DEFAULT_DELAY_SECONDS
-from project_paths import ARTIFACTS_ROOT, PROMPTS_ROOT
+from project_paths import PROMPTS_ROOT
 from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import DEFAULT_CHUNK_LIMIT
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import DEFAULT_MODEL
-
-
-@dataclass(slots=True)
-class OCRConfig:
-    command: list[str] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class IngestionConfig:
-    ocr: OCRConfig = field(default_factory=OCRConfig)
-
 
 @dataclass(slots=True)
 class ExtractionConfig:
@@ -52,11 +41,3 @@ class RAGChunkingConfig:
     model: str = DEFAULT_MODEL
     max_chars: int = 4_000
     min_chunk_chars: int = 1_000
-
-
-@dataclass(slots=True)
-class DocumentPipelineConfig:
-    root_dir: Path = ARTIFACTS_ROOT
-    ingestion: IngestionConfig = field(default_factory=IngestionConfig)
-    statements: StatementPipelineConfig = field(default_factory=StatementPipelineConfig)
-    rag: RAGChunkingConfig | None = None

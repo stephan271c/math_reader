@@ -83,6 +83,8 @@ def upgrade() -> None:
         sa.Column("source_pdf", sa.LargeBinary(), nullable=True),
         sa.Column("ocr_markdown", sa.Text(), nullable=True),
         sa.Column("ocr_blocks_json", json_type, nullable=True),
+        sa.Column("resolved_statements_json", json_type, nullable=True),
+        sa.Column("statement_highlights_json", json_type, nullable=True),
         sa.Column("rag_manifest_json", json_type, nullable=True),
         sa.Column("artifact_version", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("created_at", timestamp, server_default=now, nullable=False),

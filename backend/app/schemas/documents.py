@@ -30,6 +30,8 @@ class LinkExistingDocumentsRequest(BaseModel):
 class DocumentArtifactUpdate(BaseModel):
     ocr_markdown: str | None = None
     ocr_blocks_json: dict[str, Any] | list[Any] | None = None
+    resolved_statements_json: dict[str, Any] | None = None
+    statement_highlights_json: list[dict[str, Any]] | None = None
     rag_manifest_json: dict[str, Any] | None = None
     status: DocumentStatus
 

@@ -57,6 +57,14 @@ class DocumentArtifact(TimestampMixin, Base):
         JSON().with_variant(JSONB(), "postgresql"),
         nullable=True,
     )
+    resolved_statements_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    statement_highlights_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
     rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"),
         nullable=True,

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from glmocr import GlmOcr
@@ -12,8 +12,6 @@ from app.core.config import Settings, get_settings
 from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
 from app.services.ocr_runtime import OcrRuntimeManager
-from doc_processing.document_pipeline.paths import DocumentWorkspace
-from project_paths import ARTIFACTS_ROOT
 
 
 class DocumentOcrService:
@@ -31,10 +29,8 @@ class DocumentOcrService:
     async def process_document(self, document_id: UUID) -> None:
         try:
             source_pdf = await self._load_source_pdf(document_id)
-            workspace = await asyncio.to_thread(self._prepare_workspace, document_id, source_pdf)
             await self.runtime_manager.ensure_runtime_async()
-            markdown, blocks = await asyncio.to_thread(self._run_ocr, workspace.input_pdf_path)
-            await asyncio.to_thread(self._write_ocr_outputs, workspace, markdown, blocks)
+            markdown, blocks = await asyncio.to_thread(self._run_ocr_with_tempfile, source_pdf)
             await self._store_success(document_id, markdown, blocks)
         except Exception:
             await self._mark_failed(document_id)
@@ -50,14 +46,11 @@ class DocumentOcrService:
                 raise ValueError(f"Document {document_id} does not have source PDF bytes.")
             return document.artifact.source_pdf
 
-    def _prepare_workspace(self, document_id: UUID, source_pdf: bytes) -> DocumentWorkspace:
-        workspace = DocumentWorkspace(
-            root=(ARTIFACTS_ROOT / str(document_id)).resolve(),
-            document_id=str(document_id),
-        )
-        workspace.ensure_dirs()
-        workspace.input_pdf_path.write_bytes(source_pdf)
-        return workspace
+    def _run_ocr_with_tempfile(self, source_pdf: bytes) -> tuple[str, dict | list]:
+        with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
+            input_pdf_path = Path(temp_dir) / "source.pdf"
+            input_pdf_path.write_bytes(source_pdf)
+            return self._run_ocr(input_pdf_path)
 
     def _run_ocr(self, input_pdf_path: Path) -> tuple[str, dict | list]:
         with GlmOcr(
@@ -79,13 +72,6 @@ class DocumentOcrService:
             raise ValueError("OCR JSON result must be a dict or list.")
 
         return markdown, blocks
-
-    def _write_ocr_outputs(self, workspace: DocumentWorkspace, markdown: str, blocks: dict | list) -> None:
-        workspace.ocr_markdown_path.write_text(markdown, encoding="utf-8")
-        workspace.ocr_blocks_path.write_text(
-            json.dumps(blocks, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
 
     async def _store_success(self, document_id: UUID, markdown: str, blocks: dict | list) -> None:
         async with self.session_factory() as session:

@@ -1,25 +1,32 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from doc_processing.llm_io.litellm_client import get_client
+from doc_processing.llm_io.litellm_client import get_client, send_llm_request
 from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     DEFAULT_CHUNK_LIMIT,
-    split_markdown_file_to_files,
+    parse_markdown_text,
+    split_sections_to_chunks,
 )
-from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import process_single_file
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equations import load_bbox_index
-from doc_processing.research_pipeline.s05_postprocess.resolve_statement_references import resolve_directory
+from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import (
+    _normalize_extraction_completion,
+)
+from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equations import (
+    build_bbox_index,
+)
+from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resolver import (
+    build_equation_statement_registry,
+    build_statement_registry,
+    resolve_references,
+)
 from doc_processing.statement_verifier.normalize import normalize_statement_text
 from doc_processing.statement_verifier.scoring import score_statements
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
-from .manifest import record_stage
-from .paths import DocumentWorkspace
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -29,36 +36,57 @@ HIGHLIGHT_PARTIAL_MIN = 84.0
 HIGHLIGHT_COMPOSITE_MIN = 72.0
 
 
-def _run_extraction_chunking(
-    workspace: DocumentWorkspace,
+@dataclass(slots=True, frozen=True)
+class MarkdownChunk:
+    chunk_id: str
+    text: str
+
+
+@dataclass(slots=True, frozen=True)
+class ExtractionPart:
+    part_name: str
+    source_chunk_id: str
+    source_text: str
+    payload: dict[str, Any]
+
+
+def _build_markdown_chunks(markdown_text: str, *, limit: int = DEFAULT_CHUNK_LIMIT) -> list[MarkdownChunk]:
+    if not markdown_text.strip():
+        raise ValueError("OCR markdown output is empty.")
+
+    sections = parse_markdown_text(markdown_text)
+    raw_chunks = split_sections_to_chunks(sections, limit=limit)
+    return [
+        MarkdownChunk(chunk_id=f"chunk_{idx:03d}", text=chunk)
+        for idx, chunk in enumerate(raw_chunks, start=1)
+    ]
+
+
+async def _extract_markdown_chunk(
     *,
-    limit: int = DEFAULT_CHUNK_LIMIT,
+    client: Any,
+    chunk: MarkdownChunk,
+    system_prompt: str,
+    model: str,
+    idx: int,
+    total: int,
+    semaphore: asyncio.Semaphore,
+    delay_after_request: float,
 ) -> dict[str, Any]:
-    input_path = workspace.ocr_markdown_path
-    if not input_path.exists():
-        raise FileNotFoundError(f"OCR markdown output not found: {input_path}")
-
-    written = split_markdown_file_to_files(input_path, workspace.chunks_dir, limit=limit)
-    return {
-        "limit": limit,
-        "chunks_dir": str(workspace.chunks_dir),
-        "chunk_count": len(written),
-        "chunk_files": [str(path) for path in written],
-    }
+    async with semaphore:
+        logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
+        completion = await send_llm_request(client, chunk.text, system_prompt, model)
+        payload = _normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
+        payload["source_file"] = f"{chunk.chunk_id}.md"
+        if delay_after_request > 0:
+            await asyncio.sleep(delay_after_request)
+        return payload
 
 
-def _iter_chunk_files(workspace: DocumentWorkspace) -> list[Path]:
-    return sorted(path for path in workspace.chunks_dir.glob("*.md") if path.is_file())
-
-
-def _extraction_output_path(workspace: DocumentWorkspace, model: str, chunk_file: Path) -> Path:
-    return workspace.llm_normalized_dir(model) / f"{chunk_file.stem}.json"
-
-
-async def _run_llm_raw(
-    workspace: DocumentWorkspace,
+async def _run_llm_extraction(
+    chunks: list[MarkdownChunk],
     config: ExtractionConfig,
-) -> dict[str, int]:
+) -> list[ExtractionPart]:
     prompt_path = Path(config.prompt_file)
     if not prompt_path.exists():
         raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
@@ -67,98 +95,117 @@ async def _run_llm_raw(
     if not system_prompt:
         raise ValueError(f"Prompt file is empty: {prompt_path}")
 
-    chunk_files = _iter_chunk_files(workspace)
-    if not chunk_files:
-        raise FileNotFoundError(f"No chunk files found in {workspace.chunks_dir}")
-
-    output_dir = workspace.llm_normalized_dir(config.model)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    files_to_process: list[tuple[int, Path, Path]] = []
-    skipped = 0
-    for idx, chunk_file in enumerate(chunk_files, start=1):
-        output_path = _extraction_output_path(workspace, config.model, chunk_file)
-        if config.skip_existing and output_path.exists():
-            skipped += 1
-            continue
-        files_to_process.append((idx, chunk_file, output_path))
-
-    if not files_to_process:
-        return {"processed": 0, "skipped": skipped, "errors": 0}
-
     client = get_client()
     semaphore = asyncio.Semaphore(max(1, config.concurrency))
-    tasks: list[asyncio.Task[tuple[bool, str | None]]] = []
-
-    for i, (idx, chunk_file, output_path) in enumerate(files_to_process):
-        tasks.append(
-            asyncio.create_task(
-                process_single_file(
-                    client=client,
-                    split_file=chunk_file,
-                    output_path=output_path,
-                    system_prompt=system_prompt,
-                    model=config.model,
-                    idx=idx,
-                    total=len(chunk_files),
-                    semaphore=semaphore,
-                    delay_after_request=config.delay_after_request,
+    try:
+        tasks: list[asyncio.Task[dict[str, Any]]] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            tasks.append(
+                asyncio.create_task(
+                    _extract_markdown_chunk(
+                        client=client,
+                        chunk=chunk,
+                        system_prompt=system_prompt,
+                        model=config.model,
+                        idx=idx,
+                        total=len(chunks),
+                        semaphore=semaphore,
+                        delay_after_request=config.delay_after_request,
+                    )
                 )
             )
+            if idx < len(chunks) and config.delay_seconds > 0:
+                await asyncio.sleep(config.delay_seconds)
+        payloads = await asyncio.gather(*tasks)
+    finally:
+        await client.close()
+
+    return [
+        ExtractionPart(
+            part_name=f"{chunk.chunk_id}.json",
+            source_chunk_id=chunk.chunk_id,
+            source_text=chunk.text,
+            payload=payload,
         )
-        if i < len(files_to_process) - 1 and config.delay_seconds > 0:
-            await asyncio.sleep(config.delay_seconds)
-
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    await client.close()
-
-    processed = 0
-    errors = 0
-    for result in results:
-        if isinstance(result, Exception):
-            errors += 1
-            logger.error("Chunk extraction failed: %s", result)
-            continue
-        success, error_message = result
-        if success:
-            processed += 1
-        else:
-            errors += 1
-            if error_message:
-                logger.error("Chunk extraction failed: %s", error_message)
-    return {"processed": processed, "skipped": skipped, "errors": errors}
+        for chunk, payload in zip(chunks, payloads, strict=True)
+    ]
 
 
-async def _run_extraction_async(workspace: DocumentWorkspace, config: ExtractionConfig) -> dict[str, Any]:
+async def _run_extraction_async(
+    chunks: list[MarkdownChunk],
+    config: ExtractionConfig,
+    *,
+    extraction_payloads: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], list[ExtractionPart]]:
+    if extraction_payloads is not None:
+        if len(extraction_payloads) != len(chunks):
+            raise ValueError("Fixture extraction payload count must match markdown chunk count.")
+        return (
+            {
+                "provider": "fixture",
+                "model": config.model,
+                "prompt_file": str(config.prompt_file),
+                "processed": len(extraction_payloads),
+                "skipped": 0,
+                "errors": 0,
+            },
+            [
+                ExtractionPart(
+                    part_name=f"{chunk.chunk_id}.json",
+                    source_chunk_id=chunk.chunk_id,
+                    source_text=chunk.text,
+                    payload=payload,
+                )
+                for chunk, payload in zip(chunks, extraction_payloads, strict=True)
+            ],
+        )
+
     provider = config.provider.strip().lower()
-    if provider in {"llm", "litellm", "openrouter"}:
-        raw_summary = await _run_llm_raw(workspace, config)
-    elif provider == "fixture":
-        raw_summary = {"processed": 0, "skipped": 0, "errors": 0}
-    else:
+    if provider not in {"llm", "litellm", "openrouter"}:
         raise ValueError(f"Unsupported extraction provider: {config.provider}")
 
-    return {
-        "provider": config.provider,
-        "model": config.model,
-        "prompt_file": str(config.prompt_file),
-        "output_dir": str(workspace.llm_normalized_dir(config.model)),
-        **raw_summary,
-    }
+    parts = await _run_llm_extraction(chunks, config)
+    return (
+        {
+            "provider": config.provider,
+            "model": config.model,
+            "prompt_file": str(config.prompt_file),
+            "processed": len(parts),
+            "skipped": 0,
+            "errors": 0,
+        },
+        parts,
+    )
 
 
-def _run_extraction(workspace: DocumentWorkspace, config: ExtractionConfig) -> dict[str, Any]:
-    return asyncio.run(_run_extraction_async(workspace, config))
+def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[str, Any]], dict[str, str], int]:
+    statements: list[dict[str, Any]] = []
+    part_sources: dict[str, str] = {}
+    skipped = 0
 
+    for part in parts:
+        response = part.payload.get("response")
+        if not isinstance(response, list):
+            logger.warning("Skipping extraction part with invalid response payload: %s", part.part_name)
+            skipped += 1
+            continue
 
-def _part_source_map(normalized_dir: Path) -> dict[str, Path]:
-    mapping: dict[str, Path] = {}
-    for path in sorted(normalized_dir.glob("*.json")):
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        source_file = payload.get("source_file")
-        if isinstance(source_file, str) and source_file:
-            mapping[path.name] = Path(source_file)
-    return mapping
+        part_sources[part.part_name] = part.source_text
+        for local_idx, item in enumerate(response):
+            if not isinstance(item, dict):
+                logger.warning(
+                    "Skipping non-object statement in %s at response[%d]",
+                    part.part_name,
+                    local_idx,
+                )
+                continue
+            entry = dict(item)
+            entry["index"] = len(statements)
+            entry["part_file"] = part.part_name
+            entry["part_statement_index"] = local_idx
+            statements.append(entry)
+
+    return statements, part_sources, skipped
 
 
 def _match_highlight_regions(
@@ -234,22 +281,18 @@ def _attach_statement_highlights(
     result: dict[str, Any],
     *,
     document_markdown: str,
-    part_sources: dict[str, Path],
+    part_sources: dict[str, str],
     bbox_index: dict[str, Any] | None,
     config: EnrichmentConfig,
 ) -> list[dict[str, Any]]:
     highlights: list[dict[str, Any]] = []
-    chunk_cache: dict[Path, str] = {}
     document_cursor = 0
 
     for statement in result.get("statements", []):
         part_file = statement.get("part_file")
-        chunk_path = part_sources.get(part_file) if isinstance(part_file, str) else None
-        chunk_text = ""
-        if chunk_path is not None:
-            chunk_text = chunk_cache.setdefault(chunk_path, chunk_path.read_text(encoding="utf-8"))
-
+        chunk_text = part_sources.get(part_file, "") if isinstance(part_file, str) else ""
         statement_text = statement.get("statement", "") if isinstance(statement.get("statement"), str) else ""
+
         start = find_statement_start_offset(chunk_text, statement_text) if chunk_text and statement_text else None
         end = (start + len(statement_text)) if isinstance(start, int) else None
         document_start = None
@@ -272,10 +315,9 @@ def _attach_statement_highlights(
             topk=config.highlight_window_topk,
         )
 
-        source_chunk = str(chunk_path) if chunk_path else None
         source_offsets = {"start": start, "end": end}
         document_offsets = {"start": document_start, "end": document_end}
-        statement["source_chunk"] = source_chunk
+        statement["source_chunk"] = part_file.removesuffix(".json") if isinstance(part_file, str) else None
         statement["source_offsets"] = source_offsets
         statement["document_offsets"] = document_offsets
         statement["highlight_regions"] = highlight_regions
@@ -284,7 +326,7 @@ def _attach_statement_highlights(
             {
                 "statement_index": statement.get("index"),
                 "part_file": part_file,
-                "source_chunk": source_chunk,
+                "source_chunk": statement.get("source_chunk"),
                 "source_offsets": source_offsets,
                 "document_offsets": document_offsets,
                 "highlight_regions": highlight_regions,
@@ -294,97 +336,188 @@ def _attach_statement_highlights(
     return highlights
 
 
-def _run_enrichment(
-    workspace: DocumentWorkspace,
+def _build_resolution_summary(
     *,
-    model: str,
-    config: EnrichmentConfig,
+    document_id: str,
+    parts_processed: int,
+    parts_skipped: int,
+    statements: list[dict[str, Any]],
+    stats: dict[str, Any],
+    bbox_index: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    normalized_dir = workspace.llm_normalized_dir(model)
-    if not normalized_dir.exists():
-        raise FileNotFoundError(f"Normalized extraction output directory not found: {normalized_dir}")
+    absolute_total = stats["absolute_references_total"]
+    references_total = stats["references_total"]
+    resolution_rate = (
+        round(stats["absolute_references_resolved"] / absolute_total, 6) if absolute_total else 0.0
+    )
+    analysis_success_rate = (
+        round(stats["analysis_success_total"] / references_total, 6) if references_total else 0.0
+    )
+    analysis_citation_rate = (
+        round(stats["analysis_citation_total"] / references_total, 6) if references_total else 0.0
+    )
+    analysis_failure_rate = (
+        round(stats["analysis_failure_total"] / references_total, 6) if references_total else 0.0
+    )
+    analysis_by_kind_summary: dict[str, dict[str, float | int]] = {}
+    raw_analysis_by_kind = stats.get("analysis_by_kind", {})
+    for kind in ("absolute", "semantic", "relative"):
+        kind_counts = raw_analysis_by_kind.get(kind, {"success": 0, "citation": 0, "failure": 0})
+        kind_total = kind_counts["success"] + kind_counts["citation"] + kind_counts["failure"]
+        analysis_by_kind_summary[kind] = {
+            "total": kind_total,
+            "success": kind_counts["success"],
+            "citation": kind_counts["citation"],
+            "failure": kind_counts["failure"],
+            "success_rate": round(kind_counts["success"] / kind_total, 6) if kind_total else 0.0,
+            "citation_rate": round(kind_counts["citation"] / kind_total, 6) if kind_total else 0.0,
+            "failure_rate": round(kind_counts["failure"] / kind_total, 6) if kind_total else 0.0,
+        }
 
-    part_sources = _part_source_map(normalized_dir)
-    source_files = [str(path) for path in part_sources.values()]
-    bbox_index = load_bbox_index(source_files) if source_files else None
-    document_markdown = workspace.ocr_markdown_path.read_text(encoding="utf-8")
+    return {
+        "document_id": document_id,
+        "parts_processed": parts_processed,
+        "parts_skipped": parts_skipped,
+        "statements_total": len(statements),
+        "references_total": references_total,
+        "absolute_references_total": stats["absolute_references_total"],
+        "absolute_references_resolved": stats["absolute_references_resolved"],
+        "absolute_references_unresolved": stats["absolute_references_unresolved"],
+        "resolution_rate": resolution_rate,
+        "analysis_success_total": stats["analysis_success_total"],
+        "analysis_citation_total": stats["analysis_citation_total"],
+        "analysis_failure_total": stats["analysis_failure_total"],
+        "analysis_success_rate": analysis_success_rate,
+        "analysis_citation_rate": analysis_citation_rate,
+        "analysis_failure_rate": analysis_failure_rate,
+        "analysis_by_kind": analysis_by_kind_summary,
+        "equation_references_total": stats["equation_references_total"],
+        "equation_references_linked_statement": stats["equation_references_linked_statement"],
+        "equation_references_linked_bbox_only": stats["equation_references_linked_bbox_only"],
+        "equation_references_unresolved": stats["equation_references_unresolved"],
+        "equation_labels_total": stats["equation_labels_total"],
+        "equation_labels_matched_near_bbox": stats["equation_labels_matched_near_bbox"],
+        "equation_labels_matched_global_bbox": stats["equation_labels_matched_global_bbox"],
+        "equation_labels_matched_statement_fallback": stats["equation_labels_matched_statement_fallback"],
+        "equation_labels_unmatched": stats["equation_labels_unmatched"],
+        "programmatic_reference_total": stats["programmatic_reference_total"],
+        "structured_comparable_reference_total": stats["structured_comparable_reference_total"],
+        "exact_match_total": stats["exact_match_total"],
+        "same_type_wrong_locator_total": stats["same_type_wrong_locator_total"],
+        "same_locator_wrong_type_total": stats["same_locator_wrong_type_total"],
+        "ambiguous_total": stats["ambiguous_total"],
+        "structured_only_total": stats["structured_only_total"],
+        "programmatic_only_total": stats["programmatic_only_total"],
+        "resolution_method_counts": dict(sorted(stats["resolution_method_counts"].items())),
+        "unresolved_resolution_method_counts": dict(sorted(stats["unresolved_resolution_method_counts"].items())),
+        "bbox_index_loaded": bool(bbox_index),
+    }
 
-    result = resolve_directory(
-        normalized_dir,
+
+def _run_enrichment(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: dict[str, Any] | list[Any],
+    parts: list[ExtractionPart],
+    config: EnrichmentConfig,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    statements, part_sources, parts_skipped = _flatten_extraction_parts(parts)
+    registry = build_statement_registry(statements)
+    equation_statement_registry = build_equation_statement_registry(statements)
+    bbox_index = build_bbox_index(document_id, ocr_blocks) if ocr_blocks else None
+
+    stats, _unresolved = resolve_references(
+        statements,
+        registry,
+        equation_statement_registry,
+        bbox_index=bbox_index,
         link_equation_bboxes=config.link_equation_bboxes,
         bbox_near_window=config.bbox_near_window,
         bbox_global_fallback=config.bbox_global_fallback,
         bbox_anchor_topk=config.bbox_anchor_topk,
     )
     highlights = _attach_statement_highlights(
-        result,
-        document_markdown=document_markdown,
+        {"statements": statements},
+        document_markdown=markdown_text,
         part_sources=part_sources,
         bbox_index=bbox_index,
         config=config,
     )
-
-    output_dir = workspace.enriched_dir(model)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    resolved_path = workspace.enriched_resolved_path(model)
-    highlights_path = workspace.enriched_highlights_path(model)
-    resolved_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-    highlights_path.write_text(json.dumps(highlights, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    return {
-        "model": model,
-        "resolved_path": str(resolved_path),
-        "highlights_path": str(highlights_path),
+    result = {
+        "statements": statements,
+        "summary": _build_resolution_summary(
+            document_id=document_id,
+            parts_processed=len(parts) - parts_skipped,
+            parts_skipped=parts_skipped,
+            statements=statements,
+            stats=stats,
+            bbox_index=bbox_index,
+        ),
+    }
+    details = {
         "statements_total": len(result.get("statements", [])),
         "highlighted_statements": sum(1 for item in highlights if item["highlight_regions"]),
     }
+    return result, highlights, details
 
 
 async def run_statement_pipeline_async(
-    workspace: DocumentWorkspace,
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: dict[str, Any] | list[Any],
     config: StatementPipelineConfig,
+    extraction_payloads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    workspace.ensure_dirs()
-    record_stage(
-        workspace,
-        "statement_pipeline",
-        status="running",
-        details={
-            "extraction_model": config.extraction.model,
-            "extraction_provider": config.extraction.provider,
-            "extraction_chunk_limit": config.extraction_chunk_limit,
-        },
+    chunks = _build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
+    chunking = {
+        "limit": config.extraction_chunk_limit,
+        "chunk_count": len(chunks),
+        "chunks": [
+            {
+                "chunk_id": chunk.chunk_id,
+                "char_count": len(chunk.text),
+            }
+            for chunk in chunks
+        ],
+    }
+
+    extraction, parts = await _run_extraction_async(
+        chunks,
+        config.extraction,
+        extraction_payloads=extraction_payloads,
     )
-
-    try:
-        chunking = _run_extraction_chunking(workspace, limit=config.extraction_chunk_limit)
-        extraction = await _run_extraction_async(workspace, config.extraction)
-        enrichment = _run_enrichment(workspace, model=config.extraction.model, config=config.enrichment)
-    except Exception as exc:
-        record_stage(
-            workspace,
-            "statement_pipeline",
-            status="failed",
-            details={
-                "extraction_model": config.extraction.model,
-                "extraction_provider": config.extraction.provider,
-                "extraction_chunk_limit": config.extraction_chunk_limit,
-                "error": str(exc),
-            },
-        )
-        raise
-
-    details = {
+    resolved_statements, highlights, enrichment = _run_enrichment(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        parts=parts,
+        config=config.enrichment,
+    )
+    return {
         "chunking": chunking,
         "extraction": extraction,
         "enrichment": enrichment,
+        "resolved_statements": resolved_statements,
+        "statement_highlights": highlights,
     }
-    record_stage(workspace, "statement_pipeline", status="completed", details=details)
-    return details
 
 
 def run_statement_pipeline(
-    workspace: DocumentWorkspace,
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: dict[str, Any] | list[Any],
     config: StatementPipelineConfig,
+    extraction_payloads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    return asyncio.run(run_statement_pipeline_async(workspace, config))
+    return asyncio.run(
+        run_statement_pipeline_async(
+            document_id=document_id,
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            config=config,
+            extraction_payloads=extraction_payloads,
+        )
+    )

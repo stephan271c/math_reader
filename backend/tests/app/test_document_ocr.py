@@ -65,11 +65,10 @@ async def _seed_document(session_factory, document_id: UUID) -> None:
         await session.commit()
 
 
-async def test_document_ocr_service_persists_results(session_factory, monkeypatch, tmp_path) -> None:
+async def test_document_ocr_service_persists_results(session_factory, monkeypatch) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id)
 
-    monkeypatch.setattr("app.services.document_ocr.ARTIFACTS_ROOT", tmp_path)
     monkeypatch.setattr("app.services.document_ocr.GlmOcr", _SuccessfulParser)
     runtime_manager = _FakeRuntimeManager()
     service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
@@ -87,21 +86,16 @@ async def test_document_ocr_service_persists_results(session_factory, monkeypatc
         assert artifact.ocr_markdown == "# Parsed OCR"
         assert artifact.ocr_blocks_json == {"pages": [[{"index": 1, "content": "Parsed OCR"}]]}
 
-    workspace = tmp_path / str(document_id)
-    assert (workspace / "input" / "source.pdf").exists()
-    assert (workspace / "ocr" / "document.md").read_text(encoding="utf-8") == "# Parsed OCR"
     assert runtime_manager.calls == 1
 
 
 async def test_document_ocr_service_marks_document_failed_on_exception(
     session_factory,
     monkeypatch,
-    tmp_path,
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id)
 
-    monkeypatch.setattr("app.services.document_ocr.ARTIFACTS_ROOT", tmp_path)
     monkeypatch.setattr("app.services.document_ocr.GlmOcr", _FailingParser)
     service = DocumentOcrService(session_factory, runtime_manager=_FakeRuntimeManager())
 

@@ -43,6 +43,14 @@ class RagChunkingTests(unittest.TestCase):
                     "index": 7,
                     "statement": statement,
                     "document_offsets": {"start": start, "end": start + len(statement)},
+                    "highlight_regions": [
+                        {
+                            "page_index": 2,
+                            "block_index": 4,
+                            "global_block_index": 11,
+                            "bbox_2d": [0.1, 0.2, 0.3, 0.4],
+                        }
+                    ],
                 }
             ]
         }
@@ -52,6 +60,19 @@ class RagChunkingTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self._assert_atomic(chunks, start, start + len(statement))
         self.assertEqual(sum(1 for chunk in chunks if 7 in chunk["statement_indices"]), 1)
+        statement_chunk = next(chunk for chunk in chunks if 7 in chunk["statement_indices"])
+        self.assertEqual(
+            statement_chunk["bbox_regions"],
+            [
+                {
+                    "page_index": 2,
+                    "block_index": 4,
+                    "global_block_index": 11,
+                    "bbox_2d": [0.1, 0.2, 0.3, 0.4],
+                }
+            ],
+        )
+        self.assertEqual(statement_chunk["metadata_json"]["bbox_regions"], statement_chunk["bbox_regions"])
 
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
         inline_math = "$a_1 + a_2 + a_3 = b$"

@@ -71,24 +71,14 @@ def _is_equation_like_bbox_block(raw_block: dict[str, Any], content: str) -> boo
     return bool(MATHY_CONTENT_RE.search(content))
 
 
-def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
-    paper_id, bbox_file = derive_bbox_file(source_files)
-    if not paper_id or not bbox_file:
-        return None
-
-    try:
-        payload = json.loads(bbox_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        logger.warning("Could not parse bbox file: %s", bbox_file)
-        return None
-
+def build_bbox_index(document_id: str, payload: dict[str, Any] | list[Any]) -> dict[str, Any] | None:
     if isinstance(payload, dict):
         raw_pages = payload.get("pages")
     else:
         raw_pages = payload
 
     if not isinstance(raw_pages, list):
-        logger.warning("Unexpected bbox schema in %s", bbox_file)
+        logger.warning("Unexpected bbox schema for %s", document_id)
         return None
 
     blocks: list[dict[str, Any]] = []
@@ -109,7 +99,7 @@ def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
 
             global_block_index = len(blocks)
             block = {
-                "paper_id": paper_id,
+                "paper_id": document_id,
                 "page_index": page_index,
                 "page_block_seq": page_seq,
                 "block_index": raw_block.get("index", page_seq),
@@ -137,14 +127,33 @@ def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
                         paren_eq_to_blocks[paren_label].append(global_block_index)
 
     return {
-        "paper_id": paper_id,
-        "bbox_file": str(bbox_file),
+        "paper_id": document_id,
+        "bbox_file": None,
         "blocks": blocks,
         "tag_to_blocks": tag_to_blocks,
         "paren_eq_to_blocks": paren_eq_to_blocks,
         "page_to_blocks": page_to_blocks,
         "block_position_in_page": block_position_in_page,
     }
+
+
+def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
+    paper_id, bbox_file = derive_bbox_file(source_files)
+    if not paper_id or not bbox_file:
+        return None
+
+    try:
+        payload = json.loads(bbox_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.warning("Could not parse bbox file: %s", bbox_file)
+        return None
+
+    index = build_bbox_index(paper_id, payload)
+    if index is None:
+        logger.warning("Unexpected bbox schema in %s", bbox_file)
+        return None
+    index["bbox_file"] = str(bbox_file)
+    return index
 
 
 def _bbox_snapshot(
