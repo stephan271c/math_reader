@@ -23,17 +23,12 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
     build_statement_registry,
     resolve_references,
 )
-from doc_processing.statement_verifier.normalize import normalize_statement_text
-from doc_processing.statement_verifier.scoring import score_statements
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
+from .layout_regions import match_text_to_regions
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
-
-HIGHLIGHT_TOKEN_SET_MIN = 70.0
-HIGHLIGHT_PARTIAL_MIN = 84.0
-HIGHLIGHT_COMPOSITE_MIN = 72.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -207,76 +202,6 @@ def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[st
 
     return statements, part_sources, skipped
 
-
-def _match_highlight_regions(
-    statement_text: str,
-    bbox_index: dict[str, Any] | None,
-    *,
-    max_block_span: int,
-    topk: int,
-) -> list[dict[str, Any]]:
-    if not bbox_index:
-        return []
-
-    statement_norm = normalize_statement_text(statement_text)
-    if not statement_norm:
-        return []
-
-    blocks: list[dict[str, Any]] = bbox_index["blocks"]
-    page_to_blocks: dict[int, list[int]] = bbox_index["page_to_blocks"]
-    candidates: list[dict[str, Any]] = []
-
-    for page_index, block_indices in page_to_blocks.items():
-        size = len(block_indices)
-        for start in range(size):
-            for span_len in range(1, max_block_span + 1):
-                end = start + span_len
-                if end > size:
-                    break
-                span = block_indices[start:end]
-                span_text = "\n".join(blocks[idx]["content"] for idx in span)
-                candidate_norm = normalize_statement_text(span_text)
-                if not candidate_norm:
-                    continue
-                scores = score_statements(statement_norm, candidate_norm)
-                if not (
-                    scores.token_set_ratio >= HIGHLIGHT_TOKEN_SET_MIN
-                    or scores.partial_ratio >= HIGHLIGHT_PARTIAL_MIN
-                    or scores.composite >= HIGHLIGHT_COMPOSITE_MIN
-                ):
-                    continue
-                candidates.append(
-                    {
-                        "page_index": page_index,
-                        "match_score": scores.as_dict(precision=4),
-                        "regions": [
-                            {
-                                "page_index": blocks[idx]["page_index"],
-                                "block_index": blocks[idx]["block_index"],
-                                "global_block_index": blocks[idx]["global_block_index"],
-                                "bbox_2d": blocks[idx].get("bbox_2d"),
-                                "polygon": blocks[idx].get("polygon"),
-                                "text_excerpt": blocks[idx].get("content", "")[:220],
-                            }
-                            for idx in span
-                        ],
-                    }
-                )
-
-    candidates.sort(
-        key=lambda item: (
-            -item["match_score"]["composite"],
-            -item["match_score"]["token_set_ratio"],
-            -item["match_score"]["partial_ratio"],
-            item["regions"][0]["global_block_index"],
-        )
-    )
-    selected = candidates[: max(1, topk)]
-    if not selected:
-        return []
-    return selected[0]["regions"]
-
-
 def _attach_statement_highlights(
     result: dict[str, Any],
     *,
@@ -308,7 +233,7 @@ def _attach_statement_highlights(
         if isinstance(document_end, int):
             document_cursor = max(document_cursor, document_end)
 
-        highlight_regions = _match_highlight_regions(
+        highlight_regions = match_text_to_regions(
             statement_text,
             bbox_index,
             max_block_span=config.highlight_max_block_span,

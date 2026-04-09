@@ -12,6 +12,7 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
 )
 
 from .contracts import RAGChunkingConfig
+from .layout_regions import merge_regions
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -431,44 +432,6 @@ def _merge_adjacent_spans(
     merged.append(current)
     return merged
 
-
-def _chunk_bbox_regions(
-    resolved_payload: dict[str, Any],
-    statement_indices: list[int],
-) -> list[dict[str, Any]]:
-    by_statement: dict[int, list[dict[str, Any]]] = {}
-    for statement in resolved_payload.get("statements", []):
-        if not isinstance(statement, dict):
-            continue
-        index = statement.get("index")
-        highlight_regions = statement.get("highlight_regions")
-        if not isinstance(index, int) or not isinstance(highlight_regions, list):
-            continue
-        by_statement[index] = [region for region in highlight_regions if isinstance(region, dict)]
-
-    seen: set[tuple[Any, ...]] = set()
-    regions: list[dict[str, Any]] = []
-    for statement_index in statement_indices:
-        for region in by_statement.get(statement_index, []):
-            key = (
-                region.get("page_index"),
-                region.get("block_index"),
-                region.get("global_block_index"),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            regions.append(region)
-    regions.sort(
-        key=lambda item: (
-            item.get("page_index", -1),
-            item.get("global_block_index", -1),
-            item.get("block_index", -1),
-        )
-    )
-    return regions
-
-
 def build_rag_chunks(
     text: str,
     resolved_payload: dict[str, Any],
@@ -506,6 +469,18 @@ def build_rag_chunks(
     )
 
     chunks: list[dict[str, Any]] = []
+    statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
+    for statement in resolved_payload.get("statements", []):
+        if not isinstance(statement, dict):
+            continue
+        index = statement.get("index")
+        highlight_regions = statement.get("highlight_regions")
+        if not isinstance(index, int) or not isinstance(highlight_regions, list):
+            continue
+        statement_regions_by_index[index] = [
+            region for region in highlight_regions if isinstance(region, dict)
+        ]
+
     for idx, span in enumerate(spans, start=1):
         overlapping_statements = [
             interval.payload["statement_index"]
@@ -520,7 +495,10 @@ def build_rag_chunks(
             if interval.start < span.end and interval.end > span.start
         ]
         statement_indices = sorted(set(overlapping_statements))
-        bbox_regions = _chunk_bbox_regions(resolved_payload, statement_indices)
+        bbox_regions = merge_regions(
+            statement_regions_by_index.get(statement_index, [])
+            for statement_index in statement_indices
+        )
         metadata = {
             "statement_indices": statement_indices,
             "math_spans": overlapping_math,
