@@ -10,13 +10,9 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     _is_closing_fence,
     _opening_fence,
 )
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equations import (
-    build_bbox_index,
-)
-
 from .contracts import RAGChunkingConfig
-from .layout_regions import LayoutRegionResolver, merge_regions
-from .pdf_line_index import build_pdf_line_index
+from .document_layout import DocumentLayoutContext, build_document_layout_context
+from .layout_regions import merge_regions
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -443,6 +439,7 @@ def build_rag_chunks(
     document_id: str | None = None,
     ocr_blocks: dict[str, Any] | list[Any] | None = None,
     source_pdf: bytes | None = None,
+    layout_context: DocumentLayoutContext | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
@@ -475,31 +472,26 @@ def build_rag_chunks(
         min_chunk_chars=min_chunk_chars,
     )
 
-    bbox_index = build_bbox_index(document_id or "document", ocr_blocks) if ocr_blocks else None
-    region_resolver = LayoutRegionResolver(
-        document_markdown=text,
-        bbox_index=bbox_index,
-        pdf_line_index=build_pdf_line_index(source_pdf),
-    )
+    if layout_context is None:
+        layout_context = build_document_layout_context(
+            document_id=document_id or "document",
+            markdown_text=text,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+        )
 
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
-    statement_line_regions_by_index: dict[int, list[dict[str, Any]]] = {}
     for statement in resolved_payload.get("statements", []):
         if not isinstance(statement, dict):
             continue
         index = statement.get("index")
         highlight_regions = statement.get("highlight_regions")
-        line_regions = statement.get("line_regions")
         if not isinstance(index, int) or not isinstance(highlight_regions, list):
             continue
         statement_regions_by_index[index] = [
             region for region in highlight_regions if isinstance(region, dict)
         ]
-        if isinstance(line_regions, list):
-            statement_line_regions_by_index[index] = [
-                region for region in line_regions if isinstance(region, dict)
-            ]
 
     for idx, span in enumerate(spans, start=1):
         overlapping_statements = [
@@ -515,7 +507,7 @@ def build_rag_chunks(
             if interval.start < span.end and interval.end > span.start
         ]
         statement_indices = sorted(set(overlapping_statements))
-        bbox_regions = region_resolver.regions_for_span(
+        bbox_regions = layout_context.region_resolver.regions_for_span(
             span.start,
             span.end,
             fallback_text=text[span.start : span.end],
@@ -527,18 +519,13 @@ def build_rag_chunks(
                 statement_regions_by_index.get(statement_index, [])
                 for statement_index in statement_indices
             )
-        line_regions = region_resolver.line_regions_for_span(
+        line_regions = layout_context.region_resolver.line_regions_for_span(
             span.start,
             span.end,
             fallback_text=text[span.start : span.end],
             bbox_regions=bbox_regions,
             topk=1,
         )
-        if not line_regions:
-            line_regions = merge_regions(
-                statement_line_regions_by_index.get(statement_index, [])
-                for statement_index in statement_indices
-            )
         metadata = {
             "statement_indices": statement_indices,
             "math_spans": overlapping_math,
@@ -571,12 +558,19 @@ def run_rag_chunking(
     source_pdf: bytes | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
+    layout_context = build_document_layout_context(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+    )
     chunks = build_rag_chunks(
         markdown_text,
         resolved_payload,
         document_id=document_id,
         ocr_blocks=ocr_blocks,
         source_pdf=source_pdf,
+        layout_context=layout_context,
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )

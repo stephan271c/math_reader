@@ -60,7 +60,6 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
             "extraction": {"processed": 1},
             "enrichment": {"statements_total": 1},
             "resolved_statements": {"statements": [{"index": 0, "statement": "Statement text."}], "summary": {}},
-            "statement_highlights": [{"statement_index": 0, "highlight_regions": []}],
         }
 
     monkeypatch.setattr(
@@ -84,7 +83,7 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
         assert artifact is not None
         assert document is not None
         assert artifact.resolved_statements_json == result["resolved_statements"]
-        assert artifact.statement_highlights_json == result["statement_highlights"]
+        assert artifact.statement_highlights_json is None
         assert document.status == DocumentStatus.chunks_pending
 
 

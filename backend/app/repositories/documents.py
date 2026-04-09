@@ -112,7 +112,6 @@ class DocumentsRepository:
         *,
         document_id: UUID,
         resolved_statements_json: dict[str, Any],
-        statement_highlights_json: list[dict[str, Any]],
         status: DocumentStatus,
     ) -> Document:
         document = await self.session.get(Document, document_id)
@@ -121,7 +120,7 @@ class DocumentsRepository:
 
         artifact = await self.get_or_create_artifact(document_id)
         artifact.resolved_statements_json = resolved_statements_json
-        artifact.statement_highlights_json = statement_highlights_json
+        artifact.statement_highlights_json = None
         artifact.artifact_version += 1
         document.status = status
         await self.session.flush()

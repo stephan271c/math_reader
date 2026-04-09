@@ -15,9 +15,6 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import (
     _normalize_extraction_completion,
 )
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equations import (
-    build_bbox_index,
-)
 from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resolver import (
     build_equation_statement_registry,
     build_statement_registry,
@@ -25,8 +22,7 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
 )
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
-from .layout_regions import LayoutRegionResolver
-from .pdf_line_index import build_pdf_line_index
+from .document_layout import DocumentLayoutContext, build_document_layout_context
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -203,18 +199,18 @@ def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[st
 
     return statements, part_sources, skipped
 
-def _attach_statement_highlights(
-    result: dict[str, Any],
+def _attach_statement_regions(
+    statements: list[dict[str, Any]],
     *,
     document_markdown: str,
     part_sources: dict[str, str],
-    region_resolver: LayoutRegionResolver,
+    layout_context: DocumentLayoutContext,
     config: EnrichmentConfig,
-) -> list[dict[str, Any]]:
-    highlights: list[dict[str, Any]] = []
+) -> int:
+    highlighted_count = 0
     document_cursor = 0
 
-    for statement in result.get("statements", []):
+    for statement in statements:
         part_file = statement.get("part_file")
         chunk_text = part_sources.get(part_file, "") if isinstance(part_file, str) else ""
         statement_text = statement.get("statement", "") if isinstance(statement.get("statement"), str) else ""
@@ -234,14 +230,14 @@ def _attach_statement_highlights(
         if isinstance(document_end, int):
             document_cursor = max(document_cursor, document_end)
 
-        highlight_regions = region_resolver.regions_for_span(
+        highlight_regions = layout_context.region_resolver.regions_for_span(
             document_start,
             document_end,
             fallback_text=statement_text,
             max_block_span=config.highlight_max_block_span,
             topk=config.highlight_window_topk,
         )
-        line_regions = region_resolver.line_regions_for_span(
+        line_regions = layout_context.region_resolver.line_regions_for_span(
             document_start,
             document_end,
             fallback_text=statement_text,
@@ -257,19 +253,10 @@ def _attach_statement_highlights(
         statement["highlight_regions"] = highlight_regions
         statement["line_regions"] = line_regions
 
-        highlights.append(
-            {
-                "statement_index": statement.get("index"),
-                "part_file": part_file,
-                "source_chunk": statement.get("source_chunk"),
-                "source_offsets": source_offsets,
-                "document_offsets": document_offsets,
-                "highlight_regions": highlight_regions,
-                "line_regions": line_regions,
-            }
-        )
+        if highlight_regions or line_regions:
+            highlighted_count += 1
 
-    return highlights
+    return highlighted_count
 
 
 def _build_resolution_summary(
@@ -358,32 +345,32 @@ def _run_enrichment(
     source_pdf: bytes | None,
     parts: list[ExtractionPart],
     config: EnrichmentConfig,
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     statements, part_sources, parts_skipped = _flatten_extraction_parts(parts)
     registry = build_statement_registry(statements)
     equation_statement_registry = build_equation_statement_registry(statements)
-    bbox_index = build_bbox_index(document_id, ocr_blocks) if ocr_blocks else None
-    region_resolver = LayoutRegionResolver(
-        document_markdown=markdown_text,
-        bbox_index=bbox_index,
-        pdf_line_index=build_pdf_line_index(source_pdf),
+    layout_context = build_document_layout_context(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
     )
 
     stats, _unresolved = resolve_references(
         statements,
         registry,
         equation_statement_registry,
-        bbox_index=bbox_index,
+        bbox_index=layout_context.bbox_index,
         link_equation_bboxes=config.link_equation_bboxes,
         bbox_near_window=config.bbox_near_window,
         bbox_global_fallback=config.bbox_global_fallback,
         bbox_anchor_topk=config.bbox_anchor_topk,
     )
-    highlights = _attach_statement_highlights(
-        {"statements": statements},
+    highlighted_statements = _attach_statement_regions(
+        statements,
         document_markdown=markdown_text,
         part_sources=part_sources,
-        region_resolver=region_resolver,
+        layout_context=layout_context,
         config=config,
     )
     result = {
@@ -394,14 +381,14 @@ def _run_enrichment(
             parts_skipped=parts_skipped,
             statements=statements,
             stats=stats,
-            bbox_index=bbox_index,
+            bbox_index=layout_context.bbox_index,
         ),
     }
     details = {
         "statements_total": len(result.get("statements", [])),
-        "highlighted_statements": sum(1 for item in highlights if item["highlight_regions"]),
+        "highlighted_statements": highlighted_statements,
     }
-    return result, highlights, details
+    return result, details
 
 
 async def run_statement_pipeline_async(
@@ -431,7 +418,7 @@ async def run_statement_pipeline_async(
         config.extraction,
         extraction_payloads=extraction_payloads,
     )
-    resolved_statements, highlights, enrichment = _run_enrichment(
+    resolved_statements, enrichment = _run_enrichment(
         document_id=document_id,
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
@@ -444,7 +431,6 @@ async def run_statement_pipeline_async(
         "extraction": extraction,
         "enrichment": enrichment,
         "resolved_statements": resolved_statements,
-        "statement_highlights": highlights,
     }
 
 
