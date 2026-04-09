@@ -16,6 +16,7 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equat
 
 from .contracts import RAGChunkingConfig
 from .layout_regions import LayoutRegionResolver, merge_regions
+from .pdf_line_index import build_pdf_line_index
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -441,6 +442,7 @@ def build_rag_chunks(
     *,
     document_id: str | None = None,
     ocr_blocks: dict[str, Any] | list[Any] | None = None,
+    source_pdf: bytes | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
@@ -477,20 +479,27 @@ def build_rag_chunks(
     region_resolver = LayoutRegionResolver(
         document_markdown=text,
         bbox_index=bbox_index,
+        pdf_line_index=build_pdf_line_index(source_pdf),
     )
 
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
+    statement_line_regions_by_index: dict[int, list[dict[str, Any]]] = {}
     for statement in resolved_payload.get("statements", []):
         if not isinstance(statement, dict):
             continue
         index = statement.get("index")
         highlight_regions = statement.get("highlight_regions")
+        line_regions = statement.get("line_regions")
         if not isinstance(index, int) or not isinstance(highlight_regions, list):
             continue
         statement_regions_by_index[index] = [
             region for region in highlight_regions if isinstance(region, dict)
         ]
+        if isinstance(line_regions, list):
+            statement_line_regions_by_index[index] = [
+                region for region in line_regions if isinstance(region, dict)
+            ]
 
     for idx, span in enumerate(spans, start=1):
         overlapping_statements = [
@@ -518,11 +527,24 @@ def build_rag_chunks(
                 statement_regions_by_index.get(statement_index, [])
                 for statement_index in statement_indices
             )
+        line_regions = region_resolver.line_regions_for_span(
+            span.start,
+            span.end,
+            fallback_text=text[span.start : span.end],
+            bbox_regions=bbox_regions,
+            topk=1,
+        )
+        if not line_regions:
+            line_regions = merge_regions(
+                statement_line_regions_by_index.get(statement_index, [])
+                for statement_index in statement_indices
+            )
         metadata = {
             "statement_indices": statement_indices,
             "math_spans": overlapping_math,
             "oversized": (span.end - span.start) > max_chars,
             "bbox_regions": bbox_regions,
+            "line_regions": line_regions,
         }
         chunks.append(
             {
@@ -533,6 +555,7 @@ def build_rag_chunks(
                 "math_spans": overlapping_math,
                 "oversized": metadata["oversized"],
                 "bbox_regions": bbox_regions,
+                "line_regions": line_regions,
                 "metadata_json": metadata,
             }
         )
@@ -545,6 +568,7 @@ def run_rag_chunking(
     markdown_text: str,
     resolved_payload: dict[str, Any],
     ocr_blocks: dict[str, Any] | list[Any] | None = None,
+    source_pdf: bytes | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
     chunks = build_rag_chunks(
@@ -552,6 +576,7 @@ def run_rag_chunking(
         resolved_payload,
         document_id=document_id,
         ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )
@@ -571,6 +596,7 @@ def run_rag_chunking(
                 "math_spans": chunk["math_spans"],
                 "oversized": chunk["oversized"],
                 "bbox_regions": chunk["bbox_regions"],
+                "line_regions": chunk["line_regions"],
             }
             for chunk in chunks
         ],

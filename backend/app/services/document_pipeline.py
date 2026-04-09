@@ -36,6 +36,7 @@ class DocumentPipelineService:
                 document_id=str(document_id),
                 markdown_text=document.artifact.ocr_markdown,
                 ocr_blocks=document.artifact.ocr_blocks_json,
+                source_pdf=document.artifact.source_pdf,
                 config=config,
                 extraction_payloads=extraction_payloads,
             )
@@ -71,6 +72,7 @@ class DocumentPipelineService:
                 markdown_text=document.artifact.ocr_markdown,
                 resolved_payload=document.artifact.resolved_statements_json,
                 ocr_blocks=document.artifact.ocr_blocks_json,
+                source_pdf=document.artifact.source_pdf,
                 config=config,
             )
             await repository.store_rag_result(

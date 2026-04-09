@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pymupdf
 from sqlalchemy import select
 
 from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
 from app.services.document_pipeline import DocumentPipelineService
 from doc_processing.document_pipeline.contracts import RAGChunkingConfig, StatementPipelineConfig
+from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
 
 
 async def _seed_document(
@@ -17,6 +19,7 @@ async def _seed_document(
     markdown: str,
     blocks: dict,
     resolved_statements: dict | None = None,
+    source_pdf: bytes = b"%PDF-1.4 fake",
 ) -> None:
     async with session_factory() as session:
         document = Document(
@@ -30,7 +33,7 @@ async def _seed_document(
         )
         artifact = DocumentArtifact(
             document_id=document_id,
-            source_pdf=b"%PDF-1.4 fake",
+            source_pdf=source_pdf,
             ocr_markdown=markdown,
             ocr_blocks_json=blocks,
             resolved_statements_json=resolved_statements,
@@ -51,6 +54,7 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
 
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
+        assert kwargs["source_pdf"] == b"%PDF-1.4 fake"
         return {
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},
@@ -87,6 +91,14 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
 async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> None:
     document_id = uuid4()
     statement = "Theorem 1. For every epsilon there exists delta."
+    document = pymupdf.open()
+    page = document.new_page(width=360, height=400)
+    page.insert_text((48, 72), statement, fontsize=12)
+    source_pdf = document.tobytes()
+    document.close()
+    line_index = build_pdf_line_index(source_pdf)
+    assert line_index is not None
+    statement_line = line_index["lines"][0]
     markdown = "\n".join(
         [
             "# Section",
@@ -115,8 +127,9 @@ async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> N
         session_factory,
         document_id=document_id,
         markdown=markdown,
-        blocks={"pages": [[{"index": 2, "content": statement}]]},
+        blocks={"pages": [[{"index": 2, "content": statement, "bbox_2d": statement_line["bbox_2d"]}]]},
         resolved_statements=resolved,
+        source_pdf=source_pdf,
     )
 
     service = DocumentPipelineService(session_factory)
@@ -147,5 +160,9 @@ async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> N
         assert chunk_rows
         assert any(
             row.metadata_json and row.metadata_json.get("bbox_regions")
+            for row in chunk_rows
+        )
+        assert any(
+            row.metadata_json and row.metadata_json.get("line_regions")
             for row in chunk_rows
         )

@@ -26,6 +26,7 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
 from .layout_regions import LayoutRegionResolver
+from .pdf_line_index import build_pdf_line_index
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -240,6 +241,13 @@ def _attach_statement_highlights(
             max_block_span=config.highlight_max_block_span,
             topk=config.highlight_window_topk,
         )
+        line_regions = region_resolver.line_regions_for_span(
+            document_start,
+            document_end,
+            fallback_text=statement_text,
+            bbox_regions=highlight_regions,
+            topk=config.highlight_window_topk,
+        )
 
         source_offsets = {"start": start, "end": end}
         document_offsets = {"start": document_start, "end": document_end}
@@ -247,6 +255,7 @@ def _attach_statement_highlights(
         statement["source_offsets"] = source_offsets
         statement["document_offsets"] = document_offsets
         statement["highlight_regions"] = highlight_regions
+        statement["line_regions"] = line_regions
 
         highlights.append(
             {
@@ -256,6 +265,7 @@ def _attach_statement_highlights(
                 "source_offsets": source_offsets,
                 "document_offsets": document_offsets,
                 "highlight_regions": highlight_regions,
+                "line_regions": line_regions,
             }
         )
 
@@ -345,6 +355,7 @@ def _run_enrichment(
     document_id: str,
     markdown_text: str,
     ocr_blocks: dict[str, Any] | list[Any],
+    source_pdf: bytes | None,
     parts: list[ExtractionPart],
     config: EnrichmentConfig,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
@@ -355,6 +366,7 @@ def _run_enrichment(
     region_resolver = LayoutRegionResolver(
         document_markdown=markdown_text,
         bbox_index=bbox_index,
+        pdf_line_index=build_pdf_line_index(source_pdf),
     )
 
     stats, _unresolved = resolve_references(
@@ -397,6 +409,7 @@ async def run_statement_pipeline_async(
     document_id: str,
     markdown_text: str,
     ocr_blocks: dict[str, Any] | list[Any],
+    source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -422,6 +435,7 @@ async def run_statement_pipeline_async(
         document_id=document_id,
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
         parts=parts,
         config=config.enrichment,
     )
@@ -439,6 +453,7 @@ def run_statement_pipeline(
     document_id: str,
     markdown_text: str,
     ocr_blocks: dict[str, Any] | list[Any],
+    source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -447,6 +462,7 @@ def run_statement_pipeline(
             document_id=document_id,
             markdown_text=markdown_text,
             ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
             config=config,
             extraction_payloads=extraction_payloads,
         )

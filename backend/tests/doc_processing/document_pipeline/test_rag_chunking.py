@@ -1,9 +1,28 @@
 import unittest
 
+import pymupdf
+
+from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
 from doc_processing.document_pipeline.rag_chunking import build_rag_chunks
 
 
 class RagChunkingTests(unittest.TestCase):
+    def _build_pdf(self, pages: list[list[str]]) -> tuple[bytes, dict]:
+        document = pymupdf.open()
+        for page_lines in pages:
+            page = document.new_page(width=900, height=400)
+            y = 72.0
+            for line in page_lines:
+                page.insert_text((48, y), line, fontsize=12)
+                y += 18.0
+        pdf_bytes = document.tobytes()
+        document.close()
+
+        line_index = build_pdf_line_index(pdf_bytes)
+        self.assertIsNotNone(line_index)
+        assert line_index is not None
+        return pdf_bytes, line_index
+
     def _assert_atomic(self, chunks: list[dict], start: int, end: int) -> None:
         for chunk in chunks:
             chunk_start = chunk["source_offsets"]["start"]
@@ -17,6 +36,22 @@ class RagChunkingTests(unittest.TestCase):
         statement = (
             "Theorem 2.1. Suppose alpha beta gamma delta epsilon zeta eta theta iota "
             "kappa lambda mu nu xi omicron pi rho sigma tau."
+        )
+        pdf_bytes, line_index = self._build_pdf(
+            [
+                [],
+                [],
+                [
+                    "Section 1",
+                    "Intro paragraph with enough text to force recursive splitting near the next header.",
+                    "Section 2",
+                    statement,
+                    "Tail paragraph with additional narrative after the theorem statement.",
+                ],
+            ]
+        )
+        statement_line = next(
+            line for line in line_index["lines"] if line["text"] == statement
         )
         markdown = "\n".join(
             [
@@ -55,7 +90,7 @@ class RagChunkingTests(unittest.TestCase):
                     {
                         "index": 4,
                         "content": statement,
-                        "bbox_2d": [0.1, 0.2, 0.3, 0.4],
+                        "bbox_2d": statement_line["bbox_2d"],
                     }
                 ],
             ]
@@ -66,6 +101,7 @@ class RagChunkingTests(unittest.TestCase):
             resolved,
             document_id="doc-1",
             ocr_blocks=ocr_blocks,
+            source_pdf=pdf_bytes,
             max_chars=120,
             min_chunk_chars=40,
         )
@@ -81,13 +117,28 @@ class RagChunkingTests(unittest.TestCase):
                     "page_index": 2,
                     "block_index": 4,
                     "global_block_index": 0,
-                    "bbox_2d": [0.1, 0.2, 0.3, 0.4],
+                    "bbox_2d": statement_line["bbox_2d"],
                     "polygon": None,
                     "text_excerpt": statement[:220],
                 }
             ],
         )
+        self.assertEqual(
+            statement_chunk["line_regions"],
+            [
+                {
+                    "page_index": statement_line["page_index"],
+                    "block_index": statement_line["block_index"],
+                    "line_index": statement_line["line_index"],
+                    "global_line_index": statement_line["global_line_index"],
+                    "bbox_2d": statement_line["bbox_2d"],
+                    "polygon": statement_line["polygon"],
+                    "text_excerpt": statement[:220],
+                }
+            ],
+        )
         self.assertEqual(statement_chunk["metadata_json"]["bbox_regions"], statement_chunk["bbox_regions"])
+        self.assertEqual(statement_chunk["metadata_json"]["line_regions"], statement_chunk["line_regions"])
 
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
         inline_math = "$a_1 + a_2 + a_3 = b$"
