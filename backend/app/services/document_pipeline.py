@@ -63,11 +63,14 @@ class DocumentPipelineService:
                 raise ValueError(f"Document {document_id} does not have OCR markdown available.")
             if document.artifact.resolved_statements_json is None:
                 raise ValueError(f"Document {document_id} does not have resolved statements available.")
+            if document.artifact.ocr_blocks_json is None:
+                raise ValueError(f"Document {document_id} does not have OCR blocks available.")
 
             result = run_rag_chunking(
                 document_id=str(document_id),
                 markdown_text=document.artifact.ocr_markdown,
                 resolved_payload=document.artifact.resolved_statements_json,
+                ocr_blocks=document.artifact.ocr_blocks_json,
                 config=config,
             )
             await repository.store_rag_result(

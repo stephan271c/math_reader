@@ -10,9 +10,12 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     _is_closing_fence,
     _opening_fence,
 )
+from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equations import (
+    build_bbox_index,
+)
 
 from .contracts import RAGChunkingConfig
-from .layout_regions import merge_regions
+from .layout_regions import LayoutRegionResolver, merge_regions
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -436,6 +439,8 @@ def build_rag_chunks(
     text: str,
     resolved_payload: dict[str, Any],
     *,
+    document_id: str | None = None,
+    ocr_blocks: dict[str, Any] | list[Any] | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
@@ -468,6 +473,12 @@ def build_rag_chunks(
         min_chunk_chars=min_chunk_chars,
     )
 
+    bbox_index = build_bbox_index(document_id or "document", ocr_blocks) if ocr_blocks else None
+    region_resolver = LayoutRegionResolver(
+        document_markdown=text,
+        bbox_index=bbox_index,
+    )
+
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
     for statement in resolved_payload.get("statements", []):
@@ -495,10 +506,18 @@ def build_rag_chunks(
             if interval.start < span.end and interval.end > span.start
         ]
         statement_indices = sorted(set(overlapping_statements))
-        bbox_regions = merge_regions(
-            statement_regions_by_index.get(statement_index, [])
-            for statement_index in statement_indices
+        bbox_regions = region_resolver.regions_for_span(
+            span.start,
+            span.end,
+            fallback_text=text[span.start : span.end],
+            max_block_span=max(1, len(statement_indices) or 1),
+            topk=1,
         )
+        if not bbox_regions:
+            bbox_regions = merge_regions(
+                statement_regions_by_index.get(statement_index, [])
+                for statement_index in statement_indices
+            )
         metadata = {
             "statement_indices": statement_indices,
             "math_spans": overlapping_math,
@@ -525,11 +544,14 @@ def run_rag_chunking(
     document_id: str,
     markdown_text: str,
     resolved_payload: dict[str, Any],
+    ocr_blocks: dict[str, Any] | list[Any] | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
     chunks = build_rag_chunks(
         markdown_text,
         resolved_payload,
+        document_id=document_id,
+        ocr_blocks=ocr_blocks,
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )

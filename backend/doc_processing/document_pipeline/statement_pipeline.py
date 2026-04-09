@@ -25,7 +25,7 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
 )
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
-from .layout_regions import match_text_to_regions
+from .layout_regions import LayoutRegionResolver
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -207,7 +207,7 @@ def _attach_statement_highlights(
     *,
     document_markdown: str,
     part_sources: dict[str, str],
-    bbox_index: dict[str, Any] | None,
+    region_resolver: LayoutRegionResolver,
     config: EnrichmentConfig,
 ) -> list[dict[str, Any]]:
     highlights: list[dict[str, Any]] = []
@@ -233,9 +233,10 @@ def _attach_statement_highlights(
         if isinstance(document_end, int):
             document_cursor = max(document_cursor, document_end)
 
-        highlight_regions = match_text_to_regions(
-            statement_text,
-            bbox_index,
+        highlight_regions = region_resolver.regions_for_span(
+            document_start,
+            document_end,
+            fallback_text=statement_text,
             max_block_span=config.highlight_max_block_span,
             topk=config.highlight_window_topk,
         )
@@ -351,6 +352,10 @@ def _run_enrichment(
     registry = build_statement_registry(statements)
     equation_statement_registry = build_equation_statement_registry(statements)
     bbox_index = build_bbox_index(document_id, ocr_blocks) if ocr_blocks else None
+    region_resolver = LayoutRegionResolver(
+        document_markdown=markdown_text,
+        bbox_index=bbox_index,
+    )
 
     stats, _unresolved = resolve_references(
         statements,
@@ -366,7 +371,7 @@ def _run_enrichment(
         {"statements": statements},
         document_markdown=markdown_text,
         part_sources=part_sources,
-        bbox_index=bbox_index,
+        region_resolver=region_resolver,
         config=config,
     )
     result = {

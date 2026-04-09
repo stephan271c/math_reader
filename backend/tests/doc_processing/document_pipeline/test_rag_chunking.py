@@ -43,19 +43,32 @@ class RagChunkingTests(unittest.TestCase):
                     "index": 7,
                     "statement": statement,
                     "document_offsets": {"start": start, "end": start + len(statement)},
-                    "highlight_regions": [
-                        {
-                            "page_index": 2,
-                            "block_index": 4,
-                            "global_block_index": 11,
-                            "bbox_2d": [0.1, 0.2, 0.3, 0.4],
-                        }
-                    ],
+                    "highlight_regions": [],
                 }
             ]
         }
+        ocr_blocks = {
+            "pages": [
+                [],
+                [],
+                [
+                    {
+                        "index": 4,
+                        "content": statement,
+                        "bbox_2d": [0.1, 0.2, 0.3, 0.4],
+                    }
+                ],
+            ]
+        }
 
-        chunks = build_rag_chunks(markdown, resolved, max_chars=120, min_chunk_chars=40)
+        chunks = build_rag_chunks(
+            markdown,
+            resolved,
+            document_id="doc-1",
+            ocr_blocks=ocr_blocks,
+            max_chars=120,
+            min_chunk_chars=40,
+        )
 
         self.assertGreater(len(chunks), 1)
         self._assert_atomic(chunks, start, start + len(statement))
@@ -67,8 +80,10 @@ class RagChunkingTests(unittest.TestCase):
                 {
                     "page_index": 2,
                     "block_index": 4,
-                    "global_block_index": 11,
+                    "global_block_index": 0,
                     "bbox_2d": [0.1, 0.2, 0.3, 0.4],
+                    "polygon": None,
+                    "text_excerpt": statement[:220],
                 }
             ],
         )

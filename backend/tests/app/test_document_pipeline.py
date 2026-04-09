@@ -106,14 +106,7 @@ async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> N
                 "index": 3,
                 "statement": statement,
                 "document_offsets": {"start": start, "end": start + len(statement)},
-                "highlight_regions": [
-                    {
-                        "page_index": 0,
-                        "block_index": 2,
-                        "global_block_index": 2,
-                        "bbox_2d": [0.0, 0.1, 0.9, 0.2],
-                    }
-                ],
+                "highlight_regions": [],
             }
         ],
         "summary": {},
