@@ -12,6 +12,17 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equat
 )
 
 
+def _union_bbox(*bboxes: list[float] | None) -> list[float]:
+    filtered = [bbox for bbox in bboxes if bbox is not None]
+    assert filtered
+    return [
+        min(bbox[0] for bbox in filtered),
+        min(bbox[1] for bbox in filtered),
+        max(bbox[2] for bbox in filtered),
+        max(bbox[3] for bbox in filtered),
+    ]
+
+
 def _build_pdf(lines: list[str]) -> dict:
     document = pymupdf.open()
     page = document.new_page(width=360, height=400)
@@ -72,3 +83,99 @@ def test_geometry_normalization_aligns_unicode_and_latex_tokens() -> None:
     assert normalize_geometry_match_text("α + β ≤ γ") == normalize_geometry_match_text(
         "\\alpha + \\beta <= \\gamma"
     )
+
+
+def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
+    query_lines = [
+        "First anchor sentence.",
+        "diagram gap qqqqq rrrrr sssss",
+        "Last anchor sentence.",
+    ]
+    pdf_lines = [
+        "First anchor sentence.",
+        "A B",
+        "Last anchor sentence.",
+    ]
+    line_index = _build_pdf(pdf_lines)
+    first_line = line_index["lines"][0]
+    middle_line = line_index["lines"][1]
+    last_line = line_index["lines"][2]
+
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {
+                        "index": 8,
+                        "content": "\n".join(query_lines),
+                        "bbox_2d": _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    }
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+    resolver = LayoutRegionResolver(
+        document_markdown="\n".join(query_lines),
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+
+    line_regions = resolver.line_regions_for_span(
+        None,
+        None,
+        fallback_text="\n".join(query_lines),
+        bbox_regions=resolver.regions_for_text("\n".join(query_lines), max_block_span=1, topk=1),
+    )
+
+    assert [region["global_line_index"] for region in line_regions] == [0, 1, 2]
+    assert line_regions[0]["match_mode"] == "direct"
+    assert line_regions[0]["geometry_relation"] == "contained"
+    assert line_regions[1]["match_mode"] == "inferred"
+    assert line_regions[1]["inference_reason"] == "anchor_closure"
+    assert line_regions[1]["geometry_relation"] == "contained"
+    assert line_regions[2]["match_mode"] == "direct"
+
+
+def test_line_regions_do_not_expand_from_single_anchor() -> None:
+    pdf_lines = [
+        "Only matching line.",
+        "Nearby but unrelated line.",
+        "Another unrelated line.",
+    ]
+    line_index = _build_pdf(pdf_lines)
+    first_line = line_index["lines"][0]
+    last_line = line_index["lines"][2]
+
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {
+                        "index": 9,
+                        "content": "Only matching line.",
+                        "bbox_2d": _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    }
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+    resolver = LayoutRegionResolver(
+        document_markdown="Only matching line.",
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+
+    line_regions = resolver.line_regions_for_span(
+        None,
+        None,
+        fallback_text="Only matching line.",
+        bbox_regions=resolver.regions_for_text("Only matching line.", max_block_span=1, topk=1),
+    )
+
+    assert [region["global_line_index"] for region in line_regions] == [0]
+    assert line_regions[0]["match_mode"] == "direct"
+    assert line_regions[0]["geometry_relation"] == "contained"

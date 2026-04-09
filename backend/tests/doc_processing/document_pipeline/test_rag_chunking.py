@@ -134,6 +134,8 @@ class RagChunkingTests(unittest.TestCase):
                     "bbox_2d": statement_line["bbox_2d"],
                     "polygon": statement_line["polygon"],
                     "text_excerpt": statement[:220],
+                    "match_mode": "direct",
+                    "geometry_relation": "contained",
                 }
             ],
         )

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from doc_processing.statement_verifier.normalize import normalize_statement_text
@@ -18,6 +20,17 @@ LINE_HIGHLIGHT_PARTIAL_MIN = 76.0
 LINE_HIGHLIGHT_COMPOSITE_MIN = 66.0
 LINE_REGION_MARGIN_RATIO = 0.01
 LINE_REGION_MIN_OVERLAP = 0.6
+LINE_REGION_CONTAINMENT_TOLERANCE_RATIO = 0.0025
+LINE_REGION_CONTAINMENT_TOLERANCE_MIN = 0.75
+LINE_ANCHOR_MAX_SPAN = 4
+LINE_ANCHOR_CONTAINED_BONUS = 6.0
+LINE_ANCHOR_PARTIAL_CONTAINED_BONUS = 2.0
+LINE_ANCHOR_OVERLAP_BONUS = 0.5
+LINE_ANCHOR_SPAN_PENALTY = 0.75
+
+DISPLAY_MATH_START_RE = re.compile(r"^\s*(\$\$|\\\[)")
+DISPLAY_MATH_END_RE = re.compile(r"(\$\$|\\\])\s*$")
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +38,32 @@ class DocumentRegionSpan:
     start: int
     end: int
     region: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateLine:
+    line: dict[str, Any]
+    group_index: int
+    line_index_in_group: int
+    spatial_score: float
+    geometry_relation: str
+
+
+@dataclass(frozen=True, slots=True)
+class QueryUnit:
+    text: str
+    norm: str
+
+
+@dataclass(frozen=True, slots=True)
+class AnchorCandidate:
+    query_unit_index: int
+    start_index: int
+    end_index: int
+    anchor_score: float
+    match_score: dict[str, float]
+    contained_line_count: int
+    spatial_score: float
 
 
 def _region_sort_key(region: dict[str, Any]) -> tuple[int, int, int]:
@@ -48,8 +87,14 @@ def block_to_region(block: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def line_to_region(line: dict[str, Any]) -> dict[str, Any]:
-    return {
+def line_to_region(
+    line: dict[str, Any],
+    *,
+    match_mode: str | None = None,
+    inference_reason: str | None = None,
+    geometry_relation: str | None = None,
+) -> dict[str, Any]:
+    region = {
         "page_index": line["page_index"],
         "block_index": line["block_index"],
         "line_index": line["line_index"],
@@ -58,6 +103,13 @@ def line_to_region(line: dict[str, Any]) -> dict[str, Any]:
         "polygon": line.get("polygon"),
         "text_excerpt": line.get("text", "")[:220],
     }
+    if match_mode:
+        region["match_mode"] = match_mode
+    if inference_reason:
+        region["inference_reason"] = inference_reason
+    if geometry_relation:
+        region["geometry_relation"] = geometry_relation
+    return region
 
 
 def merge_regions(region_groups: Iterable[Iterable[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -159,6 +211,27 @@ def _expand_rect(
     )
 
 
+def _containment_tolerance(*, page_width: float, page_height: float) -> tuple[float, float]:
+    tol_x = max(LINE_REGION_CONTAINMENT_TOLERANCE_MIN, page_width * LINE_REGION_CONTAINMENT_TOLERANCE_RATIO)
+    tol_y = max(LINE_REGION_CONTAINMENT_TOLERANCE_MIN, page_height * LINE_REGION_CONTAINMENT_TOLERANCE_RATIO)
+    return tol_x, tol_y
+
+
+def _rect_contains(
+    container: tuple[float, float, float, float],
+    rect: tuple[float, float, float, float],
+    *,
+    tolerance_x: float,
+    tolerance_y: float,
+) -> bool:
+    return (
+        rect[0] >= container[0] - tolerance_x
+        and rect[2] <= container[2] + tolerance_x
+        and rect[1] >= container[1] - tolerance_y
+        and rect[3] <= container[3] + tolerance_y
+    )
+
+
 def _rect_intersection_area(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
@@ -208,18 +281,193 @@ def _page_meta_by_index(pdf_line_index: dict[str, Any] | None) -> dict[int, dict
     }
 
 
+def _best_geometry_relation(
+    line_bbox: tuple[float, float, float, float],
+    region_boxes: list[tuple[float, float, float, float]],
+    expanded_region_boxes: list[tuple[float, float, float, float]],
+    *,
+    page_width: float,
+    page_height: float,
+) -> tuple[str | None, float]:
+    best_spatial = 0.0
+    for expanded_region_bbox in expanded_region_boxes:
+        best_spatial = max(best_spatial, _line_spatial_score(line_bbox, expanded_region_bbox))
+
+    if best_spatial < LINE_REGION_MIN_OVERLAP:
+        return None, 0.0
+
+    tol_x, tol_y = _containment_tolerance(page_width=page_width, page_height=page_height)
+    if any(
+        _rect_contains(region_bbox, line_bbox, tolerance_x=tol_x, tolerance_y=tol_y)
+        for region_bbox in region_boxes
+    ):
+        return "contained", best_spatial
+
+    return "overlap", best_spatial
+
+
+def _split_sentence_like_units(line: str) -> list[str]:
+    stripped = line.strip()
+    if not stripped:
+        return []
+    if any(token in stripped for token in ("$$", "\\[", "\\]", "\\", "$")):
+        return [stripped]
+    parts = [part.strip() for part in SENTENCE_SPLIT_RE.split(stripped) if part.strip()]
+    return parts or [stripped]
+
+
+def _split_query_units(text: str) -> list[QueryUnit]:
+    if not text.strip():
+        return []
+
+    raw_units: list[str] = []
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if not stripped:
+            idx += 1
+            continue
+
+        if DISPLAY_MATH_START_RE.search(stripped):
+            block_lines = [stripped]
+            idx += 1
+            while idx < len(lines):
+                block_line = lines[idx].strip()
+                if block_line:
+                    block_lines.append(block_line)
+                if DISPLAY_MATH_END_RE.search(lines[idx].strip()):
+                    idx += 1
+                    break
+                idx += 1
+            raw_units.append("\n".join(block_lines))
+            continue
+
+        raw_units.extend(_split_sentence_like_units(stripped))
+        idx += 1
+
+    merged_units: list[QueryUnit] = []
+    pending_short: str = ""
+    for unit in raw_units:
+        combined = f"{pending_short} {unit}".strip() if pending_short else unit
+        norm = normalize_geometry_match_text(combined)
+        if not norm:
+            pending_short = ""
+            continue
+
+        token_count = len(norm.split())
+        if token_count < 3 and not combined.endswith((".", "!", "?", "$$", "\\]")):
+            pending_short = combined
+            continue
+
+        merged_units.append(QueryUnit(text=combined, norm=norm))
+        pending_short = ""
+
+    if pending_short:
+        pending_norm = normalize_geometry_match_text(pending_short)
+        if pending_norm:
+            if merged_units:
+                previous = merged_units.pop()
+                combined_text = f"{previous.text} {pending_short}".strip()
+                combined_norm = normalize_geometry_match_text(combined_text)
+                if combined_norm:
+                    merged_units.append(QueryUnit(text=combined_text, norm=combined_norm))
+            else:
+                merged_units.append(QueryUnit(text=pending_short, norm=pending_norm))
+
+    return merged_units
+
+
+def _line_span_match(
+    query_norm: str,
+    lines: list[CandidateLine],
+) -> tuple[dict[str, float], float] | None:
+    candidate_text = "\n".join(str(item.line.get("text") or "") for item in lines)
+    candidate_norm = normalize_geometry_match_text(candidate_text)
+    if not candidate_norm:
+        return None
+
+    scores = score_statements(query_norm, candidate_norm)
+    if not (
+        scores.token_set_ratio >= LINE_HIGHLIGHT_TOKEN_SET_MIN
+        or scores.partial_ratio >= LINE_HIGHLIGHT_PARTIAL_MIN
+        or scores.composite >= LINE_HIGHLIGHT_COMPOSITE_MIN
+    ):
+        return None
+
+    match_score = scores.as_dict(precision=4)
+    spatial_score = sum(item.spatial_score for item in lines) / len(lines)
+    return match_score, spatial_score
+
+
+def _line_anchor_candidates_for_unit(
+    query_unit: QueryUnit,
+    group: list[CandidateLine],
+) -> list[AnchorCandidate]:
+    query_token_count = max(1, len(query_unit.norm.split()))
+    max_line_span = min(LINE_ANCHOR_MAX_SPAN, max(1, query_token_count // 6 + 2), len(group))
+    candidates: list[AnchorCandidate] = []
+
+    for start in range(len(group)):
+        for span_len in range(1, min(max_line_span, len(group) - start) + 1):
+            lines = group[start : start + span_len]
+            line_match = _line_span_match(query_unit.norm, lines)
+            if line_match is None:
+                continue
+
+            match_score, spatial_score = line_match
+            contained_line_count = sum(1 for item in lines if item.geometry_relation == "contained")
+            if contained_line_count == len(lines):
+                geometry_bonus = LINE_ANCHOR_CONTAINED_BONUS
+            elif contained_line_count > 0:
+                geometry_bonus = LINE_ANCHOR_PARTIAL_CONTAINED_BONUS
+            else:
+                geometry_bonus = LINE_ANCHOR_OVERLAP_BONUS
+
+            anchor_score = (
+                0.75 * match_score["composite"]
+                + 12.0 * spatial_score
+                + geometry_bonus
+                - LINE_ANCHOR_SPAN_PENALTY * (span_len - 1)
+            )
+            candidates.append(
+                AnchorCandidate(
+                    query_unit_index=-1,
+                    start_index=start,
+                    end_index=start + span_len - 1,
+                    anchor_score=round(anchor_score, 4),
+                    match_score=match_score,
+                    contained_line_count=contained_line_count,
+                    spatial_score=spatial_score,
+                )
+            )
+
+    candidates.sort(
+        key=lambda item: (
+            -item.anchor_score,
+            -item.match_score["composite"],
+            -item.contained_line_count,
+            item.end_index - item.start_index,
+            item.start_index,
+        )
+    )
+    return candidates
+
+
 def _candidate_line_groups(
     pdf_line_index: dict[str, Any] | None,
     bbox_regions: list[dict[str, Any]],
-) -> tuple[list[list[dict[str, Any]]], dict[int, float]]:
+) -> list[list[CandidateLine]]:
     if not pdf_line_index or not bbox_regions:
-        return [], {}
+        return []
+
 
     lines: list[dict[str, Any]] = pdf_line_index.get("lines", [])
     page_to_lines: dict[int, list[int]] = pdf_line_index.get("page_to_lines", {})
     page_meta = _page_meta_by_index(pdf_line_index)
 
     region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    expanded_region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
     for region in bbox_regions:
         page_index = region.get("page_index")
         if not isinstance(page_index, int):
@@ -234,20 +482,23 @@ def _candidate_line_groups(
         )
         if raw_bbox is None:
             continue
-        region_boxes_by_page.setdefault(page_index, []).append(
+        region_boxes_by_page.setdefault(page_index, []).append(raw_bbox)
+        expanded_region_boxes_by_page.setdefault(page_index, []).append(
             _expand_rect(raw_bbox, page_width=page["width"], page_height=page["height"])
         )
 
     if not region_boxes_by_page:
-        return [], {}
+        return []
 
-    accepted_groups: list[list[dict[str, Any]]] = []
-    spatial_scores: dict[int, float] = {}
+    accepted_groups: list[list[CandidateLine]] = []
 
     for page_index in sorted(region_boxes_by_page):
         page_line_ids = page_to_lines.get(page_index, [])
-        current_group: list[dict[str, Any]] = []
+        current_group: list[CandidateLine] = []
         previous_line_id: int | None = None
+        page = page_meta.get(page_index)
+        if page is None:
+            continue
 
         for line_id in page_line_ids:
             line = lines[line_id]
@@ -259,31 +510,147 @@ def _candidate_line_groups(
                 previous_line_id = None
                 continue
 
-            best_spatial = max(
-                (_line_spatial_score(line_bbox, region_bbox) for region_bbox in region_boxes_by_page[page_index]),
-                default=0.0,
+            geometry_relation, best_spatial = _best_geometry_relation(
+                line_bbox,
+                region_boxes_by_page[page_index],
+                expanded_region_boxes_by_page[page_index],
+                page_width=page["width"],
+                page_height=page["height"],
             )
-            if best_spatial < LINE_REGION_MIN_OVERLAP:
+            if geometry_relation is None:
                 if current_group:
                     accepted_groups.append(current_group)
                     current_group = []
                 previous_line_id = None
                 continue
 
-            spatial_scores[line_id] = best_spatial
             if previous_line_id is not None and line_id != previous_line_id + 1 and current_group:
                 accepted_groups.append(current_group)
                 current_group = []
-            current_group.append(line)
+            current_group.append(
+                CandidateLine(
+                    line=line,
+                    group_index=len(accepted_groups),
+                    line_index_in_group=len(current_group),
+                    spatial_score=best_spatial,
+                    geometry_relation=geometry_relation,
+                )
+            )
             previous_line_id = line_id
 
         if current_group:
             accepted_groups.append(current_group)
 
-    return accepted_groups, spatial_scores
+    return accepted_groups
 
 
-def match_text_to_line_regions(
+def _sequence_sort_key(
+    *,
+    anchor_count: int,
+    total_score: float,
+    contained_anchor_count: int,
+    covered_span: int,
+) -> tuple[int, float, int, int]:
+    return (
+        1 if anchor_count >= 2 else 0,
+        round(total_score, 4),
+        contained_anchor_count,
+        covered_span,
+    )
+
+
+def _select_anchor_sequence(group: list[CandidateLine], query_units: list[QueryUnit]) -> list[AnchorCandidate]:
+    if not group or not query_units:
+        return []
+
+    candidates_by_unit: list[list[AnchorCandidate]] = []
+    for unit_index, query_unit in enumerate(query_units):
+        unit_candidates = [
+            AnchorCandidate(
+                query_unit_index=unit_index,
+                start_index=candidate.start_index,
+                end_index=candidate.end_index,
+                anchor_score=candidate.anchor_score,
+                match_score=candidate.match_score,
+                contained_line_count=candidate.contained_line_count,
+                spatial_score=candidate.spatial_score,
+            )
+            for candidate in _line_anchor_candidates_for_unit(query_unit, group)
+        ]
+        candidates_by_unit.append(unit_candidates)
+
+    @lru_cache(maxsize=None)
+    def solve(unit_index: int, next_start: int) -> tuple[AnchorCandidate, ...]:
+        if unit_index >= len(candidates_by_unit):
+            return ()
+
+        best_sequence = solve(unit_index + 1, next_start)
+        best_key = _sequence_sort_key(
+            anchor_count=len(best_sequence),
+            total_score=sum(anchor.anchor_score for anchor in best_sequence),
+            contained_anchor_count=sum(1 for anchor in best_sequence if anchor.contained_line_count > 0),
+            covered_span=(best_sequence[-1].end_index - best_sequence[0].start_index + 1) if best_sequence else 0,
+        )
+
+        for candidate in candidates_by_unit[unit_index]:
+            if candidate.start_index < next_start:
+                continue
+            suffix = solve(unit_index + 1, candidate.end_index + 1)
+            sequence = (candidate,) + suffix
+            key = _sequence_sort_key(
+                anchor_count=len(sequence),
+                total_score=sum(anchor.anchor_score for anchor in sequence),
+                contained_anchor_count=sum(1 for anchor in sequence if anchor.contained_line_count > 0),
+                covered_span=sequence[-1].end_index - sequence[0].start_index + 1,
+            )
+            if key > best_key:
+                best_sequence = sequence
+                best_key = key
+
+        return best_sequence
+
+    return list(solve(0, 0))
+
+
+def _regions_for_anchor_sequence(
+    group: list[CandidateLine],
+    anchors: list[AnchorCandidate],
+) -> tuple[list[dict[str, Any]], float] | None:
+    if not anchors:
+        return None
+
+    direct_indices: set[int] = set()
+    for anchor in anchors:
+        direct_indices.update(range(anchor.start_index, anchor.end_index + 1))
+
+    if len(anchors) >= 2:
+        start_index = min(anchor.start_index for anchor in anchors)
+        end_index = max(anchor.end_index for anchor in anchors)
+        regions = [
+            line_to_region(
+                item.line,
+                match_mode="direct" if index in direct_indices else "inferred",
+                inference_reason=None if index in direct_indices else "anchor_closure",
+                geometry_relation=item.geometry_relation,
+            )
+            for index, item in enumerate(group[start_index : end_index + 1], start=start_index)
+        ]
+    else:
+        anchor = anchors[0]
+        regions = [
+            line_to_region(
+                item.line,
+                match_mode="direct",
+                geometry_relation=item.geometry_relation,
+            )
+            for item in group[anchor.start_index : anchor.end_index + 1]
+        ]
+
+    sequence_score = round(sum(anchor.anchor_score for anchor in anchors), 4)
+    return regions, sequence_score
+
+
+def _match_text_to_line_regions_direct(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
@@ -297,7 +664,7 @@ def match_text_to_line_regions(
     if not query_norm:
         return []
 
-    candidate_groups, spatial_scores = _candidate_line_groups(pdf_line_index, bbox_regions)
+    candidate_groups = _candidate_line_groups(pdf_line_index, bbox_regions)
     if not candidate_groups:
         return []
 
@@ -310,26 +677,24 @@ def match_text_to_line_regions(
         for start in range(size):
             for span_len in range(1, min(max_line_span, size - start) + 1):
                 lines = group[start : start + span_len]
-                candidate_text = "\n".join(str(line.get("text") or "") for line in lines)
-                candidate_norm = normalize_geometry_match_text(candidate_text)
-                if not candidate_norm:
+                line_match = _line_span_match(query_norm, lines)
+                if line_match is None:
                     continue
 
-                scores = score_statements(query_norm, candidate_norm)
-                if not (
-                    scores.token_set_ratio >= LINE_HIGHLIGHT_TOKEN_SET_MIN
-                    or scores.partial_ratio >= LINE_HIGHLIGHT_PARTIAL_MIN
-                    or scores.composite >= LINE_HIGHLIGHT_COMPOSITE_MIN
-                ):
-                    continue
-
-                line_score = sum(spatial_scores.get(line["global_line_index"], 0.0) for line in lines) / len(lines)
-                final_score = 0.7 * scores.composite + 30.0 * line_score - 1.5 * (len(lines) - 1)
+                match_score, spatial_score = line_match
+                final_score = 0.7 * match_score["composite"] + 30.0 * spatial_score - 1.5 * (len(lines) - 1)
                 candidates.append(
                     {
-                        "match_score": scores.as_dict(precision=4),
+                        "match_score": match_score,
                         "final_score": round(final_score, 4),
-                        "regions": [line_to_region(line) for line in lines],
+                        "regions": [
+                            line_to_region(
+                                item.line,
+                                match_mode="direct",
+                                geometry_relation=item.geometry_relation,
+                            )
+                            for item in lines
+                        ],
                     }
                 )
 
@@ -350,6 +715,69 @@ def match_text_to_line_regions(
     if not selected:
         return []
     return merge_regions(candidate["regions"] for candidate in selected)
+
+
+def match_text_to_line_regions(
+    text: str,
+    pdf_line_index: dict[str, Any] | None,
+    *,
+    bbox_regions: list[dict[str, Any]],
+    topk: int,
+) -> list[dict[str, Any]]:
+    if not pdf_line_index or not bbox_regions:
+        return []
+
+    query_units = _split_query_units(text)
+    if not query_units:
+        return []
+
+    candidate_groups = _candidate_line_groups(pdf_line_index, bbox_regions)
+    if not candidate_groups:
+        return []
+
+    anchor_results: list[dict[str, Any]] = []
+    for group in candidate_groups:
+        anchors = _select_anchor_sequence(group, query_units)
+        anchor_regions = _regions_for_anchor_sequence(group, anchors)
+        if anchor_regions is None:
+            continue
+        regions, sequence_score = anchor_regions
+        anchor_count = len(anchors)
+        anchor_results.append(
+            {
+                "anchor_count": anchor_count,
+                "contained_anchor_count": sum(1 for anchor in anchors if anchor.contained_line_count > 0),
+                "sequence_score": sequence_score,
+                "covered_span": (
+                    max(anchor.end_index for anchor in anchors) - min(anchor.start_index for anchor in anchors) + 1
+                    if anchors
+                    else 0
+                ),
+                "regions": regions,
+            }
+        )
+
+    if anchor_results:
+        anchor_results.sort(
+            key=lambda item: (
+                -(1 if item["anchor_count"] >= 2 else 0),
+                -item["sequence_score"],
+                -item["anchor_count"],
+                -item["contained_anchor_count"],
+                -item["covered_span"],
+                item["regions"][0]["global_line_index"],
+            )
+        )
+        selected = anchor_results[: max(1, topk)]
+        if selected:
+            return merge_regions(candidate["regions"] for candidate in selected)
+
+    return _match_text_to_line_regions_direct(
+        text,
+        pdf_line_index,
+        bbox_regions=bbox_regions,
+        topk=topk,
+    )
 
 
 def match_text_to_regions(
