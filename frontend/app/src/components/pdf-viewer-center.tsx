@@ -42,6 +42,9 @@ export function PdfViewerCenter() {
           documentManager: {
             maxDocuments: 12,
           },
+          annotations: {
+            autoCommit: false,
+          },
         }}
       />
 

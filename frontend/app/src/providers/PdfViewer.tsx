@@ -12,7 +12,9 @@ import {
   type RefObject,
 } from "react";
 import {
+  PdfAnnotationSubtype,
   type DocumentManagerCapability,
+  type AnnotationCapability,
   type PDFViewerRef,
   type PluginRegistry,
 } from "@embedpdf/react-pdf-viewer";
@@ -20,6 +22,7 @@ import { toast } from "sonner";
 
 import { fetchDocumentPdfBuffer, type DocumentRead } from "@/lib/backend-api";
 import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
+import { type RegionGeometry } from "@/lib/pdf-highlights";
 import {
   applyViewerActiveDocument,
   applyViewerClosedDocument,
@@ -41,6 +44,11 @@ interface PdfViewerContextType {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
+  highlightDocumentRegions: (
+    documentId: string,
+    regions: RegionGeometry[],
+  ) => Promise<void>;
+  clearDocumentHighlights: (documentId?: string) => void;
 }
 
 const PdfViewerContext = createContext<PdfViewerContextType | undefined>(
@@ -109,13 +117,71 @@ function toViewerDocument(
   };
 }
 
+interface ViewerHighlightAnnotationRef {
+  id: string;
+  pageIndex: number;
+}
+
+interface ViewerRect {
+  origin: {
+    x: number;
+    y: number;
+  };
+  size: {
+    width: number;
+    height: number;
+  };
+}
+
+function toRect(region: RegionGeometry): ViewerRect | null {
+  const bbox = region.bbox_2d;
+  if (!bbox || bbox.length !== 4) {
+    return null;
+  }
+  const [x0, y0, x1, y1] = bbox;
+  if ([x0, y0, x1, y1].some((value) => !Number.isFinite(value))) {
+    return null;
+  }
+
+  const left = Math.min(x0, x1);
+  const top = Math.min(y0, y1);
+  const right = Math.max(x0, x1);
+  const bottom = Math.max(y0, y1);
+  return {
+    origin: { x: left, y: top },
+    size: { width: right - left, height: bottom - top },
+  };
+}
+
+function unionRects(rects: ViewerRect[]): ViewerRect | null {
+  if (!rects.length) {
+    return null;
+  }
+  const left = Math.min(...rects.map((rect) => rect.origin.x));
+  const top = Math.min(...rects.map((rect) => rect.origin.y));
+  const right = Math.max(
+    ...rects.map((rect) => rect.origin.x + rect.size.width),
+  );
+  const bottom = Math.max(
+    ...rects.map((rect) => rect.origin.y + rect.size.height),
+  );
+  return {
+    origin: { x: left, y: top },
+    size: { width: right - left, height: bottom - top },
+  };
+}
+
 export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const viewerRef = useRef<PDFViewerRef | null>(null);
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
+  const annotationRef = useRef<AnnotationCapability | null>(null);
   const unsubscribeRef = useRef<(() => void)[]>([]);
   const hydratedProjectRef = useRef<string | null>(null);
   const openingRef = useRef<Set<string>>(new Set());
   const selectionRequestRef = useRef(0);
+  const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
+    {},
+  );
 
   const {
     apiUrl,
@@ -135,6 +201,35 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const clearSubscriptions = useCallback(() => {
     unsubscribeRef.current.forEach((unsubscribe: () => void) => unsubscribe());
     unsubscribeRef.current = [];
+  }, []);
+
+  const clearDocumentHighlights = useCallback((documentId?: string) => {
+    const annotation = annotationRef.current;
+    if (!annotation) {
+      if (documentId) {
+        delete highlightRefs.current[documentId];
+      } else {
+        highlightRefs.current = {};
+      }
+      return;
+    }
+
+    const documentIds = documentId
+      ? [documentId]
+      : Object.keys(highlightRefs.current);
+
+    documentIds.forEach((id) => {
+      const refs = highlightRefs.current[id] ?? [];
+      if (!refs.length) {
+        delete highlightRefs.current[id];
+        return;
+      }
+
+      refs.forEach((ref) => {
+        annotation.purgeAnnotation(ref.pageIndex, ref.id, id);
+      });
+      delete highlightRefs.current[id];
+    });
   }, []);
 
   const syncFromManager = useCallback(() => {
@@ -258,11 +353,17 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           provides(): EmbedPdfSelectionCapability;
         } | null
       )?.provides();
+      annotationRef.current = (
+        registry.getPlugin("annotation") as {
+          provides(): AnnotationCapability;
+        } | null
+      )?.provides() ?? null;
 
       unsubscribeRef.current = [
         docManager.onDocumentOpened(() => syncFromManager()),
         docManager.onDocumentClosed((documentId) => {
           clearPendingSelectionForDocument(documentId);
+          clearDocumentHighlights(documentId);
           setViewerState((current) =>
             applyViewerClosedDocument(current, documentId),
           );
@@ -290,6 +391,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       syncFromManager();
     },
     [
+      clearDocumentHighlights,
       clearPendingSelectionForDocument,
       clearSubscriptions,
       registerDocumentError,
@@ -359,6 +461,86 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [apiUrl, setSelectedDocumentIds, syncFromManager],
   );
 
+  const highlightDocumentRegions = useCallback(
+    async (documentId: string, regions: RegionGeometry[]) => {
+      const docManager = docManagerRef.current;
+      const annotation = annotationRef.current;
+      if (!docManager || !annotation) {
+        toast.error("PDF viewer is still initializing.");
+        return;
+      }
+
+      const normalized = regions
+        .map((region) => ({
+          pageIndex: region.page_index,
+          rect: toRect(region),
+        }))
+        .filter(
+          (
+            item,
+          ): item is {
+            pageIndex: number;
+            rect: ViewerRect;
+          } => item.rect !== null,
+        );
+
+      if (!normalized.length) {
+        toast.error("No usable highlight geometry was available.");
+        return;
+      }
+
+      if (!docManager.isDocumentOpen(documentId)) {
+        const document = projectDocuments.find((item) => item.id === documentId);
+        if (!document) {
+          toast.error("Document is not available in the current project.");
+          return;
+        }
+        await openDocument(document);
+      }
+
+      docManager.setActiveDocument(documentId);
+      clearDocumentHighlights(documentId);
+
+      const scope = annotation.forDocument(documentId);
+      const refs: ViewerHighlightAnnotationRef[] = [];
+      const grouped = new Map<number, ViewerRect[]>();
+      normalized.forEach(({ pageIndex, rect }) => {
+        const existing = grouped.get(pageIndex) ?? [];
+        existing.push(rect);
+        grouped.set(pageIndex, existing);
+      });
+
+      grouped.forEach((segmentRects, pageIndex) => {
+        const rect = unionRects(segmentRects);
+        if (!rect) {
+          return;
+        }
+
+        const id = `math-reader-highlight-${crypto.randomUUID()}`;
+        scope.createAnnotation(pageIndex, {
+          id,
+          type: PdfAnnotationSubtype.HIGHLIGHT,
+          pageIndex,
+          rect,
+          segmentRects,
+          opacity: 0.32,
+          strokeColor: "#f59e0b",
+          contents: "Math Reader highlight",
+          author: "Math Reader",
+          custom: {
+            source: "math-reader-highlight",
+            transient: true,
+          },
+        });
+        refs.push({ id, pageIndex });
+      });
+
+      highlightRefs.current[documentId] = refs;
+      setViewerState((current) => applyViewerActiveDocument(current, documentId));
+    },
+    [clearDocumentHighlights, openDocument, projectDocuments],
+  );
+
   const activateDocument = useCallback((documentId: string) => {
     const docManager = docManagerRef.current;
     if (!docManager || !docManager.isDocumentOpen(documentId)) {
@@ -393,6 +575,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     selectionRequestRef.current += 1;
     setPendingSelection(null);
     setIsReady(false);
+    annotationRef.current = null;
+    highlightRefs.current = {};
     setViewerState(createViewerState());
   }, [clearSubscriptions, projectId, setPendingSelection]);
 
@@ -445,10 +629,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       activateDocument,
       closeDocument,
       isDocumentOpen,
+      highlightDocumentRegions,
+      clearDocumentHighlights,
     }),
     [
       activateDocument,
+      clearDocumentHighlights,
       closeDocument,
+      highlightDocumentRegions,
       isDocumentOpen,
       isReady,
       onViewerReady,

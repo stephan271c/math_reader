@@ -1,7 +1,11 @@
 import { AIMessage, ToolMessage } from "@langchain/langgraph-sdk";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, Highlighter } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { extractHighlightTargetsFromToolPayload } from "@/lib/pdf-highlights";
+import { usePdfViewer } from "@/providers/PdfViewer";
 
 function isComplexValue(value: any): boolean {
   return Array.isArray(value) || (typeof value === "object" && value !== null);
@@ -67,6 +71,7 @@ export function ToolCalls({
 
 export function ToolResult({ message }: { message: ToolMessage }) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const { highlightDocumentRegions } = usePdfViewer();
 
   let parsedContent: any;
   let isJsonContent = false;
@@ -92,6 +97,9 @@ export function ToolResult({ message }: { message: ToolMessage }) {
         ? contentStr.slice(0, 500) + "..."
         : contentLines.slice(0, 4).join("\n") + "\n..."
       : contentStr;
+  const highlightTargets = isJsonContent
+    ? extractHighlightTargetsFromToolPayload(parsedContent)
+    : [];
 
   return (
     <div className="border border-gray-200 rounded-lg overflow-hidden">
@@ -114,6 +122,25 @@ export function ToolResult({ message }: { message: ToolMessage }) {
           )}
         </div>
       </div>
+      {highlightTargets.length > 0 && (
+        <div className="flex flex-wrap gap-2 border-b border-gray-200 bg-amber-50/60 px-4 py-3">
+          {highlightTargets.map((target, index) => (
+            <Button
+              key={`${target.documentId}-${target.chunkId ?? index}`}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+              onClick={() =>
+                void highlightDocumentRegions(target.documentId, target.regions)
+              }
+            >
+              <Highlighter className="mr-2 size-4" />
+              {target.label}
+            </Button>
+          ))}
+        </div>
+      )}
       <motion.div
         className="min-w-full bg-gray-100"
         initial={false}
