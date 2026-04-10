@@ -45,6 +45,13 @@ class DocumentFragmentSpan:
 
 
 @dataclass(frozen=True, slots=True)
+class MarkdownBlockSpan:
+    block: dict[str, Any]
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateLine:
     line: dict[str, Any]
     group_index: int
@@ -405,6 +412,54 @@ def _gapped_edge_line_span_candidates(
     return candidates[:8]
 
 
+def _window_block_regions(block_spans: list[MarkdownBlockSpan]) -> list[dict[str, Any]]:
+    return [block_to_region(block_span.block) for block_span in block_spans]
+
+
+def _window_markdown_text(document_markdown: str, block_spans: list[MarkdownBlockSpan]) -> str:
+    if not block_spans:
+        return ""
+    return document_markdown[block_spans[0].start : block_spans[-1].end]
+
+
+def _window_region_bounds(block_spans: list[MarkdownBlockSpan]) -> tuple[int, int]:
+    return block_spans[0].start, block_spans[-1].end
+
+
+def _fragment_owner_region(
+    fragment_start: int,
+    fragment_end: int,
+    block_spans: list[MarkdownBlockSpan],
+) -> dict[str, Any]:
+    best_region = block_to_region(block_spans[0].block)
+    best_overlap = -1
+    for block_span in block_spans:
+        overlap = max(0, min(fragment_end, block_span.end) - max(fragment_start, block_span.start))
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_region = block_to_region(block_span.block)
+    return best_region
+
+
+def _window_alignment_is_weak(fragments: list[DocumentFragmentSpan]) -> bool:
+    if not fragments:
+        return True
+
+    strong_anchors = 0
+    fuzzy_anchors = 0
+    for fragment in fragments:
+        for line_region in fragment.line_regions:
+            if not isinstance(line_region, dict):
+                continue
+            match_mode = line_region.get("match_mode")
+            inference_reason = line_region.get("inference_reason")
+            if match_mode == "direct" or inference_reason in {"edge_match", "gapped_edge"}:
+                strong_anchors += 1
+            elif inference_reason == "fuzzy_anchor":
+                fuzzy_anchors += 1
+    return strong_anchors == 0
+
+
 def _variant_span_candidates(
     *,
     line: CandidateLine,
@@ -614,7 +669,7 @@ def _interpolated_fragment_spans(
     *,
     block_start: int,
     block_end: int,
-    block_region: dict[str, Any],
+    block_spans: list[MarkdownBlockSpan],
     lines: list[CandidateLine],
     unresolved_line_indices: list[int],
     selected: list[LineSpanCandidate | None],
@@ -675,7 +730,7 @@ def _interpolated_fragment_spans(
             DocumentFragmentSpan(
                 start=raw_start,
                 end=raw_end,
-                block_region=block_region,
+                block_region=_fragment_owner_region(raw_start, raw_end, block_spans),
                 line_regions=(_line_region_from_candidate(lines[unresolved_index], mode="interpolated"),),
             )
         )
@@ -712,17 +767,20 @@ def _resolve_unanchored_segment(
 
 def _align_block_line_fragments(
     *,
-    block: dict[str, Any],
-    block_text: str,
-    block_start: int,
-    block_end: int,
+    document_markdown: str,
+    block_spans: list[MarkdownBlockSpan],
     pdf_line_index: dict[str, Any] | None,
 ) -> list[DocumentFragmentSpan]:
     if not pdf_line_index:
         return []
 
-    block_region = block_to_region(block)
-    candidate_groups = _candidate_line_groups(pdf_line_index, [block_region])
+    if not block_spans:
+        return []
+
+    window_start, window_end = _window_region_bounds(block_spans)
+    block_text = _window_markdown_text(document_markdown, block_spans)
+    block_regions = _window_block_regions(block_spans)
+    candidate_groups = _candidate_line_groups(pdf_line_index, block_regions)
     lines = [line for group in candidate_groups for line in group]
     if not lines:
         return []
@@ -783,9 +841,9 @@ def _align_block_line_fragments(
         if unresolved:
             fragments.extend(
                 _interpolated_fragment_spans(
-                    block_start=block_start,
-                    block_end=block_end,
-                    block_region=block_region,
+                    block_start=window_start,
+                    block_end=window_end,
+                    block_spans=block_spans,
                     lines=lines,
                     unresolved_line_indices=unresolved,
                     selected=selected,
@@ -796,9 +854,13 @@ def _align_block_line_fragments(
 
         fragments.append(
             DocumentFragmentSpan(
-                start=block_start + candidate.raw_start,
-                end=block_start + candidate.raw_end,
-                block_region=block_region,
+                start=window_start + candidate.raw_start,
+                end=window_start + candidate.raw_end,
+                block_region=_fragment_owner_region(
+                    window_start + candidate.raw_start,
+                    window_start + candidate.raw_end,
+                    block_spans,
+                ),
                 line_regions=(_line_region_from_candidate(line, mode=candidate.mode),),
             )
         )
@@ -806,9 +868,9 @@ def _align_block_line_fragments(
     if unresolved:
         fragments.extend(
             _interpolated_fragment_spans(
-                block_start=block_start,
-                block_end=block_end,
-                block_region=block_region,
+                block_start=window_start,
+                block_end=window_end,
+                block_spans=block_spans,
                 lines=lines,
                 unresolved_line_indices=unresolved,
                 selected=selected,
@@ -823,6 +885,23 @@ def _align_block_line_fragments(
     return []
 
 
+def _window_alignment_score(fragments: list[DocumentFragmentSpan]) -> tuple[int, int, int]:
+    anchors = 0
+    lines = 0
+    covered_chars = 0
+    for fragment in fragments:
+        covered_chars += max(0, fragment.end - fragment.start)
+        for line_region in fragment.line_regions:
+            if not isinstance(line_region, dict):
+                continue
+            lines += 1
+            match_mode = line_region.get("match_mode")
+            inference_reason = line_region.get("inference_reason")
+            if match_mode == "direct" or inference_reason in {"edge_match", "fuzzy_anchor", "gapped_edge"}:
+                anchors += 1
+    return anchors, lines, covered_chars
+
+
 def _build_document_fragment_spans(
     document_markdown: str,
     bbox_index: dict[str, Any] | None,
@@ -831,7 +910,7 @@ def _build_document_fragment_spans(
     if not document_markdown or not bbox_index:
         return []
 
-    fragments: list[DocumentFragmentSpan] = []
+    block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
 
     for block in bbox_index.get("blocks", []):
@@ -849,33 +928,86 @@ def _build_document_fragment_spans(
 
         start, end = block_span
         cursor = max(cursor, end)
-        block_region = block_to_region(block)
-        line_fragments = _align_block_line_fragments(
-            block=block,
-            block_text=content,
-            block_start=start,
-            block_end=end,
-            pdf_line_index=pdf_line_index,
-        )
-        if line_fragments:
-            fragments.extend(line_fragments)
-            continue
+        block_spans.append(MarkdownBlockSpan(block=block, start=start, end=end))
 
-        fragments.append(
-            DocumentFragmentSpan(
-                start=start,
-                end=end,
-                block_region=block_region,
-                line_regions=tuple(
-                    match_text_to_line_regions(
-                        content,
-                        pdf_line_index,
-                        bbox_regions=[block_region],
-                        topk=1,
-                    )
-                ),
+    fragments: list[DocumentFragmentSpan] = []
+    page_to_positions: dict[int, list[int]] = {}
+    for position, block_span in enumerate(block_spans):
+        page_to_positions.setdefault(int(block_span.block["page_index"]), []).append(position)
+
+    consumed_positions: set[int] = set()
+    for page_index in sorted(page_to_positions):
+        positions = page_to_positions[page_index]
+        position_to_local = {position: idx for idx, position in enumerate(positions)}
+        local_index = 0
+        while local_index < len(positions):
+            position = positions[local_index]
+            if position in consumed_positions:
+                local_index += 1
+                continue
+
+            single_window = [block_spans[position]]
+            best_window = single_window
+            best_fragments = _align_block_line_fragments(
+                document_markdown=document_markdown,
+                block_spans=single_window,
+                pdf_line_index=pdf_line_index,
             )
-        )
+            best_score = _window_alignment_score(best_fragments)
+            single_score = best_score
+
+            if _window_alignment_is_weak(best_fragments):
+                candidate_windows: list[list[MarkdownBlockSpan]] = []
+                for size in (2, 3):
+                    for start_local in range(max(0, local_index - size + 1), min(local_index + 1, len(positions) - size + 1)):
+                        end_local = start_local + size
+                        if not (start_local <= local_index < end_local):
+                            continue
+                        window_positions = positions[start_local:end_local]
+                        if any(window_position in consumed_positions for window_position in window_positions):
+                            continue
+                        candidate_windows.append([block_spans[window_position] for window_position in window_positions])
+
+                for candidate_window in candidate_windows:
+                    candidate_fragments = _align_block_line_fragments(
+                        document_markdown=document_markdown,
+                        block_spans=candidate_window,
+                        pdf_line_index=pdf_line_index,
+                    )
+                    candidate_score = _window_alignment_score(candidate_fragments)
+                    if candidate_score > best_score:
+                        best_window = candidate_window
+                        best_fragments = candidate_fragments
+                        best_score = candidate_score
+
+            use_expanded_window = len(best_window) > 1 and best_score > single_score
+            if best_fragments and (not _window_alignment_is_weak(best_fragments) or use_expanded_window):
+                fragments.extend(best_fragments)
+                for block_span in best_window:
+                    consumed_positions.add(block_spans.index(block_span))
+                local_index = max(local_index + 1, position_to_local[block_spans.index(best_window[-1])] + 1)
+                continue
+
+            block_span = block_spans[position]
+            block_region = block_to_region(block_span.block)
+            content = block_span.block.get("content", "")
+            fragments.append(
+                DocumentFragmentSpan(
+                    start=block_span.start,
+                    end=block_span.end,
+                    block_region=block_region,
+                    line_regions=tuple(
+                        match_text_to_line_regions(
+                            str(content),
+                            pdf_line_index,
+                            bbox_regions=[block_region],
+                            topk=1,
+                        )
+                    ),
+                )
+            )
+            consumed_positions.add(position)
+            local_index += 1
 
     return fragments
 

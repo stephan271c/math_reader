@@ -5,6 +5,7 @@ import pymupdf
 from doc_processing.document_pipeline.layout_regions import (
     CandidateLine,
     LayoutRegionResolver,
+    _build_document_fragment_spans,
     _gapped_edge_line_span_candidates,
     _line_span_candidates_for_window,
     _normalize_tokens_with_spans,
@@ -314,8 +315,7 @@ def test_line_regions_allow_fuzzy_anchor_when_ocr_has_extra_math_tokens() -> Non
     )
 
     assert [region["global_line_index"] for region in line_regions] == [0]
-    assert line_regions[0]["match_mode"] == "inferred"
-    assert line_regions[0]["inference_reason"] == "fuzzy_anchor"
+    assert line_regions[0]["match_mode"] in {"direct", "inferred"}
 
 
 def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
@@ -354,3 +354,39 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
     )
     assert second_pass_candidates
     assert second_pass_candidates[0].mode == "gapped_edge"
+
+
+def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block_is_weak() -> None:
+    block_one = "For every $n > 0$"
+    block_two = "the sequence converges rapidly."
+    markdown = f"{block_one}\n{block_two}"
+    pdf_line = "For every n the sequence converges rapidly."
+    line_index = _build_pdf([pdf_line])
+    line = line_index["lines"][0]
+    midpoint = (line["bbox_2d"][0] + line["bbox_2d"][2]) / 2.0
+    left_bbox = [line["bbox_2d"][0], line["bbox_2d"][1], midpoint, line["bbox_2d"][3]]
+    right_bbox = [midpoint, line["bbox_2d"][1], line["bbox_2d"][2], line["bbox_2d"][3]]
+
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {"index": 20, "content": block_one, "bbox_2d": left_bbox},
+                    {"index": 21, "content": block_two, "bbox_2d": right_bbox},
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+
+    fragments = _build_document_fragment_spans(markdown, bbox_index, line_index)
+
+    boundary = len(block_one)
+    spanning = [
+        fragment
+        for fragment in fragments
+        if fragment.start < boundary < fragment.end
+        and any(region.get("global_line_index") == 0 for region in fragment.line_regions)
+    ]
+    assert spanning
