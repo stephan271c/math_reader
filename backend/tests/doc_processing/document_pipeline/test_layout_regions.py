@@ -221,3 +221,53 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
     )
 
     assert [region["global_line_index"] for region in line_regions] == [1]
+
+
+def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
+    markdown_lines = [
+        "First anchor sentence.",
+        "diagram gap qqqqq rrrrr sssss",
+        "Last anchor sentence.",
+    ]
+    pdf_lines = [
+        "First anchor sentence.",
+        "A B",
+        "Last anchor sentence.",
+    ]
+    markdown = "\n".join(markdown_lines)
+    line_index = _build_pdf(pdf_lines)
+    first_line = line_index["lines"][0]
+    last_line = line_index["lines"][2]
+
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {
+                        "index": 12,
+                        "content": markdown,
+                        "bbox_2d": _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    }
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+
+    middle_start = markdown.index(markdown_lines[1])
+    middle_end = middle_start + len(markdown_lines[1])
+    line_regions = resolver.line_regions_for_span(
+        middle_start,
+        middle_end,
+        fallback_text=markdown_lines[1],
+    )
+
+    assert [region["global_line_index"] for region in line_regions] == [1]
+    assert line_regions[0]["match_mode"] == "inferred"
+    assert line_regions[0]["inference_reason"] == "anchor_interpolation"

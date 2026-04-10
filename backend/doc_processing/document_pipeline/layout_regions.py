@@ -57,6 +57,24 @@ class QueryUnit:
 
 
 @dataclass(frozen=True, slots=True)
+class NormalizedToken:
+    value: str
+    raw_start: int
+    raw_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class LineSpanCandidate:
+    line_offset: int
+    token_start: int
+    token_end: int
+    raw_start: int
+    raw_end: int
+    score: float
+    mode: str
+
+
+@dataclass(frozen=True, slots=True)
 class AnchorCandidate:
     query_unit_index: int
     start_index: int
@@ -137,49 +155,360 @@ def merge_regions(region_groups: Iterable[Iterable[dict[str, Any]]]) -> list[dic
     return merged
 
 
-def _line_regions_to_fragment_spans(
+def _normalize_tokens_with_spans(text: str) -> list[NormalizedToken]:
+    tokens: list[NormalizedToken] = []
+    for match in re.finditer(r"\S+", text):
+        raw = match.group(0)
+        normalized = normalize_geometry_match_text(raw)
+        if not normalized:
+            continue
+        for part in normalized.split():
+            if part:
+                tokens.append(NormalizedToken(value=part, raw_start=match.start(), raw_end=match.end()))
+    return tokens
+
+
+def _token_values(tokens: list[NormalizedToken]) -> list[str]:
+    return [token.value for token in tokens]
+
+
+def _find_token_sequence_matches(
+    haystack: list[str],
+    needle: list[str],
     *,
-    block_text: str,
-    block_start: int,
-    block_region: dict[str, Any],
-    line_regions: list[dict[str, Any]],
-    pdf_line_index: dict[str, Any] | None,
-) -> list[DocumentFragmentSpan]:
-    if not block_text or not line_regions or not pdf_line_index:
+    start_token: int = 0,
+    end_token: int | None = None,
+) -> list[tuple[int, int]]:
+    if not needle:
+        return []
+    if end_token is None:
+        end_token = len(haystack)
+    end_token = max(start_token, min(end_token, len(haystack)))
+    max_start = end_token - len(needle)
+    if max_start < start_token:
         return []
 
-    indexed_lines = pdf_line_index.get("lines", [])
+    matches: list[tuple[int, int]] = []
+    for index in range(start_token, max_start + 1):
+        if haystack[index : index + len(needle)] == needle:
+            matches.append((index, index + len(needle)))
+    return matches
+
+
+def _line_token_variants(line_text: str) -> list[tuple[str, list[str], int]]:
+    full_tokens = normalize_geometry_match_text(line_text).split()
+    if not full_tokens:
+        return []
+
+    variants: list[tuple[str, list[str], int]] = [("full", full_tokens, len(full_tokens))]
+    unique: set[tuple[str, ...]] = {tuple(full_tokens)}
+    if len(full_tokens) >= 4:
+        for count in (8, 6, 4, 3):
+            if len(full_tokens) <= count:
+                continue
+            prefix = tuple(full_tokens[:count])
+            if prefix not in unique:
+                unique.add(prefix)
+                variants.append(("prefix", list(prefix), count))
+            suffix = tuple(full_tokens[-count:])
+            if suffix not in unique:
+                unique.add(suffix)
+                variants.append(("suffix", list(suffix), count))
+    return variants
+
+
+def _candidate_region_for_tokens(
+    block_tokens: list[NormalizedToken],
+    *,
+    token_start: int,
+    token_end: int,
+) -> tuple[int, int] | None:
+    if not block_tokens or token_start >= token_end:
+        return None
+    token_start = max(0, min(token_start, len(block_tokens) - 1))
+    token_end = max(token_start + 1, min(token_end, len(block_tokens)))
+    return block_tokens[token_start].raw_start, block_tokens[token_end - 1].raw_end
+
+
+def _line_span_candidates_for_window(
+    line: CandidateLine,
+    *,
+    line_offset: int,
+    block_text: str,
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+    start_token: int,
+    end_token: int,
+) -> list[LineSpanCandidate]:
+    if not block_tokens or start_token >= end_token:
+        return []
+
+    variants = _line_token_variants(str(line.line.get("text") or ""))
+    if not variants:
+        return []
+
+    candidates: list[LineSpanCandidate] = []
+    by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+
+    for mode, variant_tokens, token_count in variants:
+        for token_start, token_end in _find_token_sequence_matches(
+            block_values,
+            variant_tokens,
+            start_token=start_token,
+            end_token=end_token,
+        ):
+            raw_span = _candidate_region_for_tokens(
+                block_tokens,
+                token_start=token_start,
+                token_end=token_end,
+            )
+            if raw_span is None:
+                continue
+
+            coverage_ratio = token_count / max(1, len(normalize_geometry_match_text(str(line.line.get("text") or "")).split()))
+            span_penalty = max(0.0, (token_end - token_start) - token_count)
+            base_score = 100.0 if mode == "full" else 72.0
+            score = round(
+                base_score
+                + 18.0 * coverage_ratio
+                + 8.0 * line.spatial_score
+                - 1.5 * span_penalty,
+                4,
+            )
+            candidate = LineSpanCandidate(
+                line_offset=line_offset,
+                token_start=token_start,
+                token_end=token_end,
+                raw_start=raw_span[0],
+                raw_end=raw_span[1],
+                score=score,
+                mode=mode,
+            )
+            key = (candidate.token_start, candidate.token_end)
+            previous = by_span.get(key)
+            if previous is None or candidate.score > previous.score:
+                by_span[key] = candidate
+
+    candidates.extend(by_span.values())
+    candidates.sort(
+        key=lambda candidate: (
+            -candidate.score,
+            candidate.token_end - candidate.token_start,
+            candidate.token_start,
+        )
+    )
+    return candidates[:8]
+
+
+def _select_monotonic_line_candidates(
+    candidates_by_line: list[list[LineSpanCandidate]],
+) -> list[LineSpanCandidate | None]:
+    @lru_cache(maxsize=None)
+    def solve(line_index: int, next_token: int) -> tuple[LineSpanCandidate | None, ...]:
+        if line_index >= len(candidates_by_line):
+            return ()
+
+        best = (None,) + solve(line_index + 1, next_token)
+        best_key = (
+            sum(1 for item in best if item is not None),
+            round(sum(item.score for item in best if item is not None), 4),
+        )
+
+        for candidate in candidates_by_line[line_index]:
+            if candidate.token_start < next_token:
+                continue
+            sequence = (candidate,) + solve(line_index + 1, candidate.token_end)
+            key = (
+                sum(1 for item in sequence if item is not None),
+                round(sum(item.score for item in sequence if item is not None), 4),
+            )
+            if key > best_key:
+                best = sequence
+                best_key = key
+
+        return best
+
+    return list(solve(0, 0))
+
+
+def _line_region_from_candidate(
+    line: CandidateLine,
+    *,
+    mode: str,
+) -> dict[str, Any]:
+    if mode == "full":
+        return line_to_region(line.line, match_mode="direct", geometry_relation=line.geometry_relation)
+    if mode in {"prefix", "suffix"}:
+        return line_to_region(
+            line.line,
+            match_mode="inferred",
+            inference_reason="edge_match",
+            geometry_relation=line.geometry_relation,
+        )
+    return line_to_region(
+        line.line,
+        match_mode="inferred",
+        inference_reason="anchor_interpolation",
+        geometry_relation=line.geometry_relation,
+    )
+
+
+def _interpolated_fragment_spans(
+    *,
+    block_start: int,
+    block_end: int,
+    block_region: dict[str, Any],
+    lines: list[CandidateLine],
+    unresolved_line_indices: list[int],
+    selected: list[LineSpanCandidate | None],
+    block_tokens: list[NormalizedToken],
+) -> list[DocumentFragmentSpan]:
+    if not unresolved_line_indices:
+        return []
+
     fragments: list[DocumentFragmentSpan] = []
-    cursor = 0
+    left_boundary = 0
+    right_boundary = len(block_tokens)
 
-    for line_region in line_regions:
-        global_line_index = line_region.get("global_line_index")
-        if not isinstance(global_line_index, int) or not (0 <= global_line_index < len(indexed_lines)):
-            return []
+    if unresolved_line_indices[0] > 0:
+        previous = selected[unresolved_line_indices[0] - 1]
+        if previous is not None:
+            left_boundary = previous.token_end
+    if unresolved_line_indices[-1] + 1 < len(selected):
+        following = selected[unresolved_line_indices[-1] + 1]
+        if following is not None:
+            right_boundary = following.token_start
 
-        line = indexed_lines[global_line_index]
-        line_text = line.get("text")
-        if not isinstance(line_text, str) or not line_text.strip():
-            return []
+    if left_boundary >= right_boundary and block_tokens:
+        left_boundary = max(0, min(left_boundary, len(block_tokens) - 1))
+        right_boundary = max(left_boundary + 1, min(len(block_tokens), right_boundary))
 
-        span = find_statement_span(block_text, line_text, start_at=cursor)
-        if span is None:
-            span = find_statement_span(block_text, line_text)
-        if span is None:
-            return []
+    available_tokens = max(0, right_boundary - left_boundary)
+    weights = [
+        max(1, len(normalize_geometry_match_text(str(lines[index].line.get("text") or "")).split()))
+        for index in unresolved_line_indices
+    ]
+    total_weight = max(1, sum(weights))
+    consumed_weight = 0
 
-        local_start, local_end = span
-        cursor = max(cursor, local_end)
+    for unresolved_index, weight in zip(unresolved_line_indices, weights, strict=True):
+        if block_tokens and available_tokens > 0:
+            token_start = left_boundary + round(available_tokens * consumed_weight / total_weight)
+            consumed_weight += weight
+            token_end = left_boundary + round(available_tokens * consumed_weight / total_weight)
+            token_end = max(token_start + 1, token_end)
+            token_end = min(right_boundary, token_end)
+            token_start = min(token_start, token_end - 1)
+            raw_span = _candidate_region_for_tokens(
+                block_tokens,
+                token_start=token_start,
+                token_end=token_end,
+            )
+            if raw_span is None:
+                raw_start = block_start
+                raw_end = block_end
+            else:
+                raw_start = block_start + raw_span[0]
+                raw_end = block_start + raw_span[1]
+        else:
+            raw_start = block_start
+            raw_end = block_end
+
         fragments.append(
             DocumentFragmentSpan(
-                start=block_start + local_start,
-                end=block_start + local_end,
+                start=raw_start,
+                end=raw_end,
                 block_region=block_region,
-                line_regions=(line_region,),
+                line_regions=(_line_region_from_candidate(lines[unresolved_index], mode="interpolated"),),
             )
         )
 
     return fragments
+
+
+def _align_block_line_fragments(
+    *,
+    block: dict[str, Any],
+    block_text: str,
+    block_start: int,
+    block_end: int,
+    pdf_line_index: dict[str, Any] | None,
+) -> list[DocumentFragmentSpan]:
+    if not pdf_line_index:
+        return []
+
+    block_region = block_to_region(block)
+    candidate_groups = _candidate_line_groups(pdf_line_index, [block_region])
+    lines = [line for group in candidate_groups for line in group]
+    if not lines:
+        return []
+
+    block_tokens = _normalize_tokens_with_spans(block_text)
+    block_values = _token_values(block_tokens)
+    if not block_tokens:
+        return []
+
+    candidates_by_line = [
+        _line_span_candidates_for_window(
+            line,
+            line_offset=line_index,
+            block_text=block_text,
+            block_tokens=block_tokens,
+            block_values=block_values,
+            start_token=0,
+            end_token=len(block_tokens),
+        )
+        for line_index, line in enumerate(lines)
+    ]
+    selected = _select_monotonic_line_candidates(candidates_by_line)
+
+    fragments: list[DocumentFragmentSpan] = []
+    unresolved: list[int] = []
+    for line_index, (line, candidate) in enumerate(zip(lines, selected, strict=True)):
+        if candidate is None:
+            unresolved.append(line_index)
+            continue
+        if unresolved:
+            fragments.extend(
+                _interpolated_fragment_spans(
+                    block_start=block_start,
+                    block_end=block_end,
+                    block_region=block_region,
+                    lines=lines,
+                    unresolved_line_indices=unresolved,
+                    selected=selected,
+                    block_tokens=block_tokens,
+                )
+            )
+            unresolved = []
+
+        fragments.append(
+            DocumentFragmentSpan(
+                start=block_start + candidate.raw_start,
+                end=block_start + candidate.raw_end,
+                block_region=block_region,
+                line_regions=(_line_region_from_candidate(line, mode=candidate.mode),),
+            )
+        )
+
+    if unresolved:
+        fragments.extend(
+            _interpolated_fragment_spans(
+                block_start=block_start,
+                block_end=block_end,
+                block_region=block_region,
+                lines=lines,
+                unresolved_line_indices=unresolved,
+                selected=selected,
+                block_tokens=block_tokens,
+            )
+        )
+
+    if fragments:
+        fragments.sort(key=lambda fragment: (fragment.start, fragment.end))
+        return fragments
+
+    return []
 
 
 def _build_document_fragment_spans(
@@ -209,20 +538,11 @@ def _build_document_fragment_spans(
         start, end = block_span
         cursor = max(cursor, end)
         block_region = block_to_region(block)
-        line_regions = tuple(
-            match_text_to_line_regions(
-                content,
-                pdf_line_index,
-                bbox_regions=[block_region],
-                topk=1,
-            )
-        )
-
-        line_fragments = _line_regions_to_fragment_spans(
+        line_fragments = _align_block_line_fragments(
+            block=block,
             block_text=content,
             block_start=start,
-            block_region=block_region,
-            line_regions=list(line_regions),
+            block_end=end,
             pdf_line_index=pdf_line_index,
         )
         if line_fragments:
@@ -234,7 +554,14 @@ def _build_document_fragment_spans(
                 start=start,
                 end=end,
                 block_region=block_region,
-                line_regions=line_regions,
+                line_regions=tuple(
+                    match_text_to_line_regions(
+                        content,
+                        pdf_line_index,
+                        bbox_regions=[block_region],
+                        topk=1,
+                    )
+                ),
             )
         )
 
