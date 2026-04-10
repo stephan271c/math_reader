@@ -2,10 +2,28 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pymupdf
+
 from app.models.document import Document, DocumentArtifact
 from app.models.enums import DocumentStatus
 from app.schemas.selection import SelectionRunRequest
 from app.services.selection_resolution import SelectionResolutionService
+from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
+
+
+def _build_source_pdf(*lines: str) -> tuple[bytes, dict]:
+    document = pymupdf.open()
+    page = document.new_page(width=360, height=400)
+    y = 72.0
+    for line in lines:
+        page.insert_text((48, y), line, fontsize=12)
+        y += 18.0
+    pdf_bytes = document.tobytes()
+    document.close()
+
+    line_index = build_pdf_line_index(pdf_bytes)
+    assert line_index is not None
+    return pdf_bytes, line_index
 
 
 def test_selection_resolution_matches_ocr_artifacts() -> None:
@@ -91,3 +109,59 @@ def test_selection_resolution_scores_across_multiple_pages() -> None:
         {"page_index": 1, "block_indices": [9]},
         {"page_index": 2, "block_indices": [14]},
     ]
+
+
+def test_selection_resolution_uses_line_matches_to_recover_markdown_offsets() -> None:
+    document = Document(
+        id=uuid4(),
+        title="Doc",
+        original_filename="doc.pdf",
+        content_type="application/pdf",
+        file_size=10,
+        checksum_sha256="a" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    pdf_bytes, line_index = _build_source_pdf("For every n the sequence converges.")
+    pdf_line = line_index["lines"][0]
+    markdown = "For every $n > 0$ the sequence converges."
+    artifact = DocumentArtifact(
+        document_id=document.id,
+        source_pdf=pdf_bytes,
+        ocr_markdown=markdown,
+        ocr_blocks_json={
+            "pages": [
+                [
+                    {
+                        "index": 3,
+                        "bbox_2d": pdf_line["bbox_2d"],
+                        "content": markdown,
+                    }
+                ]
+            ]
+        },
+    )
+    document.artifact = artifact
+
+    selection = SelectionRunRequest(
+        document_id=document.id,
+        pages=[
+            {
+                "page_index": 0,
+                "rects": [
+                    {
+                        "x0": pdf_line["bbox_2d"][0],
+                        "y0": pdf_line["bbox_2d"][1],
+                        "x1": pdf_line["bbox_2d"][2],
+                        "y1": pdf_line["bbox_2d"][3],
+                    }
+                ],
+            }
+        ],
+        text="For every n the sequence converges.",
+    )
+
+    result = SelectionResolutionService().resolve(document=document, selection=selection)
+
+    assert result["matched_block_indices"] == [3]
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["snippet"] == markdown

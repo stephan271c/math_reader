@@ -6,6 +6,7 @@ from typing import Any
 
 from app.models.document import Document
 from app.schemas.selection import SelectionRunRequest
+from doc_processing.document_pipeline.document_layout import build_document_layout_context
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -27,6 +28,69 @@ def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, f
     area_a = max((ax1 - ax0) * (ay1 - ay0), 1e-6)
     area_b = max((bx1 - bx0) * (by1 - by0), 1e-6)
     return intersection / min(area_a, area_b)
+
+
+def _selection_bbox_regions(selection: SelectionRunRequest) -> list[dict[str, Any]]:
+    return [
+        {
+            "page_index": selection_page.page_index,
+            "bbox_2d": [rect.x0, rect.y0, rect.x1, rect.y1],
+        }
+        for selection_page in selection.pages
+        for rect in selection_page.rects
+    ]
+
+
+def _resolve_from_line_matches(*, document: Document, selection: SelectionRunRequest) -> tuple[int | None, int | None, str | None]:
+    artifact = document.artifact
+    if artifact is None or artifact.ocr_markdown is None or artifact.ocr_blocks_json is None:
+        return None, None, None
+
+    layout_context = build_document_layout_context(
+        document_id=str(document.id),
+        markdown_text=artifact.ocr_markdown,
+        ocr_blocks=artifact.ocr_blocks_json,
+        source_pdf=artifact.source_pdf,
+    )
+    resolver = layout_context.region_resolver
+    bbox_regions = _selection_bbox_regions(selection)
+    if not bbox_regions or not resolver.pdf_line_index:
+        return None, None, None
+
+    matched_line_regions = resolver.line_regions_for_span(
+        None,
+        None,
+        fallback_text=selection.text,
+        bbox_regions=bbox_regions,
+        topk=1,
+    )
+    matched_line_indices = {
+        int(region["global_line_index"])
+        for region in matched_line_regions
+        if isinstance(region, dict) and isinstance(region.get("global_line_index"), int)
+    }
+    if not matched_line_indices:
+        return None, None, None
+
+    matched_fragments = [
+        fragment
+        for fragment in resolver.document_fragment_spans
+        if any(
+            isinstance(line_region, dict) and line_region.get("global_line_index") in matched_line_indices
+            for line_region in fragment.line_regions
+        )
+    ]
+    if not matched_fragments:
+        return None, None, None
+
+    source_start = min(fragment.start for fragment in matched_fragments)
+    source_end = max(fragment.end for fragment in matched_fragments)
+    if source_start >= source_end:
+        return None, None, None
+
+    snippet_start = max(0, source_start - 160)
+    snippet_end = min(len(artifact.ocr_markdown), source_end + 160)
+    return source_start, source_end, artifact.ocr_markdown[snippet_start:snippet_end]
 
 
 class SelectionResolutionService:
@@ -81,28 +145,12 @@ class SelectionResolutionService:
         best_score, best_page_index, best_idx, best_block = scored_candidates[0]
 
         block_text = str(best_block.get("content") or selection.text)
-        markdown = artifact.ocr_markdown
-        normalized_markdown = _normalize_text(markdown)
-        normalized_block_text = _normalize_text(selection.text if requested_text in normalized_markdown else block_text)
-
-        source_start = normalized_markdown.find(normalized_block_text)
-        if source_start < 0:
-            source_start = normalized_markdown.find(requested_text)
-
-        original_start = None
-        original_end = None
-        snippet = block_text
-        if source_start >= 0:
-            matcher = SequenceMatcher(None, normalized_markdown, _normalize_text(markdown))
-            _ = matcher  # keep lint quiet around future expansion
-            original_start = markdown.lower().find(selection.text.lower())
-            if original_start < 0:
-                original_start = markdown.lower().find(block_text.lower())
-            if original_start >= 0:
-                original_end = original_start + len(selection.text if selection.text else block_text)
-                snippet_start = max(0, original_start - 160)
-                snippet_end = min(len(markdown), original_end + 160)
-                snippet = markdown[snippet_start:snippet_end]
+        original_start, original_end, snippet = _resolve_from_line_matches(
+            document=document,
+            selection=selection,
+        )
+        if snippet is None:
+            snippet = block_text
 
         matched_pages = sorted(best_blocks_by_page)
         matched_blocks_by_page = [
