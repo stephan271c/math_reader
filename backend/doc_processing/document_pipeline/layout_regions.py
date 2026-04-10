@@ -312,6 +312,176 @@ def _fuzzy_line_span_candidates(
     return candidates
 
 
+def _gapped_edge_line_span_candidates(
+    *,
+    line: CandidateLine,
+    line_offset: int,
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+    start_token: int,
+    end_token: int,
+) -> list[LineSpanCandidate]:
+    full_tokens = normalize_geometry_match_text(str(line.line.get("text") or "")).split()
+    if len(full_tokens) < 5:
+        return []
+
+    edge_counts = [count for count in (6, 4, 3, 2) if len(full_tokens) >= count * 2 + 1]
+    if not edge_counts:
+        return []
+
+    by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+    for prefix_count in edge_counts:
+        prefix_tokens = full_tokens[:prefix_count]
+        prefix_candidates = _variant_span_candidates(
+            line=line,
+            line_offset=line_offset,
+            variant_tokens=prefix_tokens,
+            mode="prefix",
+            block_tokens=block_tokens,
+            block_values=block_values,
+            start_token=start_token,
+            end_token=end_token,
+        )
+        if not prefix_candidates:
+            continue
+
+        for suffix_count in edge_counts:
+            if prefix_count + suffix_count >= len(full_tokens):
+                continue
+            suffix_tokens = full_tokens[-suffix_count:]
+            suffix_candidates = _variant_span_candidates(
+                line=line,
+                line_offset=line_offset,
+                variant_tokens=suffix_tokens,
+                mode="suffix",
+                block_tokens=block_tokens,
+                block_values=block_values,
+                start_token=start_token,
+                end_token=end_token,
+            )
+            if not suffix_candidates:
+                continue
+
+            for prefix in prefix_candidates[:6]:
+                for suffix in suffix_candidates[:6]:
+                    if suffix.token_start < prefix.token_end:
+                        continue
+                    if suffix.token_end > end_token or prefix.token_start < start_token:
+                        continue
+
+                    expected_middle = len(full_tokens) - prefix_count - suffix_count
+                    actual_middle = max(0, suffix.token_start - prefix.token_end)
+                    coverage = (prefix_count + suffix_count) / len(full_tokens)
+                    gap_penalty = abs(actual_middle - expected_middle)
+                    score = round(
+                        0.45 * prefix.score
+                        + 0.45 * suffix.score
+                        + 18.0 * coverage
+                        - 1.25 * gap_penalty,
+                        4,
+                    )
+                    candidate = LineSpanCandidate(
+                        line_offset=line_offset,
+                        token_start=prefix.token_start,
+                        token_end=suffix.token_end,
+                        raw_start=prefix.raw_start,
+                        raw_end=suffix.raw_end,
+                        score=score,
+                        mode="gapped_edge",
+                    )
+                    key = (candidate.token_start, candidate.token_end)
+                    previous = by_span.get(key)
+                    if previous is None or candidate.score > previous.score:
+                        by_span[key] = candidate
+
+    candidates = list(by_span.values())
+    candidates.sort(
+        key=lambda candidate: (
+            -candidate.score,
+            candidate.token_end - candidate.token_start,
+            candidate.token_start,
+        )
+    )
+    return candidates[:8]
+
+
+def _variant_span_candidates(
+    *,
+    line: CandidateLine,
+    line_offset: int,
+    variant_tokens: list[str],
+    mode: str,
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+    start_token: int,
+    end_token: int,
+) -> list[LineSpanCandidate]:
+    if not variant_tokens:
+        return []
+
+    token_count = len(variant_tokens)
+    by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+
+    for token_start, token_end in _find_token_sequence_matches(
+        block_values,
+        variant_tokens,
+        start_token=start_token,
+        end_token=end_token,
+    ):
+        raw_span = _candidate_region_for_tokens(
+            block_tokens,
+            token_start=token_start,
+            token_end=token_end,
+        )
+        if raw_span is None:
+            continue
+
+        coverage_ratio = token_count / max(1, len(normalize_geometry_match_text(str(line.line.get("text") or "")).split()))
+        span_penalty = max(0.0, (token_end - token_start) - token_count)
+        base_score = 100.0 if mode == "full" else 72.0
+        candidate = LineSpanCandidate(
+            line_offset=line_offset,
+            token_start=token_start,
+            token_end=token_end,
+            raw_start=raw_span[0],
+            raw_end=raw_span[1],
+            score=round(
+                base_score
+                + 18.0 * coverage_ratio
+                + 8.0 * line.spatial_score
+                - 1.5 * span_penalty,
+                4,
+            ),
+            mode=mode,
+        )
+        by_span[(candidate.token_start, candidate.token_end)] = candidate
+
+    for candidate in _fuzzy_line_span_candidates(
+        line=line,
+        line_offset=line_offset,
+        variant_tokens=variant_tokens,
+        mode=mode,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=start_token,
+        end_token=end_token,
+    ):
+        key = (candidate.token_start, candidate.token_end)
+        previous = by_span.get(key)
+        if previous is None or candidate.score > previous.score:
+            by_span[key] = candidate
+
+    candidates = list(by_span.values())
+    candidates.sort(
+        key=lambda candidate: (
+            -candidate.score,
+            candidate.token_end - candidate.token_start,
+            candidate.token_start,
+        )
+    )
+    return candidates[:8]
+
+
 def _line_span_candidates_for_window(
     line: CandidateLine,
     *,
@@ -320,6 +490,7 @@ def _line_span_candidates_for_window(
     block_values: list[str],
     start_token: int,
     end_token: int,
+    include_gapped_edge: bool = False,
 ) -> list[LineSpanCandidate]:
     if not block_tokens or start_token >= end_token:
         return []
@@ -332,49 +503,25 @@ def _line_span_candidates_for_window(
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
 
     for mode, variant_tokens, token_count in variants:
-        for token_start, token_end in _find_token_sequence_matches(
-            block_values,
-            variant_tokens,
+        for candidate in _variant_span_candidates(
+            line=line,
+            line_offset=line_offset,
+            variant_tokens=variant_tokens,
+            mode=mode,
+            block_tokens=block_tokens,
+            block_values=block_values,
             start_token=start_token,
             end_token=end_token,
         ):
-            raw_span = _candidate_region_for_tokens(
-                block_tokens,
-                token_start=token_start,
-                token_end=token_end,
-            )
-            if raw_span is None:
-                continue
-
-            coverage_ratio = token_count / max(1, len(normalize_geometry_match_text(str(line.line.get("text") or "")).split()))
-            span_penalty = max(0.0, (token_end - token_start) - token_count)
-            base_score = 100.0 if mode == "full" else 72.0
-            score = round(
-                base_score
-                + 18.0 * coverage_ratio
-                + 8.0 * line.spatial_score
-                - 1.5 * span_penalty,
-                4,
-            )
-            candidate = LineSpanCandidate(
-                line_offset=line_offset,
-                token_start=token_start,
-                token_end=token_end,
-                raw_start=raw_span[0],
-                raw_end=raw_span[1],
-                score=score,
-                mode=mode,
-            )
             key = (candidate.token_start, candidate.token_end)
             previous = by_span.get(key)
             if previous is None or candidate.score > previous.score:
                 by_span[key] = candidate
 
-        for candidate in _fuzzy_line_span_candidates(
+    if include_gapped_edge:
+        for candidate in _gapped_edge_line_span_candidates(
             line=line,
             line_offset=line_offset,
-            variant_tokens=variant_tokens,
-            mode=mode,
             block_tokens=block_tokens,
             block_values=block_values,
             start_token=start_token,
@@ -446,6 +593,13 @@ def _line_region_from_candidate(
             line.line,
             match_mode="inferred",
             inference_reason="fuzzy_anchor",
+            geometry_relation=line.geometry_relation,
+        )
+    if mode == "gapped_edge":
+        return line_to_region(
+            line.line,
+            match_mode="inferred",
+            inference_reason="gapped_edge",
             geometry_relation=line.geometry_relation,
         )
     return line_to_region(
@@ -549,6 +703,7 @@ def _resolve_unanchored_segment(
             block_values=block_values,
             start_token=left_boundary,
             end_token=right_boundary,
+            include_gapped_edge=True,
         )
         for line_index in segment_indices
     ]

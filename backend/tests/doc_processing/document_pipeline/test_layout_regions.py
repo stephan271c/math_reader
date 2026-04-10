@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import pymupdf
 
-from doc_processing.document_pipeline.layout_regions import LayoutRegionResolver
+from doc_processing.document_pipeline.layout_regions import (
+    CandidateLine,
+    LayoutRegionResolver,
+    _gapped_edge_line_span_candidates,
+    _line_span_candidates_for_window,
+    _normalize_tokens_with_spans,
+    _token_values,
+)
 from doc_processing.document_pipeline.pdf_line_index import (
     build_pdf_line_index,
     normalize_geometry_match_text,
@@ -309,3 +316,41 @@ def test_line_regions_allow_fuzzy_anchor_when_ocr_has_extra_math_tokens() -> Non
     assert [region["global_line_index"] for region in line_regions] == [0]
     assert line_regions[0]["match_mode"] == "inferred"
     assert line_regions[0]["inference_reason"] == "fuzzy_anchor"
+
+
+def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
+    pdf_line = "For every n the sequence converges rapidly."
+    markdown = "For every $n > 0$ with $n^2 + 1 > 0$ the sequence converges rapidly."
+    line_index = _build_pdf([pdf_line])
+    line = line_index["lines"][0]
+    candidate_line = CandidateLine(
+        line=line,
+        group_index=0,
+        line_index_in_group=0,
+        spatial_score=1.0,
+        geometry_relation="contained",
+    )
+    block_tokens = _normalize_tokens_with_spans(markdown)
+    block_values = _token_values(block_tokens)
+
+    first_pass_candidates = _line_span_candidates_for_window(
+        candidate_line,
+        line_offset=0,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=0,
+        end_token=len(block_tokens),
+        include_gapped_edge=False,
+    )
+    assert all(candidate.mode != "gapped_edge" for candidate in first_pass_candidates)
+
+    second_pass_candidates = _gapped_edge_line_span_candidates(
+        line=candidate_line,
+        line_offset=0,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=0,
+        end_token=len(block_tokens),
+    )
+    assert second_pass_candidates
+    assert second_pass_candidates[0].mode == "gapped_edge"
