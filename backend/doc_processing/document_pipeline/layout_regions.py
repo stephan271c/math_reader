@@ -27,6 +27,9 @@ LINE_ANCHOR_CONTAINED_BONUS = 6.0
 LINE_ANCHOR_PARTIAL_CONTAINED_BONUS = 2.0
 LINE_ANCHOR_OVERLAP_BONUS = 0.5
 LINE_ANCHOR_SPAN_PENALTY = 0.75
+BLOCK_ALIGN_FUZZY_TOKEN_SET_MIN = 78.0
+BLOCK_ALIGN_FUZZY_PARTIAL_MIN = 84.0
+BLOCK_ALIGN_FUZZY_COMPOSITE_MIN = 74.0
 
 DISPLAY_MATH_START_RE = re.compile(r"^\s*(\$\$|\\\[)")
 DISPLAY_MATH_END_RE = re.compile(r"(\$\$|\\\])\s*$")
@@ -230,11 +233,89 @@ def _candidate_region_for_tokens(
     return block_tokens[token_start].raw_start, block_tokens[token_end - 1].raw_end
 
 
+def _window_length_bounds(expected_len: int, available_len: int) -> range:
+    expected_len = max(1, expected_len)
+    slack = max(2, expected_len // 2)
+    lower = max(1, expected_len - slack)
+    upper = min(available_len, expected_len + slack)
+    return range(lower, upper + 1)
+
+
+def _accept_fuzzy_anchor(
+    query_norm: str,
+    candidate_norm: str,
+) -> tuple[dict[str, float], float] | None:
+    scores = score_statements(query_norm, candidate_norm).as_dict(precision=4)
+    if not (
+        scores["token_set_ratio"] >= BLOCK_ALIGN_FUZZY_TOKEN_SET_MIN
+        or scores["partial_ratio"] >= BLOCK_ALIGN_FUZZY_PARTIAL_MIN
+        or scores["composite"] >= BLOCK_ALIGN_FUZZY_COMPOSITE_MIN
+    ):
+        return None
+    return scores, scores["composite"]
+
+
+def _fuzzy_line_span_candidates(
+    *,
+    line: CandidateLine,
+    line_offset: int,
+    variant_tokens: list[str],
+    mode: str,
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+    start_token: int,
+    end_token: int,
+) -> list[LineSpanCandidate]:
+    available_len = max(0, end_token - start_token)
+    if not variant_tokens or available_len <= 0:
+        return []
+
+    query_norm = " ".join(variant_tokens)
+    candidates: list[LineSpanCandidate] = []
+    for span_len in _window_length_bounds(len(variant_tokens), available_len):
+        max_start = end_token - span_len
+        for token_start in range(start_token, max_start + 1):
+            token_end = token_start + span_len
+            candidate_norm = " ".join(block_values[token_start:token_end])
+            accepted = _accept_fuzzy_anchor(query_norm, candidate_norm)
+            if accepted is None:
+                continue
+            scores, composite = accepted
+            raw_span = _candidate_region_for_tokens(
+                block_tokens,
+                token_start=token_start,
+                token_end=token_end,
+            )
+            if raw_span is None:
+                continue
+            span_penalty = abs(span_len - len(variant_tokens))
+            base_score = 82.0 if mode == "full" else 66.0
+            score = round(
+                base_score
+                + 0.18 * composite
+                + 0.10 * scores["token_set_ratio"]
+                + 6.0 * line.spatial_score
+                - 1.0 * span_penalty,
+                4,
+            )
+            candidates.append(
+                LineSpanCandidate(
+                    line_offset=line_offset,
+                    token_start=token_start,
+                    token_end=token_end,
+                    raw_start=raw_span[0],
+                    raw_end=raw_span[1],
+                    score=score,
+                    mode=f"fuzzy_{mode}",
+                )
+            )
+    return candidates
+
+
 def _line_span_candidates_for_window(
     line: CandidateLine,
     *,
     line_offset: int,
-    block_text: str,
     block_tokens: list[NormalizedToken],
     block_values: list[str],
     start_token: int,
@@ -284,6 +365,21 @@ def _line_span_candidates_for_window(
                 score=score,
                 mode=mode,
             )
+            key = (candidate.token_start, candidate.token_end)
+            previous = by_span.get(key)
+            if previous is None or candidate.score > previous.score:
+                by_span[key] = candidate
+
+        for candidate in _fuzzy_line_span_candidates(
+            line=line,
+            line_offset=line_offset,
+            variant_tokens=variant_tokens,
+            mode=mode,
+            block_tokens=block_tokens,
+            block_values=block_values,
+            start_token=start_token,
+            end_token=end_token,
+        ):
             key = (candidate.token_start, candidate.token_end)
             previous = by_span.get(key)
             if previous is None or candidate.score > previous.score:
@@ -343,6 +439,13 @@ def _line_region_from_candidate(
             line.line,
             match_mode="inferred",
             inference_reason="edge_match",
+            geometry_relation=line.geometry_relation,
+        )
+    if mode.startswith("fuzzy_"):
+        return line_to_region(
+            line.line,
+            match_mode="inferred",
+            inference_reason="fuzzy_anchor",
             geometry_relation=line.geometry_relation,
         )
     return line_to_region(
@@ -426,6 +529,32 @@ def _interpolated_fragment_spans(
     return fragments
 
 
+def _resolve_unanchored_segment(
+    *,
+    lines: list[CandidateLine],
+    segment_indices: list[int],
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+    left_boundary: int,
+    right_boundary: int,
+) -> list[LineSpanCandidate | None]:
+    if not segment_indices or left_boundary >= right_boundary:
+        return [None] * len(segment_indices)
+
+    candidates_by_line = [
+        _line_span_candidates_for_window(
+            lines[line_index],
+            line_offset=line_index,
+            block_tokens=block_tokens,
+            block_values=block_values,
+            start_token=left_boundary,
+            end_token=right_boundary,
+        )
+        for line_index in segment_indices
+    ]
+    return _select_monotonic_line_candidates(candidates_by_line)
+
+
 def _align_block_line_fragments(
     *,
     block: dict[str, Any],
@@ -452,7 +581,6 @@ def _align_block_line_fragments(
         _line_span_candidates_for_window(
             line,
             line_offset=line_index,
-            block_text=block_text,
             block_tokens=block_tokens,
             block_values=block_values,
             start_token=0,
@@ -461,6 +589,35 @@ def _align_block_line_fragments(
         for line_index, line in enumerate(lines)
     ]
     selected = _select_monotonic_line_candidates(candidates_by_line)
+
+    segment_start = 0
+    while segment_start < len(selected):
+        if selected[segment_start] is not None:
+            segment_start += 1
+            continue
+        segment_end = segment_start
+        while segment_end < len(selected) and selected[segment_end] is None:
+            segment_end += 1
+
+        left_boundary = 0
+        right_boundary = len(block_tokens)
+        if segment_start > 0 and selected[segment_start - 1] is not None:
+            left_boundary = selected[segment_start - 1].token_end
+        if segment_end < len(selected) and selected[segment_end] is not None:
+            right_boundary = selected[segment_end].token_start
+
+        resolved_segment = _resolve_unanchored_segment(
+            lines=lines,
+            segment_indices=list(range(segment_start, segment_end)),
+            block_tokens=block_tokens,
+            block_values=block_values,
+            left_boundary=left_boundary,
+            right_boundary=right_boundary,
+        )
+        for line_index, candidate in zip(range(segment_start, segment_end), resolved_segment, strict=True):
+            if candidate is not None:
+                selected[line_index] = candidate
+        segment_start = segment_end
 
     fragments: list[DocumentFragmentSpan] = []
     unresolved: list[int] = []
