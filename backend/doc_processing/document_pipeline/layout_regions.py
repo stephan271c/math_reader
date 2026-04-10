@@ -1,23 +1,36 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
 from doc_processing.statement_verifier.normalize import normalize_statement_text
-from doc_processing.statement_verifier.scoring import score_statements
 
+from .layout_region_helpers import (
+    ScoreThresholds,
+    accepted_score_match,
+    sorted_top_line_span_candidates,
+    upsert_best_line_span_candidate,
+)
+from .layout_region_types import (
+    AnchorCandidate,
+    CandidateLine,
+    DocumentFragmentSpan,
+    LineSpanCandidate,
+    MarkdownBlockSpan,
+    NormalizedToken,
+    QueryUnit,
+    _normalize_tokens_with_spans,
+    _token_values,
+    block_to_region,
+    line_to_region,
+    merge_regions,
+)
 from .pdf_line_index import normalize_geometry_match_text
-from .statement_offsets import find_statement_span
+from .statement_offsets import find_statement_span_near
 
-HIGHLIGHT_TOKEN_SET_MIN = 70.0
-HIGHLIGHT_PARTIAL_MIN = 84.0
-HIGHLIGHT_COMPOSITE_MIN = 72.0
-LINE_HIGHLIGHT_TOKEN_SET_MIN = 64.0
-LINE_HIGHLIGHT_PARTIAL_MIN = 76.0
-LINE_HIGHLIGHT_COMPOSITE_MIN = 66.0
+HIGHLIGHT_THRESHOLDS = ScoreThresholds(70.0, 84.0, 72.0)
+LINE_HIGHLIGHT_THRESHOLDS = ScoreThresholds(64.0, 76.0, 66.0)
 LINE_REGION_MARGIN_RATIO = 0.01
 LINE_REGION_MIN_OVERLAP = 0.6
 LINE_REGION_CONTAINMENT_TOLERANCE_RATIO = 0.0025
@@ -27,159 +40,11 @@ LINE_ANCHOR_CONTAINED_BONUS = 6.0
 LINE_ANCHOR_PARTIAL_CONTAINED_BONUS = 2.0
 LINE_ANCHOR_OVERLAP_BONUS = 0.5
 LINE_ANCHOR_SPAN_PENALTY = 0.75
-BLOCK_ALIGN_FUZZY_TOKEN_SET_MIN = 78.0
-BLOCK_ALIGN_FUZZY_PARTIAL_MIN = 84.0
-BLOCK_ALIGN_FUZZY_COMPOSITE_MIN = 74.0
+BLOCK_ALIGN_FUZZY_THRESHOLDS = ScoreThresholds(78.0, 84.0, 74.0)
 
 DISPLAY_MATH_START_RE = re.compile(r"^\s*(\$\$|\\\[)")
 DISPLAY_MATH_END_RE = re.compile(r"(\$\$|\\\])\s*$")
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
-
-
-@dataclass(frozen=True, slots=True)
-class DocumentFragmentSpan:
-    start: int
-    end: int
-    block_region: dict[str, Any]
-    line_regions: tuple[dict[str, Any], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class MarkdownBlockSpan:
-    block: dict[str, Any]
-    start: int
-    end: int
-
-
-@dataclass(frozen=True, slots=True)
-class CandidateLine:
-    line: dict[str, Any]
-    group_index: int
-    line_index_in_group: int
-    spatial_score: float
-    geometry_relation: str
-
-
-@dataclass(frozen=True, slots=True)
-class QueryUnit:
-    text: str
-    norm: str
-
-
-@dataclass(frozen=True, slots=True)
-class NormalizedToken:
-    value: str
-    raw_start: int
-    raw_end: int
-
-
-@dataclass(frozen=True, slots=True)
-class LineSpanCandidate:
-    line_offset: int
-    token_start: int
-    token_end: int
-    raw_start: int
-    raw_end: int
-    score: float
-    mode: str
-
-
-@dataclass(frozen=True, slots=True)
-class AnchorCandidate:
-    query_unit_index: int
-    start_index: int
-    end_index: int
-    anchor_score: float
-    match_score: dict[str, float]
-    contained_line_count: int
-    spatial_score: float
-
-
-def _region_sort_key(region: dict[str, Any]) -> tuple[int, int, int]:
-    return (
-        region.get("page_index", -1),
-        region.get("global_block_index", -1),
-        region.get("global_line_index", -1),
-        region.get("block_index", -1),
-        region.get("line_index", -1),
-    )
-
-
-def block_to_region(block: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "page_index": block["page_index"],
-        "block_index": block["block_index"],
-        "global_block_index": block["global_block_index"],
-        "bbox_2d": block.get("bbox_2d"),
-        "polygon": block.get("polygon"),
-        "text_excerpt": block.get("content", "")[:220],
-    }
-
-
-def line_to_region(
-    line: dict[str, Any],
-    *,
-    match_mode: str | None = None,
-    inference_reason: str | None = None,
-    geometry_relation: str | None = None,
-) -> dict[str, Any]:
-    region = {
-        "page_index": line["page_index"],
-        "block_index": line["block_index"],
-        "line_index": line["line_index"],
-        "global_line_index": line["global_line_index"],
-        "bbox_2d": line.get("bbox_2d"),
-        "polygon": line.get("polygon"),
-        "text_excerpt": line.get("text", "")[:220],
-    }
-    if match_mode:
-        region["match_mode"] = match_mode
-    if inference_reason:
-        region["inference_reason"] = inference_reason
-    if geometry_relation:
-        region["geometry_relation"] = geometry_relation
-    return region
-
-
-def merge_regions(region_groups: Iterable[Iterable[dict[str, Any]]]) -> list[dict[str, Any]]:
-    seen: set[tuple[Any, ...]] = set()
-    merged: list[dict[str, Any]] = []
-
-    for region_group in region_groups:
-        for region in region_group:
-            if not isinstance(region, dict):
-                continue
-            key = (
-                region.get("page_index"),
-                region.get("block_index"),
-                region.get("global_block_index"),
-                region.get("line_index"),
-                region.get("global_line_index"),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            merged.append(region)
-
-    merged.sort(key=_region_sort_key)
-    return merged
-
-
-def _normalize_tokens_with_spans(text: str) -> list[NormalizedToken]:
-    tokens: list[NormalizedToken] = []
-    for match in re.finditer(r"\S+", text):
-        raw = match.group(0)
-        normalized = normalize_geometry_match_text(raw)
-        if not normalized:
-            continue
-        for part in normalized.split():
-            if part:
-                tokens.append(NormalizedToken(value=part, raw_start=match.start(), raw_end=match.end()))
-    return tokens
-
-
-def _token_values(tokens: list[NormalizedToken]) -> list[str]:
-    return [token.value for token in tokens]
 
 
 def _find_token_sequence_matches(
@@ -205,8 +70,11 @@ def _find_token_sequence_matches(
     return matches
 
 
-def _line_token_variants(line_text: str) -> list[tuple[str, list[str], int]]:
-    full_tokens = normalize_geometry_match_text(line_text).split()
+def _line_token_variants(line_text: str | tuple[str, ...] | list[str]) -> list[tuple[str, list[str], int]]:
+    if isinstance(line_text, str):
+        full_tokens = normalize_geometry_match_text(line_text).split()
+    else:
+        full_tokens = list(line_text)
     if not full_tokens:
         return []
 
@@ -248,20 +116,6 @@ def _window_length_bounds(expected_len: int, available_len: int) -> range:
     return range(lower, upper + 1)
 
 
-def _accept_fuzzy_anchor(
-    query_norm: str,
-    candidate_norm: str,
-) -> tuple[dict[str, float], float] | None:
-    scores = score_statements(query_norm, candidate_norm).as_dict(precision=4)
-    if not (
-        scores["token_set_ratio"] >= BLOCK_ALIGN_FUZZY_TOKEN_SET_MIN
-        or scores["partial_ratio"] >= BLOCK_ALIGN_FUZZY_PARTIAL_MIN
-        or scores["composite"] >= BLOCK_ALIGN_FUZZY_COMPOSITE_MIN
-    ):
-        return None
-    return scores, scores["composite"]
-
-
 def _fuzzy_line_span_candidates(
     *,
     line: CandidateLine,
@@ -284,7 +138,11 @@ def _fuzzy_line_span_candidates(
         for token_start in range(start_token, max_start + 1):
             token_end = token_start + span_len
             candidate_norm = " ".join(block_values[token_start:token_end])
-            accepted = _accept_fuzzy_anchor(query_norm, candidate_norm)
+            accepted = accepted_score_match(
+                query_norm,
+                candidate_norm,
+                thresholds=BLOCK_ALIGN_FUZZY_THRESHOLDS,
+            )
             if accepted is None:
                 continue
             scores, composite = accepted
@@ -328,7 +186,7 @@ def _gapped_edge_line_span_candidates(
     start_token: int,
     end_token: int,
 ) -> list[LineSpanCandidate]:
-    full_tokens = normalize_geometry_match_text(str(line.line.get("text") or "")).split()
+    full_tokens = list(line.line_tokens)
     if len(full_tokens) < 5:
         return []
 
@@ -396,20 +254,9 @@ def _gapped_edge_line_span_candidates(
                         score=score,
                         mode="gapped_edge",
                     )
-                    key = (candidate.token_start, candidate.token_end)
-                    previous = by_span.get(key)
-                    if previous is None or candidate.score > previous.score:
-                        by_span[key] = candidate
+                    upsert_best_line_span_candidate(by_span, candidate)
 
-    candidates = list(by_span.values())
-    candidates.sort(
-        key=lambda candidate: (
-            -candidate.score,
-            candidate.token_end - candidate.token_start,
-            candidate.token_start,
-        )
-    )
-    return candidates[:8]
+    return sorted_top_line_span_candidates(by_span.values())
 
 
 def _window_block_regions(block_spans: list[MarkdownBlockSpan]) -> list[dict[str, Any]]:
@@ -491,7 +338,7 @@ def _variant_span_candidates(
         if raw_span is None:
             continue
 
-        coverage_ratio = token_count / max(1, len(normalize_geometry_match_text(str(line.line.get("text") or "")).split()))
+        coverage_ratio = token_count / max(1, len(line.line_tokens))
         span_penalty = max(0.0, (token_end - token_start) - token_count)
         base_score = 100.0 if mode == "full" else 72.0
         candidate = LineSpanCandidate(
@@ -509,7 +356,7 @@ def _variant_span_candidates(
             ),
             mode=mode,
         )
-        by_span[(candidate.token_start, candidate.token_end)] = candidate
+        upsert_best_line_span_candidate(by_span, candidate)
 
     for candidate in _fuzzy_line_span_candidates(
         line=line,
@@ -521,20 +368,9 @@ def _variant_span_candidates(
         start_token=start_token,
         end_token=end_token,
     ):
-        key = (candidate.token_start, candidate.token_end)
-        previous = by_span.get(key)
-        if previous is None or candidate.score > previous.score:
-            by_span[key] = candidate
+        upsert_best_line_span_candidate(by_span, candidate)
 
-    candidates = list(by_span.values())
-    candidates.sort(
-        key=lambda candidate: (
-            -candidate.score,
-            candidate.token_end - candidate.token_start,
-            candidate.token_start,
-        )
-    )
-    return candidates[:8]
+    return sorted_top_line_span_candidates(by_span.values())
 
 
 def _line_span_candidates_for_window(
@@ -550,14 +386,13 @@ def _line_span_candidates_for_window(
     if not block_tokens or start_token >= end_token:
         return []
 
-    variants = _line_token_variants(str(line.line.get("text") or ""))
+    variants = _line_token_variants(line.line_tokens)
     if not variants:
         return []
 
-    candidates: list[LineSpanCandidate] = []
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
 
-    for mode, variant_tokens, token_count in variants:
+    for mode, variant_tokens, _token_count in variants:
         for candidate in _variant_span_candidates(
             line=line,
             line_offset=line_offset,
@@ -568,10 +403,7 @@ def _line_span_candidates_for_window(
             start_token=start_token,
             end_token=end_token,
         ):
-            key = (candidate.token_start, candidate.token_end)
-            previous = by_span.get(key)
-            if previous is None or candidate.score > previous.score:
-                by_span[key] = candidate
+            upsert_best_line_span_candidate(by_span, candidate)
 
     if include_gapped_edge:
         for candidate in _gapped_edge_line_span_candidates(
@@ -582,20 +414,9 @@ def _line_span_candidates_for_window(
             start_token=start_token,
             end_token=end_token,
         ):
-            key = (candidate.token_start, candidate.token_end)
-            previous = by_span.get(key)
-            if previous is None or candidate.score > previous.score:
-                by_span[key] = candidate
+            upsert_best_line_span_candidate(by_span, candidate)
 
-    candidates.extend(by_span.values())
-    candidates.sort(
-        key=lambda candidate: (
-            -candidate.score,
-            candidate.token_end - candidate.token_start,
-            candidate.token_start,
-        )
-    )
-    return candidates[:8]
+    return sorted_top_line_span_candidates(by_span.values())
 
 
 def _select_monotonic_line_candidates(
@@ -697,7 +518,7 @@ def _interpolated_fragment_spans(
 
     available_tokens = max(0, right_boundary - left_boundary)
     weights = [
-        max(1, len(normalize_geometry_match_text(str(lines[index].line.get("text") or "")).split()))
+        max(1, len(lines[index].line_tokens))
         for index in unresolved_line_indices
     ]
     total_weight = max(1, sum(weights))
@@ -920,9 +741,11 @@ def _build_document_fragment_spans(
         if not isinstance(content, str) or not content.strip():
             continue
 
-        block_span = find_statement_span(document_markdown, content, start_at=cursor)
-        if block_span is None:
-            block_span = find_statement_span(document_markdown, content)
+        block_span = find_statement_span_near(
+            document_markdown,
+            content,
+            start_at=cursor,
+        )
         if block_span is None:
             continue
 
@@ -1230,20 +1053,19 @@ def _line_span_match(
     query_norm: str,
     lines: list[CandidateLine],
 ) -> tuple[dict[str, float], float] | None:
-    candidate_text = "\n".join(str(item.line.get("text") or "") for item in lines)
-    candidate_norm = normalize_geometry_match_text(candidate_text)
+    candidate_norm = " ".join(item.line_norm for item in lines if item.line_norm).strip()
     if not candidate_norm:
         return None
 
-    scores = score_statements(query_norm, candidate_norm)
-    if not (
-        scores.token_set_ratio >= LINE_HIGHLIGHT_TOKEN_SET_MIN
-        or scores.partial_ratio >= LINE_HIGHLIGHT_PARTIAL_MIN
-        or scores.composite >= LINE_HIGHLIGHT_COMPOSITE_MIN
-    ):
+    accepted = accepted_score_match(
+        query_norm,
+        candidate_norm,
+        thresholds=LINE_HIGHLIGHT_THRESHOLDS,
+    )
+    if accepted is None:
         return None
 
-    match_score = scores.as_dict(precision=4)
+    match_score, _composite = accepted
     spatial_score = sum(item.spatial_score for item in lines) / len(lines)
     return match_score, spatial_score
 
@@ -1660,18 +1482,19 @@ def match_text_to_regions(
                 if not candidate_norm:
                     continue
 
-                scores = score_statements(query_norm, candidate_norm)
-                if not (
-                    scores.token_set_ratio >= HIGHLIGHT_TOKEN_SET_MIN
-                    or scores.partial_ratio >= HIGHLIGHT_PARTIAL_MIN
-                    or scores.composite >= HIGHLIGHT_COMPOSITE_MIN
-                ):
+                accepted = accepted_score_match(
+                    query_norm,
+                    candidate_norm,
+                    thresholds=HIGHLIGHT_THRESHOLDS,
+                )
+                if accepted is None:
                     continue
+                match_score, _composite = accepted
 
                 candidates.append(
                     {
                         "page_index": page_index,
-                        "match_score": scores.as_dict(precision=4),
+                        "match_score": match_score,
                         "regions": [block_to_region(blocks[idx]) for idx in span],
                     }
                 )

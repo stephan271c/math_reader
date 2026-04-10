@@ -11,7 +11,11 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
     _opening_fence,
 )
 from .contracts import RAGChunkingConfig
-from .document_layout import DocumentLayoutContext, build_document_layout_context
+from .document_layout import (
+    DocumentLayoutContext,
+    build_document_layout_context,
+    resolve_span_regions,
+)
 from .layout_regions import merge_regions
 from .statement_offsets import find_statement_start_offset
 
@@ -519,12 +523,14 @@ def build_rag_chunks(
                 statement_regions_by_index.get(statement_index, [])
                 for statement_index in statement_indices
             )
-        line_regions = layout_context.region_resolver.line_regions_for_span(
-            span.start,
-            span.end,
+        bbox_regions, line_regions = resolve_span_regions(
+            layout_context,
+            start=span.start,
+            end=span.end,
             fallback_text=text[span.start : span.end],
-            bbox_regions=bbox_regions,
+            max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
+            bbox_regions=bbox_regions,
         )
         metadata = {
             "statement_indices": statement_indices,

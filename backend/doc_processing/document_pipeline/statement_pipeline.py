@@ -22,8 +22,12 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
 )
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
-from .document_layout import DocumentLayoutContext, build_document_layout_context
-from .statement_offsets import find_statement_span
+from .document_layout import (
+    DocumentLayoutContext,
+    build_document_layout_context,
+    resolve_span_regions,
+)
+from .statement_offsets import find_statement_span, find_statement_span_near
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +59,11 @@ def _build_markdown_chunks(markdown_text: str, *, limit: int = DEFAULT_CHUNK_LIM
     chunks: list[MarkdownChunk] = []
     cursor = 0
     for idx, chunk_text in enumerate(raw_chunks, start=1):
-        span = find_statement_span(markdown_text, chunk_text, start_at=cursor)
-        if span is None:
-            span = find_statement_span(markdown_text, chunk_text)
+        span = find_statement_span_near(
+            markdown_text,
+            chunk_text,
+            start_at=cursor,
+        )
         if span is None:
             raise ValueError(f"Could not align extraction chunk {idx} back into the source markdown.")
         start, end = span
@@ -251,18 +257,12 @@ def _attach_statement_regions(
             if document_span is not None:
                 document_start, document_end = document_span
 
-        highlight_regions = layout_context.region_resolver.regions_for_span(
-            document_start,
-            document_end,
+        highlight_regions, line_regions = resolve_span_regions(
+            layout_context,
+            start=document_start,
+            end=document_end,
             fallback_text=statement_text,
             max_block_span=config.highlight_max_block_span,
-            topk=config.highlight_window_topk,
-        )
-        line_regions = layout_context.region_resolver.line_regions_for_span(
-            document_start,
-            document_end,
-            fallback_text=statement_text,
-            bbox_regions=highlight_regions,
             topk=config.highlight_window_topk,
         )
 

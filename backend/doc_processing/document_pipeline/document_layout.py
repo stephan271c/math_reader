@@ -13,10 +13,7 @@ from .pdf_line_index import build_pdf_line_index
 
 @dataclass(frozen=True, slots=True)
 class DocumentLayoutContext:
-    document_id: str
-    markdown_text: str
     bbox_index: dict[str, Any] | None
-    pdf_line_index: dict[str, Any] | None
     region_resolver: LayoutRegionResolver
 
 
@@ -30,13 +27,38 @@ def build_document_layout_context(
     bbox_index = build_bbox_index(document_id, ocr_blocks) if ocr_blocks else None
     pdf_line_index = build_pdf_line_index(source_pdf)
     return DocumentLayoutContext(
-        document_id=document_id,
-        markdown_text=markdown_text,
         bbox_index=bbox_index,
-        pdf_line_index=pdf_line_index,
         region_resolver=LayoutRegionResolver(
             document_markdown=markdown_text,
             bbox_index=bbox_index,
             pdf_line_index=pdf_line_index,
         ),
     )
+
+
+def resolve_span_regions(
+    layout_context: DocumentLayoutContext,
+    *,
+    start: int | None,
+    end: int | None,
+    fallback_text: str,
+    max_block_span: int,
+    topk: int,
+    bbox_regions: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if bbox_regions is None:
+        bbox_regions = layout_context.region_resolver.regions_for_span(
+            start,
+            end,
+            fallback_text=fallback_text,
+            max_block_span=max_block_span,
+            topk=topk,
+        )
+    line_regions = layout_context.region_resolver.line_regions_for_span(
+        start,
+        end,
+        fallback_text=fallback_text,
+        bbox_regions=bbox_regions,
+        topk=topk,
+    )
+    return bbox_regions, line_regions
