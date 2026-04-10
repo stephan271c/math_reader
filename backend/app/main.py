@@ -15,9 +15,20 @@ async def _lifespan(app: FastAPI):
     yield
 
 
+from fastapi.middleware.cors import CORSMiddleware
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title=settings.app_name, lifespan=_lifespan)
+    
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    
     app.state.settings = settings
     app.state.ocr_runtime_manager = OcrRuntimeManager(settings)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
