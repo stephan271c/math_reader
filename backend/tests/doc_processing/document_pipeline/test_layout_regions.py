@@ -179,3 +179,45 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
     assert [region["global_line_index"] for region in line_regions] == [0]
     assert line_regions[0]["match_mode"] == "direct"
     assert line_regions[0]["geometry_relation"] == "contained"
+
+
+def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
+    pdf_lines = [
+        "First theorem sentence.",
+        "Second theorem sentence.",
+    ]
+    markdown = "\n".join(pdf_lines)
+    line_index = _build_pdf(pdf_lines)
+    first_line = line_index["lines"][0]
+    second_line = line_index["lines"][1]
+
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {
+                        "index": 11,
+                        "content": markdown,
+                        "bbox_2d": _union_bbox(first_line["bbox_2d"], second_line["bbox_2d"]),
+                    }
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+
+    second_start = markdown.index("Second")
+    second_end = len(markdown)
+    line_regions = resolver.line_regions_for_span(
+        second_start,
+        second_end,
+        fallback_text=markdown[second_start:second_end],
+    )
+
+    assert [region["global_line_index"] for region in line_regions] == [1]

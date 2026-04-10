@@ -1,6 +1,9 @@
 import unittest
 
-from doc_processing.document_pipeline.statement_offsets import find_statement_start_offset
+from doc_processing.document_pipeline.statement_offsets import (
+    find_statement_span,
+    find_statement_start_offset,
+)
 
 
 class StatementOffsetsTests(unittest.TestCase):
@@ -10,6 +13,11 @@ class StatementOffsetsTests(unittest.TestCase):
         start = find_statement_start_offset(markdown, statement)
         self.assertIsNotNone(start)
         self.assertEqual(markdown[start : start + 2], "If")
+
+        span = find_statement_span(markdown, statement)
+        self.assertEqual(span, (8, 28))
+        assert span is not None
+        self.assertEqual(markdown[span[0] : span[1]], "If f is smooth,\nthen")
 
     def test_find_statement_start_offset_matches_case_insensitively(self) -> None:
         markdown = "Header\n\nIF F IS SMOOTH, THEN f vanishes at 0.\n\nFooter"

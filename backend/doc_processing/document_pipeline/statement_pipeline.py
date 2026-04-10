@@ -23,7 +23,7 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
 
 from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
 from .document_layout import DocumentLayoutContext, build_document_layout_context
-from .statement_offsets import find_statement_start_offset
+from .statement_offsets import find_statement_span
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 class MarkdownChunk:
     chunk_id: str
     text: str
+    start: int
+    end: int
 
 
 @dataclass(slots=True, frozen=True)
@@ -39,6 +41,8 @@ class ExtractionPart:
     part_name: str
     source_chunk_id: str
     source_text: str
+    source_start: int
+    source_end: int
     payload: dict[str, Any]
 
 
@@ -48,10 +52,25 @@ def _build_markdown_chunks(markdown_text: str, *, limit: int = DEFAULT_CHUNK_LIM
 
     sections = parse_markdown_text(markdown_text)
     raw_chunks = split_sections_to_chunks(sections, limit=limit)
-    return [
-        MarkdownChunk(chunk_id=f"chunk_{idx:03d}", text=chunk)
-        for idx, chunk in enumerate(raw_chunks, start=1)
-    ]
+    chunks: list[MarkdownChunk] = []
+    cursor = 0
+    for idx, chunk_text in enumerate(raw_chunks, start=1):
+        span = find_statement_span(markdown_text, chunk_text, start_at=cursor)
+        if span is None:
+            span = find_statement_span(markdown_text, chunk_text)
+        if span is None:
+            raise ValueError(f"Could not align extraction chunk {idx} back into the source markdown.")
+        start, end = span
+        cursor = max(cursor, end)
+        chunks.append(
+            MarkdownChunk(
+                chunk_id=f"chunk_{idx:03d}",
+                text=chunk_text,
+                start=start,
+                end=end,
+            )
+        )
+    return chunks
 
 
 async def _extract_markdown_chunk(
@@ -117,6 +136,8 @@ async def _run_llm_extraction(
             part_name=f"{chunk.chunk_id}.json",
             source_chunk_id=chunk.chunk_id,
             source_text=chunk.text,
+            source_start=chunk.start,
+            source_end=chunk.end,
             payload=payload,
         )
         for chunk, payload in zip(chunks, payloads, strict=True)
@@ -146,6 +167,8 @@ async def _run_extraction_async(
                     part_name=f"{chunk.chunk_id}.json",
                     source_chunk_id=chunk.chunk_id,
                     source_text=chunk.text,
+                    source_start=chunk.start,
+                    source_end=chunk.end,
                     payload=payload,
                 )
                 for chunk, payload in zip(chunks, extraction_payloads, strict=True)
@@ -170,9 +193,9 @@ async def _run_extraction_async(
     )
 
 
-def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[str, Any]], dict[str, str], int]:
+def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[str, Any]], dict[str, ExtractionPart], int]:
     statements: list[dict[str, Any]] = []
-    part_sources: dict[str, str] = {}
+    part_sources: dict[str, ExtractionPart] = {}
     skipped = 0
 
     for part in parts:
@@ -182,7 +205,7 @@ def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[st
             skipped += 1
             continue
 
-        part_sources[part.part_name] = part.source_text
+        part_sources[part.part_name] = part
         for local_idx, item in enumerate(response):
             if not isinstance(item, dict):
                 logger.warning(
@@ -203,32 +226,30 @@ def _attach_statement_regions(
     statements: list[dict[str, Any]],
     *,
     document_markdown: str,
-    part_sources: dict[str, str],
+    part_sources: dict[str, ExtractionPart],
     layout_context: DocumentLayoutContext,
     config: EnrichmentConfig,
 ) -> int:
     highlighted_count = 0
-    document_cursor = 0
 
     for statement in statements:
         part_file = statement.get("part_file")
-        chunk_text = part_sources.get(part_file, "") if isinstance(part_file, str) else ""
+        extraction_part = part_sources.get(part_file) if isinstance(part_file, str) else None
+        chunk_text = extraction_part.source_text if extraction_part is not None else ""
         statement_text = statement.get("statement", "") if isinstance(statement.get("statement"), str) else ""
 
-        start = find_statement_start_offset(chunk_text, statement_text) if chunk_text and statement_text else None
-        end = (start + len(statement_text)) if isinstance(start, int) else None
+        source_span = find_statement_span(chunk_text, statement_text) if chunk_text and statement_text else None
+        start = source_span[0] if source_span is not None else None
+        end = source_span[1] if source_span is not None else None
         document_start = None
-        if document_markdown and statement_text:
-            document_start = find_statement_start_offset(
-                document_markdown,
-                statement_text,
-                start_at=document_cursor,
-            )
-            if document_start is None:
-                document_start = find_statement_start_offset(document_markdown, statement_text)
-        document_end = (document_start + len(statement_text)) if isinstance(document_start, int) else None
-        if isinstance(document_end, int):
-            document_cursor = max(document_cursor, document_end)
+        document_end = None
+        if extraction_part is not None and source_span is not None:
+            document_start = extraction_part.source_start + source_span[0]
+            document_end = extraction_part.source_start + source_span[1]
+        elif document_markdown and statement_text:
+            document_span = find_statement_span(document_markdown, statement_text)
+            if document_span is not None:
+                document_start, document_end = document_span
 
         highlight_regions = layout_context.region_resolver.regions_for_span(
             document_start,
@@ -408,6 +429,7 @@ async def run_statement_pipeline_async(
             {
                 "chunk_id": chunk.chunk_id,
                 "char_count": len(chunk.text),
+                "source_offsets": {"start": chunk.start, "end": chunk.end},
             }
             for chunk in chunks
         ],

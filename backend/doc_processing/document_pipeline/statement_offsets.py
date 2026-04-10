@@ -30,7 +30,12 @@ def _statement_search_candidates(statement: str) -> list[str]:
     return unique
 
 
-def find_statement_start_offset(markdown_text: str, statement: str, *, start_at: int = 0) -> int | None:
+def find_statement_span(
+    markdown_text: str,
+    statement: str,
+    *,
+    start_at: int = 0,
+) -> tuple[int, int] | None:
     if not statement.strip():
         return None
 
@@ -39,11 +44,13 @@ def find_statement_start_offset(markdown_text: str, statement: str, *, start_at:
 
     direct = haystack.find(statement)
     if direct >= 0:
-        return start_at + direct
+        start = start_at + direct
+        return start, start + len(statement)
 
     lowered_direct = haystack.lower().find(statement.lower())
     if lowered_direct >= 0:
-        return start_at + lowered_direct
+        start = start_at + lowered_direct
+        return start, start + len(statement)
 
     for candidate in _statement_search_candidates(statement):
         tokens = [re.escape(token) for token in candidate.split() if token]
@@ -52,5 +59,10 @@ def find_statement_start_offset(markdown_text: str, statement: str, *, start_at:
         pattern = r"\s+".join(tokens)
         match = re.search(pattern, haystack, flags=re.IGNORECASE)
         if match:
-            return start_at + match.start()
+            return start_at + match.start(), start_at + match.end()
     return None
+
+
+def find_statement_start_offset(markdown_text: str, statement: str, *, start_at: int = 0) -> int | None:
+    span = find_statement_span(markdown_text, statement, start_at=start_at)
+    return span[0] if span is not None else None

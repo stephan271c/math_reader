@@ -10,7 +10,7 @@ from doc_processing.statement_verifier.normalize import normalize_statement_text
 from doc_processing.statement_verifier.scoring import score_statements
 
 from .pdf_line_index import normalize_geometry_match_text
-from .statement_offsets import find_statement_start_offset
+from .statement_offsets import find_statement_span
 
 HIGHLIGHT_TOKEN_SET_MIN = 70.0
 HIGHLIGHT_PARTIAL_MIN = 84.0
@@ -34,10 +34,11 @@ SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 @dataclass(frozen=True, slots=True)
-class DocumentRegionSpan:
+class DocumentFragmentSpan:
     start: int
     end: int
-    region: dict[str, Any]
+    block_region: dict[str, Any]
+    line_regions: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,14 +137,60 @@ def merge_regions(region_groups: Iterable[Iterable[dict[str, Any]]]) -> list[dic
     return merged
 
 
-def _build_document_region_spans(
+def _line_regions_to_fragment_spans(
+    *,
+    block_text: str,
+    block_start: int,
+    block_region: dict[str, Any],
+    line_regions: list[dict[str, Any]],
+    pdf_line_index: dict[str, Any] | None,
+) -> list[DocumentFragmentSpan]:
+    if not block_text or not line_regions or not pdf_line_index:
+        return []
+
+    indexed_lines = pdf_line_index.get("lines", [])
+    fragments: list[DocumentFragmentSpan] = []
+    cursor = 0
+
+    for line_region in line_regions:
+        global_line_index = line_region.get("global_line_index")
+        if not isinstance(global_line_index, int) or not (0 <= global_line_index < len(indexed_lines)):
+            return []
+
+        line = indexed_lines[global_line_index]
+        line_text = line.get("text")
+        if not isinstance(line_text, str) or not line_text.strip():
+            return []
+
+        span = find_statement_span(block_text, line_text, start_at=cursor)
+        if span is None:
+            span = find_statement_span(block_text, line_text)
+        if span is None:
+            return []
+
+        local_start, local_end = span
+        cursor = max(cursor, local_end)
+        fragments.append(
+            DocumentFragmentSpan(
+                start=block_start + local_start,
+                end=block_start + local_end,
+                block_region=block_region,
+                line_regions=(line_region,),
+            )
+        )
+
+    return fragments
+
+
+def _build_document_fragment_spans(
     document_markdown: str,
     bbox_index: dict[str, Any] | None,
-) -> list[DocumentRegionSpan]:
+    pdf_line_index: dict[str, Any] | None,
+) -> list[DocumentFragmentSpan]:
     if not document_markdown or not bbox_index:
         return []
 
-    spans: list[DocumentRegionSpan] = []
+    fragments: list[DocumentFragmentSpan] = []
     cursor = 0
 
     for block in bbox_index.get("blocks", []):
@@ -153,15 +200,45 @@ def _build_document_region_spans(
         if not isinstance(content, str) or not content.strip():
             continue
 
-        start = find_statement_start_offset(document_markdown, content, start_at=cursor)
-        if start is None:
+        block_span = find_statement_span(document_markdown, content, start_at=cursor)
+        if block_span is None:
+            block_span = find_statement_span(document_markdown, content)
+        if block_span is None:
             continue
 
-        end = start + len(content)
+        start, end = block_span
         cursor = max(cursor, end)
-        spans.append(DocumentRegionSpan(start=start, end=end, region=block_to_region(block)))
+        block_region = block_to_region(block)
+        line_regions = tuple(
+            match_text_to_line_regions(
+                content,
+                pdf_line_index,
+                bbox_regions=[block_region],
+                topk=1,
+            )
+        )
 
-    return spans
+        line_fragments = _line_regions_to_fragment_spans(
+            block_text=content,
+            block_start=start,
+            block_region=block_region,
+            line_regions=list(line_regions),
+            pdf_line_index=pdf_line_index,
+        )
+        if line_fragments:
+            fragments.extend(line_fragments)
+            continue
+
+        fragments.append(
+            DocumentFragmentSpan(
+                start=start,
+                end=end,
+                block_region=block_region,
+                line_regions=line_regions,
+            )
+        )
+
+    return fragments
 
 
 def _bbox_to_tuple(
@@ -853,7 +930,11 @@ class LayoutRegionResolver:
         self.document_markdown = document_markdown
         self.bbox_index = bbox_index
         self.pdf_line_index = pdf_line_index
-        self.document_region_spans = _build_document_region_spans(document_markdown, bbox_index)
+        self.document_fragment_spans = _build_document_fragment_spans(
+            document_markdown,
+            bbox_index,
+            pdf_line_index,
+        )
 
     def regions_for_text(
         self,
@@ -884,8 +965,8 @@ class LayoutRegionResolver:
             and 0 <= start < end <= len(self.document_markdown)
         ):
             overlapping = [
-                item.region
-                for item in self.document_region_spans
+                item.block_region
+                for item in self.document_fragment_spans
                 if item.start < end and item.end > start
             ]
             if overlapping:
@@ -912,6 +993,19 @@ class LayoutRegionResolver:
         bbox_regions: list[dict[str, Any]] | None = None,
         topk: int = 1,
     ) -> list[dict[str, Any]]:
+        if (
+            isinstance(start, int)
+            and isinstance(end, int)
+            and 0 <= start < end <= len(self.document_markdown)
+        ):
+            overlapping_line_regions = merge_regions(
+                fragment.line_regions
+                for fragment in self.document_fragment_spans
+                if fragment.start < end and fragment.end > start and fragment.line_regions
+            )
+            if overlapping_line_regions:
+                return overlapping_line_regions
+
         if bbox_regions is None:
             bbox_regions = self.regions_for_span(
                 start,
