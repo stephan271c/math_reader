@@ -1,0 +1,141 @@
+"use client";
+
+import { useSettingsStore } from "@/lib/settings-store";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "./ui/dialog";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { Settings } from "lucide-react";
+import { ScrollArea } from "./ui/scroll-area";
+
+export function SettingsDialog() {
+  const {
+    agentApiKey,
+    agentModel,
+    agentBaseUrl,
+    extractionApiKey,
+    extractionModel,
+    extractionBaseUrl,
+    setAgentSettings,
+    setExtractionSettings,
+  } = useSettingsStore();
+
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button variant="ghost" size="icon" title="Settings">
+          <Settings className="w-5 h-5 text-muted-foreground" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+        <DialogHeader>
+          <DialogTitle>Configuration</DialogTitle>
+          <DialogDescription>
+            Manage the LLM connections utilized across the application.
+          </DialogDescription>
+        </DialogHeader>
+
+        <Tabs defaultValue="agent" className="flex-1 overflow-hidden flex flex-col">
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="agent">Agent Pipeline</TabsTrigger>
+            <TabsTrigger value="extraction">Extraction Pipeline</TabsTrigger>
+          </TabsList>
+          
+          <ScrollArea className="flex-1 mt-4">
+            <TabsContent value="agent" className="space-y-6 mt-0 px-1 pb-4">
+              <div className="space-y-4">
+                <div>
+                  <h4 className="text-sm font-medium mb-1">Deep Agent Provider</h4>
+                  <p className="text-sm text-muted-foreground mb-4">
+                    The LLM used for multi-step reasoning and deep answering.
+                  </p>
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="agentApiKey">API Key</Label>
+                  <Input
+                    id="agentApiKey"
+                    type="password"
+                    placeholder="sk-..."
+                    value={agentApiKey}
+                    onChange={(e) => setAgentSettings({ agentApiKey: e.target.value })}
+                  />
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="agentModel">Model Name</Label>
+                  <Input
+                    id="agentModel"
+                    placeholder="e.g. gpt-4o, claude-3-5-sonnet-20241022"
+                    value={agentModel}
+                    onChange={(e) => setAgentSettings({ agentModel: e.target.value })}
+                  />
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="agentBaseUrl">Base URL (Optional)</Label>
+                  <Input
+                    id="agentBaseUrl"
+                    placeholder="e.g. https://openrouter.ai/api/v1"
+                    value={agentBaseUrl}
+                    onChange={(e) => setAgentSettings({ agentBaseUrl: e.target.value })}
+                  />
+                </div>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="extraction" className="space-y-6 mt-0 px-1 pb-4">
+              <div className="space-y-4">
+                <div>
+                  <h4 className="text-sm font-medium mb-1">Statement Extraction Provider</h4>
+                  <p className="text-sm text-muted-foreground mb-4">
+                    The LLM used during the initial document processing pipeline to extract statements.
+                  </p>
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="extractionApiKey">API Key</Label>
+                  <Input
+                    id="extractionApiKey"
+                    type="password"
+                    placeholder="sk-..."
+                    value={extractionApiKey}
+                    onChange={(e) => setExtractionSettings({ extractionApiKey: e.target.value })}
+                  />
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="extractionModel">Model Name</Label>
+                  <Input
+                    id="extractionModel"
+                    placeholder="e.g. gpt-4o-mini"
+                    value={extractionModel}
+                    onChange={(e) => setExtractionSettings({ extractionModel: e.target.value })}
+                  />
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="extractionBaseUrl">Base URL (Optional)</Label>
+                  <Input
+                    id="extractionBaseUrl"
+                    placeholder="e.g. https://openrouter.ai/api/v1"
+                    value={extractionBaseUrl}
+                    onChange={(e) => setExtractionSettings({ extractionBaseUrl: e.target.value })}
+                  />
+                </div>
+              </div>
+            </TabsContent>
+          </ScrollArea>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
+  );
+}

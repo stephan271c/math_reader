@@ -109,6 +109,7 @@ def create_chat_model(
     *,
     settings: Settings | None = None,
     model: str | BaseChatModel | None = None,
+    config: RunnableConfig | None = None,
 ) -> BaseChatModel:
     if isinstance(model, BaseChatModel):
         return model
@@ -117,16 +118,25 @@ def create_chat_model(
     if settings.pdf_chat_test_mode == "echo":
         return EchoChatModel()
 
-    model_name = model or settings.llm_model
+    configurable = config.get("configurable", {}) if config else {}
+    frontend_model = configurable.get("agentModel")
+    frontend_api_key = configurable.get("agentApiKey")
+    frontend_base_url = configurable.get("agentBaseUrl")
+
+    model_name = frontend_model or model
     if not model_name:
-        raise ValueError("LLM_MODEL must be configured for pdf_chat runs.")
-    if not settings.llm_api_key:
-        raise ValueError("LLM_API_KEY must be configured for pdf_chat runs.")
+        raise ValueError("A model name must be provided from the frontend configuration.")
+    
+    api_key = frontend_api_key
+    if not api_key:
+        raise ValueError("An API key must be provided from the frontend configuration.")
+        
+    base_url = frontend_base_url
 
     return ChatOpenAI(
         model=model_name,
-        api_key=settings.llm_api_key,
-        base_url=settings.llm_base_url,
+        api_key=api_key,
+        base_url=base_url,
         timeout=settings.llm_timeout_seconds,
         temperature=0.0,
         max_retries=3,
@@ -391,9 +401,10 @@ def build_pdf_chat_tools(
 def create_pdf_deep_agent(
     *,
     model: str | BaseChatModel | None = None,
+    config: RunnableConfig | None = None,
     session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
 ):
-    resolved_model = create_chat_model(model=model)
+    resolved_model = create_chat_model(model=model, config=config)
     tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
     research_subagent: SubAgent = {
         "name": "pdf_researcher",
@@ -427,9 +438,8 @@ def create_pdf_deep_agent(
     )
 
 
-@lru_cache(maxsize=1)
-def get_pdf_deep_agent():
-    return create_pdf_deep_agent()
+def get_pdf_deep_agent(config: RunnableConfig | None = None):
+    return create_pdf_deep_agent(config=config)
 
 
 def _serialize_retrieval_result(item: RetrievalResult) -> dict[str, Any]:

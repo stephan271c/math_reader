@@ -19,6 +19,8 @@ import { usePdfViewer } from "@/providers/PdfViewer";
 import { getContentString } from "@/components/thread/utils";
 import { cn } from "@/lib/utils";
 
+import { SettingsDialog } from "@/components/settings-dialog";
+
 type SidebarMode = "threads" | "projects";
 
 export function NavigationSidebar(props: { onNavigate?: () => void }) {
@@ -93,9 +95,11 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                 </h2>
               </div>
               <div className="flex items-center gap-2">
+                <SettingsDialog />
                 <Button
                   variant="ghost"
                   size="icon"
+                  title="New Thread"
                   onClick={() => setThreadId(null)}
                 >
                   <SquarePen className="size-4" />

@@ -112,7 +112,10 @@ async def _run_llm_extraction(
     if not system_prompt:
         raise ValueError(f"Prompt file is empty: {prompt_path}")
 
-    client = get_client()
+    client = get_client(
+        api_key=config.api_key,
+        base_url=config.base_url,
+    )
     semaphore = asyncio.Semaphore(max(1, config.concurrency))
     try:
         tasks: list[asyncio.Task[dict[str, Any]]] = []

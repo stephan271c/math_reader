@@ -29,6 +29,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
+import { useSettingsStore } from "@/lib/settings-store";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -78,6 +79,7 @@ export function ChatPanel() {
   const [firstTokenReceived, setFirstTokenReceived] = useState(false);
   const { projectId, selectedDocumentIds } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
+  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
 
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -139,12 +141,18 @@ export function ChatPanel() {
 
     const toolMessages = ensureToolCallsHaveResponses(stream.messages);
     const scope = buildConfigurableScope(projectId, selectedDocumentIds);
+    const configurableWithSettings = {
+      ...scope,
+      agentApiKey,
+      agentModel,
+      agentBaseUrl,
+    };
 
     stream.submit(
       buildSubmitPayload([...toolMessages, newHumanMessage], pendingSelection),
       {
         config: {
-          configurable: scope,
+          configurable: configurableWithSettings,
         },
         streamMode: ["values"],
         optimisticValues: (prev: StateType) => ({
@@ -169,10 +177,17 @@ export function ChatPanel() {
     setFirstTokenReceived(false);
 
     const scope = buildConfigurableScope(projectId, selectedDocumentIds);
+    const configurableWithSettings = {
+      ...scope,
+      agentApiKey,
+      agentModel,
+      agentBaseUrl,
+    };
+
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,
       config: {
-        configurable: scope,
+        configurable: configurableWithSettings,
       },
       streamMode: ["values"],
     });

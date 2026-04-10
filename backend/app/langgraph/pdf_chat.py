@@ -24,9 +24,9 @@ def create_graph(*, checkpointer: object | None = None, agent: Any | None = None
         state: PdfChatState,
         config: RunnableConfig,
     ) -> PdfChatState:
-        resolved_agent = agent or get_pdf_deep_agent()
-        prior_messages = state.get("messages", [])
         resolved_config = config or get_config()
+        resolved_agent = agent or get_pdf_deep_agent(config=resolved_config)
+        prior_messages = state.get("messages", [])
         scope = extract_scope(resolved_config)
         next_config = dict(resolved_config or {})
         context: PdfChatContext = {

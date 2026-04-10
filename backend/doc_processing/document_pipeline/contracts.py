@@ -12,6 +12,8 @@ from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import
 class ExtractionConfig:
     provider: str = "llm"
     model: str = DEFAULT_MODEL
+    api_key: str | None = None
+    base_url: str | None = None
     prompt_file: Path = PROMPTS_ROOT / "extract_statements.md"
     concurrency: int = DEFAULT_CONCURRENCY
     delay_seconds: float = DEFAULT_DELAY_SECONDS

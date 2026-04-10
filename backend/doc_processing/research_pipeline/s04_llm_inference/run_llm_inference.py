@@ -250,10 +250,11 @@ async def process_files_async(
     prompt_file: Path,
     model: str = DEFAULT_MODEL,
     delay: float = DEFAULT_DELAY_SECONDS,
-    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
     concurrency: int = DEFAULT_CONCURRENCY,
     dry_run: bool = False,
     skip_existing: bool = True,
+    api_key: str | None = None,
+    base_url: str | None = None,
 ) -> tuple[int, int, int]:
     """Process all split markdown files with concurrency.
     
@@ -311,7 +312,7 @@ async def process_files_async(
         return 0, skipped, 0
     
     # Initialize client
-    client = get_client()
+    client = get_client(api_key=api_key, base_url=base_url)
     
     # Create semaphore for concurrency control
     semaphore = asyncio.Semaphore(concurrency)
@@ -438,6 +439,18 @@ Examples:
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        default=None,
+        help="Optional LiteLLM API key override",
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Optional LiteLLM base URL override",
+    )
     
     args = parser.parse_args()
     
@@ -466,9 +479,10 @@ Examples:
                 model=args.model,
                 delay=args.delay,
                 delay_after_request=args.delay_after_request,
-                concurrency=args.concurrency,
                 dry_run=args.dry_run,
                 skip_existing=not args.force,
+                api_key=args.api_key,
+                base_url=args.base_url,
             )
         )
         

@@ -67,25 +67,25 @@ def setup_signal_handlers(active_logger: logging.Logger | None = None) -> None:
     signal.signal(signal.SIGTERM, signal_handler)
 
 
-def get_client() -> LiteLLMClientConfig:
-    """Create a LiteLLM client config using the repo's environment settings."""
-    api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+def get_client(
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    custom_llm_provider: str | None = None,
+) -> LiteLLMClientConfig:
     if not api_key:
-        raise ValueError(
-            "LLM_API_KEY (or OPENROUTER_API_KEY) not found in environment. "
-            "Please add it to your .env file."
-        )
+        raise ValueError("An API key must be dynamically provided from the frontend configuration.")
 
-    base_url = os.getenv("LLM_BASE_URL", "https://api.z.ai/api/coding/paas/v4")
-    custom_llm_provider = os.getenv("LITELLM_CUSTOM_PROVIDER", "openai")
+    resolved_base_url = base_url
+    resolved_custom_provider = custom_llm_provider or "openai"
     return LiteLLMClientConfig(
         api_key=api_key,
-        base_url=base_url,
+        base_url=resolved_base_url,
         extra_headers={
             "HTTP-Referer": "https://github.com/arxiv-coding-agent",
             "X-Title": "ArXiv Coding Agent",
         },
-        custom_llm_provider=custom_llm_provider,
+        custom_llm_provider=resolved_custom_provider,
         thinking={"type": "enabled"},
     )
 
