@@ -5,6 +5,7 @@ export interface ViewerDocumentSnapshot {
   name?: string;
   status: ViewerDocumentStatus;
   error: string | null;
+  uploadStatus?: "uploading" | "synced" | "error";
 }
 
 export interface ViewerState {

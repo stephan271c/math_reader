@@ -4,14 +4,19 @@ import { useEffect, useMemo, useState } from "react";
 import { useQueryState } from "nuqs";
 import {
   ArrowLeft,
+  CheckCircle2,
   ExternalLink,
   FolderOpen,
+  Loader2,
   MessageSquareText,
+  RefreshCw,
   SquarePen,
+  Upload,
   X,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { DocumentUpload } from "@/components/document-upload";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProject } from "@/providers/Project";
 import { useThreads } from "@/providers/Thread";
@@ -33,6 +38,8 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const {
     viewerState,
     openDocument,
+    openLocalDocument,
+    retryUpload,
     activateDocument,
     closeDocument,
     isReady,
@@ -209,12 +216,23 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               </select>
             </div>
 
+            <div className="mt-4">
+              <DocumentUpload
+                onFileSelected={(file) => {
+                  void openLocalDocument(file);
+                  props.onNavigate?.();
+                }}
+                disabled={!isReady}
+              />
+            </div>
+
             <div className="mt-4 flex flex-col gap-3">
-              {projectDocuments.length === 0 && (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-5 text-sm text-slate-600">
-                  No documents are linked to this project yet.
-                </div>
-              )}
+              {projectDocuments.length === 0 &&
+                viewerState.openDocumentIds.length === 0 && (
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-5 text-sm text-slate-600">
+                    No documents are linked to this project yet.
+                  </div>
+                )}
 
               {projectDocuments.map((document) => {
                 const isOpen = viewerState.openDocumentIds.includes(
@@ -300,6 +318,91 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                   </div>
                 );
               })}
+
+              {viewerState.openDocumentIds
+                .filter((id) => !projectDocuments.some((doc) => doc.id === id))
+                .map((tempId) => {
+                  const doc = viewerState.documents[tempId];
+                  if (!doc) return null;
+                  const isActive =
+                    viewerState.activeDocumentId === tempId;
+
+                  return (
+                    <div
+                      key={tempId}
+                      className={cn(
+                        "rounded-2xl border bg-white p-4 shadow-sm transition-colors",
+                        isActive
+                          ? "border-[#2F6868]/50 bg-[#2F6868]/6"
+                          : "border-slate-200",
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate text-sm font-semibold text-slate-900">
+                              {doc.name}
+                            </p>
+                            {doc.uploadStatus === "uploading" && (
+                              <Loader2 className="size-3.5 animate-spin text-slate-400" />
+                            )}
+                            {doc.uploadStatus === "synced" && (
+                              <CheckCircle2 className="size-3.5 text-emerald-500" />
+                            )}
+                            {doc.uploadStatus === "error" && (
+                              <button
+                                type="button"
+                                className="rounded p-0.5 text-amber-500 transition-colors hover:bg-amber-50 hover:text-amber-600"
+                                onClick={() => retryUpload(tempId)}
+                                title="Retry upload"
+                              >
+                                <RefreshCw className="size-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs uppercase tracking-[0.16em] text-slate-500">
+                            {doc.status === "loading"
+                              ? "loading"
+                              : doc.uploadStatus === "uploading"
+                                ? "uploading…"
+                                : doc.uploadStatus === "error"
+                                  ? "local only"
+                                  : doc.uploadStatus === "synced"
+                                    ? "synced"
+                                    : doc.status}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="rounded-full p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                          onClick={() => void closeDocument(tempId)}
+                          aria-label={`Close ${doc.name}`}
+                        >
+                          <X className="size-4" />
+                        </button>
+                      </div>
+
+                      <div className="mt-4 flex items-center gap-2">
+                        {isActive ? (
+                          <Button size="sm" variant="secondary" disabled>
+                            Active
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              activateDocument(tempId);
+                              props.onNavigate?.();
+                            }}
+                          >
+                            Activate
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           </div>
         </>

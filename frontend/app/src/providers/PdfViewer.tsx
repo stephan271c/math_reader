@@ -20,7 +20,7 @@ import {
 } from "@embedpdf/react-pdf-viewer";
 import { toast } from "sonner";
 
-import { fetchDocumentPdfBuffer, type DocumentRead } from "@/lib/backend-api";
+import { fetchDocumentPdfBuffer, uploadDocument, type DocumentRead } from "@/lib/backend-api";
 import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import { type RegionGeometry } from "@/lib/pdf-highlights";
 import {
@@ -41,9 +41,12 @@ interface PdfViewerContextType {
   isReady: boolean;
   onViewerReady: (registry: PluginRegistry) => void;
   openDocument: (document: DocumentRead) => Promise<void>;
+  openLocalDocument: (file: File) => Promise<string | null>;
+  retryUpload: (viewerDocumentId: string) => void;
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
+  resolveDocumentId: (viewerId: string) => string;
   highlightDocumentRegions: (
     documentId: string,
     regions: RegionGeometry[],
@@ -182,6 +185,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
     {},
   );
+  const idMapRef = useRef<Map<string, string>>(new Map());
+  const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
+  const fileCacheRef = useRef<Map<string, File>>(new Map());
 
   const {
     apiUrl,
@@ -189,6 +195,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectDocuments,
     selectedDocumentIds,
     setSelectedDocumentIds,
+    refreshProjectDocuments,
   } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
 
@@ -256,7 +263,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       hydratedProjectRef.current === projectId ||
       selectedDocumentIds.length === 0
     ) {
-      setSelectedDocumentIds(nextState.openDocumentIds);
+      const resolvedIds = nextState.openDocumentIds.map(
+        (id) => idMapRef.current.get(id) ?? id,
+      );
+      setSelectedDocumentIds(resolvedIds);
     }
   }, [projectId, selectedDocumentIds.length, setSelectedDocumentIds]);
 
@@ -461,6 +471,171 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [apiUrl, setSelectedDocumentIds, syncFromManager],
   );
 
+  const openLocalDocument = useCallback(
+    async (file: File): Promise<string | null> => {
+      const docManager = docManagerRef.current;
+      if (!docManager) {
+        toast.error("PDF viewer is still initializing.");
+        return null;
+      }
+
+      const tempId = crypto.randomUUID();
+
+      try {
+        const buffer = await file.arrayBuffer();
+        bufferCacheRef.current.set(tempId, buffer);
+        fileCacheRef.current.set(tempId, file);
+
+        const nextOrder = [...docManager.getDocumentOrder(), tempId];
+        setViewerState((current) =>
+          upsertViewerDocument(applyViewerDocumentOrder(current, nextOrder), {
+            id: tempId,
+            name: file.name,
+            status: "loading",
+            error: null,
+            uploadStatus: "uploading",
+          }),
+        );
+        setSelectedDocumentIds(nextOrder);
+
+        await docManager
+          .openDocumentBuffer({
+            buffer,
+            name: file.name,
+            documentId: tempId,
+            autoActivate: true,
+          })
+          .toPromise();
+
+        syncFromManager();
+
+        // Fire-and-forget background upload
+        if (projectId) {
+          void uploadDocument(apiUrl, projectId, file, file.name)
+            .then((doc) => {
+              idMapRef.current.set(tempId, doc.id);
+              setViewerState((current) =>
+                upsertViewerDocument(current, {
+                  id: tempId,
+                  name: current.documents[tempId]?.name ?? file.name,
+                  status: current.documents[tempId]?.status ?? "loaded",
+                  error: null,
+                  uploadStatus: "synced",
+                }),
+              );
+              refreshProjectDocuments();
+              toast.success("Upload complete", {
+                description: `${file.name} is now synced to the project.`,
+              });
+              syncFromManager();
+            })
+            .catch((error) => {
+              const message =
+                error instanceof Error ? error.message : "Upload failed.";
+              setViewerState((current) =>
+                upsertViewerDocument(current, {
+                  id: tempId,
+                  name: current.documents[tempId]?.name ?? file.name,
+                  status: current.documents[tempId]?.status ?? "loaded",
+                  error: null,
+                  uploadStatus: "error",
+                }),
+              );
+              toast.error("Upload failed", {
+                description:
+                  "The PDF is viewable locally, but could not be saved to the project.",
+              });
+            });
+        } else {
+          setViewerState((current) =>
+            upsertViewerDocument(current, {
+              id: tempId,
+              name: file.name,
+              status: current.documents[tempId]?.status ?? "loaded",
+              error: null,
+              uploadStatus: "error",
+            }),
+          );
+          toast.info("No project selected — PDF is viewable locally only.");
+        }
+
+        return tempId;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Unable to open the PDF.";
+        setViewerState((current) =>
+          upsertViewerDocument(current, {
+            id: tempId,
+            name: file.name,
+            status: "error",
+            error: message,
+            uploadStatus: "error",
+          }),
+        );
+        syncFromManager();
+        toast.error("Failed to open PDF", { description: message });
+        return null;
+      }
+    },
+    [apiUrl, projectId, refreshProjectDocuments, setSelectedDocumentIds, syncFromManager],
+  );
+
+  const retryUpload = useCallback(
+    (viewerDocumentId: string) => {
+      const file = fileCacheRef.current.get(viewerDocumentId);
+      if (!file || !projectId) return;
+
+      setViewerState((current) =>
+        upsertViewerDocument(current, {
+          id: viewerDocumentId,
+          name: current.documents[viewerDocumentId]?.name ?? file.name,
+          status: current.documents[viewerDocumentId]?.status ?? "loaded",
+          error: null,
+          uploadStatus: "uploading",
+        }),
+      );
+
+      void uploadDocument(apiUrl, projectId, file, file.name)
+        .then((doc) => {
+          idMapRef.current.set(viewerDocumentId, doc.id);
+          setViewerState((current) =>
+            upsertViewerDocument(current, {
+              id: viewerDocumentId,
+              name: current.documents[viewerDocumentId]?.name ?? file.name,
+              status: current.documents[viewerDocumentId]?.status ?? "loaded",
+              error: null,
+              uploadStatus: "synced",
+            }),
+          );
+          refreshProjectDocuments();
+          toast.success("Upload complete", {
+            description: `${file.name} is now synced to the project.`,
+          });
+          syncFromManager();
+        })
+        .catch(() => {
+          setViewerState((current) =>
+            upsertViewerDocument(current, {
+              id: viewerDocumentId,
+              name: current.documents[viewerDocumentId]?.name ?? file.name,
+              status: current.documents[viewerDocumentId]?.status ?? "loaded",
+              error: null,
+              uploadStatus: "error",
+            }),
+          );
+          toast.error("Upload failed", {
+            description: "Could not save to the project.",
+          });
+        });
+    },
+    [apiUrl, projectId, refreshProjectDocuments, syncFromManager],
+  );
+
+  const resolveDocumentId = useCallback(
+    (viewerId: string): string => idMapRef.current.get(viewerId) ?? viewerId,
+    [],
+  );
+
   const highlightDocumentRegions = useCallback(
     async (documentId: string, regions: RegionGeometry[]) => {
       const docManager = docManagerRef.current;
@@ -557,6 +732,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         return;
       }
       await docManager.closeDocument(documentId).toPromise();
+      idMapRef.current.delete(documentId);
+      bufferCacheRef.current.delete(documentId);
+      fileCacheRef.current.delete(documentId);
       syncFromManager();
     },
     [syncFromManager],
@@ -577,6 +755,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     setIsReady(false);
     annotationRef.current = null;
     highlightRefs.current = {};
+    idMapRef.current.clear();
+    bufferCacheRef.current.clear();
+    fileCacheRef.current.clear();
     setViewerState(createViewerState());
   }, [clearSubscriptions, projectId, setPendingSelection]);
 
@@ -626,9 +807,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       isReady,
       onViewerReady,
       openDocument,
+      openLocalDocument,
+      retryUpload,
       activateDocument,
       closeDocument,
       isDocumentOpen,
+      resolveDocumentId,
       highlightDocumentRegions,
       clearDocumentHighlights,
     }),
@@ -641,6 +825,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       isReady,
       onViewerReady,
       openDocument,
+      openLocalDocument,
+      retryUpload,
+      resolveDocumentId,
       viewerKey,
       viewerState,
     ],

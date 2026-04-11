@@ -36,6 +36,7 @@ interface ProjectContextType {
   projects: ProjectRead[];
   projectDocuments: DocumentRead[];
   loading: boolean;
+  refreshProjectDocuments: () => void;
 }
 
 const ProjectContext = createContext<ProjectContextType | undefined>(undefined);
@@ -122,6 +123,13 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     setDocumentIdsQuery(serializeDocumentIds(documentIds));
   };
 
+  const refreshProjectDocuments = () => {
+    if (!projectId) return;
+    fetchProjectDocuments(apiUrl, projectId)
+      .then((items) => setProjectDocuments(items))
+      .catch(console.error);
+  };
+
   return (
     <ProjectContext.Provider
       value={{
@@ -134,6 +142,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         projects,
         projectDocuments,
         loading,
+        refreshProjectDocuments,
       }}
     >
       {children}

@@ -1,12 +1,35 @@
 "use client";
 
+import { useCallback } from "react";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { PDFViewer } from "@embedpdf/react-pdf-viewer";
+import { toast } from "sonner";
 
 import { usePdfViewer } from "@/providers/PdfViewer";
 
 export function PdfViewerCenter() {
-  const { viewerKey, viewerRef, viewerState, onViewerReady } = usePdfViewer();
+  const { viewerKey, viewerRef, viewerState, onViewerReady, openLocalDocument } =
+    usePdfViewer();
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const file = e.dataTransfer.files[0];
+      if (!file) return;
+      if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+        toast.error("Only PDF files are supported.");
+        return;
+      }
+      void openLocalDocument(file);
+    },
+    [openLocalDocument],
+  );
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  }, []);
 
   return (
     <div className="relative h-full overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
@@ -49,7 +72,11 @@ export function PdfViewerCenter() {
       />
 
       {viewerState.openDocumentIds.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]">
+        <div
+          className="pointer-events-auto absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_top,rgba(47,104,104,0.08),transparent_45%),linear-gradient(180deg,rgba(248,250,252,0.7),rgba(255,255,255,0.96))]"
+          onDrop={handleDrop}
+          onDragOver={handleDragOver}
+        >
           <div className="max-w-md rounded-3xl border border-dashed border-slate-300 bg-white/90 px-6 py-7 text-center shadow-sm backdrop-blur">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#2F6868]/10 text-[#2F6868]">
               <PanelsTopLeft className="size-7" />
@@ -58,8 +85,8 @@ export function PdfViewerCenter() {
               Open a paper to start reading
             </h2>
             <p className="mt-2 text-sm leading-6 text-slate-600">
-              Use the left sidebar to open project documents. Each open tab
-              stays in the chat scope until you close it.
+              Drop a PDF here, or use the sidebar to open project documents.
+              Each open tab stays in the chat scope until you close it.
             </p>
             <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
               <FileText className="size-4" />

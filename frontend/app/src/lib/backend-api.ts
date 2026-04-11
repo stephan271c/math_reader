@@ -31,6 +31,27 @@ export async function fetchProjectDocuments(
   );
 }
 
+export async function uploadDocument(
+  apiUrl: string,
+  projectId: string,
+  file: File,
+  title?: string,
+): Promise<DocumentRead> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (title) {
+    formData.append("title", title);
+  }
+  const response = await fetch(
+    `${apiUrl}/api/v1/projects/${projectId}/documents/upload`,
+    { method: "POST", body: formData },
+  );
+  if (!response.ok) {
+    throw new Error(`Upload failed: ${response.status}`);
+  }
+  return response.json() as Promise<DocumentRead>;
+}
+
 export async function fetchDocumentPdfBuffer(
   documentId: string,
   apiUrl: string,
