@@ -199,11 +199,11 @@ export function ChatPanel() {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white">
-      <div className="border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+    <div className="flex h-full w-full min-h-0 flex-col overflow-hidden bg-transparent">
+      <div className="border-b border-slate-200 bg-white/40 px-4 py-3 backdrop-blur">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2">
+            <div className="rounded-xl border border-slate-200 bg-white/80 p-2">
               <LangGraphLogoSVG width={24} height={24} />
             </div>
             <div className="min-w-0">

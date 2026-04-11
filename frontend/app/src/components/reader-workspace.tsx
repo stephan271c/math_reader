@@ -32,12 +32,12 @@ export function ReaderWorkspace() {
     : null;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(47,104,104,0.14),transparent_28%),radial-gradient(circle_at_top_right,rgba(15,23,42,0.08),transparent_22%),linear-gradient(180deg,#f7fafc_0%,#eef4f7_100%)] text-slate-950">
-      <aside className="hidden h-full w-[320px] shrink-0 border-r border-white/70 bg-white/78 backdrop-blur-xl lg:flex">
+    <div className="flex h-screen w-full overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(47,104,104,0.14),transparent_28%),radial-gradient(circle_at_top_right,rgba(15,23,42,0.08),transparent_22%),linear-gradient(180deg,#f7fafc_0%,#eef4f7_100%)] text-slate-950">
+      <aside className="z-10 hidden h-full w-[320px] shrink-0 border-r border-white/70 bg-white/78 backdrop-blur-xl lg:flex">
         <NavigationSidebar />
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col z-0">
         <div className="border-b border-white/70 bg-white/60 px-3 py-3 backdrop-blur lg:hidden">
           <div className="flex items-center justify-between gap-3">
             <Button
@@ -67,8 +67,8 @@ export function ReaderWorkspace() {
           </div>
         </div>
 
-        <main className="min-h-0 flex-1 p-3 lg:p-4">
-          <div className="h-full min-h-0">
+        <main className="min-h-0 min-w-0 flex-1 p-3 lg:p-4">
+          <div className="h-full min-h-0 min-w-0">
             <PdfViewerCenter />
           </div>
         </main>
@@ -76,7 +76,7 @@ export function ReaderWorkspace() {
 
       <aside
         className={cn(
-          "hidden h-full shrink-0 border-l border-white/70 bg-white/82 backdrop-blur-xl lg:flex",
+          "z-10 hidden h-full shrink-0 border-l border-white/70 bg-white/82 backdrop-blur-xl lg:flex",
           "w-[420px] xl:w-[460px]",
         )}
       >
