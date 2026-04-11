@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
 from app.models.project import ProjectDocument
+from app.services.embedding import embed_texts
 
 
 class DocumentsRepository:
@@ -136,7 +138,9 @@ class DocumentsRepository:
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
-        for chunk in chunks:
+        texts = [str(chunk["text"]) for chunk in chunks]
+        embeddings = await asyncio.to_thread(embed_texts, texts)
+        for chunk, embedding in zip(chunks, embeddings):
             self.session.add(
                 DocumentChunk(
                     document_id=document_id,
@@ -144,6 +148,7 @@ class DocumentsRepository:
                     text=str(chunk["text"]),
                     source_offsets=chunk.get("source_offsets"),
                     metadata_json=chunk.get("metadata_json"),
+                    embedding=embedding,
                 )
             )
         await self.session.flush()

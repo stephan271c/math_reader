@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     )
     sync_database_url: str | None = None
     sql_echo: bool = False
-    pgvector_dimensions: int = 1536
+    pgvector_dimensions: int = 1024
+    embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     llm_model: str | None = None
     llm_api_key: str | None = None
     llm_base_url: str = "example.com"

@@ -26,7 +26,7 @@ def _json_type(dialect_name: str):
 
 def _embedding_type(dialect_name: str):
     if dialect_name == "postgresql":
-        return Vector(1536)
+        return Vector(1024)
     return sa.JSON()
 
 
