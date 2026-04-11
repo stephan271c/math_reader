@@ -28,16 +28,16 @@ export function ReaderWorkspace() {
     [projectId, projects],
   );
   const activeDocument = viewerState.activeDocumentId
-    ? viewerState.documents[viewerState.activeDocumentId]
+    ? viewerState.documents?.[viewerState.activeDocumentId] ?? null
     : null;
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(47,104,104,0.14),transparent_28%),radial-gradient(circle_at_top_right,rgba(15,23,42,0.08),transparent_22%),linear-gradient(180deg,#f7fafc_0%,#eef4f7_100%)] text-slate-950">
-      <aside className="z-10 hidden h-full w-[320px] shrink-0 border-r border-white/70 bg-white/78 backdrop-blur-xl lg:flex">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-workspace-gradient text-slate-950 lg:grid lg:grid-cols-[320px_minmax(0,1fr)_420px] xl:grid-cols-[320px_minmax(0,1fr)_460px]">
+      <aside className="relative z-20 hidden h-full w-[320px] shrink-0 overflow-hidden border-r border-white/70 bg-white/78 backdrop-blur-xl lg:flex">
         <NavigationSidebar />
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col z-0">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col transform overflow-hidden">
         <div className="border-b border-white/70 bg-white/60 px-3 py-3 backdrop-blur lg:hidden">
           <div className="flex items-center justify-between gap-3">
             <Button
@@ -76,7 +76,7 @@ export function ReaderWorkspace() {
 
       <aside
         className={cn(
-          "z-10 hidden h-full shrink-0 border-l border-white/70 bg-white/82 backdrop-blur-xl lg:flex",
+          "relative z-20 hidden h-full shrink-0 border-l border-white/70 bg-white/82 backdrop-blur-xl lg:flex",
           "w-[420px] xl:w-[460px]",
         )}
       >
@@ -86,7 +86,7 @@ export function ReaderWorkspace() {
       <Sheet open={leftMobileOpen} onOpenChange={setLeftMobileOpen}>
         <SheetContent
           side="left"
-          className="w-[92vw] max-w-none p-0 sm:max-w-md"
+          className="flex w-[92vw] max-w-none flex-col p-0 sm:max-w-md"
         >
           <SheetHeader className="border-b border-slate-200">
             <SheetTitle>Navigation</SheetTitle>
@@ -100,7 +100,7 @@ export function ReaderWorkspace() {
       <Sheet open={chatMobileOpen} onOpenChange={setChatMobileOpen}>
         <SheetContent
           side="right"
-          className="w-[96vw] max-w-none p-0 sm:max-w-xl"
+          className="flex w-[96vw] max-w-none flex-col p-0 sm:max-w-xl"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>Chat</SheetTitle>

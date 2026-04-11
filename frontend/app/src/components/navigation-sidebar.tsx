@@ -89,20 +89,20 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white/90">
+    <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
       {mode === "threads" ? (
         <>
-          <div className="border-b border-slate-200 px-4 py-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-[0.24em] text-slate-500">
-                  Navigation
+          <div className="border-b border-slate-200 px-3 py-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold uppercase tracking-wider text-slate-500">
+                  History
                 </p>
-                <h2 className="text-xl font-semibold text-slate-900">
+                <h2 className="truncate text-xl font-semibold text-slate-900">
                   Threads
                 </h2>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1">
                 <SettingsDialog />
                 <Button
                   variant="ghost"
