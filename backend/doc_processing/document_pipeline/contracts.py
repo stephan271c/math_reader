@@ -3,21 +3,26 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from doc_processing.llm_io.litellm_client import DEFAULT_CONCURRENCY, DEFAULT_DELAY_AFTER_REQUEST, DEFAULT_DELAY_SECONDS
 from project_paths import PROMPTS_ROOT
-from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import DEFAULT_CHUNK_LIMIT
-from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import DEFAULT_MODEL
+
+# ── Pipeline-specific defaults (owned here, not imported) ──────────────
+_DEFAULT_MODEL = "GLM-5"
+_DEFAULT_CHUNK_LIMIT = 30_000
+_DEFAULT_CONCURRENCY = 3
+_DEFAULT_DELAY_SECONDS = 15.0
+_DEFAULT_DELAY_AFTER_REQUEST = 5.0
+
 
 @dataclass(slots=True)
 class ExtractionConfig:
     provider: str = "llm"
-    model: str = DEFAULT_MODEL
+    model: str = _DEFAULT_MODEL
     api_key: str | None = None
     base_url: str | None = None
     prompt_file: Path = PROMPTS_ROOT / "extract_statements.md"
-    concurrency: int = DEFAULT_CONCURRENCY
-    delay_seconds: float = DEFAULT_DELAY_SECONDS
-    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST
+    concurrency: int = _DEFAULT_CONCURRENCY
+    delay_seconds: float = _DEFAULT_DELAY_SECONDS
+    delay_after_request: float = _DEFAULT_DELAY_AFTER_REQUEST
     skip_existing: bool = True
 
 
@@ -33,13 +38,13 @@ class EnrichmentConfig:
 
 @dataclass(slots=True)
 class StatementPipelineConfig:
-    extraction_chunk_limit: int = DEFAULT_CHUNK_LIMIT
+    extraction_chunk_limit: int = _DEFAULT_CHUNK_LIMIT
     extraction: ExtractionConfig = field(default_factory=ExtractionConfig)
     enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
 
 
 @dataclass(slots=True)
 class RAGChunkingConfig:
-    model: str = DEFAULT_MODEL
+    model: str = _DEFAULT_MODEL
     max_chars: int = 4_000
     min_chunk_chars: int = 1_000

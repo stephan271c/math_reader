@@ -1,4 +1,4 @@
-from doc_processing.llm_io.litellm_client import DEFAULT_PROMPT_FILE
+from doc_processing.document_pipeline.contracts import ExtractionConfig
 from project_paths import DATA_ROOT, PROJECT_ROOT, PROMPTS_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT, WORKSPACE_ROOT
 from doc_processing.statement_verifier.cli import build_parser as build_verifier_parser
 from doc_processing.statement_verifier.policy_eval import build_parser as build_policy_eval_parser
@@ -14,7 +14,7 @@ def test_project_roots_are_stable() -> None:
 
 
 def test_prompt_defaults_point_into_backend_project() -> None:
-    assert DEFAULT_PROMPT_FILE == PROMPTS_ROOT / "extract_statements.md"
+    assert ExtractionConfig().prompt_file == PROMPTS_ROOT / "extract_statements.md"
 
 
 def test_cli_defaults_point_to_workspace_roots() -> None:

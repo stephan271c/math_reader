@@ -12,14 +12,10 @@ from dotenv import load_dotenv
 from litellm import acompletion
 from litellm.exceptions import APIConnectionError, APIError, RateLimitError
 
-from project_paths import PROMPTS_ROOT, WORKSPACE_ROOT
+from project_paths import WORKSPACE_ROOT
 
 load_dotenv(WORKSPACE_ROOT / ".env")
 
-DEFAULT_PROMPT_FILE = PROMPTS_ROOT / "extract_statements.md"
-DEFAULT_DELAY_SECONDS = 15.0
-DEFAULT_DELAY_AFTER_REQUEST = 5.0
-DEFAULT_CONCURRENCY = 3
 MAX_RETRIES = 3
 INITIAL_RETRY_DELAY = 10.0
 
@@ -178,10 +174,6 @@ async def send_llm_request(
 
 
 __all__ = [
-    "DEFAULT_CONCURRENCY",
-    "DEFAULT_DELAY_AFTER_REQUEST",
-    "DEFAULT_DELAY_SECONDS",
-    "DEFAULT_PROMPT_FILE",
     "INITIAL_RETRY_DELAY",
     "MAX_RETRIES",
     "get_client",

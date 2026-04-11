@@ -8,7 +8,6 @@ from typing import Any
 
 from doc_processing.llm_io.litellm_client import get_client, send_llm_request
 from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
-    DEFAULT_CHUNK_LIMIT,
     parse_markdown_text,
     split_sections_to_chunks,
 )
@@ -21,7 +20,7 @@ from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resol
     resolve_references,
 )
 
-from .contracts import EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
+from .contracts import _DEFAULT_CHUNK_LIMIT, EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
 from .document_layout import (
     DocumentLayoutContext,
     build_document_layout_context,
@@ -50,7 +49,7 @@ class ExtractionPart:
     payload: dict[str, Any]
 
 
-def _build_markdown_chunks(markdown_text: str, *, limit: int = DEFAULT_CHUNK_LIMIT) -> list[MarkdownChunk]:
+def _build_markdown_chunks(markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LIMIT) -> list[MarkdownChunk]:
     if not markdown_text.strip():
         raise ValueError("OCR markdown output is empty.")
 
