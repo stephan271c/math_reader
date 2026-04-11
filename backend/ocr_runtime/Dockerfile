@@ -1,4 +1,4 @@
-FROM vllm/vllm-openai:nightly
+FROM vllm/vllm-openai:v0.19.0-ubuntu2404
 
 ARG TRANSFORMERS_VERSION="5.5.0"
 

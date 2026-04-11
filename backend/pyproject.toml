@@ -10,7 +10,7 @@ dependencies = [
     "celery[redis]>=5.5.3",
     "deepagents>=0.4.12",
     "fastapi>=0.135.3",
-    "glmocr[selfhosted]",
+    "glmocr[selfhosted]==0.1.5",
     "langchain-openai>=1.1.12",
     "langgraph>=1.1.6",
     "langgraph-checkpoint-postgres>=3.0.5",
@@ -27,9 +27,6 @@ dependencies = [
 
 [tool.uv]
 default-groups = "all"
-
-[tool.uv.sources]
-glmocr = { git = "https://github.com/zai-org/GLM-OCR", rev = "025f3f6d694018d1a1346f2123086f60ce4629c1" }
 
 [dependency-groups]
 research = [

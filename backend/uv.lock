@@ -779,8 +779,8 @@ wheels = [
 
 [[package]]
 name = "glmocr"
-version = "0.1.4"
-source = { git = "https://github.com/zai-org/GLM-OCR?rev=025f3f6d694018d1a1346f2123086f60ce4629c1#025f3f6d694018d1a1346f2123086f60ce4629c1" }
+version = "0.1.5"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pillow" },
@@ -791,6 +791,10 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
     { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b5/0a/1c53e8d52ddc52074307db886c481116aab4b8effeb75955d1fc08b62cdb/glmocr-0.1.5.tar.gz", hash = "sha256:22839b6d7a5dc51c331d1f8f7cfa89b8cda4889cfbb0e4cb64139fa4fb2264da", size = 103617, upload-time = "2026-04-08T06:22:04.993Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/70/04/baff846a7f0c766b8b77f77c797c01ace154f7d8f9884a6a92711341c554/glmocr-0.1.5-py3-none-any.whl", hash = "sha256:9649aec2e70eeb5a8ebed9979092c58ec5c4e075a085fb82c8fa3b04e4e40977", size = 115188, upload-time = "2026-04-08T06:22:03.721Z" },
 ]
 
 [package.optional-dependencies]
@@ -1673,7 +1677,7 @@ requires-dist = [
     { name = "celery", extras = ["redis"], specifier = ">=5.5.3" },
     { name = "deepagents", specifier = ">=0.4.12" },
     { name = "fastapi", specifier = ">=0.135.3" },
-    { name = "glmocr", extras = ["selfhosted"], git = "https://github.com/zai-org/GLM-OCR?rev=025f3f6d694018d1a1346f2123086f60ce4629c1" },
+    { name = "glmocr", extras = ["selfhosted"], specifier = "==0.1.5" },
     { name = "langchain-openai", specifier = ">=1.1.12" },
     { name = "langgraph", specifier = ">=1.1.6" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.0.5" },
