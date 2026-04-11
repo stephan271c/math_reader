@@ -43,6 +43,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     activateDocument,
     closeDocument,
     isReady,
+    resolveDocumentId,
   } = usePdfViewer();
 
   useEffect(() => {
@@ -235,11 +236,16 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                 )}
 
               {projectDocuments.map((document) => {
-                const isOpen = viewerState.openDocumentIds.includes(
-                  document.id,
+                const openDocumentViewerId = viewerState.openDocumentIds.find(
+                  (id) => resolveDocumentId(id) === document.id,
                 );
-                const isActive = viewerState.activeDocumentId === document.id;
-                const viewerDocument = viewerState.documents[document.id];
+                const isOpen = !!openDocumentViewerId;
+                const isActive =
+                  viewerState.activeDocumentId === document.id ||
+                  viewerState.activeDocumentId === openDocumentViewerId;
+                const viewerDocument = openDocumentViewerId
+                  ? viewerState.documents[openDocumentViewerId]
+                  : viewerState.documents[document.id];
 
                 return (
                   <div
@@ -270,7 +276,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         <button
                           type="button"
                           className="rounded-full p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                          onClick={() => void closeDocument(document.id)}
+                          onClick={() => void closeDocument(openDocumentViewerId || document.id)}
                           aria-label={`Close ${document.title}`}
                         >
                           <X className="size-4" />
@@ -301,7 +307,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            activateDocument(document.id);
+                            activateDocument(openDocumentViewerId || document.id);
                             props.onNavigate?.();
                           }}
                         >
@@ -320,7 +326,12 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               })}
 
               {viewerState.openDocumentIds
-                .filter((id) => !projectDocuments.some((doc) => doc.id === id))
+                .filter(
+                  (id) =>
+                    !projectDocuments.some(
+                      (doc) => doc.id === resolveDocumentId(id),
+                    ),
+                )
                 .map((tempId) => {
                   const doc = viewerState.documents[tempId];
                   if (!doc) return null;
