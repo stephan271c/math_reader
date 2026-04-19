@@ -6,9 +6,9 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
-      - postgres_data_18:/var/lib/postgresql/data
+      - postgres_data_18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d math_reader"]
       interval: 5s
@@ -26,6 +26,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  ocr:
+    build:
+      context: ./backend/ocr_runtime
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8080:8080"
+    volumes:
+      - ~/.cache/huggingface:/root/.cache/huggingface
+      - ~/.cache/vllm:/root/.cache/vllm
+      - ./artifacts:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
   celery_worker:
     image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
@@ -51,11 +70,14 @@ services:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/math_reader
       OCR_ENABLED: "true"
       OCR_MANAGE_CONTAINER: "false"
+      OCR_API_HOST: "ocr"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      ocr:
+        condition: service_started
 
 volumes:
   postgres_data_18:

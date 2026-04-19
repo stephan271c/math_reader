@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     langgraph_assistant_id: str = "pdf_chat"
     database_url: str = Field(
-        default="postgresql+asyncpg://postgres:postgres@localhost:5432/math_reader"
+        default="postgresql+asyncpg://postgres:postgres@localhost:5433/math_reader"
     )
     sync_database_url: str | None = None
     sql_echo: bool = False
