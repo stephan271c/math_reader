@@ -125,31 +125,6 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     assert model.temperature == 0.0
 
 
-def test_create_chat_model_normalizes_frontend_base_url() -> None:
-    model = create_chat_model(
-        context={
-            "agentModel": "nvidia/nemotron-3-super-120b-a12b:free",
-            "agentApiKey": "key",
-            "agentBaseUrl": '"https://openrouter.ai/api/v1/chat/completions"',
-        },
-        settings=Settings(llm_model=None, llm_api_key=None),
-    )
-
-    assert model.openai_api_base == "https://openrouter.ai/api/v1"
-
-
-def test_create_chat_model_rejects_malformed_base_url() -> None:
-    with pytest.raises(ValueError, match="Agent base URL"):
-        create_chat_model(
-            context={
-                "agentModel": "model",
-                "agentApiKey": "key",
-                "agentBaseUrl": "openrouter.ai/api/v1",
-            },
-            settings=Settings(llm_model=None, llm_api_key=None),
-        )
-
-
 async def test_scope_helpers_validate_document_membership(client, session_factory, pdf_bytes: bytes) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "LangGraph"})).json()
     document = (

@@ -69,33 +69,8 @@ export function serializeDocumentIds(value: string[]): string {
 }
 
 function blankToNull(value: string | null | undefined): string | null {
-  const trimmed = stripWrappingQuotes(value?.trim());
+  const trimmed = value?.trim();
   return trimmed ? trimmed : null;
-}
-
-function stripWrappingQuotes(value: string | null | undefined): string | null {
-  if (!value) {
-    return null;
-  }
-
-  if (
-    value.length >= 2 &&
-    value[0] === value[value.length - 1] &&
-    (value[0] === '"' || value[0] === "'")
-  ) {
-    return value.slice(1, -1).trim();
-  }
-
-  return value;
-}
-
-function normalizeBaseUrl(value: string | null | undefined): string | null {
-  const trimmed = blankToNull(value);
-  if (!trimmed) {
-    return null;
-  }
-
-  return trimmed.replace(/\/(?:chat\/completions|responses)\/?$/i, "");
 }
 
 export function buildRunContext(
@@ -110,7 +85,7 @@ export function buildRunContext(
     selection,
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
-    agentBaseUrl: normalizeBaseUrl(settings.agentBaseUrl),
+    agentBaseUrl: blankToNull(settings.agentBaseUrl),
   };
 }
 

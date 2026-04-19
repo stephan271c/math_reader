@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import Any
-from urllib.parse import urlparse
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -56,9 +55,9 @@ def create_chat_model(
         return EchoChatModel()
 
     context = context or {}
-    frontend_model = _normalize_optional_text(context.get("agentModel"))
-    frontend_api_key = _normalize_optional_text(context.get("agentApiKey"))
-    frontend_base_url = _normalize_openai_base_url(context.get("agentBaseUrl"))
+    frontend_model = context.get("agentModel")
+    frontend_api_key = context.get("agentApiKey")
+    frontend_base_url = context.get("agentBaseUrl")
 
     model_name = frontend_model or model or settings.llm_model
     if not model_name:
@@ -69,7 +68,7 @@ def create_chat_model(
         raise ValueError("An API key must be provided from the frontend configuration.")
 
     if frontend_base_url:
-        base_url = frontend_base_url
+        base_url = str(frontend_base_url)
     elif frontend_model or frontend_api_key:
         base_url = None
     else:
@@ -88,38 +87,6 @@ def create_chat_model(
             "X-Title": "Math Reader",
         },
     )
-
-
-def _normalize_optional_text(value: Any) -> str | None:
-    if value is None:
-        return None
-
-    text = str(value).strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
-        text = text[1:-1].strip()
-
-    return text or None
-
-
-def _normalize_openai_base_url(value: Any) -> str | None:
-    text = _normalize_optional_text(value)
-    if text is None:
-        return None
-
-    lower_text = text.lower().rstrip("/")
-    for suffix in ("/chat/completions", "/responses"):
-        if lower_text.endswith(suffix):
-            text = text[: -len(suffix)].rstrip("/")
-            break
-
-    parsed = urlparse(text)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError(
-            "Agent base URL must be an absolute HTTP(S) URL such as "
-            "https://openrouter.ai/api/v1."
-        )
-
-    return text.rstrip("/")
 
 
 def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
