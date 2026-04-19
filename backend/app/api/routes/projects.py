@@ -29,7 +29,7 @@ async def create_project(
     payload: ProjectCreate,
     session: AsyncSession = Depends(get_session),
 ) -> ProjectRead:
-    project = await ProjectsRepository(session).create(name=payload.name, description=payload.description)
+    project = await ProjectsRepository(session).create(name=payload.name)
     await session.commit()
     return ProjectRead.model_validate(project)
 
@@ -58,7 +58,7 @@ async def update_project(
     project = await repository.get(project_id)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
-    project = await repository.update(project, name=payload.name, description=payload.description)
+    project = await repository.update(project, name=payload.name)
     await session.commit()
     return ProjectRead.model_validate(project)
 

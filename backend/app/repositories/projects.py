@@ -15,8 +15,8 @@ class ProjectsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def create(self, *, name: str, description: str | None) -> Project:
-        project = Project(name=name, description=description)
+    async def create(self, *, name: str) -> Project:
+        project = Project(name=name)
         self.session.add(project)
         await self.session.flush()
         await self.session.refresh(project)
@@ -37,11 +37,9 @@ class ProjectsRepository:
         )
         return result
 
-    async def update(self, project: Project, *, name: str | None, description: str | None) -> Project:
+    async def update(self, project: Project, *, name: str | None) -> Project:
         if name is not None:
             project.name = name
-        if description is not None:
-            project.description = description
         await self.session.flush()
         await self.session.refresh(project)
         return project

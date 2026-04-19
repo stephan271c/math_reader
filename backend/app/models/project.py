@@ -15,7 +15,6 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[str | None] = mapped_column(String(2000), nullable=True)
 
     document_links: Mapped[list["ProjectDocument"]] = relationship(
         back_populates="project",

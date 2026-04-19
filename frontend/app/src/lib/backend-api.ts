@@ -1,7 +1,6 @@
 export interface ProjectRead {
   id: string;
   name: string;
-  description?: string | null;
 }
 
 export interface DocumentRead {
@@ -18,8 +17,29 @@ async function fetchJson<T>(url: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`Request failed: ${response.status}`);
+  }
+  return response.json() as Promise<T>;
+}
+
 export async function fetchProjects(apiUrl: string): Promise<ProjectRead[]> {
   return fetchJson<ProjectRead[]>(`${apiUrl}/api/v1/projects`);
+}
+
+export async function createProject(
+  apiUrl: string,
+  name: string,
+): Promise<ProjectRead> {
+  return postJson<ProjectRead>(`${apiUrl}/api/v1/projects`, { name });
 }
 
 export async function fetchProjectDocuments(

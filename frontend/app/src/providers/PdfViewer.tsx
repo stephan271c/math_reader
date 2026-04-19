@@ -20,7 +20,11 @@ import {
 } from "@embedpdf/react-pdf-viewer";
 import { toast } from "sonner";
 
-import { fetchDocumentPdfBuffer, uploadDocument, type DocumentRead } from "@/lib/backend-api";
+import {
+  fetchDocumentPdfBuffer,
+  uploadDocument,
+  type DocumentRead,
+} from "@/lib/backend-api";
 import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import { type RegionGeometry } from "@/lib/pdf-highlights";
 import {
@@ -32,6 +36,7 @@ import {
   type ViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import { projectNameFromFileName } from "@/lib/projects";
 import { useProject, useSelection } from "@/providers/Project";
 
 interface PdfViewerContextType {
@@ -195,6 +200,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectDocuments,
     selectedDocumentIds,
     setSelectedDocumentIds,
+    createProject,
     refreshProjectDocuments,
   } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
@@ -363,11 +369,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           provides(): EmbedPdfSelectionCapability;
         } | null
       )?.provides();
-      annotationRef.current = (
-        registry.getPlugin("annotation") as {
-          provides(): AnnotationCapability;
-        } | null
-      )?.provides() ?? null;
+      annotationRef.current =
+        (
+          registry.getPlugin("annotation") as {
+            provides(): AnnotationCapability;
+          } | null
+        )?.provides() ?? null;
 
       unsubscribeRef.current = [
         docManager.onDocumentOpened(() => syncFromManager()),
@@ -479,6 +486,33 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         return null;
       }
 
+      if (!projectId) {
+        try {
+          const project = await createProject(
+            projectNameFromFileName(file.name),
+          );
+          const document = await uploadDocument(
+            apiUrl,
+            project.id,
+            file,
+            file.name,
+          );
+          refreshProjectDocuments(project.id);
+          setSelectedDocumentIds([document.id]);
+          toast.success("Upload complete", {
+            description: `${file.name} is now synced to the project.`,
+          });
+          return document.id;
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "Upload failed.";
+          toast.error("Upload failed", {
+            description: message,
+          });
+          return null;
+        }
+      }
+
       const tempId = crypto.randomUUID();
 
       try {
@@ -509,55 +543,40 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
         syncFromManager();
 
-        // Fire-and-forget background upload
-        if (projectId) {
-          void uploadDocument(apiUrl, projectId, file, file.name)
-            .then((doc) => {
-              idMapRef.current.set(tempId, doc.id);
-              setViewerState((current) =>
-                upsertViewerDocument(current, {
-                  id: tempId,
-                  name: current.documents[tempId]?.name ?? file.name,
-                  status: current.documents[tempId]?.status ?? "loaded",
-                  error: null,
-                  uploadStatus: "synced",
-                }),
-              );
-              refreshProjectDocuments();
-              toast.success("Upload complete", {
-                description: `${file.name} is now synced to the project.`,
-              });
-              syncFromManager();
-            })
-            .catch((error) => {
-              const message =
-                error instanceof Error ? error.message : "Upload failed.";
-              setViewerState((current) =>
-                upsertViewerDocument(current, {
-                  id: tempId,
-                  name: current.documents[tempId]?.name ?? file.name,
-                  status: current.documents[tempId]?.status ?? "loaded",
-                  error: null,
-                  uploadStatus: "error",
-                }),
-              );
-              toast.error("Upload failed", {
-                description:
-                  "The PDF is viewable locally, but could not be saved to the project.",
-              });
+        // Fire-and-forget background upload.
+        void uploadDocument(apiUrl, projectId, file, file.name)
+          .then((doc) => {
+            idMapRef.current.set(tempId, doc.id);
+            setViewerState((current) =>
+              upsertViewerDocument(current, {
+                id: tempId,
+                name: current.documents[tempId]?.name ?? file.name,
+                status: current.documents[tempId]?.status ?? "loaded",
+                error: null,
+                uploadStatus: "synced",
+              }),
+            );
+            refreshProjectDocuments(projectId);
+            toast.success("Upload complete", {
+              description: `${file.name} is now synced to the project.`,
             });
-        } else {
-          setViewerState((current) =>
-            upsertViewerDocument(current, {
-              id: tempId,
-              name: file.name,
-              status: current.documents[tempId]?.status ?? "loaded",
-              error: null,
-              uploadStatus: "error",
-            }),
-          );
-          toast.info("No project selected — PDF is viewable locally only.");
-        }
+            syncFromManager();
+          })
+          .catch(() => {
+            setViewerState((current) =>
+              upsertViewerDocument(current, {
+                id: tempId,
+                name: current.documents[tempId]?.name ?? file.name,
+                status: current.documents[tempId]?.status ?? "loaded",
+                error: null,
+                uploadStatus: "error",
+              }),
+            );
+            toast.error("Upload failed", {
+              description:
+                "The PDF is viewable locally, but could not be saved to the project.",
+            });
+          });
 
         return tempId;
       } catch (error) {
@@ -577,7 +596,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [apiUrl, projectId, refreshProjectDocuments, setSelectedDocumentIds, syncFromManager],
+    [
+      apiUrl,
+      createProject,
+      projectId,
+      refreshProjectDocuments,
+      setSelectedDocumentIds,
+      syncFromManager,
+    ],
   );
 
   const retryUpload = useCallback(
@@ -607,7 +633,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
               uploadStatus: "synced",
             }),
           );
-          refreshProjectDocuments();
+          refreshProjectDocuments(projectId);
           toast.success("Upload complete", {
             description: `${file.name} is now synced to the project.`,
           });
@@ -665,7 +691,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       }
 
       if (!docManager.isDocumentOpen(documentId)) {
-        const document = projectDocuments.find((item) => item.id === documentId);
+        const document = projectDocuments.find(
+          (item) => item.id === documentId,
+        );
         if (!document) {
           toast.error("Document is not available in the current project.");
           return;
@@ -711,7 +739,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       });
 
       highlightRefs.current[documentId] = refs;
-      setViewerState((current) => applyViewerActiveDocument(current, documentId));
+      setViewerState((current) =>
+        applyViewerActiveDocument(current, documentId),
+      );
     },
     [clearDocumentHighlights, openDocument, projectDocuments],
   );
@@ -770,11 +800,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    hydratedProjectRef.current = projectId;
     const bootstrapDocuments = projectDocuments.filter((document) =>
       selectedDocumentIds.includes(document.id),
     );
+    if (!bootstrapDocuments.length) {
+      return;
+    }
 
+    hydratedProjectRef.current = projectId;
     void (async () => {
       for (const document of bootstrapDocuments) {
         // Hydrate URL-selected documents back into viewer tabs on initial load.

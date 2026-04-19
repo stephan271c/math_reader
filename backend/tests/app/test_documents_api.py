@@ -14,9 +14,7 @@ async def test_upload_persists_document_and_artifact(client, session_factory, pd
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = lambda document_id: enqueued.append(str(document_id))
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Project A", "description": None})
-    ).json()
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
     try:
         response = await client.post(

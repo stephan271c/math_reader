@@ -27,3 +27,5 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "document_artifacts",
         "document_chunks",
     }.issubset(tables)
+    project_columns = {column["name"] for column in inspector.get_columns("projects")}
+    assert "description" not in project_columns

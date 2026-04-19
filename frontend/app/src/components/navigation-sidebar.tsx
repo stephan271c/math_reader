@@ -1,22 +1,25 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryState } from "nuqs";
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   ExternalLink,
   FolderOpen,
   Loader2,
   MessageSquareText,
+  Plus,
   RefreshCw,
   SquarePen,
-  Upload,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { DocumentUpload } from "@/components/document-upload";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProject } from "@/providers/Project";
 import { useThreads } from "@/providers/Thread";
@@ -30,9 +33,19 @@ type SidebarMode = "threads" | "projects";
 
 export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const [mode, setMode] = useState<SidebarMode>("threads");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [projectSaving, setProjectSaving] = useState(false);
+  const projectNameInputRef = useRef<HTMLInputElement>(null);
   const [threadId, setThreadId] = useQueryState("threadId");
-  const { projectId, setProjectId, projects, projectDocuments, loading } =
-    useProject();
+  const {
+    projectId,
+    setProjectId,
+    createProject,
+    projects,
+    projectDocuments,
+    loading,
+  } = useProject();
   const { getThreads, threads, setThreads, threadsLoading, setThreadsLoading } =
     useThreads();
   const {
@@ -87,6 +100,35 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       }),
     [threads],
   );
+
+  const showProjectCreateForm =
+    creatingProject || (!loading && projects.length === 0);
+
+  useEffect(() => {
+    if (!showProjectCreateForm) return;
+    projectNameInputRef.current?.focus();
+  }, [showProjectCreateForm]);
+
+  const handleCreateProject = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = projectName.trim();
+    if (!name || projectSaving) return;
+
+    setProjectSaving(true);
+    try {
+      await createProject(name);
+      setProjectName("");
+      setCreatingProject(false);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Project creation failed.";
+      toast.error("Could not create project", {
+        description: message,
+      });
+    } finally {
+      setProjectSaving(false);
+    }
+  };
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
@@ -202,19 +244,85 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               >
                 Current Project
               </label>
-              <select
-                id="projectId"
-                className="mt-2 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                value={projectId}
-                onChange={(event) => setProjectId(event.target.value)}
-                disabled={loading}
-              >
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </select>
+              {showProjectCreateForm ? (
+                <form
+                  className="mt-2 flex items-center gap-2"
+                  onSubmit={handleCreateProject}
+                >
+                  <Input
+                    ref={projectNameInputRef}
+                    value={projectName}
+                    maxLength={255}
+                    placeholder="Project name"
+                    disabled={projectSaving}
+                    onChange={(event) => setProjectName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape" || projects.length === 0) {
+                        return;
+                      }
+                      event.preventDefault();
+                      setProjectName("");
+                      setCreatingProject(false);
+                    }}
+                    className="h-11 rounded-xl bg-white"
+                  />
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="h-11 w-11 shrink-0 bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
+                    disabled={!projectName.trim() || projectSaving}
+                    title="Create project"
+                  >
+                    {projectSaving ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Check className="size-4" />
+                    )}
+                  </Button>
+                  {projects.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-11 w-11 shrink-0"
+                      disabled={projectSaving}
+                      onClick={() => {
+                        setProjectName("");
+                        setCreatingProject(false);
+                      }}
+                      title="Cancel"
+                    >
+                      <X className="size-4" />
+                    </Button>
+                  )}
+                </form>
+              ) : (
+                <div className="mt-2 flex items-center gap-2">
+                  <select
+                    id="projectId"
+                    className="h-11 min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                    value={projectId}
+                    onChange={(event) => setProjectId(event.target.value)}
+                    disabled={loading}
+                  >
+                    {projects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="h-11 w-11 shrink-0 rounded-xl bg-white"
+                    onClick={() => setCreatingProject(true)}
+                    title="New project"
+                  >
+                    <Plus className="size-4" />
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div className="mt-4">
@@ -276,7 +384,11 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         <button
                           type="button"
                           className="rounded-full p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                          onClick={() => void closeDocument(openDocumentViewerId || document.id)}
+                          onClick={() =>
+                            void closeDocument(
+                              openDocumentViewerId || document.id,
+                            )
+                          }
                           aria-label={`Close ${document.title}`}
                         >
                           <X className="size-4" />
@@ -307,7 +419,9 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            activateDocument(openDocumentViewerId || document.id);
+                            activateDocument(
+                              openDocumentViewerId || document.id,
+                            );
                             props.onNavigate?.();
                           }}
                         >
@@ -335,8 +449,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                 .map((tempId) => {
                   const doc = viewerState.documents[tempId];
                   if (!doc) return null;
-                  const isActive =
-                    viewerState.activeDocumentId === tempId;
+                  const isActive = viewerState.activeDocumentId === tempId;
 
                   return (
                     <div

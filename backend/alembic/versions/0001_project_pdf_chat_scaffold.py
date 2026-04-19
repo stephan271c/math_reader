@@ -46,7 +46,6 @@ def upgrade() -> None:
         "projects",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("name", sa.String(length=255), nullable=False),
-        sa.Column("description", sa.String(length=2000), nullable=True),
         sa.Column("created_at", timestamp, server_default=now, nullable=False),
         sa.Column("updated_at", timestamp, server_default=now, nullable=False),
         sa.PrimaryKeyConstraint("id"),

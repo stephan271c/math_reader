@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -15,6 +16,7 @@ import { useQueryState } from "nuqs";
 
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
 import {
+  createProject as createProjectRequest,
   fetchProjectDocuments,
   fetchProjects,
   type DocumentRead,
@@ -36,7 +38,8 @@ interface ProjectContextType {
   projects: ProjectRead[];
   projectDocuments: DocumentRead[];
   loading: boolean;
-  refreshProjectDocuments: () => void;
+  createProject: (name: string) => Promise<ProjectRead>;
+  refreshProjectDocuments: (projectIdOverride?: string) => void;
 }
 
 const ProjectContext = createContext<ProjectContextType | undefined>(undefined);
@@ -115,20 +118,47 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     [documentIdsQuery],
   );
 
-  const setProjectId = (nextProjectId: string) => {
-    _setProjectId(nextProjectId);
-  };
+  const setProjectId = useCallback(
+    (nextProjectId: string) => {
+      _setProjectId(nextProjectId);
+    },
+    [_setProjectId],
+  );
 
-  const setSelectedDocumentIds = (documentIds: string[]) => {
-    setDocumentIdsQuery(serializeDocumentIds(documentIds));
-  };
+  const setSelectedDocumentIds = useCallback(
+    (documentIds: string[]) => {
+      setDocumentIdsQuery(serializeDocumentIds(documentIds));
+    },
+    [setDocumentIdsQuery],
+  );
 
-  const refreshProjectDocuments = () => {
-    if (!projectId) return;
-    fetchProjectDocuments(apiUrl, projectId)
-      .then((items) => setProjectDocuments(items))
-      .catch(console.error);
-  };
+  const createProject = useCallback(
+    async (name: string): Promise<ProjectRead> => {
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        throw new Error("Project name is required.");
+      }
+      const project = await createProjectRequest(apiUrl, trimmedName);
+      setProjects((current) => [
+        project,
+        ...current.filter((item) => item.id !== project.id),
+      ]);
+      _setProjectId(project.id);
+      return project;
+    },
+    [_setProjectId, apiUrl],
+  );
+
+  const refreshProjectDocuments = useCallback(
+    (projectIdOverride?: string) => {
+      const targetProjectId = projectIdOverride ?? projectId;
+      if (!targetProjectId) return;
+      fetchProjectDocuments(apiUrl, targetProjectId)
+        .then((items) => setProjectDocuments(items))
+        .catch(console.error);
+    },
+    [apiUrl, projectId],
+  );
 
   return (
     <ProjectContext.Provider
@@ -142,6 +172,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         projects,
         projectDocuments,
         loading,
+        createProject,
         refreshProjectDocuments,
       }}
     >
@@ -172,7 +203,9 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
     useState<PendingSelection | null>(null);
 
   return (
-    <SelectionContext.Provider value={{ pendingSelection, setPendingSelection }}>
+    <SelectionContext.Provider
+      value={{ pendingSelection, setPendingSelection }}
+    >
       {children}
     </SelectionContext.Provider>
   );
