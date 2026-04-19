@@ -30,6 +30,18 @@ Math Reader is a math-paper PDF reader and processing workspace. The repository 
 - `backend/doc_processing/research_pipeline/s05_postprocess`: parse/repair/resolve/migrate LLM outputs
 - `backend/doc_processing/research_pipeline/s06_analysis`: verification, comparison, reporting utilities
 
+## Runtime Chat LLM Configuration
+
+The LangGraph PDF chat backend reads server-side LLM defaults from the root `.env`.
+Reasoning controls are provider-aware: OpenRouter routes `LLM_REASONING_EFFORT=low|medium|high`
+as `reasoning={"effort": ...}`, while native LiteLLM routes use `reasoning_effort`.
+`LLM_THINKING_ENABLED=true` explicitly opts into provider-specific `thinking`.
+Advanced LiteLLM kwargs can be merged last with `LLM_MODEL_KWARGS_JSON`, for example:
+
+```bash
+LLM_MODEL_KWARGS_JSON='{"reasoning":{"effort":"high","summary":"auto"}}'
+```
+
 ## End-to-End Runbook
 
 ### 1) Ingest: Select + Sample + Download

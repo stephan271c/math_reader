@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_litellm import ChatLiteLLM
 from langgraph.checkpoint.memory import MemorySaver
+from litellm.utils import get_optional_params
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -130,7 +131,7 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     assert model.temperature is None
     assert model.max_retries == 3
     assert model.extra_headers is None
-    assert model.model_kwargs == {"thinking": {"type": "enabled"}}
+    assert model.model_kwargs == {}
 
 
 def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
@@ -151,22 +152,87 @@ def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
     assert model.model_kwargs == {
         "reasoning_effort": "low",
         "verbosity": "medium",
-        "thinking": {"type": "enabled"},
     }
 
 
-def test_create_chat_model_can_disable_default_thinking() -> None:
+def test_create_chat_model_routes_openrouter_reasoning_settings() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+            "agentReasoningEffort": "high",
+            "agentVerbosity": "medium",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.custom_llm_provider == "openai"
+    assert model.model_kwargs == {"reasoning": {"effort": "high"}}
+
+
+def test_create_chat_model_omits_openrouter_reasoning_by_default() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {}
+
+
+def test_create_chat_model_can_enable_explicit_thinking() -> None:
     model = create_chat_model(
         settings=Settings(
             llm_model="gpt-5-mini",
             llm_api_key="key",
             llm_reasoning_effort="high",
-            llm_thinking_enabled=False,
+            llm_thinking_enabled=True,
         )
     )
 
     assert isinstance(model, ChatLiteLLM)
-    assert model.model_kwargs == {"reasoning_effort": "high"}
+    assert model.model_kwargs == {
+        "reasoning_effort": "high",
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_create_chat_model_merges_raw_litellm_model_kwargs() -> None:
+    model = create_chat_model(
+        settings=Settings(
+            llm_model="openrouter/google/gemma-4-26b-a4b-it:free",
+            llm_api_key="key",
+            llm_reasoning_effort="low",
+            llm_model_kwargs_json='{"reasoning": {"effort": "high", "summary": "auto"}}',
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning": {"effort": "high", "summary": "auto"},
+    }
+
+
+def test_openrouter_gemma_reasoning_kwargs_are_litellm_compatible() -> None:
+    optional_params = get_optional_params(
+        model="google/gemma-4-26b-a4b-it:free",
+        custom_llm_provider="openai",
+        reasoning={"effort": "high"},
+    )
+
+    assert optional_params["extra_body"] == {"reasoning": {"effort": "high"}}
 
 
 def test_create_chat_model_rejects_unknown_reasoning_values() -> None:

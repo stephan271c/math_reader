@@ -24,7 +24,8 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 1200.0
     llm_reasoning_effort: str | None = None
     llm_verbosity: str | None = None
-    llm_thinking_enabled: bool = True
+    llm_thinking_enabled: bool = False
+    llm_model_kwargs_json: str | None = None
     pdf_chat_test_mode: str | None = None
     stub_assistant_message: str = (
         "Agent execution is not implemented yet. This is a scaffold response."
