@@ -8,7 +8,6 @@ dependencies = [
     "alembic>=1.18.4",
     "asyncpg>=0.31.0",
     "celery[redis]>=5.5.3",
-    "deepagents>=0.4.12",
     "fastapi>=0.135.3",
     "glmocr[selfhosted]==0.1.5",
     "langchain-openai>=1.1.12",

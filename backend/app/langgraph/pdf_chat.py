@@ -1,64 +1,75 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
-from deepagents import create_deep_agent
-from langchain.agents.middleware import wrap_model_call
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import SystemMessage
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.runtime import Runtime
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.session import get_session_factory
-from app.langgraph.chat_model import EchoChatModel, create_chat_model
+from app.langgraph.chat_model import create_chat_model
 from app.langgraph.tools import build_pdf_chat_tools
 from app.langgraph.types import PdfChatContext
 
 
-@wrap_model_call
-async def select_runtime_chat_model(request, handler):
-    context = cast(PdfChatContext | None, request.runtime.context)
-    resolved_model = create_chat_model(context=context)
-    return await handler(request.override(model=resolved_model))
+PDF_CHAT_SYSTEM_PROMPT = (
+    "You are an expert assistant for answering questions about scoped PDF documents.\n\n"
+    "Ground every answer in the available project/document scope.\n"
+    "Use `retrieve_scoped_context` as the primary evidence-gathering tool.\n"
+    "Use `inspect_active_selection` whenever the user refers to selected text, highlights, or 'this snippet'.\n"
+    "Use `get_document_context` for deeper inspection of a specific document or chunk.\n"
+    "Use `list_scoped_documents` when you need to understand which documents are available."
+)
 
 
-def create_pdf_deep_agent(
+def create_pdf_chat_agent(
     *,
     model: str | BaseChatModel | None = None,
     checkpointer: Any | None = None,
     session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
 ):
-    resolved_model = model if model is not None else EchoChatModel()
-    middleware = [] if model is not None else [select_runtime_chat_model]
     tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
-    system_prompt = (
-        "You are an expert assistant for answering questions about scoped PDF documents.\n\n"
-        "Ground every answer in the available project/document scope.\n"
-        "Use `retrieve_scoped_context` as the primary evidence-gathering tool.\n"
-        "Use `inspect_active_selection` whenever the user refers to selected text, highlights, or 'this snippet'.\n"
-        "Use `get_document_context` for deeper inspection of a specific document or chunk.\n"
-        "Use `list_scoped_documents` when you need to understand which documents are available.\n"
-        "Do not rely on shell execution. Use the state-backed filesystem only for temporary notes."
-    )
-    return create_deep_agent(
-        model=resolved_model,
-        tools=tools,
-        system_prompt=system_prompt,
-        middleware=middleware,
-        context_schema=PdfChatContext,
-        checkpointer=checkpointer,
-    )
+    explicit_model = _resolve_explicit_model(model)
+
+    async def call_model(state: MessagesState, runtime: Runtime[PdfChatContext]):
+        chat_model = explicit_model or create_chat_model(context=runtime.context)
+        model_with_tools = chat_model.bind_tools(tools)
+        response = await model_with_tools.ainvoke(
+            [SystemMessage(content=PDF_CHAT_SYSTEM_PROMPT), *state["messages"]]
+        )
+        return {"messages": [response]}
+
+    builder = StateGraph(MessagesState, context_schema=PdfChatContext)
+    builder.add_node("agent", call_model)
+    builder.add_node("tools", ToolNode(tools))
+    builder.add_edge(START, "agent")
+    builder.add_conditional_edges("agent", tools_condition, {"tools": "tools", END: END})
+    builder.add_edge("tools", "agent")
+    return builder.compile(checkpointer=checkpointer)
 
 
-def get_pdf_deep_agent():
-    return create_pdf_deep_agent()
+def get_pdf_chat_agent():
+    return create_pdf_chat_agent()
 
 
-graph = create_pdf_deep_agent()
+def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel | None:
+    if model is None:
+        return None
+    if isinstance(model, BaseChatModel):
+        return model
+    return create_chat_model(model=model)
+
+
+graph = create_pdf_chat_agent()
 
 
 __all__ = [
-    "create_pdf_deep_agent",
-    "get_pdf_deep_agent",
+    "PDF_CHAT_SYSTEM_PROMPT",
+    "create_pdf_chat_agent",
+    "get_pdf_chat_agent",
     "graph",
-    "select_runtime_chat_model",
 ]

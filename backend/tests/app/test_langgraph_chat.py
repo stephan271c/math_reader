@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.langgraph.chat_model import create_chat_model
-from app.langgraph.pdf_chat import create_pdf_deep_agent
+from app.langgraph.pdf_chat import create_pdf_chat_agent
 from app.langgraph.tools import (
     list_scope_documents_impl,
     resolve_active_selection_impl,
@@ -186,7 +186,7 @@ async def test_scope_helpers_validate_document_membership(client, session_factor
 async def test_graph_uses_retrieval_tool_for_one_turn(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Deep Agent"})).json()
+    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -211,7 +211,7 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
             AIMessage(content="The theorem statement is stored in the retrieved chunk."),
         ]
     )
-    agent = create_pdf_deep_agent(
+    agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=MemorySaver(),
         session_factory_provider=lambda: session_factory,
@@ -234,10 +234,72 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
     assert any(isinstance(message, ToolMessage) for message in result["messages"])
 
 
+async def test_graph_can_make_multiple_tool_calls_before_answering(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"])
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "retrieve_scoped_context",
+                        "args": {"query": "theorem statement", "limit": 3},
+                        "id": "call-retrieve",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_document_context",
+                        "args": {
+                            "document_id": document["id"],
+                            "chunk_id": "chunk-1",
+                            "max_chars": 1200,
+                        },
+                        "id": "call-document-context",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The theorem statement is confirmed by the detailed chunk context."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=MemorySaver(),
+        session_factory_provider=lambda: session_factory,
+    )
+    context = _pdf_chat_context(project_id=project["id"], document_ids=[document["id"]])
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Find and confirm the theorem statement")]},
+        config={"configurable": {"thread_id": "thread-multi-tool"}},
+        context=context,
+    )
+
+    tool_messages = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) >= 2
+    assert isinstance(result["messages"][-1], AIMessage)
+    assert "detailed chunk context" in result["messages"][-1].content.lower()
+
+
 async def test_graph_uses_selection_tool_and_persists_messages(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Deep Agent"})).json()
+    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -274,7 +336,7 @@ async def test_graph_uses_selection_tool_and_persists_messages(
             AIMessage(content="The selected snippet resolves to the OCR block containing Selected text."),
         ]
     )
-    agent = create_pdf_deep_agent(
+    agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=MemorySaver(),
         session_factory_provider=lambda: session_factory,
@@ -319,7 +381,7 @@ async def test_graph_uses_selection_tool_and_persists_messages(
     assert len(all_messages) >= 6
 
 
-async def test_deep_agent_can_switch_models_per_turn_with_context(monkeypatch) -> None:
+async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(monkeypatch) -> None:
     first_model = ScriptedToolChatModel(responses=[AIMessage(content="Answered by first model.")])
     second_model = ScriptedToolChatModel(responses=[AIMessage(content="Answered by second model.")])
 
@@ -328,7 +390,7 @@ async def test_deep_agent_can_switch_models_per_turn_with_context(monkeypatch) -
         return first_model if context["agentModel"] == "first" else second_model
 
     monkeypatch.setattr("app.langgraph.pdf_chat.create_chat_model", create_model_from_context)
-    agent = create_pdf_deep_agent(checkpointer=MemorySaver())
+    agent = create_pdf_chat_agent(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": "thread-model-switch"}}
 
     first = await agent.ainvoke(
