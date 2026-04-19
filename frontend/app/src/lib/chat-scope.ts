@@ -9,7 +9,98 @@ export type AgentReasoningEffort =
   | "medium"
   | "high"
   | "xhigh";
-export type AgentVerbosity = "" | "low" | "medium" | "high";
+export const LITELLM_CHAT_PROVIDERS = [
+  "openai",
+  "openai_like",
+  "bytez",
+  "xai",
+  "custom_openai",
+  "text-completion-openai",
+  "cohere",
+  "cohere_chat",
+  "clarifai",
+  "anthropic",
+  "anthropic_text",
+  "replicate",
+  "huggingface",
+  "together_ai",
+  "datarobot",
+  "helicone",
+  "openrouter",
+  "cometapi",
+  "vertex_ai",
+  "vertex_ai_beta",
+  "gemini",
+  "ai21",
+  "baseten",
+  "azure",
+  "azure_text",
+  "azure_ai",
+  "sagemaker",
+  "sagemaker_chat",
+  "sagemaker_nova",
+  "bedrock",
+  "vllm",
+  "nlp_cloud",
+  "petals",
+  "oobabooga",
+  "ollama",
+  "ollama_chat",
+  "deepinfra",
+  "perplexity",
+  "mistral",
+  "groq",
+  "gigachat",
+  "nvidia_nim",
+  "cerebras",
+  "ai21_chat",
+  "volcengine",
+  "codestral",
+  "text-completion-codestral",
+  "deepseek",
+  "sambanova",
+  "maritalk",
+  "cloudflare",
+  "fireworks_ai",
+  "friendliai",
+  "watsonx",
+  "watsonx_text",
+  "triton",
+  "predibase",
+  "databricks",
+  "empower",
+  "github",
+  "custom",
+  "litellm_proxy",
+  "hosted_vllm",
+  "llamafile",
+  "lm_studio",
+  "galadriel",
+  "gradient_ai",
+  "github_copilot",
+  "chatgpt",
+  "novita",
+  "meta_llama",
+  "featherless_ai",
+  "nscale",
+  "nebius",
+  "dashscope",
+  "moonshot",
+  "publicai",
+  "v0",
+  "heroku",
+  "oci",
+  "morph",
+  "lambda_ai",
+  "vercel_ai_gateway",
+  "wandb",
+  "ovhcloud",
+  "lemonade",
+  "docker_model_runner",
+  "amazon_nova",
+] as const;
+export type LiteLLMChatProvider = (typeof LITELLM_CHAT_PROVIDERS)[number];
+export type AgentProvider = "" | LiteLLMChatProvider;
 
 export interface SelectionRect {
   x0: number;
@@ -36,17 +127,17 @@ export interface ChatRunContext {
   selection: PendingSelection | null;
   agentModel: string | null;
   agentApiKey: string | null;
+  agentProvider: LiteLLMChatProvider | null;
   agentBaseUrl: string | null;
   agentReasoningEffort: Exclude<AgentReasoningEffort, ""> | null;
-  agentVerbosity: Exclude<AgentVerbosity, ""> | null;
 }
 
 export interface AgentSettingsInput {
   agentModel?: string | null;
   agentApiKey?: string | null;
+  agentProvider?: AgentProvider | string | null;
   agentBaseUrl?: string | null;
   agentReasoningEffort?: AgentReasoningEffort;
-  agentVerbosity?: AgentVerbosity;
 }
 
 export function formatSelectionPages(pages: SelectionPage[]): string {
@@ -92,6 +183,13 @@ function emptyToNull<T extends string>(value: T | "" | undefined): T | null {
   return value ? value : null;
 }
 
+function providerToNull(
+  value: AgentProvider | string | null | undefined,
+): LiteLLMChatProvider | null {
+  const trimmed = value?.trim() as AgentProvider | undefined;
+  return trimmed ? (trimmed as LiteLLMChatProvider) : null;
+}
+
 export function buildRunContext(
   projectId: string,
   documentIds: string[],
@@ -104,9 +202,9 @@ export function buildRunContext(
     selection,
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
+    agentProvider: providerToNull(settings.agentProvider),
     agentBaseUrl: blankToNull(settings.agentBaseUrl),
     agentReasoningEffort: emptyToNull(settings.agentReasoningEffort),
-    agentVerbosity: emptyToNull(settings.agentVerbosity),
   };
 }
 

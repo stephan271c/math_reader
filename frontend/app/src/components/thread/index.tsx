@@ -87,9 +87,9 @@ export function Thread() {
   const {
     agentApiKey,
     agentModel,
+    agentProvider,
     agentBaseUrl,
     agentReasoningEffort,
-    agentVerbosity,
   } = useSettingsStore();
   const { pendingSelection, setPendingSelection } = useSelection();
 
@@ -160,9 +160,9 @@ export function Thread() {
       {
         agentApiKey,
         agentModel,
+        agentProvider,
         agentBaseUrl,
         agentReasoningEffort,
-        agentVerbosity,
       },
     );
     stream.submit(buildSubmitPayload([...toolMessages, newHumanMessage]), {
@@ -187,9 +187,9 @@ export function Thread() {
     const context = buildRunContext(projectId, selectedDocumentIds, null, {
       agentApiKey,
       agentModel,
+      agentProvider,
       agentBaseUrl,
       agentReasoningEffort,
-      agentVerbosity,
     });
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,

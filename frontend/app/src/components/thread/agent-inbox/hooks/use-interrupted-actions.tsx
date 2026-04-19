@@ -61,9 +61,9 @@ export default function useInterruptedActions({
   const {
     agentApiKey,
     agentModel,
+    agentProvider,
     agentBaseUrl,
     agentReasoningEffort,
-    agentVerbosity,
   } = useSettingsStore();
   const [humanResponse, setHumanResponse] = useState<HumanResponseWithEdits[]>(
     [],
@@ -81,9 +81,9 @@ export default function useInterruptedActions({
   const runContext = buildRunContext(projectId, selectedDocumentIds, null, {
     agentApiKey,
     agentModel,
+    agentProvider,
     agentBaseUrl,
     agentReasoningEffort,
-    agentVerbosity,
   });
 
   useEffect(() => {

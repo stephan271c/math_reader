@@ -1,5 +1,6 @@
 "use client";
 
+import { LITELLM_CHAT_PROVIDERS } from "@/lib/chat-scope";
 import { useSettingsStore } from "@/lib/settings-store";
 import { Button } from "./ui/button";
 import {
@@ -20,9 +21,9 @@ export function SettingsDialog() {
   const {
     agentApiKey,
     agentModel,
+    agentProvider,
     agentBaseUrl,
     agentReasoningEffort,
-    agentVerbosity,
     extractionApiKey,
     extractionModel,
     extractionBaseUrl,
@@ -92,7 +93,28 @@ export function SettingsDialog() {
                 </div>
 
                 <div className="grid gap-2">
-                  <Label htmlFor="agentBaseUrl">Base URL (Optional)</Label>
+                  <Label htmlFor="agentProvider">Provider</Label>
+                  <select
+                    id="agentProvider"
+                    className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    value={agentProvider}
+                    onChange={(e) =>
+                      setAgentSettings({
+                        agentProvider: e.target.value as typeof agentProvider,
+                      })
+                    }
+                  >
+                    <option value="">Select provider</option>
+                    {LITELLM_CHAT_PROVIDERS.map((provider) => (
+                      <option key={provider} value={provider}>
+                        {provider}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="agentBaseUrl">Base URL</Label>
                   <Input
                     id="agentBaseUrl"
                     placeholder="e.g. https://openrouter.ai/api/v1"
@@ -135,26 +157,6 @@ export function SettingsDialog() {
                       <option value="medium">Medium</option>
                       <option value="high">High</option>
                       <option value="xhigh">Extra high</option>
-                    </select>
-                  </div>
-
-                  <div className="grid gap-2">
-                    <Label htmlFor="agentVerbosity">Verbosity</Label>
-                    <select
-                      id="agentVerbosity"
-                      className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                      value={agentVerbosity}
-                      onChange={(e) =>
-                        setAgentSettings({
-                          agentVerbosity: e.target
-                            .value as typeof agentVerbosity,
-                        })
-                      }
-                    >
-                      <option value="">Backend default</option>
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
                     </select>
                   </div>
                 </div>

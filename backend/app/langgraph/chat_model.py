@@ -8,6 +8,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_litellm import ChatLiteLLM
+from litellm import LITELLM_CHAT_PROVIDERS
 
 from app.core.config import Settings, get_settings
 
@@ -16,7 +17,8 @@ _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xh
 _OPENROUTER_REASONING_EFFORTS = {"low", "medium", "high"}
 _OPENROUTER_REASONING_ALIASES = {"minimal": "low", "xhigh": "high"}
 _DISABLED_REASONING_EFFORTS = {"default", "none"}
-_VERBOSITIES = {"low", "medium", "high"}
+_PROVIDER_ALIASES = {"openai-compatible": "openai", "openai_compatible": "openai"}
+_LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 
 
 class EchoChatModel(BaseChatModel):
@@ -65,27 +67,21 @@ def create_chat_model(
     context = context or {}
     frontend_model = context.get("agentModel")
     frontend_api_key = context.get("agentApiKey")
+    frontend_provider = context.get("agentProvider")
     frontend_base_url = context.get("agentBaseUrl")
     reasoning_effort = context.get("agentReasoningEffort") or settings.llm_reasoning_effort
-    verbosity = context.get("agentVerbosity") or settings.llm_verbosity
 
-    model_name = frontend_model or model or settings.llm_model
-    if not model_name:
-        raise ValueError("A model name must be provided from the frontend configuration.")
+    model_name, base_url, custom_llm_provider = _resolve_llm_route(
+        frontend_model=frontend_model,
+        frontend_base_url=frontend_base_url,
+        frontend_provider=frontend_provider,
+        explicit_model=model,
+        settings=settings,
+    )
 
     api_key = frontend_api_key or settings.llm_api_key
     if not api_key:
         raise ValueError("An API key must be provided from the frontend configuration.")
-
-    if frontend_base_url:
-        base_url = str(frontend_base_url)
-    elif frontend_model or frontend_api_key:
-        base_url = None
-    else:
-        base_url = settings.llm_base_url
-
-    model_name = str(model_name)
-    custom_llm_provider = "openai" if base_url else None
 
     return ChatLiteLLM(
         model=model_name,
@@ -96,11 +92,8 @@ def create_chat_model(
         custom_llm_provider=custom_llm_provider,
 
         model_kwargs=_model_kwargs(
-            model_name=model_name,
-            base_url=base_url,
-            custom_llm_provider=custom_llm_provider,
+            provider=custom_llm_provider,
             reasoning_effort=reasoning_effort,
-            verbosity=verbosity,
             thinking_enabled=settings.llm_thinking_enabled,
             raw_model_kwargs_json=settings.llm_model_kwargs_json,
         ),
@@ -120,50 +113,32 @@ def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
 
 def _model_kwargs(
     *,
-    model_name: str,
-    base_url: str | None,
-    custom_llm_provider: str | None,
+    provider: str,
     reasoning_effort: str | None,
-    verbosity: str | None,
     thinking_enabled: bool,
     raw_model_kwargs_json: str | None,
 ) -> dict[str, Any]:
     _validate_choice("reasoning effort", reasoning_effort, _REASONING_EFFORTS)
-    _validate_choice("verbosity", verbosity, _VERBOSITIES)
 
     kwargs = _reasoning_kwargs(
-        model_name=model_name,
-        base_url=base_url,
-        custom_llm_provider=custom_llm_provider,
+        provider=provider,
         reasoning_effort=reasoning_effort,
         thinking_enabled=thinking_enabled,
     )
-    if verbosity and not _is_openrouter_route(
-        model_name=model_name,
-        base_url=base_url,
-        custom_llm_provider=custom_llm_provider,
-    ):
-        kwargs["verbosity"] = verbosity
     kwargs.update(_raw_model_kwargs(raw_model_kwargs_json))
     return kwargs
 
 
 def _reasoning_kwargs(
     *,
-    model_name: str,
-    base_url: str | None,
-    custom_llm_provider: str | None,
+    provider: str,
     reasoning_effort: str | None,
     thinking_enabled: bool,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
 
     if reasoning_effort and reasoning_effort not in _DISABLED_REASONING_EFFORTS:
-        if _is_openrouter_route(
-            model_name=model_name,
-            base_url=base_url,
-            custom_llm_provider=custom_llm_provider,
-        ):
+        if provider == "openrouter":
             effort = _OPENROUTER_REASONING_ALIASES.get(reasoning_effort, reasoning_effort)
             if effort in _OPENROUTER_REASONING_EFFORTS:
                 kwargs["reasoning"] = {"effort": effort}
@@ -176,20 +151,58 @@ def _reasoning_kwargs(
     return kwargs
 
 
-def _is_openrouter_route(
+def _resolve_llm_route(
     *,
-    model_name: str,
-    base_url: str | None,
-    custom_llm_provider: str | None,
-) -> bool:
-    normalized_model = model_name.lower()
-    normalized_base_url = (base_url or "").lower()
-    normalized_provider = (custom_llm_provider or "").lower()
-    return (
-        normalized_provider == "openrouter"
-        or normalized_model.startswith("openrouter/")
-        or "openrouter.ai" in normalized_base_url
+    frontend_model: Any | None,
+    frontend_base_url: Any | None,
+    frontend_provider: Any | None,
+    explicit_model: str | None,
+    settings: Settings,
+) -> tuple[str, str, str]:
+    context_values = (
+        _blank_to_none(frontend_model),
+        _blank_to_none(frontend_base_url),
+        _blank_to_none(frontend_provider),
     )
+    uses_frontend_route = any(value is not None for value in context_values)
+
+    if uses_frontend_route:
+        model_name, base_url, provider = context_values
+        source = "frontend agent settings"
+    else:
+        model_name = _blank_to_none(explicit_model) or _blank_to_none(settings.llm_model)
+        base_url = _blank_to_none(settings.llm_base_url)
+        provider = _blank_to_none(settings.llm_provider)
+        source = "backend LLM settings"
+
+    if model_name is None:
+        raise ValueError(f"An LLM model name must be provided via {source}.")
+    if base_url is None:
+        raise ValueError(f"An LLM base URL must be provided via {source}.")
+    if provider is None:
+        raise ValueError(f"An LLM provider must be provided via {source}.")
+
+    return model_name, base_url, _normalize_provider(provider)
+
+
+def _blank_to_none(value: Any | None) -> str | None:
+    if value is None:
+        return None
+    normalized = str(value).strip()
+    return normalized or None
+
+
+def _normalize_provider(provider: str) -> str:
+    normalized = str(provider).strip().lower()
+    normalized = _PROVIDER_ALIASES.get(normalized, normalized)
+    if normalized == "auto":
+        raise ValueError("Unsupported LLM provider: 'auto'. Provider must be explicit.")
+    if normalized not in _LITELLM_CHAT_PROVIDER_SET:
+        allowed = ", ".join(sorted(_LITELLM_CHAT_PROVIDER_SET))
+        raise ValueError(
+            f"Unsupported LLM provider: {provider!r}. Expected one of: {allowed}."
+        )
+    return normalized
 
 
 def _raw_model_kwargs(raw_model_kwargs_json: str | None) -> dict[str, Any]:

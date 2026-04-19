@@ -1,17 +1,17 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
+  AgentProvider,
   AgentReasoningEffort,
-  AgentVerbosity,
 } from "./chat-scope";
 
 export interface SettingsState {
   // Agent LLM Settings
   agentApiKey: string;
   agentModel: string;
+  agentProvider: AgentProvider;
   agentBaseUrl: string;
   agentReasoningEffort: AgentReasoningEffort;
-  agentVerbosity: AgentVerbosity;
 
   // Extraction LLM Settings
   extractionApiKey: string;
@@ -25,9 +25,9 @@ export interface SettingsState {
         SettingsState,
         | "agentApiKey"
         | "agentModel"
+        | "agentProvider"
         | "agentBaseUrl"
         | "agentReasoningEffort"
-        | "agentVerbosity"
       >
     >,
   ) => void;
@@ -48,9 +48,9 @@ const initialState: Omit<
 > = {
   agentApiKey: "",
   agentModel: "",
+  agentProvider: "",
   agentBaseUrl: "",
   agentReasoningEffort: "",
-  agentVerbosity: "",
   extractionApiKey: "",
   extractionModel: "",
   extractionBaseUrl: "",

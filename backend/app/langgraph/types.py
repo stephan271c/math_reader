@@ -49,6 +49,6 @@ class PdfChatContext(TypedDict):
     selection: SelectionInput | None
     agentModel: str | None
     agentApiKey: str | None
+    agentProvider: NotRequired[str | None]
     agentBaseUrl: str | None
     agentReasoningEffort: NotRequired[str | None]
-    agentVerbosity: NotRequired[str | None]

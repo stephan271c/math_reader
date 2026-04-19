@@ -47,9 +47,9 @@ export function HumanMessage({
   const {
     agentApiKey,
     agentModel,
+    agentProvider,
     agentBaseUrl,
     agentReasoningEffort,
-    agentVerbosity,
   } = useSettingsStore();
   const meta = thread.getMessagesMetadata(message);
   const parentCheckpoint = meta?.firstSeenState?.parent_checkpoint;
@@ -69,9 +69,9 @@ export function HumanMessage({
         context: buildRunContext(projectId, selectedDocumentIds, null, {
           agentApiKey,
           agentModel,
+          agentProvider,
           agentBaseUrl,
           agentReasoningEffort,
-          agentVerbosity,
         }),
         streamMode: ["values"],
         optimisticValues: (prev) => {

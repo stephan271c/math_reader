@@ -82,9 +82,9 @@ export function ChatPanel() {
   const {
     agentApiKey,
     agentModel,
+    agentProvider,
     agentBaseUrl,
     agentReasoningEffort,
-    agentVerbosity,
   } = useSettingsStore();
 
   const stream = useStreamContext();
@@ -153,9 +153,9 @@ export function ChatPanel() {
       {
         agentApiKey,
         agentModel,
+        agentProvider,
         agentBaseUrl,
         agentReasoningEffort,
-        agentVerbosity,
       },
     );
 
@@ -181,9 +181,9 @@ export function ChatPanel() {
     const context = buildRunContext(projectId, selectedDocumentIds, null, {
       agentApiKey,
       agentModel,
+      agentProvider,
       agentBaseUrl,
       agentReasoningEffort,
-      agentVerbosity,
     });
 
     stream.submit(undefined, {

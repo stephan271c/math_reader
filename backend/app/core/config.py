@@ -20,10 +20,10 @@ class Settings(BaseSettings):
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     llm_model: str | None = None
     llm_api_key: str | None = None
-    llm_base_url: str = "example.com"
+    llm_provider: str | None = None
+    llm_base_url: str | None = None
     llm_timeout_seconds: float = 1200.0
     llm_reasoning_effort: str | None = None
-    llm_verbosity: str | None = None
     llm_thinking_enabled: bool = False
     llm_model_kwargs_json: str | None = None
     pdf_chat_test_mode: str | None = None
