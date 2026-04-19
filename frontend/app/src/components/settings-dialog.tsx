@@ -21,6 +21,8 @@ export function SettingsDialog() {
     agentApiKey,
     agentModel,
     agentBaseUrl,
+    agentReasoningEffort,
+    agentVerbosity,
     extractionApiKey,
     extractionModel,
     extractionBaseUrl,
@@ -43,17 +45,22 @@ export function SettingsDialog() {
           </DialogDescription>
         </DialogHeader>
 
-        <Tabs defaultValue="agent" className="flex-1 overflow-hidden flex flex-col">
+        <Tabs
+          defaultValue="agent"
+          className="flex-1 overflow-hidden flex flex-col"
+        >
           <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="agent">Agent Pipeline</TabsTrigger>
             <TabsTrigger value="extraction">Extraction Pipeline</TabsTrigger>
           </TabsList>
-          
+
           <ScrollArea className="flex-1 mt-4">
             <TabsContent value="agent" className="space-y-6 mt-0 px-1 pb-4">
               <div className="space-y-4">
                 <div>
-                  <h4 className="text-sm font-medium mb-1">Deep Agent Provider</h4>
+                  <h4 className="text-sm font-medium mb-1">
+                    Deep Agent Provider
+                  </h4>
                   <p className="text-sm text-muted-foreground mb-4">
                     The LLM used for multi-step reasoning and deep answering.
                   </p>
@@ -66,7 +73,9 @@ export function SettingsDialog() {
                     type="password"
                     placeholder="sk-..."
                     value={agentApiKey}
-                    onChange={(e) => setAgentSettings({ agentApiKey: e.target.value })}
+                    onChange={(e) =>
+                      setAgentSettings({ agentApiKey: e.target.value })
+                    }
                   />
                 </div>
 
@@ -76,7 +85,9 @@ export function SettingsDialog() {
                     id="agentModel"
                     placeholder="e.g. gpt-4o, claude-3-5-sonnet-20241022"
                     value={agentModel}
-                    onChange={(e) => setAgentSettings({ agentModel: e.target.value })}
+                    onChange={(e) =>
+                      setAgentSettings({ agentModel: e.target.value })
+                    }
                   />
                 </div>
 
@@ -86,18 +97,82 @@ export function SettingsDialog() {
                     id="agentBaseUrl"
                     placeholder="e.g. https://openrouter.ai/api/v1"
                     value={agentBaseUrl}
-                    onChange={(e) => setAgentSettings({ agentBaseUrl: e.target.value })}
+                    onChange={(e) =>
+                      setAgentSettings({ agentBaseUrl: e.target.value })
+                    }
                   />
+                </div>
+
+                <div className="grid gap-4 border-t pt-4">
+                  <div>
+                    <h4 className="text-sm font-medium mb-1">Reasoning</h4>
+                    <p className="text-sm text-muted-foreground">
+                      Optional controls for models and providers that expose
+                      reasoning parameters.
+                    </p>
+                  </div>
+
+                  <div className="grid gap-2">
+                    <Label htmlFor="agentReasoningEffort">
+                      Reasoning Effort
+                    </Label>
+                    <select
+                      id="agentReasoningEffort"
+                      className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                      value={agentReasoningEffort}
+                      onChange={(e) =>
+                        setAgentSettings({
+                          agentReasoningEffort: e.target
+                            .value as typeof agentReasoningEffort,
+                        })
+                      }
+                    >
+                      <option value="">Backend default</option>
+                      <option value="default">Provider default</option>
+                      <option value="none">None</option>
+                      <option value="minimal">Minimal</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="xhigh">Extra high</option>
+                    </select>
+                  </div>
+
+                  <div className="grid gap-2">
+                    <Label htmlFor="agentVerbosity">Verbosity</Label>
+                    <select
+                      id="agentVerbosity"
+                      className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                      value={agentVerbosity}
+                      onChange={(e) =>
+                        setAgentSettings({
+                          agentVerbosity: e.target
+                            .value as typeof agentVerbosity,
+                        })
+                      }
+                    >
+                      <option value="">Backend default</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </TabsContent>
 
-            <TabsContent value="extraction" className="space-y-6 mt-0 px-1 pb-4">
+            <TabsContent
+              value="extraction"
+              className="space-y-6 mt-0 px-1 pb-4"
+            >
               <div className="space-y-4">
                 <div>
-                  <h4 className="text-sm font-medium mb-1">Statement Extraction Provider</h4>
+                  <h4 className="text-sm font-medium mb-1">
+                    Statement Extraction Provider
+                  </h4>
                   <p className="text-sm text-muted-foreground mb-4">
-                    The LLM used during the initial document processing pipeline to extract statements.
+                    The LLM used during the initial document processing pipeline
+                    to extract statements.
                   </p>
                 </div>
 
@@ -108,7 +183,11 @@ export function SettingsDialog() {
                     type="password"
                     placeholder="sk-..."
                     value={extractionApiKey}
-                    onChange={(e) => setExtractionSettings({ extractionApiKey: e.target.value })}
+                    onChange={(e) =>
+                      setExtractionSettings({
+                        extractionApiKey: e.target.value,
+                      })
+                    }
                   />
                 </div>
 
@@ -118,7 +197,9 @@ export function SettingsDialog() {
                     id="extractionModel"
                     placeholder="e.g. gpt-4o-mini"
                     value={extractionModel}
-                    onChange={(e) => setExtractionSettings({ extractionModel: e.target.value })}
+                    onChange={(e) =>
+                      setExtractionSettings({ extractionModel: e.target.value })
+                    }
                   />
                 </div>
 
@@ -128,7 +209,11 @@ export function SettingsDialog() {
                     id="extractionBaseUrl"
                     placeholder="e.g. https://openrouter.ai/api/v1"
                     value={extractionBaseUrl}
-                    onChange={(e) => setExtractionSettings({ extractionBaseUrl: e.target.value })}
+                    onChange={(e) =>
+                      setExtractionSettings({
+                        extractionBaseUrl: e.target.value,
+                      })
+                    }
                   />
                 </div>
               </div>

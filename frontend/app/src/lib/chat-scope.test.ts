@@ -20,6 +20,8 @@ test("scope helpers keep project scope stable", () => {
     agentModel: null,
     agentApiKey: null,
     agentBaseUrl: null,
+    agentReasoningEffort: null,
+    agentVerbosity: null,
   });
   assert.deepEqual(buildRunContext("project-1", ["doc-1"], null), {
     project_id: "project-1",
@@ -28,6 +30,8 @@ test("scope helpers keep project scope stable", () => {
     agentModel: null,
     agentApiKey: null,
     agentBaseUrl: null,
+    agentReasoningEffort: null,
+    agentVerbosity: null,
   });
 });
 
@@ -45,6 +49,8 @@ test("run context includes transient selection and model settings", () => {
         agentModel: " openai:gpt-5.4 ",
         agentApiKey: " sk-test ",
         agentBaseUrl: " ",
+        agentReasoningEffort: "high",
+        agentVerbosity: "medium",
       },
     ),
     {
@@ -58,6 +64,8 @@ test("run context includes transient selection and model settings", () => {
       agentModel: "openai:gpt-5.4",
       agentApiKey: "sk-test",
       agentBaseUrl: null,
+      agentReasoningEffort: "high",
+      agentVerbosity: "medium",
     },
   );
 });

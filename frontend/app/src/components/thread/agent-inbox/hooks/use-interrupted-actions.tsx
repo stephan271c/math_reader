@@ -58,7 +58,13 @@ export default function useInterruptedActions({
 }: UseInterruptedActionsInput): UseInterruptedActionsValue {
   const thread = useStreamContext();
   const { projectId, selectedDocumentIds } = useProject();
-  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
+  const {
+    agentApiKey,
+    agentModel,
+    agentBaseUrl,
+    agentReasoningEffort,
+    agentVerbosity,
+  } = useSettingsStore();
   const [humanResponse, setHumanResponse] = useState<HumanResponseWithEdits[]>(
     [],
   );
@@ -76,6 +82,8 @@ export default function useInterruptedActions({
     agentApiKey,
     agentModel,
     agentBaseUrl,
+    agentReasoningEffort,
+    agentVerbosity,
   });
 
   useEffect(() => {

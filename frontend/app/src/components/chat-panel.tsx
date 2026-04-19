@@ -79,7 +79,13 @@ export function ChatPanel() {
   const [firstTokenReceived, setFirstTokenReceived] = useState(false);
   const { projectId, selectedDocumentIds } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
-  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
+  const {
+    agentApiKey,
+    agentModel,
+    agentBaseUrl,
+    agentReasoningEffort,
+    agentVerbosity,
+  } = useSettingsStore();
 
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -148,24 +154,19 @@ export function ChatPanel() {
         agentApiKey,
         agentModel,
         agentBaseUrl,
+        agentReasoningEffort,
+        agentVerbosity,
       },
     );
 
-    stream.submit(
-      buildSubmitPayload([...toolMessages, newHumanMessage]),
-      {
-        context,
-        streamMode: ["values"],
-        optimisticValues: (prev: StateType) => ({
-          ...prev,
-          messages: [
-            ...(prev.messages ?? []),
-            ...toolMessages,
-            newHumanMessage,
-          ],
-        }),
-      },
-    );
+    stream.submit(buildSubmitPayload([...toolMessages, newHumanMessage]), {
+      context,
+      streamMode: ["values"],
+      optimisticValues: (prev: StateType) => ({
+        ...prev,
+        messages: [...(prev.messages ?? []), ...toolMessages, newHumanMessage],
+      }),
+    });
 
     setInput("");
     setPendingSelection(null);
@@ -177,16 +178,13 @@ export function ChatPanel() {
     prevMessageLength.current = prevMessageLength.current - 1;
     setFirstTokenReceived(false);
 
-    const context = buildRunContext(
-      projectId,
-      selectedDocumentIds,
-      null,
-      {
-        agentApiKey,
-        agentModel,
-        agentBaseUrl,
-      },
-    );
+    const context = buildRunContext(projectId, selectedDocumentIds, null, {
+      agentApiKey,
+      agentModel,
+      agentBaseUrl,
+      agentReasoningEffort,
+      agentVerbosity,
+    });
 
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,

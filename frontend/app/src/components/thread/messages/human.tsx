@@ -44,7 +44,13 @@ export function HumanMessage({
 }) {
   const thread = useStreamContext();
   const { projectId, selectedDocumentIds } = useProject();
-  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
+  const {
+    agentApiKey,
+    agentModel,
+    agentBaseUrl,
+    agentReasoningEffort,
+    agentVerbosity,
+  } = useSettingsStore();
   const meta = thread.getMessagesMetadata(message);
   const parentCheckpoint = meta?.firstSeenState?.parent_checkpoint;
 
@@ -64,6 +70,8 @@ export function HumanMessage({
           agentApiKey,
           agentModel,
           agentBaseUrl,
+          agentReasoningEffort,
+          agentVerbosity,
         }),
         streamMode: ["values"],
         optimisticValues: (prev) => {

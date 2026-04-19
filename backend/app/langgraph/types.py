@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 
 class RectInput(TypedDict):
@@ -50,3 +50,5 @@ class PdfChatContext(TypedDict):
     agentModel: str | None
     agentApiKey: str | None
     agentBaseUrl: str | None
+    agentReasoningEffort: NotRequired[str | None]
+    agentVerbosity: NotRequired[str | None]

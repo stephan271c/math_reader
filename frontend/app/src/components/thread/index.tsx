@@ -29,10 +29,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
 import { useProject, useSelection } from "@/providers/Project";
-import {
-  buildRunContext,
-  buildSubmitPayload,
-} from "@/lib/chat-scope";
+import { buildRunContext, buildSubmitPayload } from "@/lib/chat-scope";
 import { useSettingsStore } from "@/lib/settings-store";
 
 function StickyToBottomContent(props: {
@@ -87,7 +84,13 @@ export function Thread() {
   const [firstTokenReceived, setFirstTokenReceived] = useState(false);
   const isLargeScreen = useMediaQuery("(min-width: 1024px)");
   const { projectId, selectedDocumentIds } = useProject();
-  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
+  const {
+    agentApiKey,
+    agentModel,
+    agentBaseUrl,
+    agentReasoningEffort,
+    agentVerbosity,
+  } = useSettingsStore();
   const { pendingSelection, setPendingSelection } = useSelection();
 
   const stream = useStreamContext();
@@ -158,23 +161,18 @@ export function Thread() {
         agentApiKey,
         agentModel,
         agentBaseUrl,
+        agentReasoningEffort,
+        agentVerbosity,
       },
     );
-    stream.submit(
-      buildSubmitPayload([...toolMessages, newHumanMessage]),
-      {
-        context,
-        streamMode: ["values"],
-        optimisticValues: (prev) => ({
-          ...prev,
-          messages: [
-            ...(prev.messages ?? []),
-            ...toolMessages,
-            newHumanMessage,
-          ],
-        }),
-      },
-    );
+    stream.submit(buildSubmitPayload([...toolMessages, newHumanMessage]), {
+      context,
+      streamMode: ["values"],
+      optimisticValues: (prev) => ({
+        ...prev,
+        messages: [...(prev.messages ?? []), ...toolMessages, newHumanMessage],
+      }),
+    });
 
     setInput("");
     setPendingSelection(null);
@@ -190,6 +188,8 @@ export function Thread() {
       agentApiKey,
       agentModel,
       agentBaseUrl,
+      agentReasoningEffort,
+      agentVerbosity,
     });
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,

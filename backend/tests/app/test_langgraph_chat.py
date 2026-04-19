@@ -6,6 +6,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import Runnable
+from langchain_litellm import ChatLiteLLM
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -120,9 +121,72 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
         )
     )
 
-    assert model.model_name == "zai-org/GLM-5.5"
-    assert model.openai_api_base == "http://litellm.local/v1"
-    assert model.temperature == 0.0
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model == "zai-org/GLM-5.5"
+    assert model.api_key == "key"
+    assert model.api_base == "http://litellm.local/v1"
+    assert model.custom_llm_provider == "openai"
+    assert model.request_timeout == 1200.0
+    assert model.temperature is None
+    assert model.max_retries == 3
+    assert model.extra_headers is None
+    assert model.model_kwargs == {"thinking": {"type": "enabled"}}
+
+
+def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "gpt-5-mini",
+            "agentApiKey": "key",
+            "agentReasoningEffort": "low",
+            "agentVerbosity": "medium",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "low",
+        "verbosity": "medium",
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_create_chat_model_can_disable_default_thinking() -> None:
+    model = create_chat_model(
+        settings=Settings(
+            llm_model="gpt-5-mini",
+            llm_api_key="key",
+            llm_reasoning_effort="high",
+            llm_thinking_enabled=False,
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {"reasoning_effort": "high"}
+
+
+def test_create_chat_model_rejects_unknown_reasoning_values() -> None:
+    with pytest.raises(ValueError, match="Unsupported reasoning effort"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="gpt-5-mini",
+                llm_api_key="key",
+                llm_reasoning_effort="extreme",
+            )
+        )
+
+    with pytest.raises(ValueError, match="Unsupported verbosity"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="gpt-5-mini",
+                llm_api_key="key",
+                llm_verbosity="chatty",
+            )
+        )
 
 
 async def test_scope_helpers_validate_document_membership(client, session_factory, pdf_bytes: bytes) -> None:

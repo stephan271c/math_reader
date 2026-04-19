@@ -77,10 +77,7 @@ def get_client(
     return LiteLLMClientConfig(
         api_key=api_key,
         base_url=resolved_base_url,
-        extra_headers={
-            "HTTP-Referer": "https://github.com/arxiv-coding-agent",
-            "X-Title": "ArXiv Coding Agent",
-        },
+        extra_headers=None,
         custom_llm_provider=resolved_custom_provider,
         thinking={"type": "enabled"},
     )

@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_base_url: str = "example.com"
     llm_timeout_seconds: float = 1200.0
+    llm_reasoning_effort: str | None = None
+    llm_verbosity: str | None = None
+    llm_thinking_enabled: bool = True
     pdf_chat_test_mode: str | None = None
     stub_assistant_message: str = (
         "Agent execution is not implemented yet. This is a scaffold response."
