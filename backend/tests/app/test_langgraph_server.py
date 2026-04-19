@@ -90,11 +90,13 @@ async def test_langgraph_dev_server_exposes_info_and_mounted_fastapi(tmp_path: P
                 json={
                     "assistant_id": "pdf_chat",
                     "input": {"messages": [{"role": "user", "content": "Hello graph"}]},
-                    "config": {
-                        "configurable": {
-                            "project_id": project["id"],
-                            "document_ids": [],
-                        }
+                    "context": {
+                        "project_id": project["id"],
+                        "document_ids": [],
+                        "selection": None,
+                        "agentModel": None,
+                        "agentApiKey": None,
+                        "agentBaseUrl": None,
                     },
                     "stream_mode": ["values"],
                 },
@@ -108,11 +110,13 @@ async def test_langgraph_dev_server_exposes_info_and_mounted_fastapi(tmp_path: P
                 json={
                     "assistant_id": "pdf_chat",
                     "input": {"messages": [{"role": "user", "content": "Second turn"}]},
-                    "config": {
-                        "configurable": {
-                            "project_id": project["id"],
-                            "document_ids": [],
-                        }
+                    "context": {
+                        "project_id": project["id"],
+                        "document_ids": [],
+                        "selection": None,
+                        "agentModel": None,
+                        "agentApiKey": None,
+                        "agentBaseUrl": None,
                     },
                     "stream_mode": ["values"],
                 },

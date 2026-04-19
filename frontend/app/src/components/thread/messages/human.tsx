@@ -5,6 +5,9 @@ import { getContentString } from "../utils";
 import { cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 import { BranchSwitcher, CommandBar } from "./shared";
+import { buildRunContext } from "@/lib/chat-scope";
+import { useProject } from "@/providers/Project";
+import { useSettingsStore } from "@/lib/settings-store";
 
 function EditableContent({
   value,
@@ -40,6 +43,8 @@ export function HumanMessage({
   isLoading: boolean;
 }) {
   const thread = useStreamContext();
+  const { projectId, selectedDocumentIds } = useProject();
+  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
   const meta = thread.getMessagesMetadata(message);
   const parentCheckpoint = meta?.firstSeenState?.parent_checkpoint;
 
@@ -55,6 +60,11 @@ export function HumanMessage({
       { messages: [newMessage] },
       {
         checkpoint: parentCheckpoint,
+        context: buildRunContext(projectId, selectedDocumentIds, null, {
+          agentApiKey,
+          agentModel,
+          agentBaseUrl,
+        }),
         streamMode: ["values"],
         optimisticValues: (prev) => {
           const values = meta?.firstSeenState?.values;

@@ -30,9 +30,10 @@ import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
 import { useProject, useSelection } from "@/providers/Project";
 import {
-  buildConfigurableScope,
+  buildRunContext,
   buildSubmitPayload,
 } from "@/lib/chat-scope";
+import { useSettingsStore } from "@/lib/settings-store";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -86,6 +87,7 @@ export function Thread() {
   const [firstTokenReceived, setFirstTokenReceived] = useState(false);
   const isLargeScreen = useMediaQuery("(min-width: 1024px)");
   const { projectId, selectedDocumentIds } = useProject();
+  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
   const { pendingSelection, setPendingSelection } = useSelection();
 
   const stream = useStreamContext();
@@ -148,13 +150,20 @@ export function Thread() {
     };
 
     const toolMessages = ensureToolCallsHaveResponses(stream.messages);
-    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
-    stream.submit(
-      buildSubmitPayload([...toolMessages, newHumanMessage], pendingSelection),
+    const context = buildRunContext(
+      projectId,
+      selectedDocumentIds,
+      pendingSelection,
       {
-        config: {
-          configurable: scope,
-        },
+        agentApiKey,
+        agentModel,
+        agentBaseUrl,
+      },
+    );
+    stream.submit(
+      buildSubmitPayload([...toolMessages, newHumanMessage]),
+      {
+        context,
         streamMode: ["values"],
         optimisticValues: (prev) => ({
           ...prev,
@@ -177,12 +186,14 @@ export function Thread() {
     // Do this so the loading state is correct
     prevMessageLength.current = prevMessageLength.current - 1;
     setFirstTokenReceived(false);
-    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
+    const context = buildRunContext(projectId, selectedDocumentIds, null, {
+      agentApiKey,
+      agentModel,
+      agentBaseUrl,
+    });
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,
-      config: {
-        configurable: scope,
-      },
+      context,
       streamMode: ["values"],
     });
   };

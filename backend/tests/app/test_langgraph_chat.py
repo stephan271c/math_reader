@@ -12,16 +12,13 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.langgraph.chat_model import create_chat_model
-from app.langgraph.pdf_chat import (
-    create_pdf_deep_agent,
-    extract_selection,
-)
+from app.langgraph.pdf_chat import create_pdf_deep_agent
 from app.langgraph.tools import (
     list_scope_documents_impl,
     resolve_active_selection_impl,
 )
-from app.langgraph.pdf_chat import create_graph
 from app.langgraph.scope import extract_scope
+from app.langgraph.types import PdfChatContext, SelectionInput
 from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
 from app.services.embedding import embed_query
@@ -31,6 +28,25 @@ class ScriptedToolChatModel(FakeMessagesListChatModel):
     def bind_tools(self, tools, *, tool_choice=None, **kwargs) -> Runnable:
         del tools, tool_choice, kwargs
         return self
+
+
+def _pdf_chat_context(
+    *,
+    project_id: str,
+    document_ids: list[str],
+    selection: SelectionInput | None = None,
+    agent_model: str | None = None,
+    agent_api_key: str | None = None,
+    agent_base_url: str | None = None,
+) -> PdfChatContext:
+    return {
+        "project_id": project_id,
+        "document_ids": document_ids,
+        "selection": selection,
+        "agentModel": agent_model,
+        "agentApiKey": agent_api_key,
+        "agentBaseUrl": agent_base_url,
+    }
 
 
 async def _seed_ready_document(session_factory, document_id: str) -> None:
@@ -82,29 +98,6 @@ def test_extract_scope_reads_project_and_document_ids() -> None:
     ]
 
 
-def test_extract_selection_reads_optional_selection() -> None:
-    selection = extract_selection(
-        {
-            "configurable": {
-                "selection": {
-                    "document_id": "doc-1",
-                    "pages": [
-                        {
-                            "page_index": 1,
-                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                        }
-                    ],
-                    "text": "hello",
-                }
-            }
-        }
-    )
-
-    assert selection is not None
-    assert selection["document_id"] == "doc-1"
-    assert extract_selection({"configurable": {}}) is None
-
-
 def test_create_chat_model_requires_llm_configuration() -> None:
     with pytest.raises(ValueError, match="model name"):
         create_chat_model(settings=Settings(llm_model=None, llm_api_key="key"))
@@ -115,12 +108,10 @@ def test_create_chat_model_requires_llm_configuration() -> None:
 
 def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     model = create_chat_model(
-        model="zai-org/GLM-5.5",
-        config={
-            "configurable": {
-                "agentApiKey": "key",
-                "agentBaseUrl": "http://litellm.local/v1",
-            }
+        context={
+            "agentModel": "zai-org/GLM-5.5",
+            "agentApiKey": "key",
+            "agentBaseUrl": "http://litellm.local/v1",
         },
         settings=Settings(
             llm_model="zai-org/GLM-5.5",
@@ -195,19 +186,22 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
             AIMessage(content="The theorem statement is stored in the retrieved chunk."),
         ]
     )
-    agent = create_pdf_deep_agent(model=fake_model, session_factory_provider=lambda: session_factory)
-    graph = create_graph(checkpointer=MemorySaver(), agent=agent)
+    agent = create_pdf_deep_agent(
+        model=fake_model,
+        checkpointer=MemorySaver(),
+        session_factory_provider=lambda: session_factory,
+    )
     config = {
         "configurable": {
             "thread_id": "thread-1",
-            "project_id": project["id"],
-            "document_ids": [document["id"]],
         }
     }
+    context = _pdf_chat_context(project_id=project["id"], document_ids=[document["id"]])
 
-    result = await graph.ainvoke(
+    result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find the theorem statement")]},
         config=config,
+        context=context,
     )
 
     assert isinstance(result["messages"][-1], AIMessage)
@@ -255,40 +249,85 @@ async def test_graph_uses_selection_tool_and_persists_messages(
             AIMessage(content="The selected snippet resolves to the OCR block containing Selected text."),
         ]
     )
-    agent = create_pdf_deep_agent(model=fake_model, session_factory_provider=lambda: session_factory)
-    graph = create_graph(checkpointer=MemorySaver(), agent=agent)
+    agent = create_pdf_deep_agent(
+        model=fake_model,
+        checkpointer=MemorySaver(),
+        session_factory_provider=lambda: session_factory,
+    )
     config = {
         "configurable": {
             "thread_id": "thread-1",
-            "project_id": project["id"],
-            "document_ids": [document["id"]],
         }
     }
+    context = _pdf_chat_context(project_id=project["id"], document_ids=[document["id"]])
 
-    first = await graph.ainvoke(
+    first = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find the theorem statement")]},
         config=config,
+        context=context,
     )
     assert "theorem statement" in first["messages"][-1].content.lower()
 
-    second = await graph.ainvoke(
-        {
-            "messages": [HumanMessage(content="Use the selected snippet")],
-            "selection": {
-                "document_id": document["id"],
-                "pages": [
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
-                    }
-                ],
-                "text": "Selected text",
-            },
-        },
+    selection: SelectionInput = {
+        "document_id": document["id"],
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
+            }
+        ],
+        "text": "Selected text",
+    }
+    second = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use the selected snippet")]},
         config=config,
+        context=_pdf_chat_context(
+            project_id=project["id"],
+            document_ids=[document["id"]],
+            selection=selection,
+        ),
     )
 
     assert "selected text" in second["messages"][-1].content.lower()
     all_messages = second["messages"]
     assert any(isinstance(message, ToolMessage) for message in all_messages)
     assert len(all_messages) >= 6
+
+
+async def test_deep_agent_can_switch_models_per_turn_with_context(monkeypatch) -> None:
+    first_model = ScriptedToolChatModel(responses=[AIMessage(content="Answered by first model.")])
+    second_model = ScriptedToolChatModel(responses=[AIMessage(content="Answered by second model.")])
+
+    def create_model_from_context(*, context, **kwargs):
+        del kwargs
+        return first_model if context["agentModel"] == "first" else second_model
+
+    monkeypatch.setattr("app.langgraph.pdf_chat.create_chat_model", create_model_from_context)
+    agent = create_pdf_deep_agent(checkpointer=MemorySaver())
+    config = {"configurable": {"thread_id": "thread-model-switch"}}
+
+    first = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use model one")]},
+        config=config,
+        context=_pdf_chat_context(
+            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            document_ids=[],
+            agent_model="first",
+        ),
+    )
+    second = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use model two")]},
+        config=config,
+        context=_pdf_chat_context(
+            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            document_ids=[],
+            agent_model="second",
+        ),
+    )
+
+    assert "first model" in first["messages"][-1].content
+    assert "second model" in second["messages"][-1].content
+    assert any(
+        isinstance(message, AIMessage) and "first model" in message.content
+        for message in second["messages"]
+    )

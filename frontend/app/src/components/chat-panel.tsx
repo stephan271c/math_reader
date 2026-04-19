@@ -22,7 +22,7 @@ import {
   ensureToolCallsHaveResponses,
 } from "@/lib/ensure-tool-responses";
 import {
-  buildConfigurableScope,
+  buildRunContext,
   buildSubmitPayload,
   formatSelectionPages,
 } from "@/lib/chat-scope";
@@ -140,20 +140,21 @@ export function ChatPanel() {
     };
 
     const toolMessages = ensureToolCallsHaveResponses(stream.messages);
-    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
-    const configurableWithSettings = {
-      ...scope,
-      agentApiKey,
-      agentModel,
-      agentBaseUrl,
-    };
+    const context = buildRunContext(
+      projectId,
+      selectedDocumentIds,
+      pendingSelection,
+      {
+        agentApiKey,
+        agentModel,
+        agentBaseUrl,
+      },
+    );
 
     stream.submit(
-      buildSubmitPayload([...toolMessages, newHumanMessage], pendingSelection),
+      buildSubmitPayload([...toolMessages, newHumanMessage]),
       {
-        config: {
-          configurable: configurableWithSettings,
-        },
+        context,
         streamMode: ["values"],
         optimisticValues: (prev: StateType) => ({
           ...prev,
@@ -176,19 +177,20 @@ export function ChatPanel() {
     prevMessageLength.current = prevMessageLength.current - 1;
     setFirstTokenReceived(false);
 
-    const scope = buildConfigurableScope(projectId, selectedDocumentIds);
-    const configurableWithSettings = {
-      ...scope,
-      agentApiKey,
-      agentModel,
-      agentBaseUrl,
-    };
+    const context = buildRunContext(
+      projectId,
+      selectedDocumentIds,
+      null,
+      {
+        agentApiKey,
+        agentModel,
+        agentBaseUrl,
+      },
+    );
 
     stream.submit(undefined, {
       checkpoint: parentCheckpoint,
-      config: {
-        configurable: configurableWithSettings,
-      },
+      context,
       streamMode: ["values"],
     });
   };

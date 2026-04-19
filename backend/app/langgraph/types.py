@@ -47,3 +47,6 @@ class PdfChatContext(TypedDict):
     project_id: str
     document_ids: list[str]
     selection: SelectionInput | None
+    agentModel: str | None
+    agentApiKey: str | None
+    agentBaseUrl: str | None

@@ -17,37 +17,20 @@ import { getApiKey } from "@/lib/api-key";
 import { useThreads } from "./Thread";
 import { toast } from "sonner";
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
-import { buildThreadMetadata } from "@/lib/chat-scope";
+import { buildThreadMetadata, type ChatRunContext } from "@/lib/chat-scope";
 import { useProject } from "./Project";
-
-export type SelectionInput = {
-  document_id: string;
-  pages: {
-    page_index: number;
-    rects: { x0: number; y0: number; x1: number; y1: number }[];
-  }[];
-  text: string;
-};
-
-type ConfigurableType = {
-  [key: string]: unknown;
-  project_id?: string;
-  document_ids?: string[];
-};
 
 export type StateType = {
   messages: Message[];
-  selection?: SelectionInput | null;
   ui?: UIMessage[];
 };
 
 const useTypedStream = useStream<
   StateType,
   {
-    ConfigurableType: ConfigurableType;
+    ConfigurableType: ChatRunContext;
     UpdateType: {
       messages?: Message[] | Message | string;
-      selection?: SelectionInput | null;
       ui?: (UIMessage | RemoveUIMessage)[] | UIMessage | RemoveUIMessage;
     };
     CustomEventType: UIMessage | RemoveUIMessage;

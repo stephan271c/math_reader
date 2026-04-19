@@ -17,3 +17,6 @@ data/
 processed*/
 
 priv_docs/
+
+# LangGraph dev server
+backend/.langgraph_api/

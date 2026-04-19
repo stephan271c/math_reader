@@ -1,8 +1,4 @@
-export interface ChatConfigurable {
-  [key: string]: unknown;
-  project_id: string;
-  document_ids?: string[];
-}
+import type { Message } from "@langchain/langgraph-sdk";
 
 export interface SelectionRect {
   x0: number;
@@ -20,6 +16,22 @@ export interface PendingSelection {
   document_id: string;
   pages: SelectionPage[];
   text: string;
+}
+
+export interface ChatRunContext {
+  [key: string]: unknown;
+  project_id: string;
+  document_ids: string[];
+  selection: PendingSelection | null;
+  agentModel: string | null;
+  agentApiKey: string | null;
+  agentBaseUrl: string | null;
+}
+
+export interface AgentSettingsInput {
+  agentModel?: string | null;
+  agentApiKey?: string | null;
+  agentBaseUrl?: string | null;
 }
 
 export function formatSelectionPages(pages: SelectionPage[]): string {
@@ -56,13 +68,24 @@ export function serializeDocumentIds(value: string[]): string {
   return [...new Set(value)].join(",");
 }
 
-export function buildConfigurableScope(
+function blankToNull(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+export function buildRunContext(
   projectId: string,
   documentIds: string[],
-): ChatConfigurable {
+  selection: PendingSelection | null,
+  settings: AgentSettingsInput = {},
+): ChatRunContext {
   return {
     project_id: projectId,
-    ...(documentIds.length ? { document_ids: documentIds } : {}),
+    document_ids: documentIds,
+    selection,
+    agentModel: blankToNull(settings.agentModel),
+    agentApiKey: blankToNull(settings.agentApiKey),
+    agentBaseUrl: blankToNull(settings.agentBaseUrl),
   };
 }
 
@@ -80,11 +103,8 @@ export function buildThreadMetadata(
 
 export function buildSubmitPayload(
   messages: Message[],
-  selection: PendingSelection | null,
-): { messages: Message[]; selection?: PendingSelection } {
+): { messages: Message[] } {
   return {
     messages,
-    ...(selection ? { selection } : {}),
   };
 }
-import type { Message } from "@langchain/langgraph-sdk";

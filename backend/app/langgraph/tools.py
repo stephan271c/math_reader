@@ -27,7 +27,9 @@ from app.services.retrieval import RetrievalResult, RetrievalService
 from app.services.selection_resolution import SelectionResolutionService
 
 
-def context_to_scope(context: PdfChatContext) -> ChatScope:
+def context_to_scope(context: PdfChatContext | None) -> ChatScope:
+    if context is None:
+        raise ValueError("PDF chat tools require runtime context.")
     return ChatScope(
         project_id=UUID(context["project_id"]),
         document_ids=[UUID(document_id) for document_id in context["document_ids"]],
@@ -199,7 +201,7 @@ def build_pdf_chat_tools(
         runtime: ToolRuntime,
     ) -> list[dict[str, Any]]:
         """List the documents available in the current project/document scope."""
-        scope = context_to_scope(cast(PdfChatContext, runtime.context))
+        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
         documents = await list_scope_documents_impl(
             session_factory=session_factory_provider(),
             scope=scope,
@@ -221,7 +223,7 @@ def build_pdf_chat_tools(
         limit: int = 5,
     ) -> list[dict[str, Any]]:
         """Retrieve the most relevant chunk or OCR snippets for a query within the current scope."""
-        scope = context_to_scope(cast(PdfChatContext, runtime.context))
+        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
         return await retrieve_scoped_context_impl(
             session_factory=session_factory_provider(),
             scope=scope,
@@ -234,12 +236,12 @@ def build_pdf_chat_tools(
         runtime: ToolRuntime,
     ) -> SelectionToolResult:
         """Inspect the active PDF selection from the current chat turn, if one was provided."""
-        context = cast(PdfChatContext, runtime.context)
+        context = cast(PdfChatContext | None, runtime.context)
         scope = context_to_scope(context)
         return await resolve_active_selection_impl(
             session_factory=session_factory_provider(),
             scope=scope,
-            selection=context["selection"],
+            selection=context["selection"] if context else None,
         )
 
     @tool
@@ -250,7 +252,7 @@ def build_pdf_chat_tools(
         max_chars: int = 1200,
     ) -> dict[str, Any]:
         """Fetch detailed OCR or chunk context for a scoped document."""
-        scope = context_to_scope(cast(PdfChatContext, runtime.context))
+        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
         return await get_document_context_impl(
             session_factory=session_factory_provider(),
             scope=scope,

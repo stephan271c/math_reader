@@ -13,6 +13,9 @@ import { toast } from "sonner";
 import { HumanInterrupt, HumanResponse } from "@langchain/langgraph/prebuilt";
 import { END } from "@langchain/langgraph/web";
 import { useStreamContext } from "@/providers/Stream";
+import { useProject } from "@/providers/Project";
+import { buildRunContext } from "@/lib/chat-scope";
+import { useSettingsStore } from "@/lib/settings-store";
 
 interface UseInterruptedActionsInput {
   interrupt: HumanInterrupt;
@@ -54,6 +57,8 @@ export default function useInterruptedActions({
   interrupt,
 }: UseInterruptedActionsInput): UseInterruptedActionsValue {
   const thread = useStreamContext();
+  const { projectId, selectedDocumentIds } = useProject();
+  const { agentApiKey, agentModel, agentBaseUrl } = useSettingsStore();
   const [humanResponse, setHumanResponse] = useState<HumanResponseWithEdits[]>(
     [],
   );
@@ -67,6 +72,11 @@ export default function useInterruptedActions({
   // Whether or not the user has added a response.
   const [hasAddedResponse, setHasAddedResponse] = useState(false);
   const [acceptAllowed, setAcceptAllowed] = useState(false);
+  const runContext = buildRunContext(projectId, selectedDocumentIds, null, {
+    agentApiKey,
+    agentModel,
+    agentBaseUrl,
+  });
 
   useEffect(() => {
     try {
@@ -88,6 +98,7 @@ export default function useInterruptedActions({
           command: {
             resume: response,
           },
+          context: runContext,
         },
       );
       return true;
@@ -259,6 +270,7 @@ export default function useInterruptedActions({
           command: {
             goto: END,
           },
+          context: runContext,
         },
       );
 
