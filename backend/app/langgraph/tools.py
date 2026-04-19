@@ -1,161 +1,30 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any, TypedDict, cast
+from collections.abc import Callable
+from typing import Any, cast
 from uuid import UUID
 
-from deepagents import create_deep_agent
-from deepagents.middleware.subagents import SubAgent
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
 from langgraph.prebuilt.tool_node import ToolRuntime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from app.core.config import Settings, get_settings
 from app.db.session import get_session_factory
-from app.langgraph.scope import ChatScope, extract_scope
-from app.models.document import Document, DocumentChunk
+from app.langgraph.scope import ChatScope
+from app.langgraph.types import (
+    DocumentSummary,
+    PdfChatContext,
+    SelectionInput,
+    SelectionToolResult,
+)
+from app.models.document import Document
 from app.models.enums import DocumentStatus
 from app.repositories.projects import ProjectsRepository
 from app.schemas.selection import SelectionRunRequest
 from app.services.retrieval import RetrievalResult, RetrievalService
 from app.services.selection_resolution import SelectionResolutionService
-
-
-class RectInput(TypedDict):
-    x0: float
-    y0: float
-    x1: float
-    y1: float
-
-
-class SelectionPageInput(TypedDict):
-    page_index: int
-    rects: list[RectInput]
-
-
-class SelectionInput(TypedDict):
-    document_id: str
-    pages: list[SelectionPageInput]
-    text: str
-
-
-class SelectionToolResult(TypedDict, total=False):
-    selection_available: bool
-    message: str
-    document_id: str
-    matched_page_index: int
-    matched_page_indices: list[int]
-    matched_block_indices: list[int]
-    matched_blocks_by_page: list[dict[str, Any]]
-    snippet: str
-    source_offsets: dict[str, Any] | None
-    text_match_score: float
-
-
-@dataclass(slots=True)
-class DocumentSummary:
-    id: str
-    title: str
-    status: str
-    has_ocr: bool
-
-
-class PdfChatContext(TypedDict):
-    project_id: str
-    document_ids: list[str]
-    selection: SelectionInput | None
-
-
-class EchoChatModel(BaseChatModel):
-    """Deterministic test model for subprocess-based server smoke tests."""
-
-    @property
-    def _llm_type(self) -> str:
-        return "pdf-chat-echo-model"
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        del stop, run_manager, kwargs
-        content = _last_user_message_text(messages)
-        generation = ChatGeneration(message=AIMessage(content=f"Echo: {content}"))
-        return ChatResult(generations=[generation])
-
-    def bind_tools(
-        self,
-        tools: Sequence[Any],
-        *,
-        tool_choice: str | None = None,
-        **kwargs: Any,
-    ):
-        del tools, tool_choice, kwargs
-        return self
-
-
-def create_chat_model(
-    *,
-    settings: Settings | None = None,
-    model: str | BaseChatModel | None = None,
-    config: RunnableConfig | None = None,
-) -> BaseChatModel:
-    if isinstance(model, BaseChatModel):
-        return model
-
-    settings = settings or get_settings()
-    if settings.pdf_chat_test_mode == "echo":
-        return EchoChatModel()
-
-    configurable = config.get("configurable", {}) if config else {}
-    frontend_model = configurable.get("agentModel")
-    frontend_api_key = configurable.get("agentApiKey")
-    frontend_base_url = configurable.get("agentBaseUrl")
-
-    model_name = frontend_model or model
-    if not model_name:
-        raise ValueError("A model name must be provided from the frontend configuration.")
-    
-    api_key = frontend_api_key
-    if not api_key:
-        raise ValueError("An API key must be provided from the frontend configuration.")
-        
-    base_url = frontend_base_url
-
-    return ChatOpenAI(
-        model=model_name,
-        api_key=api_key,
-        base_url=base_url,
-        timeout=settings.llm_timeout_seconds,
-        temperature=0.0,
-        max_retries=3,
-        use_responses_api=False,
-        default_headers={
-            "HTTP-Referer": "https://github.com/arxiv-coding-agent",
-            "X-Title": "Math Reader",
-        },
-    )
-
-
-def extract_selection(config: RunnableConfig | None) -> SelectionInput | None:
-    configurable = (config or {}).get("configurable") or {}
-    raw_selection = configurable.get("selection")
-    if raw_selection is None:
-        return None
-    if not isinstance(raw_selection, dict):
-        raise ValueError("Configured selection must be an object when provided.")
-    return cast(SelectionInput, raw_selection)
 
 
 def context_to_scope(context: PdfChatContext) -> ChatScope:
@@ -398,50 +267,6 @@ def build_pdf_chat_tools(
     ]
 
 
-def create_pdf_deep_agent(
-    *,
-    model: str | BaseChatModel | None = None,
-    config: RunnableConfig | None = None,
-    session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
-):
-    resolved_model = create_chat_model(model=model, config=config)
-    tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
-    research_subagent: SubAgent = {
-        "name": "pdf_researcher",
-        "description": (
-            "Delegate focused evidence gathering over the scoped PDF collection. "
-            "Use for multi-step retrieval, cross-document comparison, or collecting detailed support."
-        ),
-        "system_prompt": (
-            "You are a focused PDF research assistant. Gather evidence from the scoped document tools, "
-            "keep notes in the state-backed filesystem when useful, and return concise factual findings. "
-            "Do not answer beyond the evidence in the current project scope."
-        ),
-        "tools": tools,
-    }
-    system_prompt = (
-        "You are an expert assistant for answering questions about scoped PDF documents.\n\n"
-        "Ground every answer in the available project/document scope.\n"
-        "Use `retrieve_scoped_context` as the primary evidence-gathering tool.\n"
-        "Use `inspect_active_selection` whenever the user refers to selected text, highlights, or 'this snippet'.\n"
-        "Use `get_document_context` for deeper inspection of a specific document or chunk.\n"
-        "Use `list_scoped_documents` when you need to understand which documents are available.\n"
-        "Delegate complex evidence gathering to `pdf_researcher` when it will keep the main reasoning thread cleaner.\n"
-        "Do not rely on shell execution. Use the state-backed filesystem only for temporary notes."
-    )
-    return create_deep_agent(
-        model=resolved_model,
-        tools=tools,
-        system_prompt=system_prompt,
-        subagents=[research_subagent],
-        context_schema=PdfChatContext,
-    )
-
-
-def get_pdf_deep_agent(config: RunnableConfig | None = None):
-    return create_pdf_deep_agent(config=config)
-
-
 def _serialize_retrieval_result(item: RetrievalResult) -> dict[str, Any]:
     return {
         "document_id": str(item.document_id),
@@ -449,32 +274,3 @@ def _serialize_retrieval_result(item: RetrievalResult) -> dict[str, Any]:
         "score": item.score,
         "text": item.text,
     }
-
-
-def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage):
-            content = message.content
-            return content if isinstance(content, str) else str(content)
-        if getattr(message, "type", None) == "human":
-            content = getattr(message, "content", "")
-            return content if isinstance(content, str) else str(content)
-    return ""
-
-
-__all__ = [
-    "RectInput",
-    "PdfChatContext",
-    "SelectionInput",
-    "build_pdf_chat_tools",
-    "context_to_scope",
-    "create_chat_model",
-    "create_pdf_deep_agent",
-    "extract_selection",
-    "get_pdf_deep_agent",
-    "get_document_context_impl",
-    "list_scope_documents_impl",
-    "load_scope_documents",
-    "resolve_active_selection_impl",
-    "retrieve_scoped_context_impl",
-]

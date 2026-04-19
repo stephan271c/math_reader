@@ -11,10 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
-from app.langgraph.deep_pdf_chat import (
-    create_chat_model,
+from app.langgraph.chat_model import create_chat_model
+from app.langgraph.pdf_chat import (
     create_pdf_deep_agent,
     extract_selection,
+)
+from app.langgraph.tools import (
     list_scope_documents_impl,
     resolve_active_selection_impl,
 )
