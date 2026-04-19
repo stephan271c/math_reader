@@ -62,6 +62,24 @@ test("run context includes transient selection and model settings", () => {
   );
 });
 
+test("run context normalizes quoted provider endpoint URLs", () => {
+  assert.deepEqual(
+    buildRunContext("project-1", ["doc-1"], null, {
+      agentModel: " model ",
+      agentApiKey: " key ",
+      agentBaseUrl: '"https://openrouter.ai/api/v1/chat/completions"',
+    }),
+    {
+      project_id: "project-1",
+      document_ids: ["doc-1"],
+      selection: null,
+      agentModel: "model",
+      agentApiKey: "key",
+      agentBaseUrl: "https://openrouter.ai/api/v1",
+    },
+  );
+});
+
 test("thread metadata preserves only durable project scope", () => {
   assert.deepEqual(
     buildThreadMetadata({ graph_id: "pdf_chat" }, "project-1", ["doc-1"]),

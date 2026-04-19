@@ -130,6 +130,15 @@ export function ChatPanel() {
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!input.trim() || isLoading) return;
+    if (!projectId) {
+      toast.error("Select a project before chatting.", {
+        description:
+          "The chat agent needs a project scope so it can ground answers in your PDFs.",
+        richColors: true,
+        closeButton: true,
+      });
+      return;
+    }
 
     setFirstTokenReceived(false);
 
@@ -353,7 +362,7 @@ export function ChatPanel() {
                     ) : (
                       <Button
                         type="submit"
-                        disabled={isLoading || !input.trim()}
+                        disabled={isLoading || !input.trim() || !projectId}
                       >
                         Send
                       </Button>
