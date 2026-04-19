@@ -22,6 +22,7 @@ from app.langgraph.pdf_chat import create_graph
 from app.langgraph.scope import extract_scope
 from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
+from app.services.embedding import embed_query
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):
@@ -57,6 +58,7 @@ async def _seed_ready_document(session_factory, document_id: str) -> None:
                 text="This theorem statement is stored for retrieval.",
                 source_offsets={"start": 0, "end": 41},
                 metadata_json={"page": 0},
+                embedding=embed_query("This theorem statement is stored for retrieval."),
             )
         )
         await session.commit()
@@ -102,15 +104,22 @@ def test_extract_selection_reads_optional_selection() -> None:
 
 
 def test_create_chat_model_requires_llm_configuration() -> None:
-    with pytest.raises(ValueError, match="LLM_MODEL"):
+    with pytest.raises(ValueError, match="model name"):
         create_chat_model(settings=Settings(llm_model=None, llm_api_key="key"))
 
-    with pytest.raises(ValueError, match="LLM_API_KEY"):
-        create_chat_model(settings=Settings(llm_model="model", llm_api_key=None))
+    with pytest.raises(ValueError, match="API key"):
+        create_chat_model(model="model", settings=Settings(llm_model="model", llm_api_key=None))
 
 
 def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     model = create_chat_model(
+        model="zai-org/GLM-5.5",
+        config={
+            "configurable": {
+                "agentApiKey": "key",
+                "agentBaseUrl": "http://litellm.local/v1",
+            }
+        },
         settings=Settings(
             llm_model="zai-org/GLM-5.5",
             llm_api_key="key",
