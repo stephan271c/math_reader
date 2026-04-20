@@ -169,7 +169,7 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     assert model.temperature is None
     assert model.max_retries == 3
     assert model.extra_headers is None
-    assert model.model_kwargs == {}
+    assert model.model_kwargs == {"drop_params": True}
 
 
 def test_create_chat_model_uses_explicit_frontend_provider() -> None:
@@ -249,6 +249,7 @@ def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
     assert isinstance(model, ChatLiteLLM)
     assert model.model_kwargs == {
         "reasoning_effort": "low",
+        "drop_params": True,
     }
 
 
@@ -269,7 +270,7 @@ def test_create_chat_model_routes_explicit_openrouter_reasoning_settings() -> No
 
     assert isinstance(model, ChatLiteLLM)
     assert model.custom_llm_provider == "openrouter"
-    assert model.model_kwargs == {"reasoning": {"effort": "high"}}
+    assert model.model_kwargs == {"reasoning_effort": "high", "drop_params": True}
 
 
 def test_create_chat_model_routes_prefixed_openrouter_model_with_base_url() -> None:
@@ -333,7 +334,7 @@ def test_create_chat_model_omits_openrouter_reasoning_by_default() -> None:
     )
 
     assert isinstance(model, ChatLiteLLM)
-    assert model.model_kwargs == {}
+    assert model.model_kwargs == {"drop_params": True}
 
 
 def test_create_chat_model_can_enable_explicit_thinking() -> None:
@@ -352,6 +353,7 @@ def test_create_chat_model_can_enable_explicit_thinking() -> None:
     assert model.model_kwargs == {
         "reasoning_effort": "high",
         "thinking": {"type": "enabled"},
+        "drop_params": True,
     }
 
 
@@ -363,24 +365,26 @@ def test_create_chat_model_merges_raw_litellm_model_kwargs() -> None:
             llm_provider="openrouter",
             llm_base_url="https://openrouter.ai/api/v1",
             llm_reasoning_effort="low",
-            llm_model_kwargs_json='{"reasoning": {"effort": "high", "summary": "auto"}}',
+            llm_model_kwargs_json='{"reasoning_effort": "high"}',
         )
     )
 
     assert isinstance(model, ChatLiteLLM)
     assert model.model_kwargs == {
-        "reasoning": {"effort": "high", "summary": "auto"},
+        "reasoning_effort": "high",
+        "drop_params": True,
     }
 
 
-def test_openrouter_gemma_reasoning_kwargs_are_litellm_compatible() -> None:
+def test_openrouter_drops_reasoning_effort_for_non_reasoning_models() -> None:
     optional_params = get_optional_params(
         model="google/gemma-4-26b-a4b-it:free",
         custom_llm_provider="openrouter",
-        reasoning={"effort": "high"},
+        reasoning_effort="high",
+        drop_params=True,
     )
 
-    assert optional_params["reasoning"] == {"effort": "high"}
+    assert "reasoning_effort" not in optional_params
 
 
 def test_create_chat_model_rejects_unknown_reasoning_values() -> None:

@@ -14,8 +14,6 @@ from app.core.config import Settings, get_settings
 
 
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
-_OPENROUTER_REASONING_EFFORTS = {"low", "medium", "high"}
-_OPENROUTER_REASONING_ALIASES = {"minimal": "low", "xhigh": "high"}
 _DISABLED_REASONING_EFFORTS = {"default", "none"}
 _PROVIDER_ALIASES = {"openai-compatible": "openai", "openai_compatible": "openai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
@@ -92,7 +90,6 @@ def create_chat_model(
         custom_llm_provider=custom_llm_provider,
 
         model_kwargs=_model_kwargs(
-            provider=custom_llm_provider,
             reasoning_effort=reasoning_effort,
             thinking_enabled=settings.llm_thinking_enabled,
             raw_model_kwargs_json=settings.llm_model_kwargs_json,
@@ -113,7 +110,6 @@ def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
 
 def _model_kwargs(
     *,
-    provider: str,
     reasoning_effort: str | None,
     thinking_enabled: bool,
     raw_model_kwargs_json: str | None,
@@ -121,29 +117,23 @@ def _model_kwargs(
     _validate_choice("reasoning effort", reasoning_effort, _REASONING_EFFORTS)
 
     kwargs = _reasoning_kwargs(
-        provider=provider,
         reasoning_effort=reasoning_effort,
         thinking_enabled=thinking_enabled,
     )
     kwargs.update(_raw_model_kwargs(raw_model_kwargs_json))
+    kwargs["drop_params"] = True
     return kwargs
 
 
 def _reasoning_kwargs(
     *,
-    provider: str,
     reasoning_effort: str | None,
     thinking_enabled: bool,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
 
     if reasoning_effort and reasoning_effort not in _DISABLED_REASONING_EFFORTS:
-        if provider == "openrouter":
-            effort = _OPENROUTER_REASONING_ALIASES.get(reasoning_effort, reasoning_effort)
-            if effort in _OPENROUTER_REASONING_EFFORTS:
-                kwargs["reasoning"] = {"effort": effort}
-        else:
-            kwargs["reasoning_effort"] = reasoning_effort
+        kwargs["reasoning_effort"] = reasoning_effort
 
     if thinking_enabled:
         kwargs["thinking"] = {"type": "enabled"}
