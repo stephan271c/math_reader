@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
+    __table_args__ = (UniqueConstraint("name", name="uq_project_name"),)
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
 

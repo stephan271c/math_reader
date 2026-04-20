@@ -22,6 +22,7 @@ import { toast } from "sonner";
 
 import {
   fetchDocumentPdfBuffer,
+  fetchProjectByName,
   uploadDocument,
   type DocumentRead,
 } from "@/lib/backend-api";
@@ -488,9 +489,18 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       if (!projectId) {
         try {
-          const project = await createProject(
-            projectNameFromFileName(file.name),
-          );
+          const desiredName = projectNameFromFileName(file.name);
+          let project = await fetchProjectByName(apiUrl, desiredName);
+          if (!project) {
+            try {
+              project = await createProject(desiredName);
+            } catch (error) {
+              if (error instanceof Error && error.message.includes("409")) {
+                project = await fetchProjectByName(apiUrl, desiredName);
+              }
+              if (!project) throw error;
+            }
+          }
           const document = await uploadDocument(
             apiUrl,
             project.id,

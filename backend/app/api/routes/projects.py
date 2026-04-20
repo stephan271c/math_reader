@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -29,13 +30,26 @@ async def create_project(
     payload: ProjectCreate,
     session: AsyncSession = Depends(get_session),
 ) -> ProjectRead:
-    project = await ProjectsRepository(session).create(name=payload.name)
-    await session.commit()
+    try:
+        project = await ProjectsRepository(session).create(name=payload.name)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A project with this name already exists.",
+        )
     return ProjectRead.model_validate(project)
 
 
 @router.get("/projects", response_model=list[ProjectRead])
-async def list_projects(session: AsyncSession = Depends(get_session)) -> list[ProjectRead]:
+async def list_projects(
+    name: str | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> list[ProjectRead]:
+    if name is not None:
+        project = await ProjectsRepository(session).get_by_name(name)
+        return [ProjectRead.model_validate(project)] if project else []
     projects = await ProjectsRepository(session).list()
     return [ProjectRead.model_validate(project) for project in projects]
 
@@ -58,8 +72,15 @@ async def update_project(
     project = await repository.get(project_id)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
-    project = await repository.update(project, name=payload.name)
-    await session.commit()
+    try:
+        project = await repository.update(project, name=payload.name)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A project with this name already exists.",
+        )
     return ProjectRead.model_validate(project)
 
 

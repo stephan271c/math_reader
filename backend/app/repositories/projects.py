@@ -22,6 +22,10 @@ class ProjectsRepository:
         await self.session.refresh(project)
         return project
 
+    async def get_by_name(self, name: str) -> Project | None:
+        result = await self.session.scalar(select(Project).where(Project.name == name))
+        return result
+
     async def list(self) -> list[Project]:
         result = await self.session.scalars(select(Project).order_by(Project.created_at.desc()))
         return list(result.all())

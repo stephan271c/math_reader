@@ -35,6 +35,16 @@ export async function fetchProjects(apiUrl: string): Promise<ProjectRead[]> {
   return fetchJson<ProjectRead[]>(`${apiUrl}/api/v1/projects`);
 }
 
+export async function fetchProjectByName(
+  apiUrl: string,
+  name: string,
+): Promise<ProjectRead | null> {
+  const projects = await fetchJson<ProjectRead[]>(
+    `${apiUrl}/api/v1/projects?name=${encodeURIComponent(name)}`,
+  );
+  return projects.length > 0 ? projects[0] : null;
+}
+
 export async function createProject(
   apiUrl: string,
   name: string,
