@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from uuid import UUID
 
 from sqlalchemy import select
@@ -146,6 +147,51 @@ async def test_retry_document_ocr_requeues_failed_document(
         assert response.status_code == 200
         assert response.json()["status"] == "ocr_pending"
         assert enqueued == [document["id"]]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_retry_document_ocr_enqueues_off_event_loop_thread(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.services.document_ingest as document_ingest_module
+
+    original_enqueue = document_ingest_module.enqueue_document_ocr
+    enqueued: list[str] = []
+    enqueue_thread_ids: list[int] = []
+    event_loop_thread_id = threading.get_ident()
+
+    def record_enqueue(document_id) -> None:
+        enqueue_thread_ids.append(threading.get_ident())
+        enqueued.append(str(document_id))
+
+    document_ingest_module.enqueue_document_ocr = record_enqueue
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+        enqueued.clear()
+        enqueue_thread_ids.clear()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            stored.status = DocumentStatus.failed
+            await session.commit()
+
+        response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
+        assert response.status_code == 200
+        assert response.json()["status"] == "ocr_pending"
+        assert enqueued == [document["id"]]
+        assert enqueue_thread_ids
+        assert all(thread_id != event_loop_thread_id for thread_id in enqueue_thread_ids)
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
 

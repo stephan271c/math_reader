@@ -17,6 +17,7 @@ settings = get_settings()
     name="app.tasks.document_ocr.process_document_ocr_task",
     soft_time_limit=settings.ocr_task_soft_time_limit_seconds,
     time_limit=settings.ocr_task_time_limit_seconds,
+    lazy=False,
 )
 def process_document_ocr_task(document_id: str) -> None:
     service = DocumentOcrService(

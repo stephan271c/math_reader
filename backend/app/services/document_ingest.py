@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -67,7 +68,7 @@ class DocumentIngestService:
 
     async def enqueue_ocr(self, document_id: UUID, *, raise_on_failure: bool = True) -> bool:
         try:
-            enqueue_document_ocr(document_id)
+            await asyncio.to_thread(enqueue_document_ocr, document_id)
         except Exception as exc:
             await self.documents.update_status(document_id, DocumentStatus.failed)
             await self.session.commit()
