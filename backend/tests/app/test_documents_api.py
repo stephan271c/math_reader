@@ -59,8 +59,10 @@ async def test_upload_reports_enqueue_failure_after_saving_document(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
         )
-        assert response.status_code == 503
-        assert "was saved, but OCR could not be queued" in response.json()["detail"]
+        assert response.status_code == 201
+        uploaded_document = response.json()
+        assert uploaded_document["status"] == "failed"
+        assert project["id"] in uploaded_document["project_ids"]
 
         async with session_factory() as session:
             document = await session.scalar(
@@ -73,6 +75,42 @@ async def test_upload_reports_enqueue_failure_after_saving_document(
             )
             assert artifact is not None
             assert artifact.source_pdf == pdf_bytes
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_retry_document_ocr_reports_enqueue_failure(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.services.document_ingest as document_ingest_module
+
+    original_enqueue = document_ingest_module.enqueue_document_ocr
+    document_ingest_module.enqueue_document_ocr = lambda document_id: None
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+
+        def fail_enqueue(document_id) -> None:
+            raise ConnectionError("Redis is unavailable.")
+
+        document_ingest_module.enqueue_document_ocr = fail_enqueue
+
+        response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
+        assert response.status_code == 503
+        assert "was saved, but OCR could not be queued" in response.json()["detail"]
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            assert stored.status == DocumentStatus.failed
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
 

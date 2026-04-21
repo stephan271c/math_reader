@@ -25,6 +25,11 @@ import { useProject } from "@/providers/Project";
 import { useThreads } from "@/providers/Thread";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { getContentString } from "@/components/thread/utils";
+import { retryDocumentOcr } from "@/lib/backend-api";
+import {
+  documentStatusLabel,
+  isDocumentOcrFailed,
+} from "@/lib/document-status";
 import { cn } from "@/lib/utils";
 
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -36,15 +41,20 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectName, setProjectName] = useState("");
   const [projectSaving, setProjectSaving] = useState(false);
+  const [retryingOcrIds, setRetryingOcrIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const [threadId, setThreadId] = useQueryState("threadId");
   const {
+    apiUrl,
     projectId,
     setProjectId,
     createProject,
     projects,
     projectDocuments,
     loading,
+    refreshProjectDocuments,
   } = useProject();
   const { getThreads, threads, setThreads, threadsLoading, setThreadsLoading } =
     useThreads();
@@ -127,6 +137,31 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       });
     } finally {
       setProjectSaving(false);
+    }
+  };
+
+  const handleRetryOcr = async (documentId: string) => {
+    if (retryingOcrIds.has(documentId)) return;
+
+    setRetryingOcrIds((current) => new Set(current).add(documentId));
+    try {
+      await retryDocumentOcr(apiUrl, documentId);
+      refreshProjectDocuments(projectId);
+      toast.success("OCR queued", {
+        description: "The document has been queued for OCR processing.",
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "OCR retry failed.";
+      toast.error("OCR retry failed", {
+        description: message,
+      });
+    } finally {
+      setRetryingOcrIds((current) => {
+        const next = new Set(current);
+        next.delete(documentId);
+        return next;
+      });
     }
   };
 
@@ -354,6 +389,12 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                 const viewerDocument = openDocumentViewerId
                   ? viewerState.documents[openDocumentViewerId]
                   : viewerState.documents[document.id];
+                const displayStatus =
+                  viewerDocument?.status === "loading" ||
+                  viewerDocument?.status === "error"
+                    ? viewerDocument.status
+                    : document.status;
+                const retryingOcr = retryingOcrIds.has(document.id);
 
                 return (
                   <div
@@ -371,7 +412,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                           {document.title}
                         </p>
                         <p className="mt-1 text-xs uppercase tracking-[0.16em] text-slate-500">
-                          {viewerDocument?.status || document.status}
+                          {documentStatusLabel(displayStatus)}
                         </p>
                         {viewerDocument?.error && (
                           <p className="mt-2 text-xs text-rose-600">
@@ -433,6 +474,22 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         <p className="text-xs text-slate-500">
                           Open tabs define chat scope.
                         </p>
+                      )}
+
+                      {isDocumentOcrFailed(document) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={retryingOcr}
+                          onClick={() => void handleRetryOcr(document.id)}
+                        >
+                          {retryingOcr ? (
+                            <Loader2 className="size-4 animate-spin" />
+                          ) : (
+                            <RefreshCw className="size-4" />
+                          )}
+                          Retry OCR
+                        </Button>
                       )}
                     </div>
                   </div>

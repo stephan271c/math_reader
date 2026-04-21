@@ -26,6 +26,7 @@ import {
   uploadDocument,
   type DocumentRead,
 } from "@/lib/backend-api";
+import { isDocumentOcrFailed } from "@/lib/document-status";
 import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import { type RegionGeometry } from "@/lib/pdf-highlights";
 import {
@@ -277,6 +278,17 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     }
   }, [projectId, selectedDocumentIds.length, setSelectedDocumentIds]);
 
+  const syncResolvedDocumentSelection = useCallback(() => {
+    const docManager = docManagerRef.current;
+    if (!docManager) return;
+
+    setSelectedDocumentIds(
+      docManager
+        .getDocumentOrder()
+        .map((id) => idMapRef.current.get(id) ?? id),
+    );
+  }, [setSelectedDocumentIds]);
+
   const registerDocumentError = useCallback(
     (event: EmbedPdfDocumentErrorEvent) => {
       setViewerState((current) =>
@@ -509,9 +521,15 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           );
           refreshProjectDocuments(project.id);
           setSelectedDocumentIds([document.id]);
-          toast.success("Upload complete", {
-            description: `${file.name} is now synced to the project.`,
-          });
+          if (isDocumentOcrFailed(document)) {
+            toast.warning("PDF saved, OCR could not be queued", {
+              description: `${file.name} is synced to the project. Retry OCR from the document list.`,
+            });
+          } else {
+            toast.success("Upload complete", {
+              description: `${file.name} is now synced to the project.`,
+            });
+          }
           return document.id;
         } catch (error) {
           const message =
@@ -567,10 +585,16 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
               }),
             );
             refreshProjectDocuments(projectId);
-            toast.success("Upload complete", {
-              description: `${file.name} is now synced to the project.`,
-            });
-            syncFromManager();
+            if (isDocumentOcrFailed(doc)) {
+              toast.warning("PDF saved, OCR could not be queued", {
+                description: `${file.name} is synced to the project. Retry OCR from the document list.`,
+              });
+            } else {
+              toast.success("Upload complete", {
+                description: `${file.name} is now synced to the project.`,
+              });
+            }
+            syncResolvedDocumentSelection();
           })
           .catch((error) => {
             const message =
@@ -614,6 +638,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       projectId,
       refreshProjectDocuments,
       setSelectedDocumentIds,
+      syncResolvedDocumentSelection,
       syncFromManager,
     ],
   );
@@ -646,10 +671,16 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             }),
           );
           refreshProjectDocuments(projectId);
-          toast.success("Upload complete", {
-            description: `${file.name} is now synced to the project.`,
-          });
-          syncFromManager();
+          if (isDocumentOcrFailed(doc)) {
+            toast.warning("PDF saved, OCR could not be queued", {
+              description: `${file.name} is synced to the project. Retry OCR from the document list.`,
+            });
+          } else {
+            toast.success("Upload complete", {
+              description: `${file.name} is now synced to the project.`,
+            });
+          }
+          syncResolvedDocumentSelection();
         })
         .catch((error) => {
           const message =
@@ -669,7 +700,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           });
         });
     },
-    [apiUrl, projectId, refreshProjectDocuments, syncFromManager],
+    [apiUrl, projectId, refreshProjectDocuments, syncResolvedDocumentSelection],
   );
 
   const resolveDocumentId = useCallback(

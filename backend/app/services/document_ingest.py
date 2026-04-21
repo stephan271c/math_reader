@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 from uuid import UUID
 
@@ -13,6 +14,9 @@ from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
 from app.tasks.document_ocr import enqueue_document_ocr
+
+
+logger = logging.getLogger(__name__)
 
 
 class DocumentOcrEnqueueError(RuntimeError):
@@ -58,16 +62,20 @@ class DocumentIngestService:
         await self.projects.add_documents(project_id, [document.id])
         await self.session.commit()
         if self.settings.ocr_auto_process_on_upload:
-            await self.enqueue_ocr(document.id)
+            await self.enqueue_ocr(document.id, raise_on_failure=False)
         return document
 
-    async def enqueue_ocr(self, document_id: UUID) -> None:
+    async def enqueue_ocr(self, document_id: UUID, *, raise_on_failure: bool = True) -> bool:
         try:
             enqueue_document_ocr(document_id)
         except Exception as exc:
             await self.documents.update_status(document_id, DocumentStatus.failed)
             await self.session.commit()
-            raise DocumentOcrEnqueueError(document_id) from exc
+            logger.exception("Document %s was saved, but OCR could not be queued.", document_id)
+            if raise_on_failure:
+                raise DocumentOcrEnqueueError(document_id) from exc
+            return False
+        return True
 
     async def retry_ocr(self, document_id: UUID) -> Document:
         document = await self.documents.get(document_id)
