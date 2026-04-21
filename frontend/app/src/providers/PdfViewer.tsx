@@ -572,7 +572,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             });
             syncFromManager();
           })
-          .catch(() => {
+          .catch((error) => {
+            const message =
+              error instanceof Error ? error.message : "Upload failed.";
             setViewerState((current) =>
               upsertViewerDocument(current, {
                 id: tempId,
@@ -582,9 +584,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
                 uploadStatus: "error",
               }),
             );
+            refreshProjectDocuments(projectId);
             toast.error("Upload failed", {
-              description:
-                "The PDF is viewable locally, but could not be saved to the project.",
+              description: `The PDF is viewable locally, but backend upload failed. ${message}`,
             });
           });
 
@@ -649,7 +651,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           });
           syncFromManager();
         })
-        .catch(() => {
+        .catch((error) => {
+          const message =
+            error instanceof Error ? error.message : "Upload failed.";
           setViewerState((current) =>
             upsertViewerDocument(current, {
               id: viewerDocumentId,
@@ -659,8 +663,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
               uploadStatus: "error",
             }),
           );
+          refreshProjectDocuments(projectId);
           toast.error("Upload failed", {
-            description: "Could not save to the project.",
+            description: message,
           });
         });
     },

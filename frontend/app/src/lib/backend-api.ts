@@ -9,10 +9,44 @@ export interface DocumentRead {
   status: string;
 }
 
+async function responseErrorMessage(
+  response: Response,
+  fallback: string,
+): Promise<string> {
+  const contentType = response.headers.get("content-type") ?? "";
+  let detail = "";
+
+  try {
+    if (contentType.includes("application/json")) {
+      const body = (await response.json()) as unknown;
+      const payload = body as { detail?: unknown };
+      if (
+        body &&
+        typeof body === "object" &&
+        "detail" in body &&
+        (typeof payload.detail === "string" || Array.isArray(payload.detail))
+      ) {
+        detail =
+          typeof payload.detail === "string"
+            ? payload.detail
+            : JSON.stringify(payload.detail);
+      }
+    } else {
+      detail = await response.text();
+    }
+  } catch {
+    detail = "";
+  }
+
+  return detail
+    ? `${fallback}: ${response.status} - ${detail}`
+    : `${fallback}: ${response.status}`;
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
+    throw new Error(await responseErrorMessage(response, "Request failed"));
   }
   return response.json() as Promise<T>;
 }
@@ -26,7 +60,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
+    throw new Error(await responseErrorMessage(response, "Request failed"));
   }
   return response.json() as Promise<T>;
 }
@@ -77,7 +111,21 @@ export async function uploadDocument(
     { method: "POST", body: formData },
   );
   if (!response.ok) {
-    throw new Error(`Upload failed: ${response.status}`);
+    throw new Error(await responseErrorMessage(response, "Upload failed"));
+  }
+  return response.json() as Promise<DocumentRead>;
+}
+
+export async function retryDocumentOcr(
+  apiUrl: string,
+  documentId: string,
+): Promise<DocumentRead> {
+  const response = await fetch(
+    `${apiUrl}/api/v1/documents/${documentId}/ocr/retry`,
+    { method: "POST" },
+  );
+  if (!response.ok) {
+    throw new Error(await responseErrorMessage(response, "OCR retry failed"));
   }
   return response.json() as Promise<DocumentRead>;
 }
@@ -94,7 +142,7 @@ export async function fetchDocumentPdfBuffer(
 
   const response = await fetch(target.toString());
   if (!response.ok) {
-    throw new Error(`PDF request failed: ${response.status}`);
+    throw new Error(await responseErrorMessage(response, "PDF request failed"));
   }
   return response.arrayBuffer();
 }

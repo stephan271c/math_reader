@@ -63,7 +63,9 @@ services:
       ]
     volumes:
       - .:/workspace
+      - celery_backend_venv:/workspace/backend/.venv
     environment:
+      UV_LINK_MODE: copy
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
@@ -82,3 +84,4 @@ services:
 volumes:
   postgres_data_18:
   redis_data:
+  celery_backend_venv:

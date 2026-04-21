@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.repositories.documents import DocumentsRepository
 from app.schemas.documents import DocumentRead
+from app.services.document_ingest import DocumentIngestService, DocumentOcrEnqueueError
 
 router = APIRouter()
 
@@ -61,3 +62,30 @@ async def get_document_pdf(
             "Content-Disposition": f'inline; filename="{document.original_filename}"',
         },
     )
+
+
+@router.post("/documents/{document_id}/ocr/retry", response_model=DocumentRead)
+async def retry_document_ocr(
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> DocumentRead:
+    try:
+        document = await DocumentIngestService(session).retry_ocr(document_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document PDF not found.",
+        ) from exc
+    except DocumentOcrEnqueueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    project_ids = await DocumentsRepository(session).list_project_ids(document.id)
+    return _serialize_document(document, project_ids)

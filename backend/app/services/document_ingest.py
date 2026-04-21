@@ -15,6 +15,15 @@ from app.repositories.projects import ProjectsRepository
 from app.tasks.document_ocr import enqueue_document_ocr
 
 
+class DocumentOcrEnqueueError(RuntimeError):
+    def __init__(self, document_id: UUID) -> None:
+        super().__init__(
+            f"Document {document_id} was saved, but OCR could not be queued. "
+            "Check that Redis and the Celery OCR worker are running."
+        )
+        self.document_id = document_id
+
+
 class DocumentIngestService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -49,12 +58,27 @@ class DocumentIngestService:
         await self.projects.add_documents(project_id, [document.id])
         await self.session.commit()
         if self.settings.ocr_auto_process_on_upload:
-            try:
-                enqueue_document_ocr(document.id)
-            except Exception:
-                await self.documents.update_status(document.id, DocumentStatus.failed)
-                await self.session.commit()
-                raise
+            await self.enqueue_ocr(document.id)
+        return document
+
+    async def enqueue_ocr(self, document_id: UUID) -> None:
+        try:
+            enqueue_document_ocr(document_id)
+        except Exception as exc:
+            await self.documents.update_status(document_id, DocumentStatus.failed)
+            await self.session.commit()
+            raise DocumentOcrEnqueueError(document_id) from exc
+
+    async def retry_ocr(self, document_id: UUID) -> Document:
+        document = await self.documents.get(document_id)
+        if document is None:
+            raise ValueError("Document not found.")
+        if document.artifact is None or document.artifact.source_pdf is None:
+            raise FileNotFoundError("Document PDF not found.")
+
+        document = await self.documents.update_status(document_id, DocumentStatus.ocr_pending)
+        await self.session.commit()
+        await self.enqueue_ocr(document_id)
         return document
 
     async def link_existing_documents(self, *, project_id: UUID, document_ids: list[UUID]) -> list[Document]:

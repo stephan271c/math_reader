@@ -11,7 +11,7 @@ from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
 from app.schemas.documents import DocumentRead, LinkExistingDocumentsRequest
 from app.schemas.projects import ProjectCreate, ProjectRead, ProjectUpdate
-from app.services.document_ingest import DocumentIngestService
+from app.services.document_ingest import DocumentIngestService, DocumentOcrEnqueueError
 
 router = APIRouter()
 
@@ -119,11 +119,17 @@ async def upload_project_document(
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
-    document = await DocumentIngestService(session).register_upload(
-        project_id=project_id,
-        upload=file,
-        title=title,
-    )
+    try:
+        document = await DocumentIngestService(session).register_upload(
+            project_id=project_id,
+            upload=file,
+            title=title,
+        )
+    except DocumentOcrEnqueueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
     return await _serialize_document(session, document.id)
 
 
