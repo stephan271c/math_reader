@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     stub_assistant_message: str = (
         "Agent execution is not implemented yet. This is a scaffold response."
     )
-    redis_url: str = "redis://localhost:6379/0"
+    redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
     celery_result_backend: str | None = None
     ocr_queue_name: str = "math_reader.ocr"
