@@ -28,6 +28,8 @@ class OcrRuntimeManager:
             return
 
         if self.settings.ocr_manage_container:
+            if self._is_runtime_ready():
+                return
             self._ensure_docker_available()
             self._ensure_image_available()
             self._ensure_container_running()
@@ -42,36 +44,11 @@ class OcrRuntimeManager:
         poll_interval = self.settings.ocr_startup_poll_interval_seconds
         deadline = time.monotonic() + timeout_seconds
         last_error = "OCR service did not respond successfully."
-        model_name: str | None = None
 
         while time.monotonic() < deadline:
-            try:
-                response = requests.get(models_url, timeout=5)
-                if response.status_code == 200:
-                    payload = response.json()
-                    model_name = self._extract_model_name(payload)
-                else:
-                    last_error = f"{models_url} returned HTTP {response.status_code}"
-
-                payload = {
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [{"type": "text", "text": "hello"}],
-                        }
-                    ],
-                    "max_tokens": 10,
-                    "temperature": 0.1,
-                }
-                if model_name:
-                    payload["model"] = model_name
-
-                response = requests.post(chat_url, json=payload, timeout=30)
-                if response.status_code == 200:
-                    return
-                last_error = f"{chat_url} returned HTTP {response.status_code}: {response.text[:200]}"
-            except requests.RequestException as exc:
-                last_error = str(exc)
+            ready, last_error = self._probe_ready(models_url, chat_url, post_timeout=30)
+            if ready:
+                return
 
             time.sleep(poll_interval)
 
@@ -79,6 +56,47 @@ class OcrRuntimeManager:
             f"OCR runtime at {chat_url} was not ready within {timeout_seconds} seconds. "
             f"Last error: {last_error}"
         )
+
+    def _is_runtime_ready(self) -> bool:
+        api_base = self._api_base_url
+        ready, _last_error = self._probe_ready(
+            f"{api_base}/v1/models",
+            f"{api_base}/v1/chat/completions",
+            post_timeout=5,
+        )
+        return ready
+
+    def _probe_ready(self, models_url: str, chat_url: str, *, post_timeout: int) -> tuple[bool, str]:
+        model_name: str | None = None
+        last_error = "OCR service did not respond successfully."
+        try:
+            response = requests.get(models_url, timeout=5)
+            if response.status_code == 200:
+                payload = response.json()
+                model_name = self._extract_model_name(payload)
+            else:
+                last_error = f"{models_url} returned HTTP {response.status_code}"
+
+            payload = {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "hello"}],
+                    }
+                ],
+                "max_tokens": 10,
+                "temperature": 0.1,
+            }
+            if model_name:
+                payload["model"] = model_name
+
+            response = requests.post(chat_url, json=payload, timeout=post_timeout)
+            if response.status_code == 200:
+                return True, last_error
+            last_error = f"{chat_url} returned HTTP {response.status_code}: {response.text[:200]}"
+        except requests.RequestException as exc:
+            last_error = str(exc)
+        return False, last_error
 
     @property
     def _api_base_url(self) -> str:
@@ -126,7 +144,13 @@ class OcrRuntimeManager:
             self._run_container()
             return
 
-        state = container_info[0].get("State", {})
+        info = container_info[0]
+        if self._container_needs_recreate(info):
+            self._remove_container(container_name)
+            self._run_container()
+            return
+
+        state = info.get("State", {})
         if not state.get("Running"):
             self._run_command(
                 ["docker", "start", container_name],
@@ -153,6 +177,8 @@ class OcrRuntimeManager:
             "-v",
             f"{settings.ocr_artifacts_mount_dir}:/data",
         ]
+        if settings.ocr_docker_gpus:
+            command.extend(["--gpus", settings.ocr_docker_gpus])
         if settings.ocr_hf_token:
             command.extend(["-e", f"HF_TOKEN={settings.ocr_hf_token}"])
         command.append(settings.ocr_image_name)
@@ -160,6 +186,27 @@ class OcrRuntimeManager:
             command,
             error_prefix=f"Failed to run OCR container '{settings.ocr_container_name}'",
         )
+
+    def _container_needs_recreate(self, container_info: dict[str, Any]) -> bool:
+        if not self.settings.ocr_docker_gpus:
+            return False
+        return not self._has_gpu_device_request(container_info)
+
+    def _remove_container(self, container_name: str) -> None:
+        self._run_command(
+            ["docker", "rm", "-f", container_name],
+            error_prefix=f"Failed to remove stale OCR container '{container_name}'",
+        )
+
+    @staticmethod
+    def _has_gpu_device_request(container_info: dict[str, Any]) -> bool:
+        host_config = container_info.get("HostConfig", {})
+        device_requests = host_config.get("DeviceRequests") or []
+        for request in device_requests:
+            capabilities = request.get("Capabilities") or []
+            if any("gpu" in capability_set for capability_set in capabilities):
+                return True
+        return False
 
     def _port_binding(self) -> str:
         host = self.settings.ocr_api_host

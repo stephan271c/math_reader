@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     ocr_hf_cache_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "huggingface")
     ocr_vllm_cache_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "vllm")
     ocr_hf_token: str | None = None
+    ocr_docker_gpus: str | None = "all"
 
     model_config = SettingsConfigDict(
         env_file=str(WORKSPACE_ROOT / ".env"),
