@@ -68,7 +68,6 @@ services:
       UV_LINK_MODE: copy
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/math_reader
       OCR_ENABLED: "true"
       OCR_MANAGE_CONTAINER: "false"

@@ -10,7 +10,6 @@ settings = get_settings()
 celery_app = Celery(
     "math_reader",
     broker=settings.resolved_celery_broker_url,
-    backend=settings.resolved_celery_result_backend,
 )
 
 celery_app.conf.update(
@@ -20,7 +19,6 @@ celery_app.conf.update(
     },
     task_serializer="json",
     accept_content=["json"],
-    result_serializer="json",
     broker_connection_retry_on_startup=True,
 )
 

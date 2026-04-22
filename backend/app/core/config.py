@@ -32,7 +32,6 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
-    celery_result_backend: str | None = None
     ocr_queue_name: str = "math_reader.ocr"
     ocr_task_soft_time_limit_seconds: int = 1800
     ocr_task_time_limit_seconds: int = 2100
@@ -77,10 +76,6 @@ class Settings(BaseSettings):
     @property
     def resolved_celery_broker_url(self) -> str:
         return self.celery_broker_url or self.redis_url
-
-    @property
-    def resolved_celery_result_backend(self) -> str:
-        return self.celery_result_backend or self.redis_url
 
     @property
     def ocr_artifacts_mount_dir(self) -> Path:
