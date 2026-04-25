@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     ocr_container_name: str = "math-reader-glmocr"
     ocr_api_host: str = "127.0.0.1"
     ocr_api_port: int = 8080
-    ocr_startup_timeout_seconds: int = 120
+    ocr_startup_timeout_seconds: int = 300
     ocr_startup_poll_interval_seconds: float = 2.0
     ocr_enable_layout: bool = True
     ocr_layout_device: str = "cpu"

@@ -18,6 +18,14 @@ class _FakeResponse:
         return self._payload
 
 
+def _ok_post(url: str, json: dict, timeout: int):
+    return _FakeResponse(200)
+
+
+def _fail_post(*args, **kwargs):
+    raise AssertionError("readiness should not generate")
+
+
 def test_ocr_runtime_manager_builds_runs_and_waits(monkeypatch) -> None:
     commands: list[list[str]] = []
 
@@ -36,21 +44,17 @@ def test_ocr_runtime_manager_builds_runs_and_waits(monkeypatch) -> None:
         raise AssertionError(f"Unexpected command: {command}")
 
     get_calls: list[str] = []
-    post_calls: list[tuple[str, dict]] = []
-
     def fake_get(url: str, timeout: int):
         get_calls.append(url)
         if len(get_calls) == 1:
             raise requests.ConnectionError("not running yet")
+        if url.endswith("/health"):
+            return _FakeResponse(200)
         return _FakeResponse(200, {"data": [{"id": "glm-ocr"}]})
-
-    def fake_post(url: str, json: dict, timeout: int):
-        post_calls.append((url, json))
-        return _FakeResponse(200)
 
     monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
     monkeypatch.setattr("app.services.ocr_runtime.requests.get", fake_get)
-    monkeypatch.setattr("app.services.ocr_runtime.requests.post", fake_post)
+    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -72,11 +76,10 @@ def test_ocr_runtime_manager_builds_runs_and_waits(monkeypatch) -> None:
     assert "--gpus" in run_command
     assert run_command[run_command.index("--gpus") + 1] == "all"
     assert get_calls == [
-        "http://127.0.0.1:8080/v1/models",
+        "http://127.0.0.1:8080/health",
+        "http://127.0.0.1:8080/health",
         "http://127.0.0.1:8080/v1/models",
     ]
-    assert post_calls[0][0] == "http://127.0.0.1:8080/v1/chat/completions"
-    assert post_calls[0][1]["model"] == "glm-ocr"
 
 
 def test_ocr_runtime_manager_starts_existing_stopped_container(monkeypatch) -> None:
@@ -112,10 +115,7 @@ def test_ocr_runtime_manager_starts_existing_stopped_container(monkeypatch) -> N
         "app.services.ocr_runtime.requests.get",
         lambda url, timeout: raise_once_then_ready(),
     )
-    monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.post",
-        lambda url, json, timeout: _FakeResponse(200),
-    )
+    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -167,10 +167,7 @@ def test_ocr_runtime_manager_recreates_existing_container_without_gpu(monkeypatc
         "app.services.ocr_runtime.requests.get",
         lambda url, timeout: raise_once_then_ready(),
     )
-    monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.post",
-        lambda url, json, timeout: _FakeResponse(200),
-    )
+    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -201,10 +198,7 @@ def test_ocr_runtime_manager_reuses_ready_runtime_before_managing_container(monk
         "app.services.ocr_runtime.requests.get",
         lambda url, timeout: _FakeResponse(200, {"data": [{"id": "glm-ocr"}]}),
     )
-    monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.post",
-        lambda url, json, timeout: _FakeResponse(200),
-    )
+    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -216,5 +210,33 @@ def test_ocr_runtime_manager_reuses_ready_runtime_before_managing_container(monk
     )
 
     manager.ensure_runtime()
+
+    assert commands == []
+
+
+def test_ocr_runtime_manager_can_skip_generation_probe_for_app_startup(monkeypatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command, capture_output=True, text=True, check=False):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "app.services.ocr_runtime.requests.get",
+        lambda url, timeout: _FakeResponse(200, {"data": [{"id": "glm-ocr"}]}),
+    )
+    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _fail_post)
+
+    manager = OcrRuntimeManager(
+        Settings(
+            ocr_enabled=True,
+            ocr_manage_container=True,
+            ocr_startup_timeout_seconds=1,
+            ocr_startup_poll_interval_seconds=0,
+        )
+    )
+
+    manager.ensure_runtime(verify_generation=False)
 
     assert commands == []

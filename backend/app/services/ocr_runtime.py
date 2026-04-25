@@ -20,24 +20,25 @@ class OcrRuntimeManager:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
-    async def ensure_runtime_async(self) -> None:
-        await asyncio.to_thread(self.ensure_runtime)
+    async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
+        await asyncio.to_thread(self.ensure_runtime, verify_generation=verify_generation)
 
-    def ensure_runtime(self) -> None:
+    def ensure_runtime(self, *, verify_generation: bool = True) -> None:
         if not self.settings.ocr_enabled:
             return
 
         if self.settings.ocr_manage_container:
-            if self._is_runtime_ready():
+            if self._is_runtime_ready(verify_generation=verify_generation):
                 return
             self._ensure_docker_available()
             self._ensure_image_available()
             self._ensure_container_running()
 
-        self.wait_for_ready()
+        self.wait_for_ready(verify_generation=verify_generation)
 
-    def wait_for_ready(self) -> None:
+    def wait_for_ready(self, *, verify_generation: bool = True) -> None:
         api_base = self._api_base_url
+        health_url = f"{api_base}/health"
         models_url = f"{api_base}/v1/models"
         chat_url = f"{api_base}/v1/chat/completions"
         timeout_seconds = self.settings.ocr_startup_timeout_seconds
@@ -46,57 +47,91 @@ class OcrRuntimeManager:
         last_error = "OCR service did not respond successfully."
 
         while time.monotonic() < deadline:
-            ready, last_error = self._probe_ready(models_url, chat_url, post_timeout=30)
+            ready, last_error = self._probe_ready(
+                health_url,
+                models_url,
+                chat_url,
+                request_timeout=5,
+                verify_generation=verify_generation,
+            )
             if ready:
                 return
 
             time.sleep(poll_interval)
 
         raise OcrRuntimeError(
-            f"OCR runtime at {chat_url} was not ready within {timeout_seconds} seconds. "
+            f"OCR runtime at {api_base} was not ready within {timeout_seconds} seconds. "
             f"Last error: {last_error}"
         )
 
-    def _is_runtime_ready(self) -> bool:
+    def _is_runtime_ready(self, *, verify_generation: bool) -> bool:
         api_base = self._api_base_url
         ready, _last_error = self._probe_ready(
+            f"{api_base}/health",
             f"{api_base}/v1/models",
             f"{api_base}/v1/chat/completions",
-            post_timeout=5,
+            request_timeout=2,
+            verify_generation=verify_generation,
         )
         return ready
 
-    def _probe_ready(self, models_url: str, chat_url: str, *, post_timeout: int) -> tuple[bool, str]:
-        model_name: str | None = None
-        last_error = "OCR service did not respond successfully."
+    def _probe_ready(
+        self,
+        health_url: str,
+        models_url: str,
+        chat_url: str,
+        *,
+        request_timeout: int,
+        verify_generation: bool,
+    ) -> tuple[bool, str]:
         try:
-            response = requests.get(models_url, timeout=5)
-            if response.status_code == 200:
-                payload = response.json()
-                model_name = self._extract_model_name(payload)
-            else:
-                last_error = f"{models_url} returned HTTP {response.status_code}"
+            health_response = requests.get(health_url, timeout=request_timeout)
+            if health_response.status_code != 200:
+                return False, f"{health_url} returned HTTP {health_response.status_code}"
 
-            payload = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [{"type": "text", "text": "hello"}],
-                    }
-                ],
-                "max_tokens": 10,
-                "temperature": 0.1,
-            }
-            if model_name:
-                payload["model"] = model_name
+            models_response = requests.get(models_url, timeout=request_timeout)
+            if models_response.status_code != 200:
+                return False, f"{models_url} returned HTTP {models_response.status_code}"
 
-            response = requests.post(chat_url, json=payload, timeout=post_timeout)
-            if response.status_code == 200:
-                return True, last_error
-            last_error = f"{chat_url} returned HTTP {response.status_code}: {response.text[:200]}"
+            model_name = self._extract_model_name(models_response.json())
+            if not model_name:
+                return False, f"{models_url} did not return a served model"
+
+            if verify_generation:
+                generation_ready, generation_error = self._probe_generation_ready(
+                    chat_url,
+                    model_name=model_name,
+                    request_timeout=30,
+                )
+                if not generation_ready:
+                    return False, generation_error
+
+            return True, "OCR service is ready."
         except requests.RequestException as exc:
-            last_error = str(exc)
-        return False, last_error
+            return False, str(exc)
+        except ValueError as exc:
+            return False, f"{models_url} returned invalid JSON: {exc}"
+
+    @staticmethod
+    def _probe_generation_ready(chat_url: str, *, model_name: str, request_timeout: int) -> tuple[bool, str]:
+        payload = {
+            "model": model_name,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "hello"}],
+                }
+            ],
+            "max_tokens": 1,
+            "temperature": 0.0,
+        }
+        try:
+            response = requests.post(chat_url, json=payload, timeout=request_timeout)
+            if response.status_code == 200:
+                return True, "OCR model generation is ready."
+            return False, f"{chat_url} returned HTTP {response.status_code}: {response.text[:200]}"
+        except requests.RequestException as exc:
+            return False, str(exc)
 
     @property
     def _api_base_url(self) -> str:

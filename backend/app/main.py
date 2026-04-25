@@ -11,7 +11,7 @@ from app.services.ocr_runtime import OcrRuntimeManager
 async def _lifespan(app: FastAPI):
     runtime_manager: OcrRuntimeManager | None = getattr(app.state, "ocr_runtime_manager", None)
     if runtime_manager is not None and runtime_manager.settings.ocr_enabled:
-        await runtime_manager.ensure_runtime_async()
+        await runtime_manager.ensure_runtime_async(verify_generation=False)
     yield
 
 
