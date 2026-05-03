@@ -27,7 +27,7 @@ test("isDocumentProcessing identifies OCR and indexing work", () => {
 
 test("documentStatusLabel renders document statuses for readers", () => {
   assert.equal(documentStatusLabel("ocr_pending"), "OCR pending");
-  assert.equal(documentStatusLabel("ocr_ready"), "OCR ready");
+  assert.equal(documentStatusLabel("ocr_ready"), "OCR complete");
   assert.equal(documentStatusLabel("chunks_pending"), "Indexing");
   assert.equal(documentStatusLabel("indexed"), "Ready");
   assert.equal(documentStatusLabel("uploaded"), "uploaded");

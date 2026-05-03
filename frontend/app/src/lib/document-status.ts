@@ -21,7 +21,7 @@ export function documentStatusLabel(status: string): string {
     case "ocr_pending":
       return "OCR pending";
     case "ocr_ready":
-      return "OCR ready";
+      return "OCR complete";
     case "chunks_pending":
       return "Indexing";
     case "indexed":
