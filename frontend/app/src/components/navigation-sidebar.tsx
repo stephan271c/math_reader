@@ -24,12 +24,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useProject } from "@/providers/Project";
 import { useThreads } from "@/providers/Thread";
 import { usePdfViewer } from "@/providers/PdfViewer";
-import { getContentString } from "@/components/thread/utils";
 import { retryDocumentOcr } from "@/lib/backend-api";
 import {
   documentStatusLabel,
   isDocumentOcrFailed,
 } from "@/lib/document-status";
+import { threadPreview } from "@/lib/thread-preview";
 import { cn } from "@/lib/utils";
 
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -92,22 +92,10 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
 
   const threadItems = useMemo(
     () =>
-      threads.map((thread) => {
-        let preview = thread.thread_id;
-        if (
-          typeof thread.values === "object" &&
-          thread.values &&
-          "messages" in thread.values &&
-          Array.isArray(thread.values.messages) &&
-          thread.values.messages.length > 0
-        ) {
-          preview = getContentString(thread.values.messages[0].content);
-        }
-        return {
-          id: thread.thread_id,
-          preview,
-        };
-      }),
+      threads.map((thread) => ({
+        id: thread.thread_id,
+        preview: threadPreview(thread),
+      })),
     [threads],
   );
 

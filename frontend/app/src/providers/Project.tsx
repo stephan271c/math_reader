@@ -27,6 +27,9 @@ import {
   serializeDocumentIds,
   type PendingSelection,
 } from "@/lib/chat-scope";
+import { isDocumentProcessing } from "@/lib/document-status";
+
+const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
 
 interface ProjectContextType {
   apiUrl: string;
@@ -104,6 +107,37 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [apiUrl, projectId]);
+
+  useEffect(() => {
+    if (!projectId || !projectDocuments.some(isDocumentProcessing)) {
+      return;
+    }
+
+    let cancelled = false;
+    const pollProjectDocuments = () => {
+      fetchProjectDocuments(apiUrl, projectId)
+        .then((items) => {
+          if (!cancelled) {
+            setProjectDocuments(items);
+          }
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            console.error(error);
+          }
+        });
+    };
+
+    const intervalId = window.setInterval(
+      pollProjectDocuments,
+      DOCUMENT_STATUS_POLL_INTERVAL_MS,
+    );
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [apiUrl, projectDocuments, projectId]);
 
   useEffect(() => {
     if (previousProjectId.current && previousProjectId.current !== projectId) {

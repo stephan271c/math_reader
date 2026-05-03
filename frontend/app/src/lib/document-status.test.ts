@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   documentStatusLabel,
+  isDocumentProcessing,
   isDocumentOcrFailed,
 } from "./document-status";
 
@@ -14,5 +15,20 @@ test("isDocumentOcrFailed identifies failed OCR documents", () => {
 
 test("documentStatusLabel renders failed documents as OCR failures", () => {
   assert.equal(documentStatusLabel("failed"), "OCR failed");
-  assert.equal(documentStatusLabel("ocr_pending"), "ocr_pending");
+});
+
+test("isDocumentProcessing identifies OCR and indexing work", () => {
+  assert.equal(isDocumentProcessing({ status: "ocr_pending" }), true);
+  assert.equal(isDocumentProcessing({ status: "chunks_pending" }), true);
+  assert.equal(isDocumentProcessing({ status: "ocr_ready" }), false);
+  assert.equal(isDocumentProcessing({ status: "indexed" }), false);
+  assert.equal(isDocumentProcessing({ status: "failed" }), false);
+});
+
+test("documentStatusLabel renders document statuses for readers", () => {
+  assert.equal(documentStatusLabel("ocr_pending"), "OCR pending");
+  assert.equal(documentStatusLabel("ocr_ready"), "OCR ready");
+  assert.equal(documentStatusLabel("chunks_pending"), "Indexing");
+  assert.equal(documentStatusLabel("indexed"), "Ready");
+  assert.equal(documentStatusLabel("uploaded"), "uploaded");
 });

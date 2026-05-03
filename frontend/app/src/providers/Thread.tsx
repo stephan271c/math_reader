@@ -12,6 +12,10 @@ import {
 } from "react";
 import { createClient } from "./client";
 import { useProject } from "./Project";
+import {
+  THREAD_PREVIEW_EXTRACT_KEY,
+  THREAD_PREVIEW_EXTRACT_PATH,
+} from "@/lib/thread-preview";
 
 interface ThreadContextType {
   getThreads: () => Promise<Thread[]>;
@@ -48,6 +52,17 @@ export function ThreadProvider({ children }: { children: ReactNode }) {
         project_id: projectId,
       },
       limit: 100,
+      select: [
+        "thread_id",
+        "created_at",
+        "updated_at",
+        "state_updated_at",
+        "metadata",
+        "status",
+      ],
+      extract: {
+        [THREAD_PREVIEW_EXTRACT_KEY]: THREAD_PREVIEW_EXTRACT_PATH,
+      },
     });
 
     return threads;
