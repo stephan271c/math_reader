@@ -1,4 +1,4 @@
-import type { Message } from "@langchain/langgraph-sdk";
+import type { Message } from "@/lib/chat-types";
 
 export type AgentReasoningEffort =
   | ""
@@ -205,18 +205,6 @@ export function buildRunContext(
     agentProvider: providerToNull(settings.agentProvider),
     agentBaseUrl: blankToNull(settings.agentBaseUrl),
     agentReasoningEffort: emptyToNull(settings.agentReasoningEffort),
-  };
-}
-
-export function buildThreadMetadata(
-  existingMetadata: Record<string, unknown> | undefined,
-  projectId: string,
-  documentIds: string[],
-): Record<string, unknown> {
-  return {
-    ...(existingMetadata ?? {}),
-    project_id: projectId,
-    document_ids: documentIds,
   };
 }
 

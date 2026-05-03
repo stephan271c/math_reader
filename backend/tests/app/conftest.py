@@ -12,13 +12,24 @@ import app.models  # noqa: F401
 from app.api.dependencies import get_session
 from app.core.config import get_settings
 from app.db.base import Base
+from app.db.session import get_engine, get_session_factory
 from app.main import create_app
 
 
 @pytest_asyncio.fixture
-async def session_factory(tmp_path: Path) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+async def session_factory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     database_path = tmp_path / "test.sqlite3"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    database_url = f"sqlite+aiosqlite:///{database_path}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_session_factory.cache_clear()
+
+    engine = create_async_engine(database_url)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
@@ -27,12 +38,16 @@ async def session_factory(tmp_path: Path) -> AsyncIterator[async_sessionmaker[As
         yield factory
     finally:
         await engine.dispose()
+        get_settings.cache_clear()
+        get_engine.cache_clear()
+        get_session_factory.cache_clear()
 
 
 @pytest_asyncio.fixture
 async def app(session_factory: async_sessionmaker[AsyncSession], monkeypatch):
     monkeypatch.setenv("OCR_ENABLED", "false")
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
+    monkeypatch.setenv("PDF_CHAT_TEST_MODE", "echo")
     monkeypatch.setattr("app.services.document_ingest.enqueue_document_ocr", lambda document_id: None)
     get_settings.cache_clear()
     test_app = create_app()

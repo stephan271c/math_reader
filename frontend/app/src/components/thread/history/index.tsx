@@ -1,9 +1,9 @@
 import { Button } from "@/components/ui/button";
 import { useThreads } from "@/providers/Thread";
-import { Thread } from "@langchain/langgraph-sdk";
 import { useEffect } from "react";
 
 import { threadPreview } from "@/lib/thread-preview";
+import type { ChatThread } from "@/lib/chat-types";
 import { useQueryState, parseAsBoolean } from "nuqs";
 import {
   Sheet,
@@ -19,7 +19,7 @@ function ThreadList({
   threads,
   onThreadClick,
 }: {
-  threads: Thread[];
+  threads: ChatThread[];
   onThreadClick?: (threadId: string) => void;
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");

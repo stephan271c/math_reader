@@ -1,57 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { Thread } from "@langchain/langgraph-sdk";
+import type { ChatThread } from "./chat-types";
 
-import {
-  THREAD_PREVIEW_EXTRACT_KEY,
-  threadPreview,
-} from "./thread-preview";
+import { threadPreview } from "./thread-preview";
 
-function thread(overrides: Partial<Thread>): Thread {
+function thread(overrides: Partial<ChatThread>): ChatThread {
   return {
+    id: "thread-123",
     thread_id: "thread-123",
+    project_id: "project-1",
+    title: null,
+    document_ids: [],
+    preview: null,
     created_at: "2026-04-25T00:00:00.000Z",
     updated_at: "2026-04-25T00:00:00.000Z",
-    state_updated_at: "2026-04-25T00:00:00.000Z",
-    metadata: {},
-    status: "idle",
-    values: {},
-    interrupts: {},
     ...overrides,
   };
 }
 
-test("threadPreview prefers extracted preview text", () => {
-  assert.equal(
-    threadPreview(
-      thread({
-        extracted: {
-          [THREAD_PREVIEW_EXTRACT_KEY]: "First question",
-        },
-      }),
-    ),
-    "First question",
-  );
+test("threadPreview prefers backend preview text", () => {
+  assert.equal(threadPreview(thread({ preview: "First question" })), "First question");
 });
 
-test("threadPreview falls back to values messages", () => {
-  assert.equal(
-    threadPreview(
-      thread({
-        values: {
-          messages: [
-            {
-              type: "human",
-              content: [{ type: "text", text: "From stored values" }],
-            },
-          ],
-        },
-      }),
-    ),
-    "From stored values",
-  );
+test("threadPreview falls back to title", () => {
+  assert.equal(threadPreview(thread({ title: "Named thread" })), "Named thread");
 });
 
 test("threadPreview falls back to thread id", () => {
-  assert.equal(threadPreview(thread({ values: undefined })), "thread-123");
+  assert.equal(threadPreview(thread({})), "thread-123");
 });

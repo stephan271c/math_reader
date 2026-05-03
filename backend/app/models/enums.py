@@ -8,3 +8,8 @@ class DocumentStatus(StrEnum):
     chunks_pending = "chunks_pending"
     indexed = "indexed"
     failed = "failed"
+
+
+class ChatMessageRole(StrEnum):
+    human = "human"
+    ai = "ai"

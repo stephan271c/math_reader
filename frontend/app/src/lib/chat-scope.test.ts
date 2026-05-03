@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { Message } from "@langchain/langgraph-sdk";
+import type { Message } from "./chat-types";
 
 import {
   buildRunContext,
   buildSubmitPayload,
-  buildThreadMetadata,
   parseDocumentIds,
   serializeDocumentIds,
 } from "./chat-scope";
@@ -66,17 +65,6 @@ test("run context includes transient selection and model settings", () => {
       agentProvider: "openai",
       agentBaseUrl: "https://api.openai.com/v1",
       agentReasoningEffort: "high",
-    },
-  );
-});
-
-test("thread metadata preserves only durable project scope", () => {
-  assert.deepEqual(
-    buildThreadMetadata({ graph_id: "pdf_chat" }, "project-1", ["doc-1"]),
-    {
-      graph_id: "pdf_chat",
-      project_id: "project-1",
-      document_ids: ["doc-1"],
     },
   );
 });

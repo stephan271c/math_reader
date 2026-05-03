@@ -3,7 +3,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { ArrowDown, LoaderCircle, SquarePen } from "lucide-react";
-import { Checkpoint, Message } from "@langchain/langgraph-sdk";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 import { toast } from "sonner";
@@ -18,18 +17,16 @@ import {
 } from "@/components/thread/messages/ai";
 import { HumanMessage } from "@/components/thread/messages/human";
 import {
-  DO_NOT_RENDER_ID_PREFIX,
-  ensureToolCallsHaveResponses,
-} from "@/lib/ensure-tool-responses";
-import {
   buildRunContext,
   buildSubmitPayload,
   formatSelectionPages,
 } from "@/lib/chat-scope";
+import type { Message } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
+import { getContentString } from "@/components/thread/utils";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -122,11 +119,7 @@ export function ChatPanel() {
 
   const prevMessageLength = useRef(0);
   useEffect(() => {
-    if (
-      messages.length !== prevMessageLength.current &&
-      messages.length &&
-      messages[messages.length - 1].type === "ai"
-    ) {
+    if (messages.some((message) => message.type === "ai" && getContentString(message.content))) {
       setFirstTokenReceived(true);
     }
 
@@ -145,7 +138,6 @@ export function ChatPanel() {
       content: input,
     };
 
-    const toolMessages = ensureToolCallsHaveResponses(stream.messages);
     const context = buildRunContext(
       projectId,
       selectedDocumentIds,
@@ -159,12 +151,10 @@ export function ChatPanel() {
       },
     );
 
-    stream.submit(buildSubmitPayload([...toolMessages, newHumanMessage]), {
+    stream.submit(buildSubmitPayload([newHumanMessage]), {
       context,
-      streamMode: ["values"],
       optimisticValues: (prev: StateType) => ({
-        ...prev,
-        messages: [...(prev.messages ?? []), ...toolMessages, newHumanMessage],
+        messages: [...(prev.messages ?? []), newHumanMessage],
       }),
     });
 
@@ -172,26 +162,7 @@ export function ChatPanel() {
     setPendingSelection(null);
   };
 
-  const handleRegenerate = (
-    parentCheckpoint: Checkpoint | null | undefined,
-  ) => {
-    prevMessageLength.current = prevMessageLength.current - 1;
-    setFirstTokenReceived(false);
-
-    const context = buildRunContext(projectId, selectedDocumentIds, null, {
-      agentApiKey,
-      agentModel,
-      agentProvider,
-      agentBaseUrl,
-      agentReasoningEffort,
-    });
-
-    stream.submit(undefined, {
-      checkpoint: parentCheckpoint,
-      context,
-      streamMode: ["values"],
-    });
-  };
+  const handleRegenerate = () => {};
 
   const chatStarted = !!threadId || !!messages.length;
   const hasNoAIOrToolMessages = !messages.find(
@@ -232,10 +203,6 @@ export function ChatPanel() {
           content={
             <>
               {messages
-                .filter(
-                  (message: Message) =>
-                    !message.id?.startsWith(DO_NOT_RENDER_ID_PREFIX),
-                )
                 .map((message: Message, index: number) =>
                   message.type === "human" ? (
                     <HumanMessage
@@ -252,14 +219,7 @@ export function ChatPanel() {
                     />
                   ),
                 )}
-              {hasNoAIOrToolMessages && !!stream.interrupt && (
-                <AssistantMessage
-                  key="interrupt-msg"
-                  message={undefined}
-                  isLoading={isLoading}
-                  handleRegenerate={handleRegenerate}
-                />
-              )}
+              {hasNoAIOrToolMessages && !!stream.interrupt && null}
               {isLoading && !firstTokenReceived && <AssistantMessageLoading />}
             </>
           }
@@ -339,7 +299,7 @@ export function ChatPanel() {
                         htmlFor="render-tool-calls"
                         className="text-sm text-slate-600"
                       >
-                        Hide Tool Calls
+                        Hide Steps
                       </Label>
                     </div>
 

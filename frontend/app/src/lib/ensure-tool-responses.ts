@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { Message, ToolMessage } from "@langchain/langgraph-sdk";
+import type { Message, ToolMessage } from "@/lib/chat-types";
 
 export const DO_NOT_RENDER_ID_PREFIX = "do-not-render-";
 
@@ -7,7 +7,7 @@ export function ensureToolCallsHaveResponses(messages: Message[]): Message[] {
   const newMessages: ToolMessage[] = [];
 
   messages.forEach((message, index) => {
-    if (message.type !== "ai" || message.tool_calls?.length === 0) {
+    if (message.type !== "ai" || !message.tool_calls?.length) {
       // If it's not an AI message, or it doesn't have tool calls, we can ignore.
       return;
     }

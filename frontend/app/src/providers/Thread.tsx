@@ -1,6 +1,3 @@
-import { validate } from "uuid";
-import { getApiKey } from "@/lib/api-key";
-import { Thread } from "@langchain/langgraph-sdk";
 import {
   createContext,
   useContext,
@@ -10,63 +7,30 @@ import {
   Dispatch,
   SetStateAction,
 } from "react";
-import { createClient } from "./client";
+
+import { fetchChatThreads } from "@/lib/chat-api";
+import type { ChatThread } from "@/lib/chat-types";
 import { useProject } from "./Project";
-import {
-  THREAD_PREVIEW_EXTRACT_KEY,
-  THREAD_PREVIEW_EXTRACT_PATH,
-} from "@/lib/thread-preview";
 
 interface ThreadContextType {
-  getThreads: () => Promise<Thread[]>;
-  threads: Thread[];
-  setThreads: Dispatch<SetStateAction<Thread[]>>;
+  getThreads: () => Promise<ChatThread[]>;
+  threads: ChatThread[];
+  setThreads: Dispatch<SetStateAction<ChatThread[]>>;
   threadsLoading: boolean;
   setThreadsLoading: Dispatch<SetStateAction<boolean>>;
 }
 
 const ThreadContext = createContext<ThreadContextType | undefined>(undefined);
 
-function getThreadSearchMetadata(
-  assistantId: string,
-): { graph_id: string } | { assistant_id: string } {
-  if (validate(assistantId)) {
-    return { assistant_id: assistantId };
-  } else {
-    return { graph_id: assistantId };
-  }
-}
-
 export function ThreadProvider({ children }: { children: ReactNode }) {
-  const { apiUrl, assistantId, projectId } = useProject();
-  const [threads, setThreads] = useState<Thread[]>([]);
+  const { apiUrl, projectId } = useProject();
+  const [threads, setThreads] = useState<ChatThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
 
-  const getThreads = useCallback(async (): Promise<Thread[]> => {
-    if (!apiUrl || !assistantId || !projectId) return [];
-    const client = createClient(apiUrl, getApiKey() ?? undefined);
-
-    const threads = await client.threads.search({
-      metadata: {
-        ...getThreadSearchMetadata(assistantId),
-        project_id: projectId,
-      },
-      limit: 100,
-      select: [
-        "thread_id",
-        "created_at",
-        "updated_at",
-        "state_updated_at",
-        "metadata",
-        "status",
-      ],
-      extract: {
-        [THREAD_PREVIEW_EXTRACT_KEY]: THREAD_PREVIEW_EXTRACT_PATH,
-      },
-    });
-
-    return threads;
-  }, [apiUrl, assistantId, projectId]);
+  const getThreads = useCallback(async (): Promise<ChatThread[]> => {
+    if (!apiUrl || !projectId) return [];
+    return fetchChatThreads(apiUrl, projectId);
+  }, [apiUrl, projectId]);
 
   const value = {
     getThreads,

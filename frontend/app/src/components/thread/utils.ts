@@ -1,4 +1,4 @@
-import type { Message } from "@langchain/langgraph-sdk";
+import type { Message } from "@/lib/chat-types";
 
 export function getContentString(content: Message["content"]): string {
   if (typeof content === "string") return content;

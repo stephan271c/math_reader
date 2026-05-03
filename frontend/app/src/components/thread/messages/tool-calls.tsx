@@ -1,10 +1,10 @@
-import { AIMessage, ToolMessage } from "@langchain/langgraph-sdk";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { ChevronDown, ChevronUp, Highlighter } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Highlighter, LoaderCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { extractHighlightTargetsFromToolPayload } from "@/lib/pdf-highlights";
+import type { AIMessage, ToolMessage } from "@/lib/chat-types";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
 function isComplexValue(value: any): boolean {
@@ -72,6 +72,21 @@ export function ToolCalls({
 export function ToolResult({ message }: { message: ToolMessage }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const { highlightDocumentRegions } = usePdfViewer();
+  const stepTitle = message.metadata?.stepTitle;
+  const stepStatus = message.metadata?.stepStatus;
+
+  if (stepTitle) {
+    return (
+      <div className="mr-auto flex max-w-xl items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+        {stepStatus === "completed" ? (
+          <CheckCircle2 className="size-4 text-[#2F6868]" />
+        ) : (
+          <LoaderCircle className="size-4 animate-spin text-slate-500" />
+        )}
+        <span>{stepTitle}</span>
+      </div>
+    );
+  }
 
   let parsedContent: any;
   let isJsonContent = false;
