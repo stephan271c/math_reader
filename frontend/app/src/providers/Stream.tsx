@@ -18,6 +18,13 @@ import {
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
+import {
+  appendAssistantText,
+  contentToString,
+  ensureAssistantMessage,
+  finalizeAssistantMessage,
+  upsertStep,
+} from "@/lib/chat-stream-state";
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
 
@@ -46,52 +53,6 @@ interface StreamContextType {
 
 const StreamContext = createContext<StreamContextType | undefined>(undefined);
 
-function contentToString(content: Message["content"]): string {
-  if (typeof content === "string") return content;
-  return content
-    .filter((item): item is { type: "text"; text: string } => item.type === "text")
-    .map((item) => item.text)
-    .join("");
-}
-
-function updateAssistantText(messages: Message[], id: string, delta: string): Message[] {
-  return messages.map((message) => {
-    if (message.id !== id || message.type !== "ai") return message;
-    return { ...message, content: `${contentToString(message.content)}${delta}` };
-  });
-}
-
-function upsertStep(
-  messages: Message[],
-  id: string,
-  title: string,
-  status: "in_progress" | "completed",
-): Message[] {
-  const existing = messages.find((message) => message.id === id);
-  if (existing) {
-    return messages.map((message) =>
-      message.id === id
-        ? {
-            ...message,
-            content: status === "completed" ? "Completed" : "In progress",
-            metadata: { stepTitle: title, stepStatus: status },
-          }
-        : message,
-    );
-  }
-  return [
-    ...messages,
-    {
-      id,
-      type: "tool",
-      name: title,
-      tool_call_id: id,
-      content: status === "completed" ? "Completed" : "In progress",
-      metadata: { stepTitle: title, stepStatus: status },
-    },
-  ];
-}
-
 export const StreamProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [threadId, setThreadId] = useQueryState("threadId");
   const { apiUrl, projectId, selectedDocumentIds } = useProject();
@@ -100,10 +61,15 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const abortController = useRef<AbortController | null>(null);
+  const skipInitialFetchForThreadId = useRef<string | null>(null);
 
   useEffect(() => {
     if (!threadId) {
       setMessages([]);
+      return;
+    }
+    if (skipInitialFetchForThreadId.current === threadId) {
+      skipInitialFetchForThreadId.current = null;
       return;
     }
     let cancelled = false;
@@ -151,6 +117,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         if (!activeThreadId) {
           const thread = await createChatThread(apiUrl, projectId, selectedDocumentIds);
           activeThreadId = thread.id;
+          skipInitialFetchForThreadId.current = thread.id;
           setThreadId(thread.id);
         }
 
@@ -163,14 +130,12 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         );
 
         let assistantId = "";
+        const fallbackAssistantId = `assistant-${Date.now()}`;
         for await (const event of readChatSse(response)) {
           switch (event.event) {
             case "message_start":
               assistantId = event.data.id;
-              setMessages((current) => [
-                ...current,
-                { id: assistantId, type: "ai", content: "" },
-              ]);
+              setMessages((current) => ensureAssistantMessage(current, assistantId));
               break;
             case "step_start":
               setMessages((current) =>
@@ -183,18 +148,18 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({ children }) 
               );
               break;
             case "text_delta":
+              if (!assistantId) assistantId = fallbackAssistantId;
               setMessages((current) =>
-                assistantId
-                  ? updateAssistantText(current, assistantId, event.data.delta)
-                  : current,
+                appendAssistantText(current, assistantId, event.data.delta),
               );
               break;
             case "message_end":
               setMessages((current) =>
-                current.map((message) =>
-                  message.id === assistantId && message.type === "ai"
-                    ? { ...message, id: event.data.id, content: event.data.content }
-                    : message,
+                finalizeAssistantMessage(
+                  current,
+                  assistantId || event.data.id,
+                  event.data.id,
+                  event.data.content,
                 ),
               );
               break;

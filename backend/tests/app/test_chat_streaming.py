@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from uuid import uuid4
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 
 def _sse_events(body: str) -> list[tuple[str, str]]:
@@ -124,16 +124,13 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
             *,
             config: dict,
             context: dict,
-            stream_mode: str,
+            stream_mode: object,
+            version: str,
         ) -> AsyncIterator[dict]:
-            del config, stream_mode
+            del config, stream_mode, version
             self.context = context
-            yield {
-                "messages": [
-                    *graph_input["messages"],
-                    AIMessage(content=f"Selection: {context['selection']['text']}"),
-                ]
-            }
+            del graph_input
+            yield _message_stream_part(f"Selection: {context['selection']['text']}")
 
     graph = CapturingGraph()
     app.state.pdf_chat_graph = graph
@@ -170,9 +167,10 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
             *,
             config: dict,
             context: dict,
-            stream_mode: str,
+            stream_mode: object,
+            version: str,
         ) -> AsyncIterator[dict]:
-            del graph_input, config, context, stream_mode
+            del graph_input, config, context, stream_mode, version
             raise RuntimeError("bad llm configuration")
             yield {}
 
@@ -192,7 +190,6 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
 
     assert response.status_code == 200
     assert [event for event, _ in _sse_events(response.text)] == [
-        "message_start",
         "error",
         "done",
     ]
@@ -201,3 +198,129 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
     assert [message["role"] for message in messages] == ["human"]
     assert messages[0]["content"] == "This should fail"
+
+
+async def test_chat_streams_multiple_text_deltas(client, app) -> None:
+    class ChunkedGraph:
+        async def astream(
+            self,
+            graph_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del graph_input, config, context
+            assert stream_mode == ["updates", "messages"]
+            assert version == "v2"
+            yield _message_stream_part("Hello ")
+            yield _message_stream_part("stream")
+
+    app.state.pdf_chat_graph = ChunkedGraph()
+    project = (await client.post("/api/v1/projects", json={"name": "Deltas"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Stream this", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    assert [event for event, _ in events] == [
+        "message_start",
+        "text_delta",
+        "text_delta",
+        "message_end",
+        "done",
+    ]
+    assert "Hello stream" in response.text
+
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert messages[-1]["content"] == "Hello stream"
+
+
+async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
+    class ToolGraph:
+        async def astream(
+            self,
+            graph_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del graph_input, config, context, stream_mode, version
+            yield {
+                "type": "updates",
+                "data": {
+                    "agent": {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "list_scoped_documents",
+                                        "args": {},
+                                        "id": "call-list",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+                        ]
+                    }
+                },
+            }
+            yield {
+                "type": "updates",
+                "data": {
+                    "tools": {
+                        "messages": [
+                            ToolMessage(
+                                content="[]",
+                                name="list_scoped_documents",
+                                tool_call_id="call-list",
+                            )
+                        ]
+                    }
+                },
+            }
+            yield _message_stream_part("Done.")
+
+    app.state.pdf_chat_graph = ToolGraph()
+    project = (await client.post("/api/v1/projects", json={"name": "Tools"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Use a tool", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert [event for event, _ in _sse_events(response.text)] == [
+        "step_start",
+        "step_end",
+        "message_start",
+        "text_delta",
+        "message_end",
+        "done",
+    ]
+
+
+def _message_stream_part(text: str) -> dict:
+    return {
+        "type": "messages",
+        "data": (AIMessage(content=text), {"langgraph_node": "agent"}),
+    }

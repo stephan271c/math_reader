@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
-import { getContentString } from "@/components/thread/utils";
+import { hasVisibleStreamOutput } from "@/lib/chat-stream-state";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -73,7 +73,7 @@ export function ChatPanel() {
     parseAsBoolean.withDefault(false),
   );
   const [input, setInput] = useState("");
-  const [firstTokenReceived, setFirstTokenReceived] = useState(false);
+  const [visibleStreamOutputReceived, setVisibleStreamOutputReceived] = useState(false);
   const { projectId, selectedDocumentIds } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const {
@@ -117,26 +117,40 @@ export function ChatPanel() {
     }
   }, [stream.error]);
 
-  const prevMessageLength = useRef(0);
+  const activeRunHumanMessageId = useRef<string | null>(null);
   useEffect(() => {
-    if (messages.some((message) => message.type === "ai" && getContentString(message.content))) {
-      setFirstTokenReceived(true);
+    if (!isLoading || !activeRunHumanMessageId.current) {
+      return;
     }
 
-    prevMessageLength.current = messages.length;
-  }, [messages]);
+    const humanIndex = messages.findIndex(
+      (message) => message.id === activeRunHumanMessageId.current,
+    );
+    if (humanIndex < 0) return;
+
+    if (hasVisibleStreamOutput(messages.slice(humanIndex + 1))) {
+      setVisibleStreamOutputReceived(true);
+    }
+  }, [isLoading, messages]);
+
+  useEffect(() => {
+    if (!isLoading) {
+      activeRunHumanMessageId.current = null;
+    }
+  }, [isLoading]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!input.trim() || isLoading) return;
 
-    setFirstTokenReceived(false);
+    setVisibleStreamOutputReceived(false);
 
     const newHumanMessage: Message = {
       id: uuidv4(),
       type: "human",
       content: input,
     };
+    activeRunHumanMessageId.current = newHumanMessage.id ?? null;
 
     const context = buildRunContext(
       projectId,
@@ -220,7 +234,7 @@ export function ChatPanel() {
                   ),
                 )}
               {hasNoAIOrToolMessages && !!stream.interrupt && null}
-              {isLoading && !firstTokenReceived && <AssistantMessageLoading />}
+              {isLoading && !visibleStreamOutputReceived && <AssistantMessageLoading />}
             </>
           }
           footer={

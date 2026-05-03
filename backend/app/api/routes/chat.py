@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -173,58 +174,53 @@ async def _stream_graph_response(
     graph = await _get_pdf_chat_graph(request)
     assistant_message_id = uuid4()
     emitted_text = ""
+    message_started = False
     active_steps: dict[str, str] = {}
     completed_steps: set[str] = set()
-
-    yield _sse("message_start", {"id": str(assistant_message_id)})
 
     try:
         async for chunk in graph.astream(
             {"messages": [HumanMessage(content=user_text, id=str(human_message_id))]},
             config={"configurable": {"thread_id": str(thread_id)}},
             context=context,
-            stream_mode="values",
+            stream_mode=["updates", "messages"],
+            version="v2",
         ):
-            messages = chunk.get("messages", []) if isinstance(chunk, dict) else []
-            current_run_messages = _messages_after_human(messages, human_message_id)
-            for message in current_run_messages:
-                if isinstance(message, AIMessage):
-                    for tool_call in message.tool_calls:
-                        tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
-                        if tool_call_id not in active_steps:
-                            title = _tool_step_title(str(tool_call.get("name", "")))
-                            active_steps[tool_call_id] = title
-                            yield _sse("step_start", {"id": tool_call_id, "title": title})
-                elif isinstance(message, ToolMessage):
-                    tool_call_id = str(message.tool_call_id)
-                    if tool_call_id not in completed_steps:
-                        completed_steps.add(tool_call_id)
-                        title = active_steps.get(tool_call_id, _tool_step_title(message.name or "tool"))
-                        yield _sse("step_end", {"id": tool_call_id, "title": title})
+            stream_type, stream_data = _stream_part(chunk)
+            if stream_type == "updates":
+                async for event in _step_events_from_updates(
+                    stream_data,
+                    active_steps=active_steps,
+                    completed_steps=completed_steps,
+                ):
+                    yield event
+            elif stream_type == "messages":
+                text = _text_from_message_stream_part(stream_data)
+                if text:
+                    if not message_started:
+                        message_started = True
+                        yield _sse("message_start", {"id": str(assistant_message_id)})
+                    emitted_text += text
+                    yield _sse("text_delta", {"delta": text})
 
-            text = _latest_ai_text(current_run_messages)
-            if text and len(text) > len(emitted_text):
-                delta = text[len(emitted_text) :]
-                emitted_text = text
-                yield _sse("text_delta", {"delta": delta})
+        if message_started:
+            session_factory = get_session_factory()
+            async with session_factory() as session:
+                await ChatRepository(session).create_message(
+                    thread_id=thread_id,
+                    role=ChatMessageRole.ai,
+                    content=emitted_text,
+                    message_id=assistant_message_id,
+                )
+                thread = await session.get(ChatThread, thread_id)
+                if thread is not None:
+                    thread.title = thread.title or _default_thread_title(user_text)
+                await session.commit()
 
-        session_factory = get_session_factory()
-        async with session_factory() as session:
-            await ChatRepository(session).create_message(
-                thread_id=thread_id,
-                role=ChatMessageRole.ai,
-                content=emitted_text,
-                message_id=assistant_message_id,
+            yield _sse(
+                "message_end",
+                {"id": str(assistant_message_id), "content": emitted_text},
             )
-            thread = await session.get(ChatThread, thread_id)
-            if thread is not None:
-                thread.title = thread.title or _default_thread_title(user_text)
-            await session.commit()
-
-        yield _sse(
-            "message_end",
-            {"id": str(assistant_message_id), "content": emitted_text},
-        )
         yield _sse("done", {})
     except Exception as exc:
         logger.exception("PDF chat stream failed for thread %s", thread_id)
@@ -311,6 +307,77 @@ def _default_thread_title(text: str) -> str:
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _stream_part(chunk: Any) -> tuple[str, Any]:
+    if isinstance(chunk, dict) and "type" in chunk:
+        return str(chunk["type"]), chunk.get("data")
+    if isinstance(chunk, tuple) and len(chunk) == 2:
+        return str(chunk[0]), chunk[1]
+    return "", chunk
+
+
+async def _step_events_from_updates(
+    stream_data: Any,
+    *,
+    active_steps: dict[str, str],
+    completed_steps: set[str],
+) -> AsyncIterator[str]:
+    if not isinstance(stream_data, dict):
+        return
+
+    for node_update in stream_data.values():
+        for message in _messages_from_update(node_update):
+            if isinstance(message, AIMessage):
+                for tool_call in message.tool_calls:
+                    tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
+                    if tool_call_id not in active_steps:
+                        title = _tool_step_title(str(tool_call.get("name", "")))
+                        active_steps[tool_call_id] = title
+                        yield _sse("step_start", {"id": tool_call_id, "title": title})
+            elif isinstance(message, ToolMessage):
+                tool_call_id = str(message.tool_call_id)
+                if tool_call_id not in completed_steps:
+                    completed_steps.add(tool_call_id)
+                    title = active_steps.get(tool_call_id, _tool_step_title(message.name or "tool"))
+                    yield _sse("step_end", {"id": tool_call_id, "title": title})
+
+
+def _messages_from_update(node_update: Any) -> list[BaseMessage]:
+    if isinstance(node_update, BaseMessage):
+        return [node_update]
+    if not isinstance(node_update, dict):
+        return []
+    messages = node_update.get("messages", [])
+    if isinstance(messages, BaseMessage):
+        return [messages]
+    if isinstance(messages, list):
+        return [message for message in messages if isinstance(message, BaseMessage)]
+    return []
+
+
+def _text_from_message_stream_part(stream_data: Any) -> str:
+    if not isinstance(stream_data, tuple | list) or not stream_data:
+        return ""
+    message = stream_data[0]
+    metadata = stream_data[1] if len(stream_data) > 1 else {}
+    if isinstance(metadata, dict) and metadata.get("langgraph_node") != "agent":
+        return ""
+    if not isinstance(message, BaseMessage):
+        return ""
+    if _message_has_tool_calls(message):
+        return ""
+    return _content_to_text(message.content)
+
+
+def _message_has_tool_calls(message: BaseMessage) -> bool:
+    tool_calls = getattr(message, "tool_calls", None)
+    if tool_calls:
+        return True
+    tool_call_chunks = getattr(message, "tool_call_chunks", None)
+    if tool_call_chunks:
+        return True
+    return False
 
 
 def _messages_after_human(messages: list[BaseMessage], human_message_id: UUID) -> list[BaseMessage]:
