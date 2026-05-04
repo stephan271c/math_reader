@@ -9,6 +9,35 @@ export interface DocumentRead {
   status: string;
 }
 
+export interface ExtractionPipelineSettings {
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+  chunkLimit?: number;
+}
+
+const DEFAULT_EXTRACTION_CHUNK_LIMIT = 10_000;
+
+function completeExtractionSettings(
+  settings?: ExtractionPipelineSettings,
+): ExtractionPipelineSettings | undefined {
+  if (!settings) {
+    return undefined;
+  }
+  const apiKey = settings.apiKey.trim();
+  const model = settings.model.trim();
+  const baseUrl = settings.baseUrl.trim();
+  if (!apiKey || !model || !baseUrl) {
+    return undefined;
+  }
+  return {
+    apiKey,
+    model,
+    baseUrl,
+    chunkLimit: settings.chunkLimit,
+  };
+}
+
 async function responseErrorMessage(
   response: Response,
   fallback: string,
@@ -100,11 +129,22 @@ export async function uploadDocument(
   projectId: string,
   file: File,
   title?: string,
+  extractionSettings?: ExtractionPipelineSettings,
 ): Promise<DocumentRead> {
   const formData = new FormData();
   formData.append("file", file);
   if (title) {
     formData.append("title", title);
+  }
+  const extractionPayload = completeExtractionSettings(extractionSettings);
+  if (extractionPayload) {
+    formData.append("extraction_api_key", extractionPayload.apiKey);
+    formData.append("extraction_model", extractionPayload.model);
+    formData.append("extraction_base_url", extractionPayload.baseUrl);
+    formData.append(
+      "extraction_chunk_limit",
+      String(extractionPayload.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT),
+    );
   }
   const response = await fetch(
     `${apiUrl}/api/v1/projects/${projectId}/documents/upload`,
@@ -119,10 +159,28 @@ export async function uploadDocument(
 export async function retryDocumentOcr(
   apiUrl: string,
   documentId: string,
+  extractionSettings?: ExtractionPipelineSettings,
 ): Promise<DocumentRead> {
+  const extractionPayload = completeExtractionSettings(extractionSettings);
   const response = await fetch(
     `${apiUrl}/api/v1/documents/${documentId}/ocr/retry`,
-    { method: "POST" },
+    {
+      method: "POST",
+      headers: extractionPayload
+        ? {
+            "Content-Type": "application/json",
+          }
+        : undefined,
+      body: extractionPayload
+        ? JSON.stringify({
+            api_key: extractionPayload.apiKey,
+            model: extractionPayload.model,
+            base_url: extractionPayload.baseUrl,
+            chunk_limit:
+              extractionPayload.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT,
+          })
+        : undefined,
+    },
   );
   if (!response.ok) {
     throw new Error(await responseErrorMessage(response, "OCR retry failed"));

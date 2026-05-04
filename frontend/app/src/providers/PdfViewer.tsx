@@ -26,7 +26,8 @@ import {
   uploadDocument,
   type DocumentRead,
 } from "@/lib/backend-api";
-import { isDocumentOcrFailed } from "@/lib/document-status";
+import { useExtractionSettings } from "@/hooks/use-extraction-settings";
+import { isDocumentRetryableFailure } from "@/lib/document-status";
 import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import { type RegionGeometry } from "@/lib/pdf-highlights";
 import {
@@ -205,6 +206,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     createProject,
     refreshProjectDocuments,
   } = useProject();
+  const extractionSettings = useExtractionSettings();
   const { pendingSelection, setPendingSelection } = useSelection();
 
   const [viewerState, setViewerState] =
@@ -518,10 +520,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             project.id,
             file,
             file.name,
+            extractionSettings,
           );
           refreshProjectDocuments(project.id);
           setSelectedDocumentIds([document.id]);
-          if (isDocumentOcrFailed(document)) {
+          if (isDocumentRetryableFailure(document)) {
             toast.warning("PDF saved, OCR could not be queued", {
               description: `${file.name} is synced to the project. Retry OCR from the document list.`,
             });
@@ -572,7 +575,13 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         syncFromManager();
 
         // Fire-and-forget background upload.
-        void uploadDocument(apiUrl, projectId, file, file.name)
+        void uploadDocument(
+          apiUrl,
+          projectId,
+          file,
+          file.name,
+          extractionSettings,
+        )
           .then((doc) => {
             idMapRef.current.set(tempId, doc.id);
             setViewerState((current) =>
@@ -585,7 +594,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
               }),
             );
             refreshProjectDocuments(projectId);
-            if (isDocumentOcrFailed(doc)) {
+            if (isDocumentRetryableFailure(doc)) {
               toast.warning("PDF saved, OCR could not be queued", {
                 description: `${file.name} is synced to the project. Retry OCR from the document list.`,
               });
@@ -635,6 +644,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [
       apiUrl,
       createProject,
+      extractionSettings,
       projectId,
       refreshProjectDocuments,
       setSelectedDocumentIds,
@@ -658,7 +668,13 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         }),
       );
 
-      void uploadDocument(apiUrl, projectId, file, file.name)
+      void uploadDocument(
+        apiUrl,
+        projectId,
+        file,
+        file.name,
+        extractionSettings,
+      )
         .then((doc) => {
           idMapRef.current.set(viewerDocumentId, doc.id);
           setViewerState((current) =>
@@ -671,7 +687,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             }),
           );
           refreshProjectDocuments(projectId);
-          if (isDocumentOcrFailed(doc)) {
+          if (isDocumentRetryableFailure(doc)) {
             toast.warning("PDF saved, OCR could not be queued", {
               description: `${file.name} is synced to the project. Retry OCR from the document list.`,
             });
@@ -700,7 +716,13 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           });
         });
     },
-    [apiUrl, projectId, refreshProjectDocuments, syncResolvedDocumentSelection],
+    [
+      apiUrl,
+      extractionSettings,
+      projectId,
+      refreshProjectDocuments,
+      syncResolvedDocumentSelection,
+    ],
   );
 
   const resolveDocumentId = useCallback(

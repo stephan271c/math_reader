@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID, uuid4
 
+from app.models.document import Document
+from app.models.enums import DocumentStatus
+from app.repositories.documents import DocumentsRepository
 from app.tasks.document_ocr import enqueue_document_ocr, process_document_ocr_task
 
 
@@ -15,13 +19,14 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
 
     document_id = uuid4()
-    enqueue_document_ocr(document_id)
+    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    enqueue_document_ocr(document_id, extraction_config)
 
-    assert captured["args"] == [str(document_id)]
+    assert captured["args"] == [str(document_id), extraction_config]
     assert captured["queue"] == "math_reader.ocr"
 
 
-def test_process_document_ocr_task_invokes_service(monkeypatch) -> None:
+def test_process_document_ocr_task_invokes_service_and_enqueues_statements(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     class _FakeService:
@@ -34,8 +39,124 @@ def test_process_document_ocr_task_invokes_service(monkeypatch) -> None:
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.tasks.document_ocr.DocumentOcrService", _FakeService)
+    monkeypatch.setattr(
+        "app.tasks.document_ocr.enqueue_document_statements",
+        lambda document_id, extraction_config: captured.update(
+            {
+                "enqueued_document_id": document_id,
+                "extraction_config": extraction_config,
+            }
+        ),
+    )
 
     document_id = uuid4()
-    process_document_ocr_task.run(str(document_id))
+    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    process_document_ocr_task.run(str(document_id), extraction_config)
 
     assert captured["document_id"] == document_id
+    assert captured["enqueued_document_id"] == str(document_id)
+    assert captured["extraction_config"] == extraction_config
+
+
+def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) -> None:
+    captured: dict[str, object] = {"enqueued": False}
+
+    class _FakeService:
+        def __init__(self, session_factory, *, settings, runtime_manager) -> None:
+            pass
+
+        async def process_document(self, document_id: UUID) -> None:
+            captured["document_id"] = document_id
+
+    monkeypatch.setattr("app.tasks.document_ocr.DocumentOcrService", _FakeService)
+    monkeypatch.setattr(
+        "app.tasks.document_ocr.enqueue_document_statements",
+        lambda document_id, extraction_config: captured.update({"enqueued": True}),
+    )
+
+    document_id = uuid4()
+    process_document_ocr_task.run(str(document_id), None)
+
+    assert captured["document_id"] == document_id
+    assert captured["enqueued"] is False
+
+
+def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(monkeypatch) -> None:
+    captured: dict[str, object] = {"enqueued": False}
+
+    class _FailingService:
+        def __init__(self, session_factory, *, settings, runtime_manager) -> None:
+            pass
+
+        async def process_document(self, document_id: UUID) -> None:
+            raise RuntimeError("ocr failed")
+
+    monkeypatch.setattr("app.tasks.document_ocr.DocumentOcrService", _FailingService)
+    monkeypatch.setattr(
+        "app.tasks.document_ocr.enqueue_document_statements",
+        lambda document_id, extraction_config: captured.update({"enqueued": True}),
+    )
+
+    try:
+        process_document_ocr_task.run(str(uuid4()), None)
+    except RuntimeError as exc:
+        assert str(exc) == "ocr failed"
+    else:
+        raise AssertionError("Expected OCR failure to be re-raised.")
+
+    assert captured["enqueued"] is False
+
+
+def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    async def seed_document() -> None:
+        async with session_factory() as session:
+            session.add(
+                Document(
+                    id=document_id,
+                    title="Doc",
+                    original_filename="doc.pdf",
+                    content_type="application/pdf",
+                    file_size=15,
+                    checksum_sha256="a" * 64,
+                    status=DocumentStatus.ocr_pending,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(seed_document())
+
+    class _FakeService:
+        def __init__(self, session_factory_arg, *, settings, runtime_manager) -> None:
+            self.session_factory = session_factory_arg
+
+        async def process_document(self, document_id: UUID) -> None:
+            async with self.session_factory() as session:
+                await DocumentsRepository(session).update_status(document_id, DocumentStatus.ocr_ready)
+                await session.commit()
+
+    def fail_enqueue(document_id, extraction_config) -> None:
+        raise ConnectionError("Redis is unavailable.")
+
+    monkeypatch.setattr("app.tasks.document_ocr.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.tasks.document_ocr.DocumentOcrService", _FakeService)
+    monkeypatch.setattr("app.tasks.document_ocr.enqueue_document_statements", fail_enqueue)
+
+    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    try:
+        process_document_ocr_task.run(str(document_id), extraction_config)
+    except ConnectionError as exc:
+        assert str(exc) == "Redis is unavailable."
+    else:
+        raise AssertionError("Expected enqueue failure to be re-raised.")
+
+    async def assert_status() -> None:
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            assert document is not None
+            assert document.status == DocumentStatus.statement_failed
+
+    asyncio.run(assert_status())

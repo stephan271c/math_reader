@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.enums import DocumentStatus
 from app.schemas.common import ORMModel
@@ -25,6 +25,20 @@ class DocumentRead(ORMModel):
 
 class LinkExistingDocumentsRequest(BaseModel):
     document_ids: list[UUID] = Field(min_length=1)
+
+
+class ExtractionPipelineConfig(BaseModel):
+    api_key: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    base_url: str = Field(min_length=1)
+    chunk_limit: int = Field(default=10_000, ge=1)
+
+    @field_validator("api_key", "model", "base_url", mode="before")
+    @classmethod
+    def _strip_required_string(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return value.strip()
 
 
 class DocumentArtifactUpdate(BaseModel):

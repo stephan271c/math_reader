@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
+
+from app.core.config import get_settings
+from app.models.document import Document, DocumentArtifact
+from app.models.enums import DocumentStatus
+from app.repositories.documents import DocumentsRepository
+from app.tasks.document_pipeline import (
+    enqueue_document_rag,
+    enqueue_document_statements,
+    process_document_rag,
+    process_document_rag_task,
+    process_document_statements,
+    process_document_statements_task,
+)
+
+
+async def _seed_document(session_factory, document_id: UUID, *, status: DocumentStatus) -> None:
+    async with session_factory() as session:
+        document = Document(
+            id=document_id,
+            title="Doc",
+            original_filename="doc.pdf",
+            content_type="application/pdf",
+            file_size=15,
+            checksum_sha256="a" * 64,
+            status=status,
+        )
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=b"%PDF-1.4 fake",
+            ocr_markdown="# Parsed OCR",
+            ocr_blocks_json={"pages": [[{"index": 1, "content": "Parsed OCR"}]]},
+            resolved_statements_json={"statements": [], "summary": {}},
+        )
+        session.add(document)
+        session.add(artifact)
+        await session.commit()
+
+
+def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_apply_async(*, args, queue):
+        captured["args"] = args
+        captured["queue"] = queue
+
+    monkeypatch.setattr(process_document_statements_task, "apply_async", fake_apply_async)
+
+    document_id = uuid4()
+    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    enqueue_document_statements(document_id, extraction_config)
+
+    assert captured["args"] == [str(document_id), extraction_config]
+    assert captured["queue"] == "math_reader.ocr"
+
+
+def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_apply_async(*, args, queue):
+        captured["args"] = args
+        captured["queue"] = queue
+
+    monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
+
+    document_id = uuid4()
+    enqueue_document_rag(document_id)
+
+    assert captured["args"] == [str(document_id)]
+    assert captured["queue"] == "math_reader.ocr"
+
+
+def test_pipeline_tasks_use_dedicated_time_limits() -> None:
+    settings = get_settings()
+
+    assert process_document_statements_task.soft_time_limit == settings.statement_task_soft_time_limit_seconds
+    assert process_document_statements_task.time_limit == settings.statement_task_time_limit_seconds
+    assert process_document_rag_task.soft_time_limit == settings.rag_task_soft_time_limit_seconds
+    assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
+
+
+async def test_process_document_statements_task_uses_frontend_config_and_enqueues_rag(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    captured: dict[str, object] = {}
+
+    class _FakeService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_statement_pipeline(self, *, document_id: UUID, config, extraction_payloads=None):
+            captured["document_id"] = document_id
+            captured["chunk_limit"] = config.extraction_chunk_limit
+            captured["api_key"] = config.extraction.api_key
+            captured["model"] = config.extraction.model
+            captured["base_url"] = config.extraction.base_url
+            async with self.session_factory() as session:
+                await DocumentsRepository(session).update_status(document_id, DocumentStatus.statements_ready)
+                await session.commit()
+            return {"resolved_statements": {"statements": [], "summary": {}}}
+
+    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FakeService)
+    monkeypatch.setattr(
+        "app.tasks.document_pipeline.enqueue_document_rag",
+        lambda queued_document_id: captured.update({"queued_document_id": queued_document_id}),
+    )
+
+    extraction_config = {
+        "api_key": "frontend-key",
+        "model": "openrouter/owl-alpha",
+        "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
+    }
+    await process_document_statements(str(document_id), extraction_config)
+
+    assert captured["document_id"] == document_id
+    assert captured["chunk_limit"] == 10000
+    assert captured["api_key"] == "frontend-key"
+    assert captured["model"] == "openrouter/owl-alpha"
+    assert captured["base_url"] == "https://openrouter.ai/api/v1"
+    assert captured["queued_document_id"] == document_id
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statements_ready
+
+
+async def test_process_document_statements_task_marks_failed_on_invalid_config(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+
+    try:
+        await process_document_statements(
+            str(document_id),
+            {"model": "test-model", "base_url": "https://example.test"},
+        )
+    except ValidationError as exc:
+        assert "api_key" in str(exc)
+    else:
+        raise AssertionError("Expected invalid extraction config to be re-raised.")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statement_failed
+
+
+async def test_process_document_statements_task_marks_failed_on_missing_base_url(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+
+    try:
+        await process_document_statements(
+            str(document_id),
+            {"api_key": "test-key", "model": "test-model"},
+        )
+    except ValidationError as exc:
+        assert "base_url" in str(exc)
+    else:
+        raise AssertionError("Expected invalid extraction config to be re-raised.")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statement_failed
+
+
+async def test_process_document_statements_task_marks_indexing_failed_when_rag_enqueue_fails(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+
+    class _FakeService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_statement_pipeline(self, *, document_id: UUID, config, extraction_payloads=None):
+            async with self.session_factory() as session:
+                await DocumentsRepository(session).update_status(document_id, DocumentStatus.statements_ready)
+                await session.commit()
+            return {"resolved_statements": {"statements": [], "summary": {}}}
+
+    def fail_enqueue(document_id) -> None:
+        raise ConnectionError("Redis is unavailable.")
+
+    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FakeService)
+    monkeypatch.setattr("app.tasks.document_pipeline.enqueue_document_rag", fail_enqueue)
+
+    extraction_config = {
+        "api_key": "frontend-key",
+        "model": "openrouter/owl-alpha",
+        "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
+    }
+    try:
+        await process_document_statements(str(document_id), extraction_config)
+    except ConnectionError as exc:
+        assert str(exc) == "Redis is unavailable."
+    else:
+        raise AssertionError("Expected RAG enqueue failure to be re-raised.")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.indexing_failed
+
+
+async def test_process_document_rag_task_marks_indexed_on_success(session_factory, monkeypatch) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.statements_ready)
+
+    class _FakeService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_rag_chunking(self, *, document_id: UUID, config):
+            async with self.session_factory() as session:
+                await DocumentsRepository(session).update_status(document_id, DocumentStatus.indexed)
+                await session.commit()
+            return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
+
+    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FakeService)
+
+    await process_document_rag(str(document_id))
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.indexed
+
+
+async def test_process_document_rag_task_marks_failed_on_exception(session_factory, monkeypatch) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.statements_ready)
+
+    class _FailingService:
+        def __init__(self, session_factory_arg) -> None:
+            pass
+
+        async def run_rag_chunking(self, *, document_id: UUID, config):
+            raise RuntimeError("index failed")
+
+    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FailingService)
+
+    try:
+        await process_document_rag(str(document_id))
+    except RuntimeError as exc:
+        assert str(exc) == "index failed"
+    else:
+        raise AssertionError("Expected RAG failure to be re-raised.")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.indexing_failed

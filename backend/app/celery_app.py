@@ -16,6 +16,8 @@ celery_app.conf.update(
     task_default_queue=settings.ocr_queue_name,
     task_routes={
         "app.tasks.document_ocr.process_document_ocr_task": {"queue": settings.ocr_queue_name},
+        "app.tasks.document_pipeline.process_document_statements_task": {"queue": settings.ocr_queue_name},
+        "app.tasks.document_pipeline.process_document_rag_task": {"queue": settings.ocr_queue_name},
     },
     task_serializer="json",
     accept_content=["json"],

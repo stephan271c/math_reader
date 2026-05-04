@@ -43,7 +43,7 @@ class DocumentPipelineService:
             await repository.store_statement_pipeline_result(
                 document_id=document_id,
                 resolved_statements_json=result["resolved_statements"],
-                status=DocumentStatus.chunks_pending,
+                status=DocumentStatus.statements_ready,
             )
             await session.commit()
             return result

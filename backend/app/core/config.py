@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     ocr_queue_name: str = "math_reader.ocr"
     ocr_task_soft_time_limit_seconds: int = 1800
     ocr_task_time_limit_seconds: int = 2100
+    statement_task_soft_time_limit_seconds: int = 3600
+    statement_task_time_limit_seconds: int = 3900
+    rag_task_soft_time_limit_seconds: int = 1800
+    rag_task_time_limit_seconds: int = 2100
     ocr_enabled: bool = True
     ocr_manage_container: bool = True
     ocr_auto_process_on_upload: bool = True

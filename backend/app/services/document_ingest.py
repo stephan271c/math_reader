@@ -14,6 +14,7 @@ from app.models.document import Document
 from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
+from app.schemas.documents import ExtractionPipelineConfig
 from app.tasks.document_ocr import enqueue_document_ocr
 
 
@@ -42,6 +43,7 @@ class DocumentIngestService:
         project_id: UUID,
         upload: UploadFile,
         title: str | None = None,
+        extraction_config: ExtractionPipelineConfig | None = None,
     ) -> Document:
         payload = await upload.read()
         checksum = hashlib.sha256(payload).hexdigest()
@@ -63,12 +65,23 @@ class DocumentIngestService:
         await self.projects.add_documents(project_id, [document.id])
         await self.session.commit()
         if self.settings.ocr_auto_process_on_upload:
-            await self.enqueue_ocr(document.id, raise_on_failure=False)
+            await self.enqueue_ocr(
+                document.id,
+                extraction_config=extraction_config,
+                raise_on_failure=False,
+            )
         return document
 
-    async def enqueue_ocr(self, document_id: UUID, *, raise_on_failure: bool = True) -> bool:
+    async def enqueue_ocr(
+        self,
+        document_id: UUID,
+        *,
+        extraction_config: ExtractionPipelineConfig | None = None,
+        raise_on_failure: bool = True,
+    ) -> bool:
         try:
-            await asyncio.to_thread(enqueue_document_ocr, document_id)
+            payload = extraction_config.model_dump() if extraction_config is not None else None
+            await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
         except Exception as exc:
             await self.documents.update_status(document_id, DocumentStatus.failed)
             await self.session.commit()
@@ -78,7 +91,12 @@ class DocumentIngestService:
             return False
         return True
 
-    async def retry_ocr(self, document_id: UUID) -> Document:
+    async def retry_ocr(
+        self,
+        document_id: UUID,
+        *,
+        extraction_config: ExtractionPipelineConfig | None = None,
+    ) -> Document:
         document = await self.documents.get(document_id)
         if document is None:
             raise ValueError("Document not found.")
@@ -87,7 +105,7 @@ class DocumentIngestService:
 
         document = await self.documents.update_status(document_id, DocumentStatus.ocr_pending)
         await self.session.commit()
-        await self.enqueue_ocr(document_id)
+        await self.enqueue_ocr(document_id, extraction_config=extraction_config)
         return document
 
     async def link_existing_documents(self, *, project_id: UUID, document_ids: list[UUID]) -> list[Document]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ from .document_layout import (
 from .statement_offsets import find_statement_span, find_statement_span_near
 
 logger = logging.getLogger(__name__)
+
+_LEADING_ATX_HEADING_RE = re.compile(r"^(?:#{1,6}\s+[^\n]+\n+)+")
 
 
 @dataclass(slots=True, frozen=True)
@@ -63,6 +66,16 @@ def _build_markdown_chunks(markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LI
             chunk_text,
             start_at=cursor,
         )
+        virtual_start_offset = 0
+        if span is None:
+            heading_match = _LEADING_ATX_HEADING_RE.match(chunk_text)
+            if heading_match is not None:
+                virtual_start_offset = heading_match.end()
+                span = find_statement_span_near(
+                    markdown_text,
+                    chunk_text[virtual_start_offset:],
+                    start_at=cursor,
+                )
         if span is None:
             raise ValueError(f"Could not align extraction chunk {idx} back into the source markdown.")
         start, end = span
@@ -71,7 +84,7 @@ def _build_markdown_chunks(markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LI
             MarkdownChunk(
                 chunk_id=f"chunk_{idx:03d}",
                 text=chunk_text,
-                start=start,
+                start=start - virtual_start_offset,
                 end=end,
             )
         )

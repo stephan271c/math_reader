@@ -84,7 +84,7 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
         assert document is not None
         assert artifact.resolved_statements_json == result["resolved_statements"]
         assert artifact.statement_highlights_json is None
-        assert document.status == DocumentStatus.chunks_pending
+        assert document.status == DocumentStatus.statements_ready
 
 
 async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> None:

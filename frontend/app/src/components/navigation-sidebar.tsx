@@ -27,8 +27,9 @@ import { usePdfViewer } from "@/providers/PdfViewer";
 import { retryDocumentOcr } from "@/lib/backend-api";
 import {
   documentStatusLabel,
-  isDocumentOcrFailed,
+  isDocumentRetryableFailure,
 } from "@/lib/document-status";
+import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { threadPreview } from "@/lib/thread-preview";
 import { cn } from "@/lib/utils";
 
@@ -68,6 +69,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     isReady,
     resolveDocumentId,
   } = usePdfViewer();
+  const extractionSettings = useExtractionSettings();
 
   useEffect(() => {
     let cancelled = false;
@@ -133,7 +135,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
 
     setRetryingOcrIds((current) => new Set(current).add(documentId));
     try {
-      await retryDocumentOcr(apiUrl, documentId);
+      await retryDocumentOcr(apiUrl, documentId, extractionSettings);
       refreshProjectDocuments(projectId);
       toast.success("OCR queued", {
         description: "The document has been queued for OCR processing.",
@@ -464,7 +466,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         </p>
                       )}
 
-                      {isDocumentOcrFailed(document) && (
+                      {isDocumentRetryableFailure(document) && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -476,7 +478,9 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                           ) : (
                             <RefreshCw className="size-4" />
                           )}
-                          Retry OCR
+                          {document.status === "failed"
+                            ? "Retry OCR"
+                            : "Retry processing"}
                         </Button>
                       )}
                     </div>

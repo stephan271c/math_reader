@@ -3,17 +3,49 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
-from app.schemas.documents import DocumentRead, LinkExistingDocumentsRequest
+from app.schemas.documents import DocumentRead, ExtractionPipelineConfig, LinkExistingDocumentsRequest
 from app.schemas.projects import ProjectCreate, ProjectRead, ProjectUpdate
 from app.services.document_ingest import DocumentIngestService
 
 router = APIRouter()
+
+
+def _blank_to_none(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _extraction_config_from_form(
+    *,
+    api_key: str | None,
+    model: str | None,
+    base_url: str | None,
+    chunk_limit: int,
+) -> ExtractionPipelineConfig | None:
+    normalized_api_key = _blank_to_none(api_key)
+    normalized_model = _blank_to_none(model)
+    normalized_base_url = _blank_to_none(base_url)
+    if normalized_api_key is None and normalized_model is None and normalized_base_url is None:
+        return None
+    try:
+        return ExtractionPipelineConfig(
+            api_key=normalized_api_key,
+            model=normalized_model,
+            base_url=normalized_base_url,
+            chunk_limit=chunk_limit,
+        )
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
 
 
 async def _serialize_document(session: AsyncSession, document_id: UUID) -> DocumentRead:
@@ -112,6 +144,10 @@ async def upload_project_document(
     project_id: UUID,
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
+    extraction_api_key: str | None = Form(default=None),
+    extraction_model: str | None = Form(default=None),
+    extraction_base_url: str | None = Form(default=None),
+    extraction_chunk_limit: int = Form(default=10_000),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
     repository = ProjectsRepository(session)
@@ -123,6 +159,12 @@ async def upload_project_document(
         project_id=project_id,
         upload=file,
         title=title,
+        extraction_config=_extraction_config_from_form(
+            api_key=extraction_api_key,
+            model=extraction_model,
+            base_url=extraction_base_url,
+            chunk_limit=extraction_chunk_limit,
+        ),
     )
     return await _serialize_document(session, document.id)
 

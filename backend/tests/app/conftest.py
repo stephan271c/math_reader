@@ -48,7 +48,10 @@ async def app(session_factory: async_sessionmaker[AsyncSession], monkeypatch):
     monkeypatch.setenv("OCR_ENABLED", "false")
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
     monkeypatch.setenv("PDF_CHAT_TEST_MODE", "echo")
-    monkeypatch.setattr("app.services.document_ingest.enqueue_document_ocr", lambda document_id: None)
+    monkeypatch.setattr(
+        "app.services.document_ingest.enqueue_document_ocr",
+        lambda document_id, extraction_config=None: None,
+    )
     get_settings.cache_clear()
     test_app = create_app()
 
