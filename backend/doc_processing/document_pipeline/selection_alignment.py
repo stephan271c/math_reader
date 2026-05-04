@@ -333,20 +333,28 @@ def build_selection_alignment_index(
             if sentence.sentence_index not in page_to_sentence_indices[key]:
                 page_to_sentence_indices[key].append(sentence.sentence_index)
 
+    # Extract pdf_lines for caching
+    pdf_lines = []
+    if layout_context.region_resolver.pdf_line_index:
+        for line in layout_context.region_resolver.pdf_line_index.get("lines", []):
+            pdf_lines.append({
+                "global_line_index": line.get("global_line_index"),
+                "page_index": line.get("page_index"),
+                "bbox_2d": line.get("bbox_2d"),
+                "text": line.get("text", ""),
+            })
+
     # Count mapped lines.
     mapped_line_count = len(all_line_indices)
-    total_line_count = 0
-    if layout_context.region_resolver.pdf_line_index:
-        total_line_count = len(
-            layout_context.region_resolver.pdf_line_index.get("lines", [])
-        )
+    total_line_count = len(pdf_lines)
 
     return {
-        "version": 1,
+        "version": 2,
         "source_hashes": source_hashes,
         "sentences": sentences,
         "line_to_sentence_indices": line_to_sentence_indices,
         "page_to_sentence_indices": page_to_sentence_indices,
+        "pdf_lines": pdf_lines,
         "build_summary": {
             "sentence_count": len(sentences_spans),
             "mapped_sentence_count": mapped_count,

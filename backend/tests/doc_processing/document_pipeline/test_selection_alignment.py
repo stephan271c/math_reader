@@ -117,7 +117,7 @@ class TestSelectionAlignmentIsCurrent:
         from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks, pdf)
-        alignment = {"version": 1, "source_hashes": hashes, "sentences": []}
+        alignment = {"version": 2, "source_hashes": hashes, "sentences": [], "pdf_lines": []}
 
         assert selection_alignment_is_current(
             alignment,
@@ -132,7 +132,7 @@ class TestSelectionAlignmentIsCurrent:
         from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks, None)
-        alignment = {"version": 1, "source_hashes": hashes, "sentences": []}
+        alignment = {"version": 2, "source_hashes": hashes, "sentences": [], "pdf_lines": []}
 
         assert not selection_alignment_is_current(
             alignment,
@@ -148,7 +148,7 @@ class TestSelectionAlignmentIsCurrent:
         from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks1, None)
-        alignment = {"version": 1, "source_hashes": hashes, "sentences": []}
+        alignment = {"version": 2, "source_hashes": hashes, "sentences": [], "pdf_lines": []}
 
         assert not selection_alignment_is_current(
             alignment,
@@ -175,7 +175,7 @@ class TestBuildSelectionAlignmentIndex:
             source_pdf=None,
         )
 
-        assert index["version"] == 1
+        assert index["version"] == 2
         assert "source_hashes" in index
         assert "sentences" in index
         assert "line_to_sentence_indices" in index
@@ -252,4 +252,4 @@ class TestBuildSelectionAlignmentIndex:
         # Should be fully JSON-serializable.
         serialized = json.dumps(index)
         deserialized = json.loads(serialized)
-        assert deserialized["version"] == 1
+        assert deserialized["version"] == 2
