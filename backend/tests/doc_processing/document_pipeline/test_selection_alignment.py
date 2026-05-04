@@ -210,6 +210,16 @@ class TestSplitMarkdownSentences:
         spans = split_markdown_sentences(text)
         assert len(spans) == 3
 
+    def test_closing_quote_stays_with_previous_sentence(self) -> None:
+        text = '"First result." Second result.'
+        spans = split_markdown_sentences(text)
+        assert [span.text for span in spans] == ['"First result."', "Second result."]
+
+    def test_closing_bracket_stays_with_previous_sentence(self) -> None:
+        text = "(See Lemma 1.) Next result."
+        spans = split_markdown_sentences(text)
+        assert [span.text for span in spans] == ["(See Lemma 1.)", "Next result."]
+
 
 # ---------------------------------------------------------------------------
 # selection_alignment_is_current

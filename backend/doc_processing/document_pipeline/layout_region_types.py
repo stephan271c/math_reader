@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .pdf_line_index import normalize_geometry_match_text
+from .pdf_line_index import PdfLine, normalize_geometry_match_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +25,7 @@ class MarkdownBlockSpan:
 
 @dataclass(frozen=True, slots=True)
 class CandidateLine:
-    line: dict[str, Any]
+    line: PdfLine | dict[str, Any]
     group_index: int
     line_index_in_group: int
     spatial_score: float
@@ -34,10 +34,12 @@ class CandidateLine:
     line_tokens: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        line_norm = self.line_norm or str(
-            self.line.get("norm")
-            or normalize_geometry_match_text(str(self.line.get("text") or ""))
-        )
+        line = self.line
+        if not isinstance(line, PdfLine):
+            line = PdfLine.from_mapping(line)
+            object.__setattr__(self, "line", line)
+
+        line_norm = self.line_norm or str(line.norm or normalize_geometry_match_text(line.text))
         if line_norm != self.line_norm:
             object.__setattr__(self, "line_norm", line_norm)
         if not self.line_tokens:
@@ -101,12 +103,14 @@ def block_to_region(block: dict[str, Any]) -> dict[str, Any]:
 
 
 def line_to_region(
-    line: dict[str, Any],
+    line: PdfLine | dict[str, Any],
     *,
     match_mode: str | None = None,
     inference_reason: str | None = None,
     geometry_relation: str | None = None,
 ) -> dict[str, Any]:
+    if isinstance(line, PdfLine):
+        line = line.to_dict()
     region = {
         "page_index": line["page_index"],
         "block_index": line["block_index"],

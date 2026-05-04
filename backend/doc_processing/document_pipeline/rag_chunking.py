@@ -6,17 +6,20 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any
 
-from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
-    _is_closing_fence,
-    _opening_fence,
-)
 from .contracts import RAGChunkingConfig
 from .document_layout import (
     DocumentLayoutContext,
     build_document_layout_context,
     resolve_span_regions,
 )
-from .layout_regions import merge_regions
+from .layout_region_types import merge_regions
+from .markdown_parsing import (
+    SENTENCE_BREAK_RE,
+    is_closing_fence,
+    iter_lines,
+    normalize_fence_probe,
+    opening_fence,
+)
 from .statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
@@ -24,8 +27,6 @@ logger = logging.getLogger(__name__)
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
 _SETEXT_H1_RE = re.compile(r"^=+\s*$")
 _SETEXT_H2_RE = re.compile(r"^-+\s*$")
-_BLOCKQUOTE_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
-_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])(?:[\"')\]]*)\s+")
 _BOUNDARY_PRIORITY = ("heading", "paragraph", "line", "sentence")
 
 
@@ -43,40 +44,21 @@ class Span:
     end: int
 
 
-def _normalize_fence_probe(line: str) -> str:
-    return _BLOCKQUOTE_PREFIX_RE.sub("", line)
-
-
-def _iter_lines(text: str) -> list[tuple[str, int, int]]:
-    lines: list[tuple[str, int, int]] = []
-    offset = 0
-    for raw_line in text.splitlines(keepends=True):
-        line = raw_line.rstrip("\r\n")
-        end = offset + len(raw_line)
-        lines.append((line, offset, end))
-        offset = end
-    if not lines and text == "":
-        return []
-    if offset < len(text):
-        lines.append((text[offset:], offset, len(text)))
-    return lines
-
-
 def _collect_fence_intervals(text: str) -> list[Interval]:
     intervals: list[Interval] = []
     marker: tuple[str, int] | None = None
     fence_start: int | None = None
 
-    for line, start, end in _iter_lines(text):
-        probe = _normalize_fence_probe(line)
+    for line, start, end in iter_lines(text):
+        probe = normalize_fence_probe(line)
         if marker is not None:
-            if _is_closing_fence(probe, marker[0], marker[1]):
+            if is_closing_fence(probe, marker[0], marker[1]):
                 intervals.append(Interval(fence_start if fence_start is not None else start, end, "fence"))
                 marker = None
                 fence_start = None
             continue
 
-        opening = _opening_fence(probe)
+        opening = opening_fence(probe)
         if opening:
             marker = opening
             fence_start = start
@@ -124,19 +106,19 @@ def _collect_boundary_positions(text: str) -> dict[str, list[int]]:
     paragraphs: set[int] = set()
     lines: set[int] = set()
 
-    line_records = _iter_lines(text)
+    line_records = iter_lines(text)
     fence_marker: tuple[str, int] | None = None
     prev_blank = True
 
     for idx, (line, start, _) in enumerate(line_records):
-        probe = _normalize_fence_probe(line)
+        probe = normalize_fence_probe(line)
         if fence_marker is not None:
-            if _is_closing_fence(probe, fence_marker[0], fence_marker[1]):
+            if is_closing_fence(probe, fence_marker[0], fence_marker[1]):
                 fence_marker = None
             prev_blank = False
             continue
 
-        opening = _opening_fence(probe)
+        opening = opening_fence(probe)
         if opening:
             fence_marker = opening
             prev_blank = False
@@ -162,7 +144,7 @@ def _collect_boundary_positions(text: str) -> dict[str, list[int]]:
                 headings.add(start)
 
     sentences: set[int] = set()
-    for match in _SENTENCE_BREAK_RE.finditer(text):
+    for match in SENTENCE_BREAK_RE.finditer(text):
         position = match.end()
         if 0 < position < len(text):
             sentences.add(position)

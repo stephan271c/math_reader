@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import unicodedata
+from dataclasses import dataclass
 from typing import Any
 
 import pymupdf
@@ -90,6 +91,81 @@ _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class PdfPageMeta:
+    page_index: int
+    width: float
+    height: float
+
+    @classmethod
+    def from_mapping(cls, payload: dict[str, Any]) -> PdfPageMeta:
+        return cls(
+            page_index=int(payload["page_index"]),
+            width=float(payload["width"]),
+            height=float(payload["height"]),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "page_index": self.page_index,
+            "width": self.width,
+            "height": self.height,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PdfLine:
+    page_index: int
+    block_index: int
+    line_index: int
+    global_line_index: int
+    bbox_2d: list[float] | None
+    polygon: list[list[float]] | None
+    text: str
+    norm: str
+
+    @classmethod
+    def from_mapping(cls, payload: dict[str, Any]) -> PdfLine:
+        text = str(payload.get("text") or "")
+        norm = str(payload.get("norm") or normalize_geometry_match_text(text))
+        bbox = payload.get("bbox_2d")
+        polygon = payload.get("polygon")
+        return cls(
+            page_index=int(payload["page_index"]),
+            block_index=int(payload["block_index"]),
+            line_index=int(payload["line_index"]),
+            global_line_index=int(payload["global_line_index"]),
+            bbox_2d=[float(value) for value in bbox] if isinstance(bbox, (list, tuple)) else None,
+            polygon=[
+                [float(point[0]), float(point[1])]
+                for point in polygon
+                if isinstance(point, (list, tuple)) and len(point) == 2
+            ]
+            if isinstance(polygon, (list, tuple))
+            else None,
+            text=text,
+            norm=norm,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "page_index": self.page_index,
+            "block_index": self.block_index,
+            "line_index": self.line_index,
+            "global_line_index": self.global_line_index,
+            "bbox_2d": self.bbox_2d,
+            "polygon": self.polygon,
+            "text": self.text,
+            "norm": self.norm,
+        }
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.to_dict().get(key, default)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.to_dict()[key]
+
+
 def normalize_geometry_match_text(text: Any) -> str:
     normalized = unicodedata.normalize("NFKC", str(text or ""))
     normalized = normalized.translate(_RENDERED_CHAR_TRANSLATIONS)
@@ -140,19 +216,19 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
         logger.warning("Could not open source PDF for line indexing.", exc_info=True)
         return None
 
-    pages: list[dict[str, Any]] = []
-    lines: list[dict[str, Any]] = []
+    pages: list[PdfPageMeta] = []
+    lines: list[PdfLine] = []
     page_to_lines: dict[int, list[int]] = {}
 
     try:
         for page_index, page in enumerate(document):
             page_rect = page.rect
             pages.append(
-                {
-                    "page_index": page_index,
-                    "width": float(page_rect.width),
-                    "height": float(page_rect.height),
-                }
+                PdfPageMeta(
+                    page_index=page_index,
+                    width=float(page_rect.width),
+                    height=float(page_rect.height),
+                )
             )
             page_to_lines[page_index] = []
 
@@ -180,26 +256,26 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
 
                     bbox = _line_bbox(line, spans)
                     global_line_index = len(lines)
-                    line_record = {
-                        "page_index": page_index,
-                        "block_index": block_number,
-                        "line_index": int(line.get("number", line_seq)),
-                        "global_line_index": global_line_index,
-                        "bbox_2d": bbox,
-                        "polygon": _line_polygon(line),
-                        "text": line_text,
-                        "norm": normalize_geometry_match_text(line_text),
-                    }
+                    line_record = PdfLine(
+                        page_index=page_index,
+                        block_index=block_number,
+                        line_index=int(line.get("number", line_seq)),
+                        global_line_index=global_line_index,
+                        bbox_2d=bbox,
+                        polygon=_line_polygon(line),
+                        text=line_text,
+                        norm=normalize_geometry_match_text(line_text),
+                    )
                     lines.append(line_record)
                     page_to_lines[page_index].append(global_line_index)
     finally:
         document.close()
 
     return {
-        "pages": pages,
-        "lines": lines,
+        "pages": [page.to_dict() for page in pages],
+        "lines": [line.to_dict() for line in lines],
         "page_to_lines": page_to_lines,
     }
 
 
-__all__ = ["build_pdf_line_index", "normalize_geometry_match_text"]
+__all__ = ["PdfLine", "PdfPageMeta", "build_pdf_line_index", "normalize_geometry_match_text"]
