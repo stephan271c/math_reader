@@ -42,17 +42,6 @@ def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, f
     return intersection / min(area_a, area_b)
 
 
-def _selection_bbox_regions(selection: SelectionRunRequest) -> list[dict[str, Any]]:
-    return [
-        {
-            "page_index": selection_page.page_index,
-            "bbox_2d": [rect.x0, rect.y0, rect.x1, rect.y1],
-        }
-        for selection_page in selection.pages
-        for rect in selection_page.rects
-    ]
-
-
 def _center_inside_rect(
     line_bbox: list[float],
     sel_rect: tuple[float, float, float, float],
@@ -90,6 +79,7 @@ def _resolve_from_alignment_index(
     alignment: dict[str, Any],
     pages: list[SelectionPageRequest],
     raw_text: str,
+    markdown_text: str | None = None,
 ) -> dict[str, Any] | None:
     """Resolve selection geometry through the cached line alignment index."""
     lines = alignment.get("lines", [])
@@ -147,7 +137,79 @@ def _resolve_from_alignment_index(
     mapped_line_count = 0
     raw_line_count = 0
 
-    for line in selected_lines:
+    fragments_by_line_id: dict[int, list[dict[str, Any]]] = {}
+
+    def line_fragments(line: dict[str, Any]) -> list[dict[str, Any]]:
+        cache_key = id(line)
+        if cache_key in fragments_by_line_id:
+            return fragments_by_line_id[cache_key]
+        fragments = [
+            fragment
+            for fragment in line.get("markdown_fragments", [])
+            if isinstance(fragment, dict) and str(fragment.get("text") or "").strip()
+        ]
+        fragments.sort(
+            key=lambda fragment: (
+                fragment.get("markdown_offsets", {}).get("start", 0),
+                fragment.get("markdown_offsets", {}).get("end", 0),
+            )
+        )
+        fragments_by_line_id[cache_key] = fragments
+        return fragments
+
+    def fragment_offsets(fragment: dict[str, Any]) -> tuple[int, int] | None:
+        offsets = fragment.get("markdown_offsets", {})
+        if not isinstance(offsets, dict):
+            return None
+        start = offsets.get("start")
+        end = offsets.get("end")
+        if not isinstance(start, int) or not isinstance(end, int) or start >= end:
+            return None
+        return start, end
+
+    def grouped_selected_lines() -> list[list[dict[str, Any]]]:
+        groups: list[list[dict[str, Any]]] = []
+        for line in selected_lines:
+            page_index = line.get("page_index")
+            global_line_index = line.get("global_line_index")
+            if not groups:
+                groups.append([line])
+                continue
+            previous = groups[-1][-1]
+            previous_page_index = previous.get("page_index")
+            previous_global_line_index = previous.get("global_line_index")
+            if (
+                isinstance(page_index, int)
+                and isinstance(global_line_index, int)
+                and page_index == previous_page_index
+                and isinstance(previous_global_line_index, int)
+                and global_line_index == previous_global_line_index + 1
+            ):
+                groups[-1].append(line)
+            else:
+                groups.append([line])
+        return groups
+
+    def markdown_span_for_group(group: list[dict[str, Any]]) -> tuple[int, int] | None:
+        if not markdown_text:
+            return None
+        group_fragments = [fragment for line in group for fragment in line_fragments(line)]
+        if not group_fragments or len(group_fragments) < len(group):
+            return None
+        offsets = [offset for fragment in group_fragments if (offset := fragment_offsets(fragment))]
+        if len(offsets) != len(group_fragments):
+            return None
+        start = min(offset[0] for offset in offsets)
+        end = max(offset[1] for offset in offsets)
+        if start < 0 or end > len(markdown_text):
+            return None
+        fragment_chars = sum(offset[1] - offset[0] for offset in offsets)
+        max_reasonable_span = max(500, fragment_chars * 3)
+        if end - start > max_reasonable_span:
+            return None
+        return start, end
+
+    def add_line_metadata(line: dict[str, Any]) -> None:
         page_index = line.get("page_index")
         block_index = line.get("block_index")
         if isinstance(page_index, int):
@@ -169,43 +231,47 @@ def _resolve_from_alignment_index(
             line_region["match_modes"] = match_modes
         all_line_regions.append(line_region)
 
-        fragments = [
-            fragment
-            for fragment in line.get("markdown_fragments", [])
-            if isinstance(fragment, dict) and str(fragment.get("text") or "").strip()
-        ]
+    def add_fragment_metadata(fragments: list[dict[str, Any]]) -> None:
+        for fragment in fragments:
+            offsets = fragment_offsets(fragment)
+            if offsets is not None:
+                source_starts.append(offsets[0])
+                source_ends.append(offsets[1])
 
-        if fragments:
-            mapped_line_count += 1
-            fragments.sort(
-                key=lambda fragment: (
-                    fragment.get("markdown_offsets", {}).get("start", 0),
-                    fragment.get("markdown_offsets", {}).get("end", 0),
+            sentence_ids = fragment.get("sentence_indices", [])
+            if isinstance(sentence_ids, list):
+                for sentence_id in sentence_ids:
+                    if isinstance(sentence_id, int) and sentence_id not in matched_sentence_seen:
+                        matched_sentence_seen.add(sentence_id)
+                        matched_sentence_indices.append(sentence_id)
+
+    for group in grouped_selected_lines():
+        for line in group:
+            add_line_metadata(line)
+
+        group_fragments = [fragment for line in group for fragment in line_fragments(line)]
+        group_span = markdown_span_for_group(group)
+        if group_span is not None and markdown_text is not None:
+            mapped_line_count += sum(1 for line in group if line_fragments(line))
+            start, end = group_span
+            result_parts.append(markdown_text[start:end].strip())
+            add_fragment_metadata(group_fragments)
+            continue
+
+        for line in group:
+            fragments = line_fragments(line)
+
+            if fragments:
+                mapped_line_count += 1
+                result_parts.append(
+                    " ".join(str(fragment.get("text") or "").strip() for fragment in fragments).strip()
                 )
-            )
-            result_parts.append(
-                " ".join(str(fragment.get("text") or "").strip() for fragment in fragments).strip()
-            )
-            for fragment in fragments:
-                offsets = fragment.get("markdown_offsets", {})
-                start = offsets.get("start") if isinstance(offsets, dict) else None
-                end = offsets.get("end") if isinstance(offsets, dict) else None
-                if isinstance(start, int):
-                    source_starts.append(start)
-                if isinstance(end, int):
-                    source_ends.append(end)
-
-                sentence_ids = fragment.get("sentence_indices", [])
-                if isinstance(sentence_ids, list):
-                    for sentence_id in sentence_ids:
-                        if isinstance(sentence_id, int) and sentence_id not in matched_sentence_seen:
-                            matched_sentence_seen.add(sentence_id)
-                            matched_sentence_indices.append(sentence_id)
-        else:
-            text = line.get("text", "")
-            if text.strip():
-                raw_line_count += 1
-                result_parts.append(text)
+                add_fragment_metadata(fragments)
+            else:
+                text = line.get("text", "")
+                if text.strip():
+                    raw_line_count += 1
+                    result_parts.append(text)
 
     result_text = " ".join(p.strip() for p in result_parts if p.strip())
     if not result_text:
@@ -301,6 +367,7 @@ class SelectionResolutionService:
                 alignment=alignment,
                 pages=pages,
                 raw_text=raw_text,
+                markdown_text=artifact.ocr_markdown,
             )
             if result is not None:
                 result["document_id"] = document.id

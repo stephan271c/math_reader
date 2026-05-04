@@ -840,6 +840,7 @@ def _bbox_to_tuple(
     *,
     page_width: float | None = None,
     page_height: float | None = None,
+    ocr_1000_units: bool = False,
 ) -> tuple[float, float, float, float] | None:
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         return None
@@ -859,10 +860,134 @@ def _bbox_to_tuple(
         x1 *= page_width
         y0 *= page_height
         y1 *= page_height
+    elif ocr_1000_units and page_width and page_height and page_width > 1.0 and page_height > 1.0:
+        x0 *= page_width / 1000.0
+        x1 *= page_width / 1000.0
+        y0 *= page_height / 1000.0
+        y1 *= page_height / 1000.0
+    elif (
+        page_width
+        and page_height
+        and page_width > 1.0
+        and page_height > 1.0
+        and min(x0, y0, x1, y1) >= 0.0
+        and max(abs(x0), abs(x1)) <= 1000.0
+        and max(abs(y0), abs(y1)) <= 1000.0
+        and (
+            max(abs(x0), abs(x1)) > page_width * 1.05
+            or max(abs(y0), abs(y1)) > page_height * 1.05
+        )
+    ):
+        # GLM OCR layout boxes are commonly page-normalized to 0..1000.
+        x0 *= page_width / 1000.0
+        x1 *= page_width / 1000.0
+        y0 *= page_height / 1000.0
+        y1 *= page_height / 1000.0
 
     left, right = sorted((x0, x1))
     top, bottom = sorted((y0, y1))
     return left, top, right, bottom
+
+
+def _bbox_numeric_values(bbox: Any) -> tuple[float, float, float, float] | None:
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    try:
+        return tuple(float(value) for value in bbox)
+    except (TypeError, ValueError):
+        return None
+
+
+def _page_uses_ocr_1000_bboxes(
+    bboxes: list[Any],
+    *,
+    page_width: float,
+    page_height: float,
+) -> bool:
+    max_x = 0.0
+    max_y = 0.0
+    for bbox in bboxes:
+        values = _bbox_numeric_values(bbox)
+        if values is None:
+            continue
+        x0, y0, x1, y1 = values
+        if min(x0, y0, x1, y1) < 0.0:
+            return False
+        max_x = max(max_x, abs(x0), abs(x1))
+        max_y = max(max_y, abs(y0), abs(y1))
+
+    return (
+        max_x <= 1000.0
+        and max_y <= 1000.0
+        and (max_x > page_width * 1.05 or max_y > page_height * 1.05)
+    )
+
+
+def _bbox_index_with_pdf_page_bboxes(
+    bbox_index: dict[str, Any] | None,
+    pdf_line_index: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not bbox_index or not pdf_line_index:
+        return bbox_index
+
+    page_meta = _page_meta_by_index(pdf_line_index)
+    if not page_meta:
+        return bbox_index
+
+    page_bboxes: dict[int, list[Any]] = {}
+    blocks = bbox_index.get("blocks", [])
+    if not isinstance(blocks, list):
+        return bbox_index
+
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        page_index = block.get("page_index")
+        if isinstance(page_index, int):
+            page_bboxes.setdefault(page_index, []).append(block.get("bbox_2d"))
+
+    pages_1000 = {
+        page_index
+        for page_index, bboxes in page_bboxes.items()
+        if page_index in page_meta
+        and _page_uses_ocr_1000_bboxes(
+            bboxes,
+            page_width=page_meta[page_index]["width"],
+            page_height=page_meta[page_index]["height"],
+        )
+    }
+    if not pages_1000:
+        return bbox_index
+
+    normalized_index = dict(bbox_index)
+    normalized_blocks: list[Any] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            normalized_blocks.append(block)
+            continue
+        page_index = block.get("page_index")
+        if not isinstance(page_index, int) or page_index not in pages_1000:
+            normalized_blocks.append(block)
+            continue
+        page = page_meta.get(page_index)
+        if page is None:
+            normalized_blocks.append(block)
+            continue
+        bbox = _bbox_to_tuple(
+            block.get("bbox_2d"),
+            page_width=page["width"],
+            page_height=page["height"],
+            ocr_1000_units=True,
+        )
+        if bbox is None:
+            normalized_blocks.append(block)
+            continue
+        normalized_block = dict(block)
+        normalized_block["bbox_2d"] = list(bbox)
+        normalized_blocks.append(normalized_block)
+
+    normalized_index["blocks"] = normalized_blocks
+    return normalized_index
 
 
 def _expand_rect(
@@ -1522,11 +1647,11 @@ class LayoutRegionResolver:
         pdf_line_index: dict[str, Any] | None = None,
     ) -> None:
         self.document_markdown = document_markdown
-        self.bbox_index = bbox_index
         self.pdf_line_index = pdf_line_index
+        self.bbox_index = _bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
         self.document_fragment_spans = _build_document_fragment_spans(
             document_markdown,
-            bbox_index,
+            self.bbox_index,
             pdf_line_index,
         )
 

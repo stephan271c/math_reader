@@ -3,6 +3,7 @@ import type {
   SelectionPage,
   SelectionRect,
 } from "@/lib/chat-scope";
+import type { ResolvedSelection } from "@/lib/backend-api";
 
 interface EmbedPdfPoint {
   x: number;
@@ -90,4 +91,25 @@ export function buildPendingSelectionFromEmbedPdf(
     pages,
     text,
   };
+}
+
+export function pendingSelectionFromResolvedSelection(
+  rawSelection: PendingSelection,
+  resolvedDocId: string,
+  resolved: ResolvedSelection,
+): PendingSelection {
+  return {
+    document_id: resolvedDocId,
+    pages: rawSelection.pages,
+    text: resolved.text,
+    raw_pdf_text: resolved.raw_pdf_text,
+    sentence_indices: resolved.sentence_indices,
+    source_offsets: resolved.source_offsets,
+  };
+}
+
+export function pendingSelectionFromResolutionFailure(
+  rawSelection: PendingSelection,
+): PendingSelection {
+  return rawSelection;
 }

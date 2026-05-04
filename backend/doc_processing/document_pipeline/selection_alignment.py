@@ -22,7 +22,20 @@ from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
 )
 
 from .document_layout import build_document_layout_context
-from .layout_region_types import DocumentFragmentSpan
+from .layout_region_types import (
+    CandidateLine,
+    DocumentFragmentSpan,
+    LineSpanCandidate,
+    NormalizedToken,
+    _normalize_tokens_with_spans,
+    _token_values,
+)
+from .layout_regions import (
+    _candidate_region_for_tokens,
+    _line_region_from_candidate,
+    _line_span_candidates_for_window,
+    _select_monotonic_line_candidates,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +44,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _BLOCKQUOTE_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
+SELECTION_ALIGNMENT_VERSION = 5
 
-SELECTION_ALIGNMENT_VERSION = 3
 
 def _sha256(data: bytes | str | None) -> str | None:
     if data is None:
@@ -262,6 +275,330 @@ def _line_key_from_region(region: dict[str, Any]) -> int | None:
     return global_line_index if isinstance(global_line_index, int) else None
 
 
+def _line_region_sort_key(region: dict[str, Any]) -> tuple[int, int, int, int]:
+    return (
+        region.get("page_index", -1),
+        region.get("global_line_index", -1),
+        region.get("block_index", -1),
+        region.get("line_index", -1),
+    )
+
+
+def _line_region_text(
+    region: dict[str, Any],
+    pdf_lines_by_index: dict[int, dict[str, Any]],
+) -> str:
+    global_line_index = _line_key_from_region(region)
+    if global_line_index is not None:
+        line = pdf_lines_by_index.get(global_line_index)
+        if isinstance(line, dict):
+            text = str(line.get("text") or "")
+            if text.strip():
+                return text
+    return str(region.get("text_excerpt") or "")
+
+
+def _ordered_unique_line_regions(
+    line_regions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    ordered_regions: list[dict[str, Any]] = []
+    seen: set[int] = set()
+
+    for region in sorted(line_regions, key=_line_region_sort_key):
+        global_line_index = _line_key_from_region(region)
+        if global_line_index is None or global_line_index in seen:
+            continue
+        seen.add(global_line_index)
+        ordered_regions.append(region)
+
+    return ordered_regions
+
+
+def _line_dict_for_region(
+    region: dict[str, Any],
+    pdf_lines_by_index: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    global_line_index = _line_key_from_region(region)
+    line = (
+        pdf_lines_by_index.get(global_line_index)
+        if global_line_index is not None
+        else None
+    )
+    text = _line_region_text(region, pdf_lines_by_index)
+    if isinstance(line, dict):
+        merged = dict(line)
+        merged["text"] = text
+        return merged
+
+    return {
+        "global_line_index": global_line_index,
+        "page_index": region.get("page_index"),
+        "block_index": region.get("block_index"),
+        "line_index": region.get("line_index"),
+        "bbox_2d": region.get("bbox_2d"),
+        "polygon": region.get("polygon"),
+        "text": text,
+    }
+
+
+def _candidate_line_for_region(
+    region: dict[str, Any],
+    *,
+    line_offset: int,
+    pdf_lines_by_index: dict[int, dict[str, Any]],
+) -> CandidateLine:
+    return CandidateLine(
+        line=_line_dict_for_region(region, pdf_lines_by_index),
+        group_index=0,
+        line_index_in_group=line_offset,
+        spatial_score=1.0,
+        geometry_relation=str(region.get("geometry_relation") or "line_region"),
+    )
+
+
+def _line_span_candidates_for_selection(
+    candidate_line: CandidateLine,
+    *,
+    line_offset: int,
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+) -> list[LineSpanCandidate]:
+    candidates = _line_span_candidates_for_window(
+        candidate_line,
+        line_offset=line_offset,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=0,
+        end_token=len(block_tokens),
+        include_gapped_edge=True,
+    )
+    min_fuzzy_tokens = max(2, len(candidate_line.line_tokens) - 1)
+    return [
+        candidate
+        for candidate in candidates
+        if not candidate.mode.startswith("fuzzy_")
+        or candidate.token_end - candidate.token_start >= min_fuzzy_tokens
+    ]
+
+
+def _markdown_slice_for_token_span(
+    *,
+    fragment_start: int,
+    fragment_text: str,
+    token_start: int,
+    token_end: int,
+    block_tokens: list[NormalizedToken],
+) -> tuple[int, int, str] | None:
+    raw_span = _candidate_region_for_tokens(
+        block_tokens,
+        token_start=token_start,
+        token_end=token_end,
+    )
+    if raw_span is None:
+        return None
+
+    relative_start, relative_end = raw_span
+    return _markdown_slice_for_relative_span(
+        fragment_start=fragment_start,
+        fragment_text=fragment_text,
+        relative_start=relative_start,
+        relative_end=relative_end,
+    )
+
+
+def _markdown_slice_for_relative_span(
+    *,
+    fragment_start: int,
+    fragment_text: str,
+    relative_start: int,
+    relative_end: int,
+) -> tuple[int, int, str] | None:
+    relative_start = max(0, min(relative_start, len(fragment_text)))
+    relative_end = max(relative_start, min(relative_end, len(fragment_text)))
+    text = fragment_text[relative_start:relative_end]
+    if not text.strip():
+        return None
+    leading = len(text) - len(text.lstrip())
+    trailing = len(text.rstrip())
+    relative_start += leading
+    relative_end = relative_start - leading + trailing
+    text = fragment_text[relative_start:relative_end]
+    if not text:
+        return None
+    return fragment_start + relative_start, fragment_start + relative_end, text
+
+
+def _interpolate_bounded_line_slices(
+    *,
+    fragment_start: int,
+    fragment_text: str,
+    block_tokens: list[NormalizedToken],
+    candidate_lines: list[CandidateLine],
+    selected: list[LineSpanCandidate | None],
+) -> list[tuple[dict[str, Any], int, int, str]]:
+    slices: list[tuple[dict[str, Any], int, int, str]] = []
+    run_start = 0
+    while run_start < len(selected):
+        if selected[run_start] is not None:
+            run_start += 1
+            continue
+
+        run_end = run_start
+        while run_end < len(selected) and selected[run_end] is None:
+            run_end += 1
+
+        previous = selected[run_start - 1] if run_start > 0 else None
+        following = selected[run_end] if run_end < len(selected) else None
+        if (
+            previous is None
+            or following is None
+            or previous.token_end >= following.token_start
+        ):
+            run_start = run_end
+            continue
+
+        left_boundary = previous.token_end
+        right_boundary = following.token_start
+        available_tokens = right_boundary - left_boundary
+        unresolved_indices = list(range(run_start, run_end))
+        if available_tokens < len(unresolved_indices):
+            run_start = run_end
+            continue
+
+        weights = [
+            max(1, len(candidate_lines[index].line_tokens))
+            for index in unresolved_indices
+        ]
+        total_weight = max(1, sum(weights))
+        consumed_weight = 0
+        token_cursor = left_boundary
+
+        for index, weight in zip(unresolved_indices, weights, strict=True):
+            token_start = token_cursor
+            consumed_weight += weight
+            token_end = left_boundary + round(
+                available_tokens * consumed_weight / total_weight
+            )
+            token_end = max(token_start + 1, min(right_boundary, token_end))
+            if index == unresolved_indices[-1]:
+                token_end = right_boundary
+
+            raw_span = _candidate_region_for_tokens(
+                block_tokens,
+                token_start=token_start,
+                token_end=token_end,
+            )
+            if raw_span is None:
+                token_cursor = token_end
+                continue
+
+            relative_start, relative_end = raw_span
+            if index == unresolved_indices[0]:
+                relative_start = previous.raw_end
+            if index == unresolved_indices[-1]:
+                relative_end = following.raw_start
+            markdown_slice = _markdown_slice_for_relative_span(
+                fragment_start=fragment_start,
+                fragment_text=fragment_text,
+                relative_start=relative_start,
+                relative_end=relative_end,
+            )
+            if markdown_slice is not None:
+                line_region = _line_region_from_candidate(
+                    candidate_lines[index],
+                    mode="interpolated",
+                )
+                slices.append((line_region, *markdown_slice))
+            token_cursor = token_end
+
+        run_start = run_end
+
+    return slices
+
+
+def _split_markdown_fragment_by_lines(
+    *,
+    fragment_start: int,
+    fragment_text: str,
+    line_regions: list[dict[str, Any]],
+    pdf_lines_by_index: dict[int, dict[str, Any]],
+) -> list[tuple[dict[str, Any], int, int, str]]:
+    """Split a multiline markdown fragment using raw PDF line text as anchors."""
+    if len(line_regions) <= 1:
+        if not line_regions:
+            return []
+        return [
+            (
+                line_regions[0],
+                fragment_start,
+                fragment_start + len(fragment_text),
+                fragment_text,
+            )
+        ]
+
+    ordered_regions = _ordered_unique_line_regions(line_regions)
+    if not ordered_regions:
+        return []
+
+    block_tokens = _normalize_tokens_with_spans(fragment_text)
+    block_values = _token_values(block_tokens)
+    if not block_tokens:
+        return []
+
+    candidate_lines = [
+        _candidate_line_for_region(
+            region,
+            line_offset=index,
+            pdf_lines_by_index=pdf_lines_by_index,
+        )
+        for index, region in enumerate(ordered_regions)
+    ]
+    candidates_by_line = [
+        _line_span_candidates_for_selection(
+            candidate_line,
+            line_offset=index,
+            block_tokens=block_tokens,
+            block_values=block_values,
+        )
+        for index, candidate_line in enumerate(candidate_lines)
+    ]
+    selected = _select_monotonic_line_candidates(candidates_by_line)
+    slices: list[tuple[dict[str, Any], int, int, str]] = []
+
+    for candidate_line, candidate in zip(candidate_lines, selected, strict=True):
+        if candidate is None:
+            continue
+        markdown_slice = _markdown_slice_for_token_span(
+            fragment_start=fragment_start,
+            fragment_text=fragment_text,
+            token_start=candidate.token_start,
+            token_end=candidate.token_end,
+            block_tokens=block_tokens,
+        )
+        if markdown_slice is None:
+            continue
+        line_region = _line_region_from_candidate(
+            candidate_line,
+            mode=candidate.mode,
+        )
+        slices.append((line_region, *markdown_slice))
+
+    slices.extend(
+        _interpolate_bounded_line_slices(
+            fragment_start=fragment_start,
+            fragment_text=fragment_text,
+            block_tokens=block_tokens,
+            candidate_lines=candidate_lines,
+            selected=selected,
+        )
+    )
+    slices.sort(
+        key=lambda item: (item[1], item[2], _line_region_sort_key(item[0]))
+    )
+
+    return slices
+
+
 def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
     return {
         "global_line_index": line.get("global_line_index"),
@@ -323,15 +660,15 @@ def build_selection_alignment_index(
         trimmed = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
         if trimmed is None:
             continue
-        fragment_start, fragment_end, fragment_text = trimmed
-        sentence_indices = _sentence_indices_for_span(
-            sentences_spans,
-            fragment_start,
-            fragment_end,
+        fragment_start, _fragment_end, fragment_text = trimmed
+        line_regions = [lr for lr in frag.line_regions if isinstance(lr, dict)]
+        split_fragments = _split_markdown_fragment_by_lines(
+            fragment_start=fragment_start,
+            fragment_text=fragment_text,
+            line_regions=line_regions,
+            pdf_lines_by_index=line_records_by_index,
         )
-        for lr in frag.line_regions:
-            if not isinstance(lr, dict):
-                continue
+        for lr, line_fragment_start, line_fragment_end, line_fragment_text in split_fragments:
             global_line_index = _line_key_from_region(lr)
             if global_line_index is None:
                 continue
@@ -353,7 +690,11 @@ def build_selection_alignment_index(
                 fragment_seen_by_line[global_line_index] = set()
 
             match_mode = lr.get("match_mode")
-            dedupe_key = (fragment_start, fragment_end, str(match_mode or ""))
+            dedupe_key = (
+                line_fragment_start,
+                line_fragment_end,
+                str(match_mode or ""),
+            )
             seen = fragment_seen_by_line.setdefault(global_line_index, set())
             if dedupe_key in seen:
                 continue
@@ -364,9 +705,16 @@ def build_selection_alignment_index(
 
             line_record["markdown_fragments"].append(
                 {
-                    "text": fragment_text,
-                    "markdown_offsets": {"start": fragment_start, "end": fragment_end},
-                    "sentence_indices": sentence_indices,
+                    "text": line_fragment_text,
+                    "markdown_offsets": {
+                        "start": line_fragment_start,
+                        "end": line_fragment_end,
+                    },
+                    "sentence_indices": _sentence_indices_for_span(
+                        sentences_spans,
+                        line_fragment_start,
+                        line_fragment_end,
+                    ),
                     "page_index": lr.get("page_index"),
                     "block_index": lr.get("block_index"),
                     "line_index": lr.get("line_index"),
@@ -389,82 +737,6 @@ def build_selection_alignment_index(
         record["match_modes"] = sorted(record.get("match_modes", []))
         lines.append(record)
 
-    # Keep sentence metadata for API compatibility and debugging.
-    sentences: list[dict[str, Any]] = []
-    line_to_sentence_indices: dict[str, list[int]] = {}
-    page_to_sentence_indices: dict[str, list[int]] = {}
-
-    mapped_count = 0
-    unmapped_count = 0
-    all_line_indices: set[int] = set()
-
-    for sentence in sentences_spans:
-        # Find overlapping document fragment spans.
-        overlapping_fragments = [
-            frag for frag in fragment_spans
-            if frag.start < sentence.end and frag.end > sentence.start
-        ]
-
-        line_regions: list[dict[str, Any]] = []
-        block_regions: list[dict[str, Any]] = []
-        page_indices_set: set[int] = set()
-        global_line_indices: set[int] = set()
-        match_modes: set[str] = set()
-
-        for frag in overlapping_fragments:
-            for lr in frag.line_regions:
-                if not isinstance(lr, dict):
-                    continue
-                line_regions.append(lr)
-                page_idx = lr.get("page_index")
-                if isinstance(page_idx, int):
-                    page_indices_set.add(page_idx)
-                gli = lr.get("global_line_index")
-                if isinstance(gli, int):
-                    global_line_indices.add(gli)
-                mm = lr.get("match_mode")
-                if isinstance(mm, str):
-                    match_modes.add(mm)
-
-            if isinstance(frag.block_region, dict):
-                block_regions.append(frag.block_region)
-                page_idx = frag.block_region.get("page_index")
-                if isinstance(page_idx, int):
-                    page_indices_set.add(page_idx)
-
-        page_indices = sorted(page_indices_set)
-
-        if line_regions:
-            mapped_count += 1
-        else:
-            unmapped_count += 1
-
-        all_line_indices.update(global_line_indices)
-
-        sentence_record: dict[str, Any] = {
-            "sentence_index": sentence.sentence_index,
-            "markdown_text": sentence.text,
-            "markdown_offsets": {"start": sentence.start, "end": sentence.end},
-            "page_indices": page_indices,
-            "line_regions": line_regions,
-            "block_regions": block_regions,
-            "match_modes": sorted(match_modes),
-        }
-        sentences.append(sentence_record)
-
-        # Update reverse maps.
-        for gli in sorted(global_line_indices):
-            key = str(gli)
-            line_to_sentence_indices.setdefault(key, [])
-            if sentence.sentence_index not in line_to_sentence_indices[key]:
-                line_to_sentence_indices[key].append(sentence.sentence_index)
-
-        for pi in page_indices:
-            key = str(pi)
-            page_to_sentence_indices.setdefault(key, [])
-            if sentence.sentence_index not in page_to_sentence_indices[key]:
-                page_to_sentence_indices[key].append(sentence.sentence_index)
-
     # Count mapped lines.
     mapped_line_count = sum(1 for line in lines if line.get("markdown_fragments"))
     total_line_count = len(lines)
@@ -473,13 +745,7 @@ def build_selection_alignment_index(
         "version": SELECTION_ALIGNMENT_VERSION,
         "source_hashes": source_hashes,
         "lines": lines,
-        "sentences": sentences,
-        "line_to_sentence_indices": line_to_sentence_indices,
-        "page_to_sentence_indices": page_to_sentence_indices,
         "build_summary": {
-            "sentence_count": len(sentences_spans),
-            "mapped_sentence_count": mapped_count,
-            "unmapped_sentence_count": unmapped_count,
             "line_count": total_line_count,
             "mapped_line_count": mapped_line_count,
         },

@@ -29,7 +29,11 @@ import {
 } from "@/lib/backend-api";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { isDocumentRetryableFailure } from "@/lib/document-status";
-import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
+import {
+  buildPendingSelectionFromEmbedPdf,
+  pendingSelectionFromResolutionFailure,
+  pendingSelectionFromResolvedSelection,
+} from "@/lib/embedpdf-selection";
 import { type RegionGeometry } from "@/lib/pdf-highlights";
 import {
   applyViewerActiveDocument,
@@ -376,23 +380,25 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             if (selectionRequestRef.current !== requestId) {
               return current;
             }
-            return {
-              document_id: resolvedDocId,
-              pages: rawSelection.pages,
-              text: resolved.text,
-              raw_pdf_text: resolved.raw_pdf_text,
-              sentence_indices: resolved.sentence_indices,
-              source_offsets: resolved.source_offsets,
-            };
+            return pendingSelectionFromResolvedSelection(
+              rawSelection,
+              resolvedDocId,
+              resolved,
+            );
           });
         } catch {
           if (selectionRequestRef.current !== requestId) {
             return;
           }
-          clearPendingSelectionForDocument(resolvedDocId);
+          setPendingSelection((current) => {
+            if (selectionRequestRef.current !== requestId) {
+              return current;
+            }
+            return pendingSelectionFromResolutionFailure(rawSelection);
+          });
           toast.error("Selection resolution failed", {
             description:
-              "The document may not have OCR data yet. Try again after OCR completes.",
+              "Using raw PDF text because OCR or alignment is unavailable.",
           });
         }
       } catch {

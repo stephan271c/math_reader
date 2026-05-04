@@ -11,12 +11,15 @@ from app.services.selection_resolution import (
     SelectionResolutionService,
     _resolve_from_alignment_index,
 )
-from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
+from doc_processing.document_pipeline.selection_alignment import (
+    SELECTION_ALIGNMENT_VERSION,
+    _build_source_hashes,
+)
 
 
 def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
     alignment = {
-        "version": 3,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "lines": [
             {
                 "global_line_index": 0,
@@ -58,7 +61,7 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
 
 def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     alignment = {
-        "version": 3,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "lines": [
             {
                 "global_line_index": 0,
@@ -117,7 +120,7 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
 
 def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped():
     alignment = {
-        "version": 3,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "lines": [
             {
                 "global_line_index": 0,
@@ -160,7 +163,7 @@ def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped
 
 def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once():
     alignment = {
-        "version": 3,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "lines": [
             {
                 "global_line_index": 0,
@@ -211,9 +214,140 @@ def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once
     assert result["sentence_indices"] == [0]
 
 
+def test_resolve_from_alignment_index_returns_only_selected_line_fragment():
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "Alpha x plus y",
+                "markdown_fragments": [
+                    {
+                        "text": "Alpha $x + y$",
+                        "markdown_offsets": {"start": 0, "end": 13},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "Beta z conclusion.",
+                "markdown_fragments": [
+                    {
+                        "text": "Beta $z$ conclusion.",
+                        "markdown_offsets": {"start": 14, "end": 35},
+                        "sentence_indices": [1],
+                    }
+                ],
+            },
+        ],
+    }
+
+    second_line = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=20, x1=100, y1=40)],
+            )
+        ],
+        raw_text="Beta z conclusion.",
+    )
+    both_lines = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=40)],
+            )
+        ],
+        raw_text="Alpha x plus y Beta z conclusion.",
+    )
+
+    assert second_line is not None
+    assert second_line["text"] == "Beta $z$ conclusion."
+    assert second_line["source_offsets"] == {"start": 14, "end": 35}
+    assert both_lines is not None
+    assert both_lines["text"] == "Alpha $x + y$ Beta $z$ conclusion."
+    assert both_lines["source_offsets"] == {"start": 0, "end": 35}
+
+
+def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_group():
+    markdown = "First sentence. Second sentence."
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "First sentence.",
+                "markdown_fragments": [
+                    {
+                        "text": "First sentence.",
+                        "markdown_offsets": {"start": 0, "end": 15},
+                        "sentence_indices": [0],
+                    },
+                    {
+                        "text": "Second",
+                        "markdown_offsets": {"start": 16, "end": 22},
+                        "sentence_indices": [1],
+                    },
+                ],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "Second sentence.",
+                "markdown_fragments": [
+                    {
+                        "text": "First",
+                        "markdown_offsets": {"start": 0, "end": 5},
+                        "sentence_indices": [0],
+                    },
+                    {
+                        "text": "Second sentence.",
+                        "markdown_offsets": {"start": 16, "end": 32},
+                        "sentence_indices": [1],
+                    },
+                ],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=40)],
+            )
+        ],
+        raw_text="First sentence. Second sentence.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == markdown
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+
+
 def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
     alignment = {
-        "version": 3,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "lines": [
             {
                 "global_line_index": 0,
@@ -245,7 +379,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     blocks: dict = {"pages": []}
     document_id = uuid4()
     alignment = {
-        "version": 3,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "source_hashes": _build_source_hashes(markdown, blocks, None),
         "lines": [
             {

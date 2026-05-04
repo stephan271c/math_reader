@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildPendingSelectionFromEmbedPdf } from "./embedpdf-selection";
+import {
+  buildPendingSelectionFromEmbedPdf,
+  pendingSelectionFromResolutionFailure,
+  pendingSelectionFromResolvedSelection,
+} from "./embedpdf-selection";
 
 test("maps EmbedPDF selection geometry and selected text into chat payload", () => {
   assert.deepEqual(
@@ -119,5 +123,49 @@ test("returns null when EmbedPDF selection data is incomplete", () => {
       [""],
     ),
     null,
+  );
+});
+
+test("builds pending selection from resolved OCR markdown", () => {
+  const rawSelection = {
+    document_id: "viewer-doc",
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "raw pdf text",
+  };
+
+  assert.deepEqual(
+    pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
+      document_id: "doc-1",
+      text: "resolved markdown",
+      raw_pdf_text: "raw pdf text",
+      sentence_indices: [2],
+      source_offsets: { start: 10, end: 30 },
+      matched_page_indices: [0],
+      line_regions: [],
+      matched_blocks_by_page: [],
+      text_match_score: 0.95,
+      resolution_method: "selection_alignment",
+    }),
+    {
+      document_id: "doc-1",
+      pages: rawSelection.pages,
+      text: "resolved markdown",
+      raw_pdf_text: "raw pdf text",
+      sentence_indices: [2],
+      source_offsets: { start: 10, end: 30 },
+    },
+  );
+});
+
+test("falls back to raw pending selection when resolution fails", () => {
+  const rawSelection = {
+    document_id: "doc-1",
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "raw pdf text",
+  };
+
+  assert.deepEqual(
+    pendingSelectionFromResolutionFailure(rawSelection),
+    rawSelection,
   );
 });

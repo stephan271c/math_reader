@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.models.document import Document, DocumentArtifact
 from app.models.enums import DocumentStatus
+from doc_processing.document_pipeline.selection_alignment import SELECTION_ALIGNMENT_VERSION
 
 
 async def test_upload_persists_document_and_artifact(client, session_factory, pdf_bytes: bytes) -> None:
@@ -494,7 +495,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
     def fake_builder(**kwargs):
         calls.append(kwargs["document_id"])
         return {
-            "version": 3,
+            "version": SELECTION_ALIGNMENT_VERSION,
             "source_hashes": {},
             "lines": [
                 {
@@ -542,4 +543,4 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.selection_alignment_json is not None
-        assert artifact.selection_alignment_json["version"] == 3
+        assert artifact.selection_alignment_json["version"] == SELECTION_ALIGNMENT_VERSION

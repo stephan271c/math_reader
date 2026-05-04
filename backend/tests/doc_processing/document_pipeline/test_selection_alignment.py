@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pymupdf
 import pytest
 
+from doc_processing.document_pipeline import selection_alignment as selection_alignment_module
+from doc_processing.document_pipeline.layout_region_types import DocumentFragmentSpan
 from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
 from doc_processing.document_pipeline.selection_alignment import (
     MarkdownSentenceSpan,
+    SELECTION_ALIGNMENT_VERSION,
     build_selection_alignment_index,
     selection_alignment_is_current,
     split_markdown_sentences,
@@ -56,6 +60,77 @@ def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> dict[str, Any]:
             ]
         ]
     }
+
+
+def _bbox_as_ocr_1000_units(pdf_bytes: bytes, line_index: int) -> list[float]:
+    pdf_line_index = build_pdf_line_index(pdf_bytes)
+    assert pdf_line_index is not None
+    page = pdf_line_index["pages"][0]
+    bbox = pdf_line_index["lines"][line_index]["bbox_2d"]
+    return [
+        bbox[0] / page["width"] * 1000.0,
+        bbox[1] / page["height"] * 1000.0,
+        bbox[2] / page["width"] * 1000.0,
+        bbox[3] / page["height"] * 1000.0,
+    ]
+
+
+def _build_index_for_fragment_lines(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    markdown_text: str,
+    line_texts: list[str],
+) -> dict[str, Any]:
+    lines = [
+        {
+            "global_line_index": index,
+            "page_index": 0,
+            "block_index": 0,
+            "line_index": index,
+            "bbox_2d": [0, index * 20, 100, (index + 1) * 20],
+            "text": text,
+        }
+        for index, text in enumerate(line_texts)
+    ]
+    line_regions = tuple(
+        {
+            "global_line_index": line["global_line_index"],
+            "page_index": line["page_index"],
+            "block_index": line["block_index"],
+            "line_index": line["line_index"],
+            "bbox_2d": line["bbox_2d"],
+            "text_excerpt": line["text"],
+            "match_mode": "inferred",
+        }
+        for line in lines
+    )
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(markdown_text),
+        block_region={"page_index": 0, "block_index": 0},
+        line_regions=line_regions,
+    )
+
+    def fake_layout_context(**_kwargs):
+        return SimpleNamespace(
+            region_resolver=SimpleNamespace(
+                pdf_line_index={"lines": lines},
+                document_fragment_spans=[fragment],
+            )
+        )
+
+    monkeypatch.setattr(
+        selection_alignment_module,
+        "build_document_layout_context",
+        fake_layout_context,
+    )
+
+    return build_selection_alignment_index(
+        document_id="test-doc",
+        markdown_text=markdown_text,
+        ocr_blocks={"pages": []},
+        source_pdf=None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +235,12 @@ class TestSelectionAlignmentIsCurrent:
         from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks, pdf)
-        alignment = {"version": 3, "source_hashes": hashes, "sentences": [], "lines": []}
+        alignment = {
+            "version": SELECTION_ALIGNMENT_VERSION,
+            "source_hashes": hashes,
+            "sentences": [],
+            "lines": [],
+        }
 
         assert selection_alignment_is_current(
             alignment,
@@ -175,7 +255,12 @@ class TestSelectionAlignmentIsCurrent:
         from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks, None)
-        alignment = {"version": 3, "source_hashes": hashes, "sentences": [], "lines": []}
+        alignment = {
+            "version": SELECTION_ALIGNMENT_VERSION,
+            "source_hashes": hashes,
+            "sentences": [],
+            "lines": [],
+        }
 
         assert not selection_alignment_is_current(
             alignment,
@@ -191,7 +276,12 @@ class TestSelectionAlignmentIsCurrent:
         from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks1, None)
-        alignment = {"version": 3, "source_hashes": hashes, "sentences": [], "lines": []}
+        alignment = {
+            "version": SELECTION_ALIGNMENT_VERSION,
+            "source_hashes": hashes,
+            "sentences": [],
+            "lines": [],
+        }
 
         assert not selection_alignment_is_current(
             alignment,
@@ -218,50 +308,20 @@ class TestBuildSelectionAlignmentIndex:
             source_pdf=None,
         )
 
-        assert index["version"] == 3
+        assert index["version"] == SELECTION_ALIGNMENT_VERSION
         assert "source_hashes" in index
         assert "lines" in index
-        assert "sentences" in index
-        assert "line_to_sentence_indices" in index
-        assert "page_to_sentence_indices" in index
         assert "build_summary" in index
+        assert "sentences" not in index
+        assert "line_to_sentence_indices" not in index
+        assert "page_to_sentence_indices" not in index
 
         summary = index["build_summary"]
-        assert summary["sentence_count"] == 2
-        # Without source_pdf, lines won't be mapped.
-        assert summary["unmapped_sentence_count"] == 2
-
-    def test_unmapped_sentences_preserved(self) -> None:
-        md = "A sentence with no PDF lines."
-        blocks: dict[str, Any] = {"pages": []}
-
-        index = build_selection_alignment_index(
-            document_id="test-doc",
-            markdown_text=md,
-            ocr_blocks=blocks,
-            source_pdf=None,
-        )
-
-        sentences = index["sentences"]
-        assert len(sentences) == 1
-        assert sentences[0]["markdown_text"] == md
-        assert sentences[0]["line_regions"] == []
-        assert index["build_summary"]["unmapped_sentence_count"] == 1
-
-    def test_sentence_offsets_match(self) -> None:
-        md = "Hello world. Goodbye world."
-        blocks: dict[str, Any] = {"pages": []}
-
-        index = build_selection_alignment_index(
-            document_id="test-doc",
-            markdown_text=md,
-            ocr_blocks=blocks,
-            source_pdf=None,
-        )
-
-        for sentence in index["sentences"]:
-            offsets = sentence["markdown_offsets"]
-            assert md[offsets["start"] : offsets["end"]] == sentence["markdown_text"]
+        assert summary["line_count"] == 0
+        assert summary["mapped_line_count"] == 0
+        assert "sentence_count" not in summary
+        assert "mapped_sentence_count" not in summary
+        assert "unmapped_sentence_count" not in summary
 
     def test_source_hashes_deterministic(self) -> None:
         md = "Test."
@@ -282,7 +342,7 @@ class TestBuildSelectionAlignmentIndex:
 
         assert idx1["source_hashes"] == idx2["source_hashes"]
 
-    def test_version_3_index_contains_line_records(self) -> None:
+    def test_current_version_index_contains_line_records(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
         md = "First line.\nSecond line."
         blocks = _ocr_blocks_for_pdf_text(pdf_bytes, md)
@@ -294,7 +354,7 @@ class TestBuildSelectionAlignmentIndex:
             source_pdf=pdf_bytes,
         )
 
-        assert index["version"] == 3
+        assert index["version"] == SELECTION_ALIGNMENT_VERSION
         assert len(index["lines"]) == 2
         assert index["lines"][0]["global_line_index"] == 0
         assert index["lines"][0]["text"] == "First line."
@@ -317,6 +377,110 @@ class TestBuildSelectionAlignmentIndex:
         assert fragments[0]["text"] == md
         assert fragments[0]["markdown_offsets"] == {"start": 0, "end": len(md)}
         assert fragments[0]["sentence_indices"] == [0]
+
+    def test_ocr_1000_unit_bboxes_are_scaled_to_pdf_page_space(self) -> None:
+        pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
+        md = "First line."
+        blocks = [
+            [
+                {
+                    "index": 0,
+                    "content": md,
+                    "bbox_2d": _bbox_as_ocr_1000_units(pdf_bytes, 0),
+                },
+                {
+                    "index": 1,
+                    "content": "Unmatched page-bottom OCR block.",
+                    "bbox_2d": [850, 850, 950, 900],
+                }
+            ]
+        ]
+
+        index = build_selection_alignment_index(
+            document_id="test-doc",
+            markdown_text=md,
+            ocr_blocks=blocks,
+            source_pdf=pdf_bytes,
+        )
+
+        assert index["lines"][0]["markdown_fragments"][0]["text"] == md
+        assert index["lines"][1]["markdown_fragments"] == []
+
+    def test_multiline_fragment_is_split_into_per_line_markdown(self, monkeypatch) -> None:
+        md = "Alpha $x + y$\nBeta $z$ conclusion."
+        index = _build_index_for_fragment_lines(
+            monkeypatch,
+            markdown_text=md,
+            line_texts=["Alpha x + y", "Beta z conclusion."],
+        )
+
+        first_fragment = index["lines"][0]["markdown_fragments"][0]
+        second_fragment = index["lines"][1]["markdown_fragments"][0]
+        assert first_fragment["text"] == "Alpha $x + y$"
+        assert second_fragment["text"] == "Beta $z$ conclusion."
+        first_offsets = first_fragment["markdown_offsets"]
+        second_offsets = second_fragment["markdown_offsets"]
+        assert md[first_offsets["start"] : first_offsets["end"]] == first_fragment["text"]
+        assert (
+            md[second_offsets["start"] : second_offsets["end"]]
+            == second_fragment["text"]
+        )
+        assert first_fragment["text"] not in second_fragment["text"]
+
+    def test_compact_math_line_does_not_absorb_following_line(self, monkeypatch) -> None:
+        md = "$a+b+c+d$\nNext line after math."
+        index = _build_index_for_fragment_lines(
+            monkeypatch,
+            markdown_text=md,
+            line_texts=["a + b + c + d", "Next line after math."],
+        )
+
+        first_fragment = index["lines"][0]["markdown_fragments"][0]
+        second_fragment = index["lines"][1]["markdown_fragments"][0]
+        assert first_fragment["text"] == "$a+b+c+d$"
+        assert second_fragment["text"] == "Next line after math."
+        assert "Next line" not in first_fragment["text"]
+
+    def test_bounded_unmatched_middle_line_uses_markdown_between_anchors(
+        self,
+        monkeypatch,
+    ) -> None:
+        md = "Start anchor.\n$$\na^2 + b^2 = c^2\n$$\nEnd anchor."
+        index = _build_index_for_fragment_lines(
+            monkeypatch,
+            markdown_text=md,
+            line_texts=[
+                "Start anchor.",
+                "@@@@",
+                "End anchor.",
+            ],
+        )
+
+        fragments = [
+            line["markdown_fragments"][0]["text"]
+            if line["markdown_fragments"]
+            else None
+            for line in index["lines"]
+        ]
+        assert fragments == [
+            "Start anchor.",
+            "$$\na^2 + b^2 = c^2\n$$",
+            "End anchor.",
+        ]
+
+    def test_unbounded_unmatched_line_remains_unmapped(self, monkeypatch) -> None:
+        md = "$$\na^2 + b^2 = c^2\n$$\nEnd anchor."
+        index = _build_index_for_fragment_lines(
+            monkeypatch,
+            markdown_text=md,
+            line_texts=[
+                "@@@@",
+                "End anchor.",
+            ],
+        )
+
+        assert index["lines"][0]["markdown_fragments"] == []
+        assert index["lines"][1]["markdown_fragments"][0]["text"] == "End anchor."
 
     def test_unmapped_pdf_lines_remain_present(self) -> None:
         pdf_bytes = _build_pdf_bytes(["A raw PDF line."])
@@ -346,4 +510,4 @@ class TestBuildSelectionAlignmentIndex:
         # Should be fully JSON-serializable.
         serialized = json.dumps(index)
         deserialized = json.loads(serialized)
-        assert deserialized["version"] == 3
+        assert deserialized["version"] == SELECTION_ALIGNMENT_VERSION
