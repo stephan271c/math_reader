@@ -69,6 +69,10 @@ class DocumentArtifact(TimestampMixin, Base):
         JSON().with_variant(JSONB(), "postgresql"),
         nullable=True,
     )
+    selection_alignment_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
     artifact_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")

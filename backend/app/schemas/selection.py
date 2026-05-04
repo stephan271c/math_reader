@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -17,3 +18,26 @@ class SelectionRunRequest(BaseModel):
     pages: list[SelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1)
     model: str | None = None
+
+
+class SelectionResolveRequest(BaseModel):
+    """Body schema for ``POST /documents/{document_id}/selection/resolve``.
+
+    ``document_id`` comes from the URL path.
+    """
+
+    pages: list[SelectionPageRequest] = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class ResolvedSelectionResponse(BaseModel):
+    document_id: UUID
+    text: str
+    raw_pdf_text: str
+    sentence_indices: list[int]
+    source_offsets: dict[str, int | None]
+    matched_page_indices: list[int]
+    line_regions: list[dict[str, Any]]
+    matched_blocks_by_page: list[dict[str, Any]]
+    text_match_score: float
+    resolution_method: str

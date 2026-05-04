@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import {
   fetchDocumentPdfBuffer,
   fetchProjectByName,
+  resolveDocumentSelection,
   uploadDocument,
   type DocumentRead,
 } from "@/lib/backend-api";
@@ -341,18 +342,65 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const nextSelection = buildPendingSelectionFromEmbedPdf(
+        const rawSelection = buildPendingSelectionFromEmbedPdf(
           documentId,
           formattedSelections,
           textSegments,
         );
 
-        setPendingSelection((current) => {
+        if (!rawSelection) {
+          clearPendingSelectionForDocument(documentId);
+          return;
+        }
+
+        // Resolve the raw document ID through the viewer id map.
+        const resolvedDocId =
+          idMapRef.current.get(documentId) ?? documentId;
+
+        // Try to resolve through the backend alignment index.
+        try {
+          const resolved = await resolveDocumentSelection(
+            apiUrl,
+            resolvedDocId,
+            {
+              pages: rawSelection.pages,
+              text: rawSelection.text,
+            },
+          );
+
           if (selectionRequestRef.current !== requestId) {
-            return current;
+            return;
           }
-          return nextSelection;
-        });
+
+          setPendingSelection((current) => {
+            if (selectionRequestRef.current !== requestId) {
+              return current;
+            }
+            return {
+              document_id: resolvedDocId,
+              pages: rawSelection.pages,
+              text: resolved.text,
+              raw_pdf_text: resolved.raw_pdf_text,
+              sentence_indices: resolved.sentence_indices,
+              source_offsets: resolved.source_offsets,
+            };
+          });
+        } catch {
+          // Resolve endpoint failed — fall back to raw selection.
+          if (selectionRequestRef.current !== requestId) {
+            return;
+          }
+          setPendingSelection((current) => {
+            if (selectionRequestRef.current !== requestId) {
+              return current;
+            }
+            return rawSelection;
+          });
+          toast.error("Selection resolution failed", {
+            description:
+              "Falling back to raw PDF text. The document may not have OCR data yet.",
+          });
+        }
       } catch {
         if (selectionRequestRef.current !== requestId) {
           return;
@@ -360,7 +408,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         clearPendingSelectionForDocument(documentId);
       }
     },
-    [clearPendingSelectionForDocument, setPendingSelection],
+    [apiUrl, clearPendingSelectionForDocument, setPendingSelection],
   );
 
   const onViewerReady = useCallback(

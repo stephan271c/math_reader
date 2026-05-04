@@ -117,7 +117,10 @@ export interface SelectionPage {
 export interface PendingSelection {
   document_id: string;
   pages: SelectionPage[];
-  text: string;
+  text: string; // resolved OCR markdown text
+  raw_pdf_text?: string;
+  sentence_indices?: number[];
+  source_offsets?: { start: number | null; end: number | null };
 }
 
 export interface ChatRunContext {

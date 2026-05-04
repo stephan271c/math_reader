@@ -95,6 +95,7 @@ class DocumentsRepository:
         ocr_markdown: str,
         ocr_blocks_json: dict[str, Any] | list[Any],
         status: DocumentStatus,
+        selection_alignment_json: dict[str, Any] | None = None,
     ) -> Document:
         document = await self.session.get(Document, document_id)
         if document is None:
@@ -103,11 +104,26 @@ class DocumentsRepository:
         artifact = await self.get_or_create_artifact(document_id)
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
+        if selection_alignment_json is not None:
+            artifact.selection_alignment_json = selection_alignment_json
         artifact.artifact_version += 1
         document.status = status
         await self.session.flush()
         await self.session.refresh(document)
         return document
+
+    async def store_selection_alignment(
+        self,
+        *,
+        document_id: UUID,
+        selection_alignment_json: dict[str, Any],
+    ) -> DocumentArtifact:
+        artifact = await self.get_or_create_artifact(document_id)
+        artifact.selection_alignment_json = selection_alignment_json
+        artifact.artifact_version += 1
+        await self.session.flush()
+        await self.session.refresh(artifact)
+        return artifact
 
     async def store_statement_pipeline_result(
         self,

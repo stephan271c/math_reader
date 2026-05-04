@@ -12,6 +12,13 @@ from app.core.config import Settings, get_settings
 from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
 from app.services.ocr_runtime import OcrRuntimeManager
+from doc_processing.document_pipeline.selection_alignment import (
+    build_selection_alignment_index,
+)
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class DocumentOcrService:
@@ -31,7 +38,7 @@ class DocumentOcrService:
             source_pdf = await self._load_source_pdf(document_id)
             await self.runtime_manager.ensure_runtime_async()
             markdown, blocks = await asyncio.to_thread(self._run_ocr_with_tempfile, source_pdf)
-            await self._store_success(document_id, markdown, blocks)
+            await self._store_success(document_id, markdown, blocks, source_pdf)
         except Exception:
             await self._mark_failed(document_id)
             raise
@@ -73,7 +80,30 @@ class DocumentOcrService:
 
         return markdown, blocks
 
-    async def _store_success(self, document_id: UUID, markdown: str, blocks: dict | list) -> None:
+    async def _store_success(
+        self,
+        document_id: UUID,
+        markdown: str,
+        blocks: dict | list,
+        source_pdf: bytes,
+    ) -> None:
+        # Build selection alignment index defensively.
+        alignment: dict | None = None
+        try:
+            alignment = await asyncio.to_thread(
+                build_selection_alignment_index,
+                document_id=str(document_id),
+                markdown_text=markdown,
+                ocr_blocks=blocks,
+                source_pdf=source_pdf,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to build selection alignment for document %s; storing OCR without alignment.",
+                document_id,
+                exc_info=True,
+            )
+
         async with self.session_factory() as session:
             repository = DocumentsRepository(session)
             await repository.store_ocr_result(
@@ -81,6 +111,7 @@ class DocumentOcrService:
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
                 status=DocumentStatus.ocr_ready,
+                selection_alignment_json=alignment,
             )
             await session.commit()
 

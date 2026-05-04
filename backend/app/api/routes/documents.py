@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.repositories.documents import DocumentsRepository
 from app.schemas.documents import DocumentRead, ExtractionPipelineConfig
+from app.schemas.selection import (
+    ResolvedSelectionResponse,
+    SelectionResolveRequest,
+)
 from app.services.document_ingest import DocumentIngestService, DocumentOcrEnqueueError
+from app.services.selection_resolution import SelectionResolutionService
 
 router = APIRouter()
 
@@ -93,3 +98,49 @@ async def retry_document_ocr(
 
     project_ids = await DocumentsRepository(session).list_project_ids(document.id)
     return _serialize_document(document, project_ids)
+
+
+@router.post(
+    "/documents/{document_id}/selection/resolve",
+    response_model=ResolvedSelectionResponse,
+)
+async def resolve_document_selection(
+    document_id: UUID,
+    body: SelectionResolveRequest,
+    session: AsyncSession = Depends(get_session),
+) -> ResolvedSelectionResponse:
+    """Resolve an EmbedPDF selection to OCR markdown sentence text."""
+    repository = DocumentsRepository(session)
+    document = await repository.get(document_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    artifact = document.artifact
+    if (
+        artifact is None
+        or artifact.ocr_markdown is None
+        or artifact.ocr_blocks_json is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document OCR artifacts are not yet available.",
+        )
+
+    service = SelectionResolutionService()
+    try:
+        result = await service.resolve_with_alignment(
+            document=document,
+            pages=body.pages,
+            raw_text=body.text,
+            session=session,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return ResolvedSelectionResponse(**result)

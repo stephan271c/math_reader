@@ -204,3 +204,30 @@ export async function fetchDocumentPdfBuffer(
   }
   return response.arrayBuffer();
 }
+
+export interface ResolvedSelection {
+  document_id: string;
+  text: string;
+  raw_pdf_text: string;
+  sentence_indices: number[];
+  source_offsets: { start: number | null; end: number | null };
+  matched_page_indices: number[];
+  line_regions: Record<string, unknown>[];
+  matched_blocks_by_page: Record<string, unknown>[];
+  text_match_score: number;
+  resolution_method: string;
+}
+
+export async function resolveDocumentSelection(
+  apiUrl: string,
+  documentId: string,
+  payload: {
+    pages: { page_index: number; rects: { x0: number; y0: number; x1: number; y1: number }[] }[];
+    text: string;
+  },
+): Promise<ResolvedSelection> {
+  return postJson<ResolvedSelection>(
+    `${apiUrl}/api/v1/documents/${documentId}/selection/resolve`,
+    payload,
+  );
+}
