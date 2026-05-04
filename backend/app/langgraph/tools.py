@@ -115,16 +115,30 @@ async def resolve_active_selection_impl(
             raise ValueError("Selected document is not ready for selection-based chat.")
 
         payload = SelectionRunRequest.model_validate(selection)
-        resolved = SelectionResolutionService().resolve(document=document, selection=payload)
+        resolved = await SelectionResolutionService().resolve_with_alignment(
+            document=document,
+            pages=payload.pages,
+            raw_text=payload.text,
+            session=session,
+        )
+
+    matched_page_indices = resolved.get("matched_page_indices", [])
+    matched_blocks_by_page = resolved.get("matched_blocks_by_page", [])
+    matched_block_indices = [
+        block_index
+        for page in matched_blocks_by_page
+        for block_index in page.get("block_indices", [])
+        if isinstance(block_index, int)
+    ]
 
     return {
         "selection_available": True,
         "document_id": str(resolved["document_id"]),
-        "matched_page_index": resolved["matched_page_index"],
-        "matched_page_indices": resolved["matched_page_indices"],
-        "matched_block_indices": resolved["matched_block_indices"],
-        "matched_blocks_by_page": resolved["matched_blocks_by_page"],
-        "snippet": resolved["snippet"],
+        "matched_page_index": matched_page_indices[0] if matched_page_indices else -1,
+        "matched_page_indices": matched_page_indices,
+        "matched_block_indices": matched_block_indices,
+        "matched_blocks_by_page": matched_blocks_by_page,
+        "snippet": resolved["text"],
         "source_offsets": resolved["source_offsets"],
         "text_match_score": resolved["text_match_score"],
     }

@@ -386,19 +386,13 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             };
           });
         } catch {
-          // Resolve endpoint failed — fall back to raw selection.
           if (selectionRequestRef.current !== requestId) {
             return;
           }
-          setPendingSelection((current) => {
-            if (selectionRequestRef.current !== requestId) {
-              return current;
-            }
-            return rawSelection;
-          });
+          clearPendingSelectionForDocument(resolvedDocId);
           toast.error("Selection resolution failed", {
             description:
-              "Falling back to raw PDF text. The document may not have OCR data yet.",
+              "The document may not have OCR data yet. Try again after OCR completes.",
           });
         }
       } catch {

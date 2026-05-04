@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { retryDocumentOcr, uploadDocument } from "./backend-api";
+import {
+  resolveDocumentSelection,
+  retryDocumentOcr,
+  uploadDocument,
+} from "./backend-api";
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -116,6 +120,57 @@ test("retryDocumentOcr omits incomplete extraction settings", async () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].init?.headers, undefined);
     assert.equal(calls[0].init?.body, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("resolveDocumentSelection posts selection geometry to resolve endpoint", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return jsonResponse({
+      document_id: "doc-1",
+      text: "resolved markdown",
+      raw_pdf_text: "raw text",
+      sentence_indices: [2],
+      source_offsets: { start: 10, end: 20 },
+      matched_page_indices: [0],
+      line_regions: [],
+      matched_blocks_by_page: [],
+      text_match_score: 0.9,
+      resolution_method: "selection_alignment",
+    });
+  };
+
+  try {
+    const result = await resolveDocumentSelection("http://api.test", "doc-1", {
+      pages: [
+        {
+          page_index: 0,
+          rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+        },
+      ],
+      text: "raw text",
+    });
+
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/selection/resolve",
+    );
+    assert.equal(calls[0].init?.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+      pages: [
+        {
+          page_index: 0,
+          rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+        },
+      ],
+      text: "raw text",
+    });
+    assert.equal(result.text, "resolved markdown");
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -1,10 +1,10 @@
 """Selection alignment index builder.
 
 Builds and validates a cached JSON index that maps rendered PDF line geometry
-to complete markdown sentence spans. The index is stored on
+to OCR markdown fragments. The index is stored on
 ``DocumentArtifact.selection_alignment_json`` and used by the selection
 resolution endpoint to convert raw EmbedPDF selection rects to OCR markdown
-sentence text.
+where alignment exists, while preserving raw PDF line text for unmapped lines.
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _BLOCKQUOTE_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
+
+SELECTION_ALIGNMENT_VERSION = 3
 
 def _sha256(data: bytes | str | None) -> str | None:
     if data is None:
@@ -230,6 +232,51 @@ def split_markdown_sentences(markdown_text: str) -> list[MarkdownSentenceSpan]:
 # ---------------------------------------------------------------------------
 
 
+def _trimmed_markdown_slice(markdown_text: str, start: int, end: int) -> tuple[int, int, str] | None:
+    start = max(0, min(start, len(markdown_text)))
+    end = max(start, min(end, len(markdown_text)))
+    text = markdown_text[start:end]
+    if not text.strip():
+        return None
+    leading = len(text) - len(text.lstrip())
+    trailing = len(text.rstrip())
+    trimmed_start = start + leading
+    trimmed_end = start + trailing
+    return trimmed_start, trimmed_end, markdown_text[trimmed_start:trimmed_end]
+
+
+def _sentence_indices_for_span(
+    sentence_spans: list[MarkdownSentenceSpan],
+    start: int,
+    end: int,
+) -> list[int]:
+    return [
+        sentence.sentence_index
+        for sentence in sentence_spans
+        if sentence.start < end and sentence.end > start
+    ]
+
+
+def _line_key_from_region(region: dict[str, Any]) -> int | None:
+    global_line_index = region.get("global_line_index")
+    return global_line_index if isinstance(global_line_index, int) else None
+
+
+def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "global_line_index": line.get("global_line_index"),
+        "page_index": line.get("page_index"),
+        "block_index": line.get("block_index"),
+        "line_index": line.get("line_index"),
+        "bbox_2d": line.get("bbox_2d"),
+        "polygon": line.get("polygon"),
+        "text": line.get("text", ""),
+        "text_excerpt": str(line.get("text") or "")[:220],
+        "markdown_fragments": [],
+        "match_modes": [],
+    }
+
+
 def build_selection_alignment_index(
     *,
     document_id: str,
@@ -240,8 +287,8 @@ def build_selection_alignment_index(
     """Build the selection alignment JSON index.
 
     Uses existing ``build_document_layout_context`` to get the region resolver
-    and its ``document_fragment_spans``, then maps each markdown sentence span
-    to the PDF line regions that cover it.
+    and its ``document_fragment_spans``, then maps each physical PDF line to
+    the markdown fragments aligned to that line.
     """
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
     sentences_spans = split_markdown_sentences(markdown_text)
@@ -257,7 +304,92 @@ def build_selection_alignment_index(
         layout_context.region_resolver.document_fragment_spans
     )
 
-    # Build per-sentence records.
+    # Build line records first so unmapped lines are preserved.
+    line_records_by_index: dict[int, dict[str, Any]] = {}
+    if layout_context.region_resolver.pdf_line_index:
+        for line in layout_context.region_resolver.pdf_line_index.get("lines", []):
+            if not isinstance(line, dict):
+                continue
+            global_line_index = line.get("global_line_index")
+            if not isinstance(global_line_index, int):
+                continue
+            line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
+
+    fragment_seen_by_line: dict[int, set[tuple[int, int, str]]] = {
+        line_index: set() for line_index in line_records_by_index
+    }
+
+    for frag in fragment_spans:
+        trimmed = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
+        if trimmed is None:
+            continue
+        fragment_start, fragment_end, fragment_text = trimmed
+        sentence_indices = _sentence_indices_for_span(
+            sentences_spans,
+            fragment_start,
+            fragment_end,
+        )
+        for lr in frag.line_regions:
+            if not isinstance(lr, dict):
+                continue
+            global_line_index = _line_key_from_region(lr)
+            if global_line_index is None:
+                continue
+            line_record = line_records_by_index.get(global_line_index)
+            if line_record is None:
+                line_record = {
+                    "global_line_index": global_line_index,
+                    "page_index": lr.get("page_index"),
+                    "block_index": lr.get("block_index"),
+                    "line_index": lr.get("line_index"),
+                    "bbox_2d": lr.get("bbox_2d"),
+                    "polygon": lr.get("polygon"),
+                    "text": lr.get("text_excerpt", ""),
+                    "text_excerpt": lr.get("text_excerpt", ""),
+                    "markdown_fragments": [],
+                    "match_modes": [],
+                }
+                line_records_by_index[global_line_index] = line_record
+                fragment_seen_by_line[global_line_index] = set()
+
+            match_mode = lr.get("match_mode")
+            dedupe_key = (fragment_start, fragment_end, str(match_mode or ""))
+            seen = fragment_seen_by_line.setdefault(global_line_index, set())
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+
+            if isinstance(match_mode, str) and match_mode not in line_record["match_modes"]:
+                line_record["match_modes"].append(match_mode)
+
+            line_record["markdown_fragments"].append(
+                {
+                    "text": fragment_text,
+                    "markdown_offsets": {"start": fragment_start, "end": fragment_end},
+                    "sentence_indices": sentence_indices,
+                    "page_index": lr.get("page_index"),
+                    "block_index": lr.get("block_index"),
+                    "line_index": lr.get("line_index"),
+                    "global_line_index": global_line_index,
+                    "match_mode": match_mode,
+                    "geometry_relation": lr.get("geometry_relation"),
+                    "block_region": frag.block_region if isinstance(frag.block_region, dict) else {},
+                }
+            )
+
+    lines = []
+    for line_index in sorted(line_records_by_index):
+        record = line_records_by_index[line_index]
+        record["markdown_fragments"].sort(
+            key=lambda item: (
+                item.get("markdown_offsets", {}).get("start", 0),
+                item.get("markdown_offsets", {}).get("end", 0),
+            )
+        )
+        record["match_modes"] = sorted(record.get("match_modes", []))
+        lines.append(record)
+
+    # Keep sentence metadata for API compatibility and debugging.
     sentences: list[dict[str, Any]] = []
     line_to_sentence_indices: dict[str, list[int]] = {}
     page_to_sentence_indices: dict[str, list[int]] = {}
@@ -333,28 +465,17 @@ def build_selection_alignment_index(
             if sentence.sentence_index not in page_to_sentence_indices[key]:
                 page_to_sentence_indices[key].append(sentence.sentence_index)
 
-    # Extract pdf_lines for caching
-    pdf_lines = []
-    if layout_context.region_resolver.pdf_line_index:
-        for line in layout_context.region_resolver.pdf_line_index.get("lines", []):
-            pdf_lines.append({
-                "global_line_index": line.get("global_line_index"),
-                "page_index": line.get("page_index"),
-                "bbox_2d": line.get("bbox_2d"),
-                "text": line.get("text", ""),
-            })
-
     # Count mapped lines.
-    mapped_line_count = len(all_line_indices)
-    total_line_count = len(pdf_lines)
+    mapped_line_count = sum(1 for line in lines if line.get("markdown_fragments"))
+    total_line_count = len(lines)
 
     return {
-        "version": 2,
+        "version": SELECTION_ALIGNMENT_VERSION,
         "source_hashes": source_hashes,
+        "lines": lines,
         "sentences": sentences,
         "line_to_sentence_indices": line_to_sentence_indices,
         "page_to_sentence_indices": page_to_sentence_indices,
-        "pdf_lines": pdf_lines,
         "build_summary": {
             "sentence_count": len(sentences_spans),
             "mapped_sentence_count": mapped_count,

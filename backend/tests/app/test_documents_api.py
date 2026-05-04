@@ -458,3 +458,88 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     response = await client.get(f"/api/v1/documents/{document_id}/pdf")
     assert response.status_code == 404
     assert response.json()["detail"] == "Document PDF not found."
+
+
+async def test_selection_resolve_rebuilds_stale_alignment_once(
+    client,
+    session_factory,
+) -> None:
+    import app.services.selection_resolution as selection_resolution_module
+
+    async with session_factory() as session:
+        document = Document(
+            title="Ready Document",
+            original_filename="ready.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="1" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"pdf",
+            ocr_markdown="Mapped markdown.",
+            ocr_blocks_json={"pages": []},
+            selection_alignment_json={"version": 2, "source_hashes": {}},
+        )
+        session.add(artifact)
+        await session.commit()
+        document_id = document.id
+
+    calls: list[str] = []
+    original_builder = selection_resolution_module.build_selection_alignment_index
+
+    def fake_builder(**kwargs):
+        calls.append(kwargs["document_id"])
+        return {
+            "version": 3,
+            "source_hashes": {},
+            "lines": [
+                {
+                    "global_line_index": 0,
+                    "page_index": 0,
+                    "block_index": 2,
+                    "line_index": 0,
+                    "bbox_2d": [0, 0, 100, 20],
+                    "text": "Mapped raw.",
+                    "markdown_fragments": [
+                        {
+                            "text": "Mapped markdown.",
+                            "markdown_offsets": {"start": 0, "end": 16},
+                            "sentence_indices": [0],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    selection_resolution_module.build_selection_alignment_index = fake_builder
+    try:
+        response = await client.post(
+            f"/api/v1/documents/{document_id}/selection/resolve",
+            json={
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                    }
+                ],
+                "text": "Mapped raw.",
+            },
+        )
+    finally:
+        selection_resolution_module.build_selection_alignment_index = original_builder
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["text"] == "Mapped markdown."
+    assert payload["resolution_method"] == "selection_alignment"
+    assert calls == [str(document_id)]
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.selection_alignment_json is not None
+        assert artifact.selection_alignment_json["version"] == 3
