@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,19 +26,18 @@ from .document_layout import (
     build_document_layout_context,
     resolve_span_regions,
 )
-from .statement_offsets import find_statement_span, find_statement_span_near
+from .statement_offsets import find_statement_span
 
 logger = logging.getLogger(__name__)
-
-_LEADING_ATX_HEADING_RE = re.compile(r"^(?:#{1,6}\s+[^\n]+\n+)+")
 
 
 @dataclass(slots=True, frozen=True)
 class MarkdownChunk:
     chunk_id: str
-    text: str
+    source_text: str
     start: int
     end: int
+    metadata: dict[str, Any]
 
 
 @dataclass(slots=True, frozen=True)
@@ -57,35 +55,19 @@ def _build_markdown_chunks(markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LI
         raise ValueError("OCR markdown output is empty.")
 
     sections = parse_markdown_text(markdown_text)
-    raw_chunks = split_sections_to_chunks(sections, limit=limit)
+    split_chunks = split_sections_to_chunks(sections, limit=limit)
     chunks: list[MarkdownChunk] = []
-    cursor = 0
-    for idx, chunk_text in enumerate(raw_chunks, start=1):
-        span = find_statement_span_near(
-            markdown_text,
-            chunk_text,
-            start_at=cursor,
-        )
-        virtual_start_offset = 0
-        if span is None:
-            heading_match = _LEADING_ATX_HEADING_RE.match(chunk_text)
-            if heading_match is not None:
-                virtual_start_offset = heading_match.end()
-                span = find_statement_span_near(
-                    markdown_text,
-                    chunk_text[virtual_start_offset:],
-                    start_at=cursor,
-                )
-        if span is None:
-            raise ValueError(f"Could not align extraction chunk {idx} back into the source markdown.")
-        start, end = span
-        cursor = max(cursor, end)
+    for idx, split_chunk in enumerate(split_chunks, start=1):
+        if markdown_text[split_chunk.source_start : split_chunk.source_end] != split_chunk.source_text:
+            raise ValueError(f"Extraction chunk {idx} source offsets do not match the source markdown.")
+        chunk_id = f"chunk_{idx:03d}"
         chunks.append(
             MarkdownChunk(
-                chunk_id=f"chunk_{idx:03d}",
-                text=chunk_text,
-                start=start - virtual_start_offset,
-                end=end,
+                chunk_id=chunk_id,
+                source_text=split_chunk.source_text,
+                start=split_chunk.source_start,
+                end=split_chunk.source_end,
+                metadata=split_chunk.metadata,
             )
         )
     return chunks
@@ -104,7 +86,7 @@ async def _extract_markdown_chunk(
 ) -> dict[str, Any]:
     async with semaphore:
         logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
-        completion = await send_llm_request(client, chunk.text, system_prompt, model)
+        completion = await send_llm_request(client, chunk.source_text, system_prompt, model)
         payload = _normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
         payload["source_file"] = f"{chunk.chunk_id}.md"
         if delay_after_request > 0:
@@ -156,7 +138,7 @@ async def _run_llm_extraction(
         ExtractionPart(
             part_name=f"{chunk.chunk_id}.json",
             source_chunk_id=chunk.chunk_id,
-            source_text=chunk.text,
+            source_text=chunk.source_text,
             source_start=chunk.start,
             source_end=chunk.end,
             payload=payload,
@@ -187,7 +169,7 @@ async def _run_extraction_async(
                 ExtractionPart(
                     part_name=f"{chunk.chunk_id}.json",
                     source_chunk_id=chunk.chunk_id,
-                    source_text=chunk.text,
+                    source_text=chunk.source_text,
                     source_start=chunk.start,
                     source_end=chunk.end,
                     payload=payload,
@@ -443,8 +425,9 @@ async def run_statement_pipeline_async(
         "chunks": [
             {
                 "chunk_id": chunk.chunk_id,
-                "char_count": len(chunk.text),
+                "char_count": len(chunk.source_text),
                 "source_offsets": {"start": chunk.start, "end": chunk.end},
+                "metadata": chunk.metadata,
             }
             for chunk in chunks
         ],

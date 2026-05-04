@@ -136,7 +136,7 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertTrue(split_md._is_closing_fence("   ```", "`", 3))
         self.assertFalse(split_md._is_closing_fence("    ```", "`", 3))
 
-    def test_split_paragraphs_fence_markers_must_match(self) -> None:
+    def test_split_paragraph_spans_fence_markers_must_match(self) -> None:
         text = "\n".join(
             [
                 "```python",
@@ -150,24 +150,27 @@ class SplitMarkdownTests(unittest.TestCase):
                 "outside",
             ]
         )
-        paragraphs = split_md._split_paragraphs(text)
+        paragraphs = split_md._split_paragraph_spans(text)
         self.assertEqual(len(paragraphs), 2)
-        self.assertIn("inside", paragraphs[0])
-        self.assertEqual(paragraphs[1], "outside")
+        self.assertIn("inside", paragraphs[0].text)
+        self.assertEqual(paragraphs[1].text, "outside")
+        self.assertTrue(all(text[span.start : span.end] == span.text for span in paragraphs))
 
-    def test_split_paragraphs_does_not_close_with_info_string(self) -> None:
+    def test_split_paragraph_spans_does_not_close_with_info_string(self) -> None:
         text = "\n".join(["```", "line1", "```python", "line2", "```", "", "outside"])
-        paragraphs = split_md._split_paragraphs(text)
+        paragraphs = split_md._split_paragraph_spans(text)
         self.assertEqual(len(paragraphs), 2)
-        self.assertIn("```python", paragraphs[0])
-        self.assertEqual(paragraphs[1], "outside")
+        self.assertIn("```python", paragraphs[0].text)
+        self.assertEqual(paragraphs[1].text, "outside")
+        self.assertTrue(all(text[span.start : span.end] == span.text for span in paragraphs))
 
-    def test_split_paragraphs_preserves_trailing_spaces(self) -> None:
+    def test_split_paragraph_spans_preserves_trailing_spaces(self) -> None:
         text = "line with hard break  \nnext line"
-        paragraphs = split_md._split_paragraphs(text)
-        self.assertEqual(paragraphs, ["line with hard break  \nnext line"])
+        paragraphs = split_md._split_paragraph_spans(text)
+        self.assertEqual([span.text for span in paragraphs], ["line with hard break  \nnext line"])
+        self.assertTrue(all(text[span.start : span.end] == span.text for span in paragraphs))
 
-    def test_split_paragraphs_splits_at_fence_without_blank_line(self) -> None:
+    def test_split_paragraph_spans_splits_at_fence_without_blank_line(self) -> None:
         text = "\n".join(
             [
                 "This is a paragraph.",
@@ -177,13 +180,14 @@ class SplitMarkdownTests(unittest.TestCase):
                 "Next paragraph.",
             ]
         )
-        paragraphs = split_md._split_paragraphs(text)
+        paragraphs = split_md._split_paragraph_spans(text)
         self.assertEqual(len(paragraphs), 3)
-        self.assertEqual(paragraphs[0], "This is a paragraph.")
-        self.assertEqual(paragraphs[1], "```python\nprint('x')\n```")
-        self.assertEqual(paragraphs[2], "Next paragraph.")
+        self.assertEqual(paragraphs[0].text, "This is a paragraph.\n")
+        self.assertEqual(paragraphs[1].text, "```python\nprint('x')\n```\n")
+        self.assertEqual(paragraphs[2].text, "Next paragraph.")
+        self.assertTrue(all(text[span.start : span.end] == span.text for span in paragraphs))
 
-    def test_build_logical_blocks_keeps_theorem_and_proof_together(self) -> None:
+    def test_build_logical_block_spans_keeps_theorem_and_proof_together(self) -> None:
         text = "\n\n".join(
             [
                 "Theorem 1. Statement.",
@@ -191,15 +195,16 @@ class SplitMarkdownTests(unittest.TestCase):
                 "Unrelated paragraph.",
             ]
         )
-        blocks = split_md._build_logical_blocks(text, limit=1000)
+        blocks = split_md._build_logical_block_spans(text, limit=1000)
         self.assertEqual(len(blocks), 2)
-        self.assertTrue(blocks[0][1])
-        self.assertIn("Theorem 1. Statement.", blocks[0][0])
-        self.assertIn("Proof. Work.", blocks[0][0])
-        self.assertFalse(blocks[1][1])
-        self.assertEqual(blocks[1][0], "Unrelated paragraph.")
+        self.assertTrue(blocks[0].is_protected)
+        self.assertIn("Theorem 1. Statement.", blocks[0].text)
+        self.assertIn("Proof. Work.", blocks[0].text)
+        self.assertFalse(blocks[1].is_protected)
+        self.assertEqual(blocks[1].text, "Unrelated paragraph.")
+        self.assertTrue(all(text[span.start : span.end] == span.text for span in blocks))
 
-    def test_build_logical_blocks_flushes_before_thematic_break(self) -> None:
+    def test_build_logical_block_spans_flushes_before_thematic_break(self) -> None:
         text = "\n\n".join(
             [
                 "Lemma 1. Something.",
@@ -208,13 +213,14 @@ class SplitMarkdownTests(unittest.TestCase):
                 "Next paragraph.",
             ]
         )
-        blocks = split_md._build_logical_blocks(text, limit=1000)
+        blocks = split_md._build_logical_block_spans(text, limit=1000)
         self.assertEqual(len(blocks), 3)
-        self.assertTrue(blocks[0][1])
-        self.assertEqual(blocks[1], ("---", False))
-        self.assertEqual(blocks[2], ("Next paragraph.", False))
+        self.assertTrue(blocks[0].is_protected)
+        self.assertEqual((blocks[1].text.strip("\n"), blocks[1].is_protected), ("---", False))
+        self.assertEqual((blocks[2].text, blocks[2].is_protected), ("Next paragraph.", False))
+        self.assertTrue(all(text[span.start : span.end] == span.text for span in blocks))
 
-    def test_build_logical_blocks_flushes_stuck_protected_buffer_by_char_size(self) -> None:
+    def test_build_logical_block_spans_flushes_stuck_protected_buffer_by_char_size(self) -> None:
         text = "\n\n".join(
             [
                 "Theorem 1. Something.",
@@ -223,23 +229,23 @@ class SplitMarkdownTests(unittest.TestCase):
             ]
         )
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
-            blocks = split_md._build_logical_blocks(text, limit=20)
+            blocks = split_md._build_logical_block_spans(text, limit=20)
         self.assertIn("flushing", "\n".join(cm.output))
-        self.assertTrue(blocks[0][1])
-        self.assertNotIn("Tail paragraph.", blocks[0][0])
-        self.assertEqual(blocks[-1], ("Tail paragraph.", False))
+        self.assertTrue(blocks[0].is_protected)
+        self.assertNotIn("Tail paragraph.", blocks[0].text)
+        self.assertEqual((blocks[-1].text, blocks[-1].is_protected), ("Tail paragraph.", False))
 
-    def test_build_logical_blocks_flushes_stuck_protected_buffer_by_count(self) -> None:
+    def test_build_logical_block_spans_flushes_stuck_protected_buffer_by_count(self) -> None:
         supports = [f"support {i}" for i in range(split_md.PROTECTED_BLOCK_MAX_PARAGRAPHS + 1)]
         text = "\n\n".join(["Lemma 1. Something.", *supports, "Tail paragraph."])
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
-            blocks = split_md._build_logical_blocks(text, limit=500)
+            blocks = split_md._build_logical_block_spans(text, limit=500)
         self.assertIn("flushing", "\n".join(cm.output))
-        self.assertTrue(blocks[0][1])
-        self.assertNotIn("Tail paragraph.", blocks[0][0])
-        self.assertIn(("Tail paragraph.", False), blocks)
+        self.assertTrue(blocks[0].is_protected)
+        self.assertNotIn("Tail paragraph.", blocks[0].text)
+        self.assertIn(("Tail paragraph.", False), [(block.text, block.is_protected) for block in blocks])
 
-    def test_build_logical_blocks_keeps_standalone_proof_and_case_together(self) -> None:
+    def test_build_logical_block_spans_keeps_standalone_proof_and_case_together(self) -> None:
         text = "\n\n".join(
             [
                 "Proof. First part.",
@@ -249,13 +255,13 @@ class SplitMarkdownTests(unittest.TestCase):
                 "Outside paragraph.",
             ]
         )
-        blocks = split_md._build_logical_blocks(text, limit=1000)
-        self.assertTrue(blocks[0][1])
-        self.assertIn("Case 1: branch.", blocks[0][0])
-        self.assertIn("Case 2: branch.", blocks[0][0])
-        self.assertEqual(blocks[1], ("Outside paragraph.", False))
+        blocks = split_md._build_logical_block_spans(text, limit=1000)
+        self.assertTrue(blocks[0].is_protected)
+        self.assertIn("Case 1: branch.", blocks[0].text)
+        self.assertIn("Case 2: branch.", blocks[0].text)
+        self.assertEqual((blocks[1].text, blocks[1].is_protected), ("Outside paragraph.", False))
 
-    def test_build_logical_blocks_proof_without_qed_can_continue_until_boundary(self) -> None:
+    def test_build_logical_block_spans_proof_without_qed_can_continue_until_boundary(self) -> None:
         text = "\n\n".join(
             [
                 "Proof. First paragraph.",
@@ -263,17 +269,17 @@ class SplitMarkdownTests(unittest.TestCase):
                 "This should be outside proof.",
             ]
         )
-        blocks = split_md._build_logical_blocks(text, limit=1000)
+        blocks = split_md._build_logical_block_spans(text, limit=1000)
         self.assertEqual(len(blocks), 1)
-        self.assertTrue(blocks[0][1])
-        self.assertIn("Continuation detail.", blocks[0][0])
-        self.assertIn("This should be outside proof.", blocks[0][0])
+        self.assertTrue(blocks[0].is_protected)
+        self.assertIn("Continuation detail.", blocks[0].text)
+        self.assertIn("This should be outside proof.", blocks[0].text)
 
     def test_oversized_protected_block_logs_warning(self) -> None:
         text = "Theorem 1. " + ("a" * 60)
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
-            chunks = split_md._split_text_with_protected_blocks(text, limit=20)
-        self.assertEqual(chunks, [text])
+            chunks = split_md._split_text_with_protected_block_spans(text, limit=20)
+        self.assertEqual([chunk.text for chunk in chunks], [text])
         self.assertIn("exceeds limit", "\n".join(cm.output))
 
     def test_theorem_and_proof_not_split_across_chunks(self) -> None:
@@ -283,29 +289,29 @@ class SplitMarkdownTests(unittest.TestCase):
                 "Proof. " + ("b" * 30) + " \u220e",
             ]
         )
-        chunks = split_md._split_text_with_protected_blocks(theorem_and_proof, limit=70)
-        self.assertEqual(chunks, [theorem_and_proof])
+        chunks = split_md._split_text_with_protected_block_spans(theorem_and_proof, limit=70)
+        self.assertEqual([chunk.text for chunk in chunks], [theorem_and_proof])
 
     def test_oversized_fenced_block_not_split(self) -> None:
         fenced = "```\n" + ("x" * 50) + "\n```"
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
-            chunks = split_md._split_text_with_protected_blocks(fenced, limit=20)
-        self.assertEqual(chunks, [fenced])
+            chunks = split_md._split_text_with_protected_block_spans(fenced, limit=20)
+        self.assertEqual([chunk.text for chunk in chunks], [fenced])
         self.assertIn("exceeds limit", "\n".join(cm.output))
 
     def test_blockquote_fenced_block_not_split(self) -> None:
         fenced = "> ```\n> " + ("x" * 50) + "\n> ```"
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
-            chunks = split_md._split_text_with_protected_blocks(fenced, limit=20)
-        self.assertEqual(chunks, [fenced])
+            chunks = split_md._split_text_with_protected_block_spans(fenced, limit=20)
+        self.assertEqual([chunk.text for chunk in chunks], [fenced])
         self.assertIn("exceeds limit", "\n".join(cm.output))
 
     def test_oversized_non_protected_block_not_split(self) -> None:
         paragraph = "A " + ("longword " * 20)
         paragraph = paragraph.strip()
         with self.assertLogs(split_md.logger, level="WARNING") as cm:
-            chunks = split_md._split_text_with_protected_blocks(paragraph, limit=20)
-        self.assertEqual(chunks, [paragraph])
+            chunks = split_md._split_text_with_protected_block_spans(paragraph, limit=20)
+        self.assertEqual([chunk.text for chunk in chunks], [paragraph])
         self.assertIn("Non-protected block", "\n".join(cm.output))
 
     def test_split_sections_heading_overhead_matches_rendering(self) -> None:
@@ -313,24 +319,58 @@ class SplitMarkdownTests(unittest.TestCase):
             heading="Heading",
             level=2,
             text="\n\n".join(["aa", "bb", "cc"]),
+            body_start=0,
+            body_end=len("\n\n".join(["aa", "bb", "cc"])),
+            source_text="\n\n".join(["aa", "bb", "cc"]),
         )
-        prefix = "## Heading"
-        limit = len(prefix) + 2 + 2
+        limit = 3
         chunks = split_md.split_sections_to_chunks([section], limit=limit)
         self.assertEqual(
-            chunks,
-            [
-                f"{prefix}\n\naa",
-                f"{prefix}\n\nbb",
-                f"{prefix}\n\ncc",
-            ],
+            [chunk.source_text for chunk in chunks],
+            ["aa\n", "bb\n", "cc"],
         )
-        self.assertTrue(all(len(chunk) <= limit for chunk in chunks))
+        self.assertTrue(all(len(chunk.source_text) <= limit for chunk in chunks))
+        self.assertTrue(all(chunk.metadata["section_heading"] == "Heading" for chunk in chunks))
+
+    def test_split_sections_split_body_uses_metadata_without_repeated_heading(self) -> None:
+        markdown = "## REFERENCES\n\n" + "\n\n".join(
+            f"[{idx}] reference text number {idx} with enough words to force section splitting."
+            for idx in range(1, 5)
+        )
+        chunks = split_md.split_sections_to_chunks(split_md.parse_markdown_text(markdown), limit=95)
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(markdown[chunk.source_start : chunk.source_end] == chunk.source_text for chunk in chunks))
+        self.assertEqual(chunks[1].metadata["section_heading"], "REFERENCES")
+        self.assertEqual(chunks[1].metadata["section_level"], 2)
+        self.assertTrue(chunks[1].source_text.startswith("["))
+        self.assertNotIn("## REFERENCES", chunks[1].source_text)
+
+    def test_parse_setext_heading_offsets_match_source(self) -> None:
+        markdown = "Preface\n\nMain Title\n==========\nBody\n"
+        sections = split_md.parse_markdown_text(markdown)
+
+        self.assertEqual(sections[1].heading, "Main Title")
+        self.assertEqual(markdown[sections[1].source_start : sections[1].source_end], sections[1].source_text)
+        self.assertEqual(markdown[sections[1].body_start : sections[1].body_end].strip("\n"), "Body")
+
+    def test_parse_yaml_front_matter_offsets_match_source(self) -> None:
+        markdown = "---\ntitle: Test\n---\n# Heading\nBody\n"
+        sections = split_md.parse_markdown_text(markdown)
+
+        self.assertEqual(sections[0].heading, "")
+        self.assertEqual(markdown[sections[0].source_start : sections[0].source_end], sections[0].source_text)
+        self.assertTrue(sections[0].source_text.startswith("---\ntitle: Test\n---"))
 
     def test_write_markdown_chunks_preserves_final_line_trailing_spaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             output_dir = Path(tmpdir) / "out"
-            chunk = "line with hard break  "
+            chunk = split_md.SplitChunk(
+                source_text="line with hard break  ",
+                source_start=0,
+                source_end=len("line with hard break  "),
+                metadata={},
+            )
             paths = split_md.write_markdown_chunks([chunk], output_dir, "doc")
             self.assertEqual(len(paths), 1)
             contents = paths[0].read_text(encoding="utf-8")
@@ -439,14 +479,14 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertFalse(split_md._ends_proof("where QED is defined as..."))
         self.assertFalse(split_md._ends_proof("The QED symbol means done"))
 
-    def test_split_paragraphs_empty_returns_empty_list(self) -> None:
+    def test_split_paragraph_spans_empty_returns_empty_list(self) -> None:
         """Test that empty input returns [] not ['']."""
-        self.assertEqual(split_md._split_paragraphs(""), [])
-        self.assertEqual(split_md._split_paragraphs("   "), [])
+        self.assertEqual(split_md._split_paragraph_spans(""), [])
+        self.assertEqual(split_md._split_paragraph_spans("   "), [])
 
-    def test_split_text_protected_blocks_empty_returns_empty_list(self) -> None:
+    def test_split_text_protected_block_spans_empty_returns_empty_list(self) -> None:
         """Test that empty input returns [] not ['']."""
-        self.assertEqual(split_md._split_text_with_protected_blocks("", 100), [])
+        self.assertEqual(split_md._split_text_with_protected_block_spans("", 100), [])
 
 
 if __name__ == "__main__":
