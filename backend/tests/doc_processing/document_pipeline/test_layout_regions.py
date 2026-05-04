@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import pymupdf
 
-from doc_processing.document_pipeline.layout_regions import (
+from doc_processing.document_pipeline.fragment_alignment import (
+    build_document_fragment_spans,
+    gapped_edge_line_span_candidates,
+    line_span_candidates_for_window,
+)
+from doc_processing.document_pipeline.layout_region_types import (
     CandidateLine,
-    LayoutRegionResolver,
-    _build_document_fragment_spans,
-    _gapped_edge_line_span_candidates,
-    _line_span_candidates_for_window,
     _normalize_tokens_with_spans,
     _token_values,
 )
+from doc_processing.document_pipeline.layout_regions import LayoutRegionResolver, _split_query_units
 from doc_processing.document_pipeline.pdf_line_index import (
+    PdfLine,
     build_pdf_line_index,
     normalize_geometry_match_text,
 )
@@ -91,6 +94,49 @@ def test_geometry_normalization_aligns_unicode_and_latex_tokens() -> None:
     assert normalize_geometry_match_text("α + β ≤ γ") == normalize_geometry_match_text(
         "\\alpha + \\beta <= \\gamma"
     )
+
+
+def test_pdf_line_round_trips_current_json_shape() -> None:
+    payload = {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1, 2, 3, 4],
+        "polygon": [[1, 2], [3, 2], [3, 4], [1, 4]],
+        "text": "α + β ≤ γ",
+        "norm": normalize_geometry_match_text("α + β ≤ γ"),
+    }
+
+    assert PdfLine.from_mapping(payload).to_dict() == {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+        "polygon": [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]],
+        "text": "α + β ≤ γ",
+        "norm": normalize_geometry_match_text("α + β ≤ γ"),
+    }
+
+
+def test_query_units_preserve_closing_quote_and_bracket() -> None:
+    units = _split_query_units('"First important result." (See Lemma 1.) Next result follows.')
+    assert [unit.text for unit in units] == [
+        '"First important result."',
+        "(See Lemma 1.)",
+        "Next result follows.",
+    ]
+
+
+def test_query_units_keep_display_math_atomic() -> None:
+    text = "Before.\n$$\nx = 1. y = 2.\n$$\nAfter."
+    units = _split_query_units(text)
+    assert [unit.text for unit in units] == [
+        "Before.",
+        "$$\nx = 1. y = 2.\n$$",
+        "After.",
+    ]
 
 
 def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
@@ -333,7 +379,7 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
     block_tokens = _normalize_tokens_with_spans(markdown)
     block_values = _token_values(block_tokens)
 
-    first_pass_candidates = _line_span_candidates_for_window(
+    first_pass_candidates = line_span_candidates_for_window(
         candidate_line,
         line_offset=0,
         block_tokens=block_tokens,
@@ -344,7 +390,7 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
     )
     assert all(candidate.mode != "gapped_edge" for candidate in first_pass_candidates)
 
-    second_pass_candidates = _gapped_edge_line_span_candidates(
+    second_pass_candidates = gapped_edge_line_span_candidates(
         line=candidate_line,
         line_offset=0,
         block_tokens=block_tokens,
@@ -380,7 +426,7 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
     )
     assert bbox_index is not None
 
-    fragments = _build_document_fragment_spans(markdown, bbox_index, line_index)
+    fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
 
     boundary = len(block_one)
     spanning = [
