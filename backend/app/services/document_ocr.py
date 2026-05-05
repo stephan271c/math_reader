@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from uuid import UUID
 
 from glmocr import GlmOcr
@@ -19,6 +20,19 @@ from doc_processing.document_pipeline.selection_alignment import (
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _strip_postgres_nul_chars(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_strip_postgres_nul_chars(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            _strip_postgres_nul_chars(key): _strip_postgres_nul_chars(item)
+            for key, item in value.items()
+        }
+    return value
 
 
 class DocumentOcrService:
@@ -71,10 +85,11 @@ class DocumentOcrService:
             result = parser.parse(str(input_pdf_path), save_layout_visualization=False)
 
         markdown = result.markdown_result or ""
+        markdown = _strip_postgres_nul_chars(markdown)
         if not markdown.strip():
             raise ValueError("OCR markdown output was empty.")
 
-        blocks = result.json_result
+        blocks = _strip_postgres_nul_chars(result.json_result)
         if not isinstance(blocks, (dict, list)):
             raise ValueError("OCR JSON result must be a dict or list.")
 
@@ -97,6 +112,7 @@ class DocumentOcrService:
                 ocr_blocks=blocks,
                 source_pdf=source_pdf,
             )
+            alignment = _strip_postgres_nul_chars(alignment)
         except Exception:
             logger.warning(
                 "Failed to build selection alignment for document %s; storing OCR without alignment.",
@@ -108,8 +124,8 @@ class DocumentOcrService:
             repository = DocumentsRepository(session)
             await repository.store_ocr_result(
                 document_id=document_id,
-                ocr_markdown=markdown,
-                ocr_blocks_json=blocks,
+                ocr_markdown=_strip_postgres_nul_chars(markdown),
+                ocr_blocks_json=_strip_postgres_nul_chars(blocks),
                 status=DocumentStatus.ocr_ready,
                 selection_alignment_json=alignment,
             )

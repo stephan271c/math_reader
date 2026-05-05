@@ -69,6 +69,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/math_reader
+      PYTHONPATH: /workspace/backend
       OCR_ENABLED: "true"
       OCR_MANAGE_CONTAINER: "false"
       OCR_API_HOST: "ocr"
