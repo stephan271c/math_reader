@@ -17,6 +17,7 @@ import {
 } from "@/components/thread/messages/ai";
 import { HumanMessage } from "@/components/thread/messages/human";
 import {
+  buildHumanMessage,
   buildRunContext,
   buildSubmitPayload,
   formatSelectionPages,
@@ -26,7 +27,7 @@ import { cn } from "@/lib/utils";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
-import { hasVisibleStreamOutput } from "@/lib/chat-stream-state";
+import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -73,7 +74,7 @@ export function ChatPanel() {
     parseAsBoolean.withDefault(false),
   );
   const [input, setInput] = useState("");
-  const [visibleStreamOutputReceived, setVisibleStreamOutputReceived] = useState(false);
+  const [assistantTextReceived, setAssistantTextReceived] = useState(false);
   const { projectId, selectedDocumentIds } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const {
@@ -128,8 +129,8 @@ export function ChatPanel() {
     );
     if (humanIndex < 0) return;
 
-    if (hasVisibleStreamOutput(messages.slice(humanIndex + 1))) {
-      setVisibleStreamOutputReceived(true);
+    if (hasAssistantTextOutput(messages.slice(humanIndex + 1))) {
+      setAssistantTextReceived(true);
     }
   }, [isLoading, messages]);
 
@@ -143,13 +144,9 @@ export function ChatPanel() {
     event.preventDefault();
     if (!input.trim() || isLoading) return;
 
-    setVisibleStreamOutputReceived(false);
+    setAssistantTextReceived(false);
 
-    const newHumanMessage: Message = {
-      id: uuidv4(),
-      type: "human",
-      content: input,
-    };
+    const newHumanMessage = buildHumanMessage(uuidv4(), input, pendingSelection);
     activeRunHumanMessageId.current = newHumanMessage.id ?? null;
 
     const context = buildRunContext(
@@ -234,7 +231,7 @@ export function ChatPanel() {
                   ),
                 )}
               {hasNoAIOrToolMessages && !!stream.interrupt && null}
-              {isLoading && !visibleStreamOutputReceived && <AssistantMessageLoading />}
+              {isLoading && !assistantTextReceived && <AssistantMessageLoading />}
             </>
           }
           footer={

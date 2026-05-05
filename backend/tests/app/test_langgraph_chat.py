@@ -168,6 +168,7 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     assert model.request_timeout == 1200.0
     assert model.temperature is None
     assert model.max_retries == 3
+    assert model.streaming is True
     assert model.extra_headers is None
     assert model.model_kwargs == {"drop_params": True}
 

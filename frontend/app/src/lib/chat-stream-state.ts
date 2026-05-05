@@ -53,10 +53,10 @@ export function upsertStep(
   title: string,
   status: "in_progress" | "completed",
 ): Message[] {
-  const existing = messages.find((message) => message.id === id);
+  const existing = messages.find((message) => message.id === id && message.type === "tool");
   if (existing) {
     return messages.map((message) =>
-      message.id === id
+      message.id === id && message.type === "tool"
         ? {
             ...message,
             content: status === "completed" ? "Completed" : "In progress",
@@ -78,9 +78,8 @@ export function upsertStep(
   ];
 }
 
-export function hasVisibleStreamOutput(messages: Message[]): boolean {
+export function hasAssistantTextOutput(messages: Message[]): boolean {
   return messages.some((message) => {
-    if (message.type === "tool" && message.metadata?.stepStatus) return true;
     if (message.type === "ai" && contentToString(message.content)) return true;
     return false;
   });

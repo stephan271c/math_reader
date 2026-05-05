@@ -1,4 +1,9 @@
-import type { ChatMessageRead, ChatThread, Message } from "./chat-types";
+import type {
+  ChatMessageRead,
+  ChatMessageSelection,
+  ChatThread,
+  Message,
+} from "./chat-types";
 import type { ChatRunContext } from "./chat-scope";
 
 async function responseErrorMessage(
@@ -28,6 +33,14 @@ function normalizeThread(raw: Omit<ChatThread, "thread_id"> & { thread_id?: stri
     ...raw,
     thread_id: raw.thread_id ?? raw.id,
   };
+}
+
+function messageSelection(message: ChatMessageRead): ChatMessageSelection | undefined {
+  const selection = message.metadata_json?.selection;
+  if (message.role !== "human" || typeof selection !== "object" || selection === null) {
+    return undefined;
+  }
+  return selection as ChatMessageSelection;
 }
 
 export async function fetchChatThreads(
@@ -67,11 +80,22 @@ export async function fetchChatMessages(
     throw new Error(await responseErrorMessage(response, "Failed to load messages"));
   }
   const messages = (await response.json()) as ChatMessageRead[];
-  return messages.map((message) => ({
-    id: message.id,
-    type: message.role,
-    content: message.content,
-  }));
+  return messages.map((message): Message => {
+    const selection = messageSelection(message);
+    if (message.role === "human") {
+      return {
+        id: message.id,
+        type: "human",
+        content: message.content,
+        ...(selection ? { metadata: { selection } } : {}),
+      };
+    }
+    return {
+      id: message.id,
+      type: "ai",
+      content: message.content,
+    };
+  });
 }
 
 export type ChatStreamEvent =

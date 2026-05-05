@@ -6,7 +6,7 @@ import {
   appendAssistantText,
   ensureAssistantMessage,
   finalizeAssistantMessage,
-  hasVisibleStreamOutput,
+  hasAssistantTextOutput,
   upsertStep,
 } from "./chat-stream-state";
 
@@ -39,13 +39,13 @@ test("chat stream state creates and reconciles assistant text without message_st
   assert.equal(messages[1].content, "Hello there");
 });
 
-test("chat stream state treats tool progress and assistant text as visible output", () => {
+test("chat stream state only treats assistant text as answer output", () => {
   const human: Message = { id: "h1", type: "human", content: "Use tools" };
-  assert.equal(hasVisibleStreamOutput([human]), false);
+  assert.equal(hasAssistantTextOutput([human]), false);
 
   const withTool = upsertStep([human], "tool-1", "Reading document", "in_progress");
-  assert.equal(hasVisibleStreamOutput(withTool.slice(1)), true);
+  assert.equal(hasAssistantTextOutput(withTool.slice(1)), false);
 
   const withText = appendAssistantText([human], "ai-1", "A");
-  assert.equal(hasVisibleStreamOutput(withText.slice(1)), true);
+  assert.equal(hasAssistantTextOutput(withText.slice(1)), true);
 });

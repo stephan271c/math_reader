@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { Message } from "./chat-types";
 
 import {
+  buildHumanMessage,
   buildRunContext,
   buildSubmitPayload,
   parseDocumentIds,
@@ -78,5 +79,26 @@ test("submit payload contains only graph input", () => {
 
   assert.deepEqual(buildSubmitPayload([message]), {
     messages: [message],
+  });
+});
+
+test("human message includes sent selection metadata", () => {
+  const message = buildHumanMessage("m1", "Explain this", {
+    document_id: "doc-1",
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  assert.deepEqual(message, {
+    id: "m1",
+    type: "human",
+    content: "Explain this",
+    metadata: {
+      selection: {
+        document_id: "doc-1",
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+        text: "Selected text",
+      },
+    },
   });
 });

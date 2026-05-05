@@ -211,6 +211,19 @@ export function buildRunContext(
   };
 }
 
+export function buildHumanMessage(
+  id: string,
+  content: string,
+  selection: PendingSelection | null,
+): Message {
+  return {
+    id,
+    type: "human",
+    content,
+    ...(selection ? { metadata: { selection } } : {}),
+  };
+}
+
 export function buildSubmitPayload(messages: Message[]): {
   messages: Message[];
 } {

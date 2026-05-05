@@ -1,5 +1,22 @@
 export type ChatContent = string | Array<{ type: "text"; text: string }>;
 
+export interface ChatMessageSelection {
+  document_id: string;
+  pages: Array<{
+    page_index: number;
+    rects: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+    }>;
+  }>;
+  text: string;
+  raw_pdf_text?: string;
+  sentence_indices?: number[];
+  source_offsets?: { start: number | null; end: number | null };
+}
+
 export interface ToolCall {
   id?: string;
   name: string;
@@ -11,6 +28,9 @@ export interface HumanMessage {
   id?: string;
   type: "human";
   content: ChatContent;
+  metadata?: {
+    selection?: ChatMessageSelection;
+  };
 }
 
 export interface AIMessage {

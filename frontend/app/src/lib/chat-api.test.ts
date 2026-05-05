@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { readChatSse } from "./chat-api";
+import { fetchChatMessages, readChatSse } from "./chat-api";
 
 test("readChatSse parses chat stream events", async () => {
   const response = new Response(
@@ -28,4 +28,72 @@ test("readChatSse parses chat stream events", async () => {
     { event: "text_delta", data: { delta: " stream" } },
     { event: "done", data: {} },
   ]);
+});
+
+test("fetchChatMessages preserves human selection metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify([
+        {
+          id: "h1",
+          thread_id: "t1",
+          role: "human",
+          content: "Explain this",
+          metadata_json: {
+            selection: {
+              document_id: "doc-1",
+              pages: [
+                {
+                  page_index: 0,
+                  rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+                },
+              ],
+              text: "Selected text",
+            },
+          },
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "a1",
+          thread_id: "t1",
+          role: "ai",
+          content: "Answer",
+          metadata_json: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]),
+      { headers: { "content-type": "application/json" } },
+    );
+
+  try {
+    const messages = await fetchChatMessages("http://api.test", "t1");
+
+    assert.deepEqual(messages[0], {
+      id: "h1",
+      type: "human",
+      content: "Explain this",
+      metadata: {
+        selection: {
+          document_id: "doc-1",
+          pages: [
+            {
+              page_index: 0,
+              rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+            },
+          ],
+          text: "Selected text",
+        },
+      },
+    });
+    assert.deepEqual(messages[1], {
+      id: "a1",
+      type: "ai",
+      content: "Answer",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
