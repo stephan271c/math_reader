@@ -345,6 +345,291 @@ def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_gro
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
 
 
+def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_span():
+    markdown = "Match 0.\nMiddle clean markdown.\nMatch 2."
+    last_start = markdown.index("Match 2.")
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "Match 0.",
+                "markdown_fragments": [
+                    {
+                        "text": "Match 0.",
+                        "markdown_offsets": {"start": 0, "end": len("Match 0.")},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "Raw OCR middle line",
+                "markdown_fragments": [],
+            },
+            {
+                "global_line_index": 2,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 2,
+                "bbox_2d": [0, 40, 100, 60],
+                "text": "Match 2.",
+                "markdown_fragments": [
+                    {
+                        "text": "Match 2.",
+                        "markdown_offsets": {"start": last_start, "end": len(markdown)},
+                        "sentence_indices": [2],
+                    }
+                ],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=60)],
+            )
+        ],
+        raw_text="Match 0. Raw OCR middle line Match 2.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == markdown
+    assert "Raw OCR middle line" not in result["text"]
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["sentence_indices"] == [0, 2]
+    assert result["resolution_method"] == "selection_alignment"
+
+
+def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
+    markdown = "Mapped A.\nInferred markdown middle.\nMapped B."
+    second_start = markdown.index("Mapped B.")
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "Raw prefix 0",
+                "markdown_fragments": [],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "Raw prefix 1",
+                "markdown_fragments": [],
+            },
+            {
+                "global_line_index": 2,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 2,
+                "bbox_2d": [0, 40, 100, 60],
+                "text": "Mapped A.",
+                "markdown_fragments": [
+                    {
+                        "text": "Mapped A.",
+                        "markdown_offsets": {"start": 0, "end": len("Mapped A.")},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 3,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 3,
+                "bbox_2d": [0, 60, 100, 80],
+                "text": "Raw middle",
+                "markdown_fragments": [],
+            },
+            {
+                "global_line_index": 4,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 4,
+                "bbox_2d": [0, 80, 100, 100],
+                "text": "Mapped B.",
+                "markdown_fragments": [
+                    {
+                        "text": "Mapped B.",
+                        "markdown_offsets": {"start": second_start, "end": len(markdown)},
+                        "sentence_indices": [2],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 5,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 5,
+                "bbox_2d": [0, 100, 100, 120],
+                "text": "Raw suffix",
+                "markdown_fragments": [],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=120)],
+            )
+        ],
+        raw_text="Raw prefix 0 Raw prefix 1 Mapped A. Raw middle Mapped B. Raw suffix",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == f"Raw prefix 0 Raw prefix 1 {markdown} Raw suffix"
+    assert "Raw middle" not in result["text"]
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["resolution_method"] == "selection_alignment_mixed"
+
+
+def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
+    markdown = "Only mapped line."
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "Raw before",
+                "markdown_fragments": [],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "Only mapped line.",
+                "markdown_fragments": [
+                    {
+                        "text": markdown,
+                        "markdown_offsets": {"start": 0, "end": len(markdown)},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 2,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 2,
+                "bbox_2d": [0, 40, 100, 60],
+                "text": "Raw after",
+                "markdown_fragments": [],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=60)],
+            )
+        ],
+        raw_text="Raw before Only mapped line. Raw after",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == "Raw before Only mapped line. Raw after"
+    assert result["resolution_method"] == "selection_alignment_mixed"
+
+
+def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
+    markdown = "A" + ("x" * 1998) + "B"
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "A",
+                "markdown_fragments": [
+                    {
+                        "text": "A",
+                        "markdown_offsets": {"start": 0, "end": 1},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "short raw middle",
+                "markdown_fragments": [],
+            },
+            {
+                "global_line_index": 2,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 2,
+                "bbox_2d": [0, 40, 100, 60],
+                "text": "B",
+                "markdown_fragments": [
+                    {
+                        "text": "B",
+                        "markdown_offsets": {"start": 1999, "end": 2000},
+                        "sentence_indices": [1],
+                    }
+                ],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=60)],
+            )
+        ],
+        raw_text="A short raw middle B",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == "A short raw middle B"
+    assert result["source_offsets"] == {"start": 0, "end": 2000}
+    assert result["resolution_method"] == "selection_alignment_mixed"
+
+
 def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
     alignment = {
         "version": SELECTION_ALIGNMENT_VERSION,

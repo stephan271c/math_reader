@@ -190,24 +190,55 @@ def _resolve_from_alignment_index(
                 groups.append([line])
         return groups
 
-    def markdown_span_for_group(group: list[dict[str, Any]]) -> tuple[int, int] | None:
+    def markdown_span_for_group(
+        group: list[dict[str, Any]],
+    ) -> tuple[int, int, int, int, list[dict[str, Any]]] | None:
         if not markdown_text:
             return None
-        group_fragments = [fragment for line in group for fragment in line_fragments(line)]
-        if not group_fragments or len(group_fragments) < len(group):
+
+        mapped_line_fragments: list[tuple[int, list[dict[str, Any]]]] = []
+        for line_index, line in enumerate(group):
+            fragments = [
+                fragment
+                for fragment in line_fragments(line)
+                if fragment_offsets(fragment) is not None
+            ]
+            if fragments:
+                mapped_line_fragments.append((line_index, fragments))
+
+        if len(mapped_line_fragments) < 2:
             return None
-        offsets = [offset for fragment in group_fragments if (offset := fragment_offsets(fragment))]
-        if len(offsets) != len(group_fragments):
+
+        first_mapped_index = mapped_line_fragments[0][0]
+        last_mapped_index = mapped_line_fragments[-1][0]
+        bounded_fragments = [
+            fragment
+            for line_index, fragments in mapped_line_fragments
+            if first_mapped_index <= line_index <= last_mapped_index
+            for fragment in fragments
+        ]
+        offsets = [offset for fragment in bounded_fragments if (offset := fragment_offsets(fragment))]
+        if not offsets or len(offsets) != len(bounded_fragments):
             return None
+
         start = min(offset[0] for offset in offsets)
         end = max(offset[1] for offset in offsets)
-        if start < 0 or end > len(markdown_text):
+        if start < 0 or start >= end or end > len(markdown_text):
             return None
+
         fragment_chars = sum(offset[1] - offset[0] for offset in offsets)
-        max_reasonable_span = max(500, fragment_chars * 3)
+        bounded_raw_chars = len(
+            " ".join(
+                str(line.get("text") or "").strip()
+                for line in group[first_mapped_index : last_mapped_index + 1]
+                if str(line.get("text") or "").strip()
+            )
+        )
+        max_reasonable_span = max(1000, max(fragment_chars, bounded_raw_chars) * 4)
         if end - start > max_reasonable_span:
             return None
-        return start, end
+
+        return start, end, first_mapped_index, last_mapped_index, bounded_fragments
 
     def add_line_metadata(line: dict[str, Any]) -> None:
         page_index = line.get("page_index")
@@ -249,13 +280,24 @@ def _resolve_from_alignment_index(
         for line in group:
             add_line_metadata(line)
 
-        group_fragments = [fragment for line in group for fragment in line_fragments(line)]
         group_span = markdown_span_for_group(group)
         if group_span is not None and markdown_text is not None:
-            mapped_line_count += sum(1 for line in group if line_fragments(line))
-            start, end = group_span
+            start, end, first_mapped_index, last_mapped_index, bounded_fragments = group_span
+            for line in group[:first_mapped_index]:
+                text = line.get("text", "")
+                if text.strip():
+                    raw_line_count += 1
+                    result_parts.append(text)
+
+            mapped_line_count += last_mapped_index - first_mapped_index + 1
             result_parts.append(markdown_text[start:end].strip())
-            add_fragment_metadata(group_fragments)
+            add_fragment_metadata(bounded_fragments)
+
+            for line in group[last_mapped_index + 1 :]:
+                text = line.get("text", "")
+                if text.strip():
+                    raw_line_count += 1
+                    result_parts.append(text)
             continue
 
         for line in group:
