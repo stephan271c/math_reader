@@ -2,12 +2,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Enum, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Enum, ForeignKey, Index, Integer, LargeBinary, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.db.types import embedding_vector_type
+from app.db.types import (
+    NulStrippingJSON,
+    NulStrippingString,
+    NulStrippingText,
+    embedding_vector_type,
+)
 from app.models.enums import DocumentStatus
 
 if TYPE_CHECKING:
@@ -21,11 +25,11 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_documents_checksum_sha256", "checksum_sha256"),
     )
 
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
-    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    content_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
+    original_filename: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
+    content_type: Mapped[str | None] = mapped_column(NulStrippingString(255), nullable=True)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    checksum_sha256: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(DocumentStatus, native_enum=False),
         default=DocumentStatus.uploaded,
@@ -52,25 +56,25 @@ class DocumentArtifact(TimestampMixin, Base):
         primary_key=True,
     )
     source_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    ocr_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_markdown: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
     ocr_blocks_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     resolved_statements_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     statement_highlights_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     selection_alignment_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     artifact_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
@@ -86,14 +90,14 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     document_id: Mapped[object] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
-    chunk_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    text: Mapped[str] = mapped_column(Text, nullable=False)
+    chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
+    text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     source_offsets: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
     embedding: Mapped[object | None] = mapped_column(embedding_vector_type(), nullable=True)

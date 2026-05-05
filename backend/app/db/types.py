@@ -1,7 +1,11 @@
-from sqlalchemy import JSON
-from sqlalchemy.types import TypeEngine
+from typing import Any
+
+from sqlalchemy import JSON, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from app.core.config import get_settings
+from app.utils.sanitization import strip_nul_chars
 
 try:
     from pgvector.sqlalchemy import Vector
@@ -15,3 +19,31 @@ def embedding_vector_type() -> TypeEngine[object]:
         return JSON()
     return Vector(dimensions).with_variant(JSON(), "sqlite")
 
+
+class NulStrippingString(TypeDecorator[str]):
+    impl = String
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return strip_nul_chars(value)
+
+
+class NulStrippingText(TypeDecorator[str]):
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return strip_nul_chars(value)
+
+
+class NulStrippingJSON(TypeDecorator[Any]):
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(JSONB())
+        return dialect.type_descriptor(JSON())
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return strip_nul_chars(value)

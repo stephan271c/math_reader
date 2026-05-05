@@ -87,6 +87,50 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
         assert document.status == DocumentStatus.statements_ready
 
 
+async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+    )
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        return {
+            "chunking": {"chunk_count": 1},
+            "extraction": {"processed": 1},
+            "enrichment": {"statements_total": 1},
+            "resolved_statements": {
+                "statements": [{"index": 0, "statement": "Statement\x00 text."}],
+                "summary": {"note": "bad\x00char"},
+            },
+        }
+
+    monkeypatch.setattr(
+        "app.services.document_pipeline.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+
+    await DocumentPipelineService(session_factory).run_statement_pipeline(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    async with session_factory() as session:
+        artifact = await session.scalar(
+            select(DocumentArtifact).where(DocumentArtifact.document_id == document_id)
+        )
+        assert artifact is not None
+        stored = artifact.resolved_statements_json
+        assert stored is not None
+        assert stored["statements"][0]["statement"] == "Statement text."
+        assert stored["summary"]["note"] == "badchar"
+
+
 async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> None:
     document_id = uuid4()
     statement = "Theorem 1. For every epsilon there exists delta."

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ForeignKey, String, UniqueConstraint
+from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.types import NulStrippingString
 
 if TYPE_CHECKING:
     from app.models.chat import ChatThread
@@ -16,7 +17,7 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
     __table_args__ = (UniqueConstraint("name", name="uq_project_name"),)
 
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    name: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
 
     document_links: Mapped[list["ProjectDocument"]] = relationship(
         back_populates="project",

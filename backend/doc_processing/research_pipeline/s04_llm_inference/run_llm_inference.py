@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from doc_processing.latex_utils.reference_normalization import normalize_type
 from doc_processing.llm_io.model_paths import llm_output_path_for_split
 from doc_processing.llm_io.litellm_client import (
     get_client,
@@ -111,7 +112,7 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         )
 
     if item.get("type") not in STATEMENT_TYPES:
-        raise ValueError(f"Statement {statement_index} has invalid type")
+        raise ValueError(f"Statement {statement_index} has invalid type: {item.get('type')!r}")
     if not _is_optional_string(item.get("author_label")):
         raise ValueError(f"Statement {statement_index} author_label is not string|null")
     if not _is_optional_string(item.get("system_number")):
@@ -134,6 +135,39 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         _validate_reference_item(reference, statement_index=statement_index, reference_index=reference_index)
 
 
+def _normalize_statement_item(item: Any) -> Any:
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    if "equations" not in normalized and "equation_ids" in normalized:
+        normalized["equations"] = normalized.pop("equation_ids")
+    canonical_type = normalize_type(normalized.get("type"))
+    if canonical_type is not None:
+        normalized["type"] = canonical_type.title()
+    return normalized
+
+
+def _has_recognized_statement_type(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return item.get("type") in STATEMENT_TYPES
+
+
+def _normalize_response_data(response: Any) -> list[Any]:
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict):
+        for key in ("response", "statements", "results"):
+            nested = response.get(key)
+            if isinstance(nested, list):
+                return nested
+        raise ValueError(
+            "Normalized extraction response object does not contain a statement list "
+            f"under one of ['response', 'statements', 'results']; keys: {sorted(response)}"
+        )
+    raise ValueError(f"Normalized extraction response is not a list: {type(response).__name__}")
+
+
 def _normalize_extraction_completion(source_file: Path, completion: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_llm_payload(
         {
@@ -141,10 +175,20 @@ def _normalize_extraction_completion(source_file: Path, completion: dict[str, An
             "raw_completion": completion,
         }
     )
-    response = normalized.get("response")
-    if not isinstance(response, list):
-        raise ValueError("Normalized extraction response is not a list")
-    for statement_index, item in enumerate(response):
+    raw_items = _normalize_response_data(normalized.get("response"))
+    kept: list[Any] = []
+    for item in raw_items:
+        normed = _normalize_statement_item(item)
+        if _has_recognized_statement_type(normed):
+            kept.append(normed)
+        else:
+            logger.debug(
+                "Dropping unrecognized statement type %r from %s",
+                normed.get("type") if isinstance(normed, dict) else normed,
+                source_file,
+            )
+    normalized["response"] = kept
+    for statement_index, item in enumerate(kept):
         _validate_statement_item(item, statement_index=statement_index)
     return normalized
 

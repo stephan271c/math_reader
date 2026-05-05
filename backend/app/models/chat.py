@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Enum, ForeignKey, Index, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Enum, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.models.enums import ChatMessageRole
 
 if TYPE_CHECKING:
@@ -21,9 +21,9 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("projects.id", ondelete="CASCADE"),
         nullable=False,
     )
-    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    title: Mapped[str | None] = mapped_column(NulStrippingString(255), nullable=True)
     document_ids_json: Mapped[list[str]] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         default=list,
         nullable=False,
     )
@@ -51,9 +51,9 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Enum(ChatMessageRole, native_enum=False),
         nullable=False,
     )
-    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
+        NulStrippingJSON(),
         nullable=True,
     )
 
