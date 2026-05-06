@@ -408,7 +408,7 @@ export function ReaderWorkspace() {
           </div>
         </div>
 
-        <main className="min-h-0 min-w-0 flex-1 p-3 lg:p-4">
+        <main className="min-h-0 min-w-0 flex-1">
           <div className="h-full min-h-0 min-w-0">
             <PdfViewerCenter />
           </div>
