@@ -159,7 +159,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
       {mode === "threads" ? (
         <>
-          <div className="border-b border-slate-200 px-3 py-4">
+          <div className="border-b border-slate-200 px-3 py-4 pr-12">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold uppercase tracking-wider text-slate-500">
@@ -239,7 +239,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
         </>
       ) : (
         <>
-          <div className="border-b border-slate-200 px-4 py-4">
+          <div className="border-b border-slate-200 px-4 py-4 pr-12">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Button
