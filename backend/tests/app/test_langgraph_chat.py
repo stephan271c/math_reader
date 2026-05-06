@@ -434,6 +434,61 @@ async def test_scope_helpers_validate_document_membership(client, session_factor
     assert no_selection["selection_available"] is False
 
 
+async def test_resolve_active_selection_prefers_raw_pdf_text(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Raw Selection"})).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"])
+    captured: dict[str, str] = {}
+    document_id = document["id"]
+
+    async def fake_resolve_with_alignment(self, *, document, pages, raw_text, session):
+        del self, document, pages, session
+        captured["raw_text"] = raw_text
+        return {
+            "document_id": UUID(document_id),
+            "text": raw_text,
+            "raw_pdf_text": raw_text,
+            "sentence_indices": [],
+            "source_offsets": {"start": None, "end": None},
+            "matched_page_indices": [],
+            "line_regions": [],
+            "matched_blocks_by_page": [],
+            "text_match_score": 0.0,
+            "resolution_method": "raw_pdf_text",
+        }
+
+    monkeypatch.setattr(
+        "app.langgraph.tools.SelectionResolutionService.resolve_with_alignment",
+        fake_resolve_with_alignment,
+    )
+
+    result = await resolve_active_selection_impl(
+        session_factory=session_factory,
+        scope=extract_scope(
+            {"configurable": {"project_id": project["id"], "document_ids": [document["id"]]}}
+        ),
+        selection={
+            "document_id": document["id"],
+            "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
+            "text": "Thus, the synthetic question...",
+            "raw_pdf_text": "display stable behavior on unseen trays. Thus, the synthetic question...",
+        },
+    )
+
+    assert captured["raw_text"].startswith("display stable behavior")
+    assert result["snippet"].startswith("display stable behavior")
+
+
 async def test_graph_uses_retrieval_tool_for_one_turn(
     client, session_factory, pdf_bytes: bytes
 ) -> None:

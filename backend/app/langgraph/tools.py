@@ -118,7 +118,7 @@ async def resolve_active_selection_impl(
         resolved = await SelectionResolutionService().resolve_with_alignment(
             document=document,
             pages=payload.pages,
-            raw_text=payload.text,
+            raw_text=payload.raw_pdf_text or payload.text,
             session=session,
         )
 

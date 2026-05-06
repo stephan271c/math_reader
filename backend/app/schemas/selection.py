@@ -17,6 +17,7 @@ class SelectionRunRequest(BaseModel):
     document_id: UUID
     pages: list[SelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1)
+    raw_pdf_text: str | None = None
     model: str | None = None
 
 

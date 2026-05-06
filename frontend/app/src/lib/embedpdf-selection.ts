@@ -80,7 +80,7 @@ export function buildPendingSelectionFromEmbedPdf(
     .filter((page): page is SelectionPage => page !== null)
     .sort((left, right) => left.page_index - right.page_index);
 
-  const text = textSegments.map((segment) => segment.trim()).join("\n").trim();
+  const text = textSegments.join("\n").trim();
 
   if (!pages.length || !text) {
     return null;

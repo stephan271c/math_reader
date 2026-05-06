@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import lru_cache
+import re
 from typing import Any
 
 from .candidate_lines import candidate_line_groups
@@ -231,6 +232,82 @@ def _gapped_edge_line_span_candidates(
 
     return sorted_top_line_span_candidates(by_span.values())
 
+def _compact_line_span_candidates(
+    *,
+    line: CandidateLine,
+    line_offset: int,
+    block_tokens: list[NormalizedToken],
+    block_values: list[str],
+    start_token: int,
+    end_token: int,
+) -> list[LineSpanCandidate]:
+    """Match rendered PDF lines that lost all inter-word spacing."""
+    if not line.line_tokens or not block_tokens or start_token >= end_token:
+        return []
+
+    line_text = str(line.line.get("text") or "")
+    line_has_rendered_spaces = bool(re.search(r"\s", line_text.strip()))
+    has_long_compact_token = any(len(token) >= 16 for token in line.line_tokens)
+    if line_has_rendered_spaces and not has_long_compact_token:
+        return []
+
+    compact_line = "".join(token.replace("-", "") for token in line.line_tokens)
+    if len(compact_line) < 16:
+        return []
+
+    compact_block_parts: list[str] = []
+    compact_char_to_token: list[int] = []
+    compact_token_starts: dict[int, int] = {}
+    for token_index, value in enumerate(block_values):
+        if token_index < start_token or token_index >= end_token:
+            continue
+        compact_value = value.replace("-", "")
+        if not compact_value:
+            continue
+        compact_token_starts[token_index] = len(compact_char_to_token)
+        compact_block_parts.append(compact_value)
+        compact_char_to_token.extend([token_index] * len(compact_value))
+
+    compact_block = "".join(compact_block_parts)
+    if not compact_block or not compact_char_to_token:
+        return []
+
+    candidates: list[LineSpanCandidate] = []
+    cursor = 0
+    while True:
+        compact_start = compact_block.find(compact_line, cursor)
+        if compact_start < 0:
+            break
+        compact_end = compact_start + len(compact_line)
+        token_start = compact_char_to_token[compact_start]
+        token_end = compact_char_to_token[compact_end - 1] + 1
+        if compact_start > compact_token_starts.get(token_start, compact_start):
+            token_start += 1
+        if token_start >= token_end:
+            cursor = compact_start + 1
+            continue
+        raw_span = _candidate_region_for_tokens(
+            block_tokens,
+            token_start=token_start,
+            token_end=token_end,
+        )
+        if raw_span is not None:
+            coverage_ratio = len(compact_line) / max(1, len(compact_block))
+            candidates.append(
+                LineSpanCandidate(
+                    line_offset=line_offset,
+                    token_start=token_start,
+                    token_end=token_end,
+                    raw_start=raw_span[0],
+                    raw_end=raw_span[1],
+                    score=round(104.0 + 18.0 * coverage_ratio + 8.0 * line.spatial_score, 4),
+                    mode="compact_full",
+                )
+            )
+        cursor = compact_start + 1
+
+    return candidates
+
 def _window_block_regions(block_spans: list[MarkdownBlockSpan]) -> list[dict[str, Any]]:
     return [block_to_region(block_span.block) for block_span in block_spans]
 
@@ -371,6 +448,16 @@ def _line_span_candidates_for_window(
         ):
             upsert_best_line_span_candidate(by_span, candidate)
 
+    for candidate in _compact_line_span_candidates(
+        line=line,
+        line_offset=line_offset,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=start_token,
+        end_token=end_token,
+    ):
+        upsert_best_line_span_candidate(by_span, candidate)
+
     if include_gapped_edge:
         for candidate in _gapped_edge_line_span_candidates(
             line=line,
@@ -419,7 +506,7 @@ def _line_region_from_candidate(
     *,
     mode: str,
 ) -> dict[str, Any]:
-    if mode == "full":
+    if mode in {"full", "compact_full"}:
         return line_to_region(line.line, match_mode="direct", geometry_relation=line.geometry_relation)
     if mode in {"prefix", "suffix"}:
         return line_to_region(
@@ -795,6 +882,7 @@ def _build_document_fragment_spans(
 
 build_document_fragment_spans = _build_document_fragment_spans
 candidate_region_for_tokens = _candidate_region_for_tokens
+compact_line_span_candidates = _compact_line_span_candidates
 gapped_edge_line_span_candidates = _gapped_edge_line_span_candidates
 line_region_from_candidate = _line_region_from_candidate
 line_span_candidates_for_window = _line_span_candidates_for_window

@@ -18,7 +18,6 @@ from .document_layout import build_document_layout_context
 from .layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
-    LineSpanCandidate,
     NormalizedToken,
     _normalize_tokens_with_spans,
     _token_values,
@@ -40,7 +39,7 @@ logger = logging.getLogger(__name__)
 # Hashing helpers
 # ---------------------------------------------------------------------------
 
-SELECTION_ALIGNMENT_VERSION = 5
+SELECTION_ALIGNMENT_VERSION = 6
 
 
 def _sha256(data: bytes | str | None) -> str | None:
@@ -208,7 +207,6 @@ def _line_span_candidates_for_selection(
         if not candidate.mode.startswith("fuzzy_")
         or candidate.token_end - candidate.token_start >= min_fuzzy_tokens
     ]
-
 
 def _markdown_slice_for_token_span(
     *,

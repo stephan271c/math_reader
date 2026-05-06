@@ -20,6 +20,7 @@ class SelectionInput(TypedDict):
     document_id: str
     pages: list[SelectionPageInput]
     text: str
+    raw_pdf_text: NotRequired[str | None]
 
 
 class SelectionToolResult(TypedDict, total=False):

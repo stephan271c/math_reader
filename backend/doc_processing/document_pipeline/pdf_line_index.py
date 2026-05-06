@@ -242,15 +242,20 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
                     if not isinstance(line, dict):
                         continue
 
-                    spans = [
+                    raw_spans = [
                         span
                         for span in line.get("spans", [])
-                        if isinstance(span, dict) and str(span.get("text") or "").strip()
+                        if isinstance(span, dict)
+                    ]
+                    spans = [
+                        span
+                        for span in raw_spans
+                        if str(span.get("text") or "").strip()
                     ]
                     if not spans:
                         continue
 
-                    line_text = "".join(str(span.get("text") or "") for span in spans).strip()
+                    line_text = "".join(str(span.get("text") or "") for span in raw_spans).strip()
                     if not line_text:
                         continue
 

@@ -9,8 +9,17 @@ from typing import Any
 import pymupdf
 import pytest
 
+from doc_processing.document_pipeline import pdf_line_index as pdf_line_index_module
 from doc_processing.document_pipeline import selection_alignment as selection_alignment_module
-from doc_processing.document_pipeline.layout_region_types import DocumentFragmentSpan
+from doc_processing.document_pipeline.fragment_alignment import (
+    line_span_candidates_for_window,
+)
+from doc_processing.document_pipeline.layout_region_types import (
+    CandidateLine,
+    DocumentFragmentSpan,
+    _normalize_tokens_with_spans,
+    _token_values,
+)
 from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
 from doc_processing.document_pipeline.selection_alignment import (
     MarkdownSentenceSpan,
@@ -131,6 +140,56 @@ def _build_index_for_fragment_lines(
         ocr_blocks={"pages": []},
         source_pdf=None,
     )
+
+
+def test_build_pdf_line_index_preserves_whitespace_spans(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeRect:
+        width = 360.0
+        height = 400.0
+
+    class FakePage:
+        rect = FakeRect()
+
+        def get_text(self, *_args, **_kwargs):
+            return {
+                "blocks": [
+                    {
+                        "type": 0,
+                        "number": 0,
+                        "lines": [
+                            {
+                                "number": 0,
+                                "spans": [
+                                    {"text": "violet", "bbox": [10, 20, 50, 30]},
+                                    {"text": " ", "bbox": [50, 20, 54, 30]},
+                                    {"text": "glims", "bbox": [54, 20, 70, 30]},
+                                    {"text": " ", "bbox": [70, 20, 74, 30]},
+                                    {"text": "shimmer", "bbox": [74, 20, 96, 30]},
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+
+    class FakeDocument:
+        def __iter__(self):
+            return iter([FakePage()])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        pdf_line_index_module.pymupdf,
+        "open",
+        lambda **_kwargs: FakeDocument(),
+    )
+
+    line_index = build_pdf_line_index(b"fake-pdf")
+
+    assert line_index is not None
+    assert line_index["lines"][0]["text"] == "violet glims shimmer"
+    assert line_index["lines"][0]["bbox_2d"] == [10.0, 20.0, 96.0, 30.0]
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +495,63 @@ class TestBuildSelectionAlignmentIndex:
             == second_fragment["text"]
         )
         assert first_fragment["text"] not in second_fragment["text"]
+
+    def test_compact_pdf_line_maps_to_spaced_markdown_span(self, monkeypatch) -> None:
+        md = (
+            "of those violet widgets display stable behavior on unseen trays. "
+            "Thus, the synthetic question is understanding the nature of the selection rule"
+        )
+        index = _build_index_for_fragment_lines(
+            monkeypatch,
+            markdown_text=md,
+            line_texts=[
+                "ofthosevioletwidgetsdisplaystablebehavioronunseentrays.Thus,thesynthe-",
+                "ticquestionisunderstandingthenatureoftheselectionrule",
+            ],
+        )
+
+        first_fragment = index["lines"][0]["markdown_fragments"][0]
+        assert first_fragment["text"].startswith(
+            "of those violet widgets display stable behavior on unseen trays. Thus,"
+        )
+        assert first_fragment["match_mode"] == "direct"
+        assert first_fragment["markdown_offsets"]["start"] == 0
+
+    def test_primary_alignment_finds_compact_pdf_line_span(self) -> None:
+        md = (
+            "... every violet glim should make sure it reaches the zero shimmer error. "
+            "While more polishing is usually needed"
+        )
+        block_tokens = _normalize_tokens_with_spans(md)
+        block_values = _token_values(block_tokens)
+        line = CandidateLine(
+            line={
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": ". . .everyvioletglimshouldmakesureitreachesthezeroshimmererror.Whilemore",
+            },
+            group_index=0,
+            line_index_in_group=0,
+            spatial_score=1.0,
+            geometry_relation="line_region",
+        )
+
+        candidates = line_span_candidates_for_window(
+            line,
+            line_offset=0,
+            block_tokens=block_tokens,
+            block_values=block_values,
+            start_token=0,
+            end_token=len(block_tokens),
+        )
+        compact = next(candidate for candidate in candidates if candidate.mode == "compact_full")
+
+        assert md[compact.raw_start : compact.raw_end].startswith(
+            "every violet glim should make sure it reaches the zero shimmer error. While more"
+        )
 
     def test_compact_math_line_does_not_absorb_following_line(self, monkeypatch) -> None:
         md = "$a+b+c+d$\nNext line after math."

@@ -280,6 +280,203 @@ def test_resolve_from_alignment_index_returns_only_selected_line_fragment():
     assert both_lines["source_offsets"] == {"start": 0, "end": 35}
 
 
+def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts_late():
+    markdown = (
+        "Some but not all of those violet widgets display stable behavior on unseen trays. "
+        "Thus, the synthetic question is understanding the nature of the selection rule - "
+        "the properties that make some widgets preferable."
+    )
+    thus_start = markdown.index("Thus,")
+    question_start = markdown.index("question")
+    properties_start = markdown.index("the properties")
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "ofthosevioletwidgetsdisplaystablebehavioronunseentrays.Thus,thesynthe-",
+                "markdown_fragments": [
+                    {
+                        "text": "Thus,",
+                        "markdown_offsets": {"start": thus_start, "end": thus_start + len("Thus,")},
+                        "sentence_indices": [1],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 100, 40],
+                "text": "ticquestionisunderstandingthenatureoftheselectionrule-theproperties",
+                "markdown_fragments": [
+                    {
+                        "text": "question is understanding the nature of the selection rule -",
+                        "markdown_offsets": {"start": question_start, "end": properties_start - 1},
+                        "sentence_indices": [1],
+                    }
+                ],
+            },
+        ],
+    }
+    raw_text = (
+        "display stable behavior on unseen trays. Thus, the synthetic question "
+        "is understanding the nature of the selection rule -"
+    )
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=40)],
+            )
+        ],
+        raw_text=raw_text,
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"].startswith("display stable behavior on unseen trays. Thus,")
+    assert "question is understanding the nature of the selection rule" in result["text"]
+    assert result["source_offsets"] == {"start": thus_start, "end": properties_start - 1}
+    assert result["resolution_method"] == "selection_alignment_mixed"
+
+
+def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle():
+    markdown = "Mapped middle."
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "Mapped middle.",
+                "markdown_fragments": [
+                    {
+                        "text": markdown,
+                        "markdown_offsets": {"start": 0, "end": len(markdown)},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+            )
+        ],
+        raw_text="Raw prefix. Mapped middle. Raw suffix.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == "Raw prefix. Mapped middle. Raw suffix."
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["resolution_method"] == "selection_alignment_mixed"
+
+
+def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated():
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 27,
+                "page_index": 2,
+                "block_index": 0,
+                "line_index": 3,
+                "bbox_2d": [40.0, 120.0, 360.0, 136.0],
+                "text": '. . .everyvioletglimshouldmakesureitreachesthezeroshimmererror".Whilemore',
+                "markdown_fragments": [
+                    {
+                        "text": 'shimmer error". While',
+                        "markdown_offsets": {"start": 59, "end": 80},
+                        "sentence_indices": [10],
+                    }
+                ],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=2,
+                rects=[Rect(x0=90, y0=120, x1=160, y1=136)],
+            )
+        ],
+        raw_text="let glim sho",
+        markdown_text='... every violet glim should make sure it reaches the zero shimmer error". While more',
+    )
+
+    assert result is not None
+    assert result["text"] == "let glim sho"
+    assert result["raw_pdf_text"] == "let glim sho"
+    assert result["sentence_indices"] == []
+    assert result["source_offsets"] == {"start": None, "end": None}
+    assert result["matched_page_indices"] == []
+    assert result["line_regions"] == []
+    assert result["matched_blocks_by_page"] == []
+    assert result["text_match_score"] == 0.0
+    assert result["resolution_method"] == "raw_pdf_text"
+
+
+def test_resolve_from_alignment_index_keeps_related_superset_result():
+    markdown = "every violet glim should make sure it reaches the zero shimmer error"
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "every violet glim should make sure it reaches the zero shimmer error",
+                "markdown_fragments": [
+                    {
+                        "text": markdown,
+                        "markdown_offsets": {"start": 0, "end": len(markdown)},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+        ],
+    }
+
+    result = _resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+            )
+        ],
+        raw_text="every violet glim",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == markdown
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["sentence_indices"] == [0]
+    assert result["resolution_method"] == "selection_alignment"
+
+
 def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_group():
     markdown = "First sentence. Second sentence."
     alignment = {

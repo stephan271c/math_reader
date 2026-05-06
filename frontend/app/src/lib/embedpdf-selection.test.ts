@@ -74,6 +74,28 @@ test("falls back to the selection bounding rect when segment rects are unavailab
   );
 });
 
+test("trims only the whole selected text instead of each text segment", () => {
+  assert.deepEqual(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-segments",
+      [
+        {
+          pageIndex: 0,
+          rect: {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 12,
+          },
+          segmentRects: [],
+        },
+      ],
+      ["  exhibit strong ", " generalization to unseen data.  "],
+    )?.text,
+    "exhibit strong \n generalization to unseen data.",
+  );
+});
+
 test("preserves geometry across multiple selected pages", () => {
   assert.deepEqual(
     buildPendingSelectionFromEmbedPdf(
