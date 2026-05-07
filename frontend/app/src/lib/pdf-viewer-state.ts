@@ -70,3 +70,25 @@ export function applyViewerClosedDocument(
     documents: nextDocuments,
   };
 }
+
+export function viewerDocumentIdMatches(
+  leftDocumentId: string,
+  rightDocumentId: string,
+  resolvedDocumentIds: ReadonlyMap<string, string>,
+): boolean {
+  return (
+    leftDocumentId === rightDocumentId ||
+    resolvedDocumentIds.get(leftDocumentId) === rightDocumentId ||
+    resolvedDocumentIds.get(rightDocumentId) === leftDocumentId
+  );
+}
+
+export function hasOpenViewerDocument(
+  openDocumentIds: string[],
+  documentId: string,
+  resolvedDocumentIds: ReadonlyMap<string, string>,
+): boolean {
+  return openDocumentIds.some((openDocumentId) =>
+    viewerDocumentIdMatches(openDocumentId, documentId, resolvedDocumentIds),
+  );
+}

@@ -110,6 +110,10 @@ export function pendingSelectionFromResolvedSelection(
 
 export function pendingSelectionFromResolutionFailure(
   rawSelection: PendingSelection,
+  resolvedDocId = rawSelection.document_id,
 ): PendingSelection {
-  return rawSelection;
+  return {
+    ...rawSelection,
+    document_id: resolvedDocId,
+  };
 }

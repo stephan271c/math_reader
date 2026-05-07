@@ -191,3 +191,20 @@ test("falls back to raw pending selection when resolution fails", () => {
     rawSelection,
   );
 });
+
+test("falls back to raw pending selection with a resolved backend document id", () => {
+  const rawSelection = {
+    document_id: "viewer-doc",
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "raw pdf text",
+  };
+
+  assert.deepEqual(
+    pendingSelectionFromResolutionFailure(rawSelection, "doc-1"),
+    {
+      document_id: "doc-1",
+      pages: rawSelection.pages,
+      text: "raw pdf text",
+    },
+  );
+});

@@ -40,7 +40,9 @@ import {
   applyViewerClosedDocument,
   applyViewerDocumentOrder,
   createViewerState,
+  hasOpenViewerDocument,
   upsertViewerDocument,
+  viewerDocumentIdMatches,
   type ViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
@@ -317,7 +319,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     (documentId: string) => {
       selectionRequestRef.current += 1;
       setPendingSelection((current) =>
-        current?.document_id === documentId ? null : current,
+        current &&
+        viewerDocumentIdMatches(
+          current.document_id,
+          documentId,
+          idMapRef.current,
+        )
+          ? null
+          : current,
       );
     },
     [setPendingSelection],
@@ -394,7 +403,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             if (selectionRequestRef.current !== requestId) {
               return current;
             }
-            return pendingSelectionFromResolutionFailure(rawSelection);
+            return pendingSelectionFromResolutionFailure(
+              rawSelection,
+              resolvedDocId,
+            );
           });
           toast.error("Selection resolution failed", {
             description:
@@ -942,7 +954,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (
       pendingSelection &&
-      !viewerState.openDocumentIds.includes(pendingSelection.document_id)
+      !hasOpenViewerDocument(
+        viewerState.openDocumentIds,
+        pendingSelection.document_id,
+        idMapRef.current,
+      )
     ) {
       setPendingSelection(null);
     }
