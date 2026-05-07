@@ -14,10 +14,10 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
 from app.langgraph.chat_model import create_chat_model
-from app.langgraph.pdf_chat import create_pdf_chat_agent
+from app.langgraph.pdf_chat import build_pdf_chat_system_prompt, create_pdf_chat_agent
 from app.langgraph.tools import (
+    build_pdf_chat_tools,
     list_scope_documents_impl,
-    resolve_active_selection_impl,
 )
 from app.langgraph.scope import extract_scope
 from app.langgraph.types import PdfChatContext, SelectionInput
@@ -41,11 +41,13 @@ def _pdf_chat_context(
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
     agent_base_url: str | None = None,
+    current_pdf_name: str | None = None,
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
         "document_ids": document_ids,
         "selection": selection,
+        "currentPdfName": current_pdf_name,
         "agentModel": agent_model,
         "agentApiKey": agent_api_key,
         "agentProvider": agent_provider,
@@ -100,6 +102,41 @@ def test_extract_scope_reads_project_and_document_ids() -> None:
     assert [str(document_id) for document_id in scope.document_ids] == [
         "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
     ]
+
+
+def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
+    prompt = build_pdf_chat_system_prompt(
+        _pdf_chat_context(
+            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
+            current_pdf_name="Active Paper.pdf",
+            selection={
+                "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+                "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
+                "text": "Selected theorem text",
+            },
+        )
+    )
+
+    assert "Current open PDF: Active Paper.pdf" in prompt
+    assert "Active PDF selection:" in prompt
+    assert "Pages: 1" in prompt
+    assert "Selected theorem text" in prompt
+    assert "inspect_active_selection" not in prompt
+
+
+def test_pdf_chat_prompt_handles_absent_turn_context() -> None:
+    prompt = build_pdf_chat_system_prompt(None)
+
+    assert "Current open PDF: none" in prompt
+    assert "Active PDF selection: none" in prompt
+
+
+def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
+    tool_names = {item.name for item in build_pdf_chat_tools()}
+
+    assert "inspect_active_selection" not in tool_names
+    assert tool_names == {"list_scoped_documents", "retrieve_scoped_context", "get_document_context"}
 
 
 def test_create_chat_model_requires_llm_configuration() -> None:
@@ -423,71 +460,6 @@ async def test_scope_helpers_validate_document_membership(client, session_factor
             ),
         )
 
-    await _seed_ready_document(session_factory, document["id"])
-    no_selection = await resolve_active_selection_impl(
-        session_factory=session_factory,
-        scope=extract_scope(
-            {"configurable": {"project_id": project["id"], "document_ids": [document["id"]]}}
-        ),
-        selection=None,
-    )
-    assert no_selection["selection_available"] is False
-
-
-async def test_resolve_active_selection_prefers_raw_pdf_text(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Raw Selection"})).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-    ).json()
-    await _seed_ready_document(session_factory, document["id"])
-    captured: dict[str, str] = {}
-    document_id = document["id"]
-
-    async def fake_resolve_with_alignment(self, *, document, pages, raw_text, session):
-        del self, document, pages, session
-        captured["raw_text"] = raw_text
-        return {
-            "document_id": UUID(document_id),
-            "text": raw_text,
-            "raw_pdf_text": raw_text,
-            "sentence_indices": [],
-            "source_offsets": {"start": None, "end": None},
-            "matched_page_indices": [],
-            "line_regions": [],
-            "matched_blocks_by_page": [],
-            "text_match_score": 0.0,
-            "resolution_method": "raw_pdf_text",
-        }
-
-    monkeypatch.setattr(
-        "app.langgraph.tools.SelectionResolutionService.resolve_with_alignment",
-        fake_resolve_with_alignment,
-    )
-
-    result = await resolve_active_selection_impl(
-        session_factory=session_factory,
-        scope=extract_scope(
-            {"configurable": {"project_id": project["id"], "document_ids": [document["id"]]}}
-        ),
-        selection={
-            "document_id": document["id"],
-            "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
-            "text": "Thus, the synthetic question...",
-            "raw_pdf_text": "display stable behavior on unseen trays. Thus, the synthetic question...",
-        },
-    )
-
-    assert captured["raw_text"].startswith("display stable behavior")
-    assert result["snippet"].startswith("display stable behavior")
-
 
 async def test_graph_uses_retrieval_tool_for_one_turn(
     client, session_factory, pdf_bytes: bytes
@@ -602,7 +574,7 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
     assert "detailed chunk context" in result["messages"][-1].content.lower()
 
 
-async def test_graph_uses_selection_tool_and_persists_messages(
+async def test_graph_uses_selection_prompt_context_and_persists_messages(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
@@ -628,17 +600,6 @@ async def test_graph_uses_selection_tool_and_persists_messages(
                 ],
             ),
             AIMessage(content="The theorem statement is stored in the retrieved chunk."),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "inspect_active_selection",
-                        "args": {},
-                        "id": "call-selection",
-                        "type": "tool_call",
-                    }
-                ],
-            ),
             AIMessage(content="The selected snippet resolves to the OCR block containing Selected text."),
         ]
     )

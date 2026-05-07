@@ -193,6 +193,7 @@ export async function streamChatRun(
         ...(humanMessageId ? { message_id: humanMessageId } : {}),
         document_ids: context.document_ids,
         selection: context.selection,
+        currentPdfName: context.currentPdfName,
         agentModel: context.agentModel,
         agentApiKey: context.agentApiKey,
         agentProvider: context.agentProvider,
@@ -217,6 +218,7 @@ function rewrittenRunBody(
   return {
     ...(message !== undefined ? { message } : {}),
     document_ids: context.document_ids,
+    currentPdfName: context.currentPdfName,
     agentModel: context.agentModel,
     agentApiKey: context.agentApiKey,
     agentProvider: context.agentProvider,

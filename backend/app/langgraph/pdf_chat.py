@@ -20,7 +20,6 @@ PDF_CHAT_SYSTEM_PROMPT = (
     "You are an expert assistant for answering questions about scoped PDF documents.\n\n"
     "Ground every answer in the available project/document scope.\n"
     "Use `retrieve_scoped_context` as the primary evidence-gathering tool.\n"
-    "Use `inspect_active_selection` whenever the user refers to selected text, highlights, or 'this snippet'.\n"
     "Use `get_document_context` for deeper inspection of a specific document or chunk.\n"
     "Use `list_scoped_documents` when you need to understand which documents are available."
 )
@@ -38,7 +37,10 @@ def create_pdf_chat_agent(
     async def call_model(state: MessagesState, runtime: Runtime[PdfChatContext]):
         chat_model = explicit_model or create_chat_model(context=runtime.context)
         model_with_tools = chat_model.bind_tools(tools)
-        messages = [SystemMessage(content=PDF_CHAT_SYSTEM_PROMPT), *state["messages"]]
+        messages = [
+            SystemMessage(content=build_pdf_chat_system_prompt(runtime.context)),
+            *state["messages"],
+        ]
         response_chunk: BaseMessageChunk | None = None
         async for chunk in model_with_tools.astream(messages):
             response_chunk = chunk if response_chunk is None else response_chunk + chunk
@@ -61,6 +63,46 @@ def get_pdf_chat_agent():
     return create_pdf_chat_agent()
 
 
+def build_pdf_chat_system_prompt(context: PdfChatContext | None) -> str:
+    current_pdf_name = (context or {}).get("currentPdfName")
+    current_pdf_line = current_pdf_name.strip() if isinstance(current_pdf_name, str) else ""
+    lines = [
+        PDF_CHAT_SYSTEM_PROMPT,
+        "",
+        "Turn context:",
+        f"- Current open PDF: {current_pdf_line or 'none'}",
+    ]
+
+    selection = (context or {}).get("selection")
+    if selection is None:
+        lines.append("- Active PDF selection: none")
+        return "\n".join(lines)
+
+    lines.extend(
+        [
+            "- Active PDF selection:",
+            f"  - Document id: {selection['document_id']}",
+            f"  - Pages: {_format_selection_pages(selection['pages'])}",
+            "  - Text:",
+            _indent_prompt_block(selection["text"]),
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _format_selection_pages(pages: list[dict[str, Any]]) -> str:
+    page_numbers = sorted({page["page_index"] + 1 for page in pages})
+    if not page_numbers:
+        return "none"
+    if len(page_numbers) == 1:
+        return str(page_numbers[0])
+    return ", ".join(str(page_number) for page_number in page_numbers)
+
+
+def _indent_prompt_block(text: str) -> str:
+    return "\n".join(f"    {line}" if line else "    " for line in text.splitlines())
+
+
 def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel | None:
     if model is None:
         return None
@@ -74,6 +116,7 @@ graph = create_pdf_chat_agent()
 
 __all__ = [
     "PDF_CHAT_SYSTEM_PROMPT",
+    "build_pdf_chat_system_prompt",
     "create_pdf_chat_agent",
     "get_pdf_chat_agent",
     "graph",

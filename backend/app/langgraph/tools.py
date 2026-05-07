@@ -4,7 +4,6 @@ from collections.abc import Callable
 from typing import Any, cast
 from uuid import UUID
 
-from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.prebuilt.tool_node import ToolRuntime
 from sqlalchemy import select
@@ -16,15 +15,10 @@ from app.langgraph.scope import ChatScope
 from app.langgraph.types import (
     DocumentSummary,
     PdfChatContext,
-    SelectionInput,
-    SelectionToolResult,
 )
 from app.models.document import Document
-from app.models.enums import DocumentStatus
 from app.repositories.projects import ProjectsRepository
-from app.schemas.selection import SelectionRunRequest
 from app.services.retrieval import RetrievalResult, RetrievalService
-from app.services.selection_resolution import SelectionResolutionService
 
 
 def context_to_scope(context: PdfChatContext | None) -> ChatScope:
@@ -88,60 +82,6 @@ async def retrieve_scoped_context_impl(
             limit=limit,
         )
     return [_serialize_retrieval_result(item) for item in retrieval_results]
-
-
-async def resolve_active_selection_impl(
-    *,
-    session_factory: async_sessionmaker[AsyncSession],
-    scope: ChatScope,
-    selection: SelectionInput | None,
-) -> SelectionToolResult:
-    if selection is None:
-        return {
-            "selection_available": False,
-            "message": "No active PDF selection is available for this turn.",
-        }
-
-    async with session_factory() as session:
-        documents = await load_scope_documents(session=session, scope=scope)
-        selection_document_id = UUID(selection["document_id"])
-        available_ids = {document.id for document in documents}
-        if selection_document_id not in available_ids:
-            raise ValueError("Selected document is not in the configured chat scope.")
-
-        statement_ready = {DocumentStatus.ocr_ready, DocumentStatus.chunks_pending, DocumentStatus.indexed}
-        document = next(document for document in documents if document.id == selection_document_id)
-        if document.status not in statement_ready:
-            raise ValueError("Selected document is not ready for selection-based chat.")
-
-        payload = SelectionRunRequest.model_validate(selection)
-        resolved = await SelectionResolutionService().resolve_with_alignment(
-            document=document,
-            pages=payload.pages,
-            raw_text=payload.raw_pdf_text or payload.text,
-            session=session,
-        )
-
-    matched_page_indices = resolved.get("matched_page_indices", [])
-    matched_blocks_by_page = resolved.get("matched_blocks_by_page", [])
-    matched_block_indices = [
-        block_index
-        for page in matched_blocks_by_page
-        for block_index in page.get("block_indices", [])
-        if isinstance(block_index, int)
-    ]
-
-    return {
-        "selection_available": True,
-        "document_id": str(resolved["document_id"]),
-        "matched_page_index": matched_page_indices[0] if matched_page_indices else -1,
-        "matched_page_indices": matched_page_indices,
-        "matched_block_indices": matched_block_indices,
-        "matched_blocks_by_page": matched_blocks_by_page,
-        "snippet": resolved["text"],
-        "source_offsets": resolved["source_offsets"],
-        "text_match_score": resolved["text_match_score"],
-    }
 
 
 async def get_document_context_impl(
@@ -246,19 +186,6 @@ def build_pdf_chat_tools(
         )
 
     @tool
-    async def inspect_active_selection(
-        runtime: ToolRuntime,
-    ) -> SelectionToolResult:
-        """Inspect the active PDF selection from the current chat turn, if one was provided."""
-        context = cast(PdfChatContext | None, runtime.context)
-        scope = context_to_scope(context)
-        return await resolve_active_selection_impl(
-            session_factory=session_factory_provider(),
-            scope=scope,
-            selection=context["selection"] if context else None,
-        )
-
-    @tool
     async def get_document_context(
         document_id: str,
         runtime: ToolRuntime,
@@ -278,7 +205,6 @@ def build_pdf_chat_tools(
     return [
         list_scoped_documents,
         retrieve_scoped_context,
-        inspect_active_selection,
         get_document_context,
     ]
 

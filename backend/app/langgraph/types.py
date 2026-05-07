@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
 
 
 class RectInput(TypedDict):
@@ -23,19 +23,6 @@ class SelectionInput(TypedDict):
     raw_pdf_text: NotRequired[str | None]
 
 
-class SelectionToolResult(TypedDict, total=False):
-    selection_available: bool
-    message: str
-    document_id: str
-    matched_page_index: int
-    matched_page_indices: list[int]
-    matched_block_indices: list[int]
-    matched_blocks_by_page: list[dict[str, Any]]
-    snippet: str
-    source_offsets: dict[str, Any] | None
-    text_match_score: float
-
-
 @dataclass(slots=True)
 class DocumentSummary:
     id: str
@@ -48,6 +35,7 @@ class PdfChatContext(TypedDict):
     project_id: str
     document_ids: list[str]
     selection: SelectionInput | None
+    currentPdfName: NotRequired[str | None]
     agentModel: str | None
     agentApiKey: str | None
     agentProvider: NotRequired[str | None]

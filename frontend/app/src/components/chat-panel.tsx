@@ -24,6 +24,7 @@ import {
 } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
+import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
@@ -84,12 +85,16 @@ export function ChatPanel() {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
+  const { viewerState } = usePdfViewer();
 
   const stream = useStreamContext();
   const messages = stream.messages;
   const isLoading = stream.isLoading;
 
   const lastError = useRef<string | undefined>(undefined);
+  const currentPdfName = viewerState.activeDocumentId
+    ? (viewerState.documents[viewerState.activeDocumentId]?.name ?? null)
+    : null;
 
   useEffect(() => {
     if (!stream.error) {
@@ -157,6 +162,7 @@ export function ChatPanel() {
       projectId,
       selectedDocumentIds,
       pendingSelection,
+      currentPdfName,
       {
         agentApiKey,
         agentModel,
@@ -178,13 +184,19 @@ export function ChatPanel() {
   };
 
   const buildCurrentRunContext = () =>
-    buildRunContext(projectId, selectedDocumentIds, null, {
-      agentApiKey,
-      agentModel,
-      agentProvider,
-      agentBaseUrl,
-      agentReasoningEffort,
-    });
+    buildRunContext(
+      projectId,
+      selectedDocumentIds,
+      null,
+      currentPdfName,
+      {
+        agentApiKey,
+        agentModel,
+        agentProvider,
+        agentBaseUrl,
+        agentReasoningEffort,
+      },
+    );
 
   const handleRegenerate = () => {
     const latestAssistant = [...messages]

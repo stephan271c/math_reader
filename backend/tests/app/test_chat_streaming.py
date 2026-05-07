@@ -155,7 +155,12 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Explain this", "document_ids": [], "selection": selection},
+        json={
+            "message": "Explain this",
+            "document_ids": [],
+            "selection": selection,
+            "currentPdfName": "Active Paper.pdf",
+        },
     )
 
     assert response.status_code == 200
@@ -163,6 +168,7 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
     assert graph.context is not None
     assert graph.context["project_id"] == project["id"]
     assert graph.context["selection"] == selection
+    assert graph.context["currentPdfName"] == "Active Paper.pdf"
 
 
 async def test_stream_error_does_not_persist_assistant_message(client, app) -> None:

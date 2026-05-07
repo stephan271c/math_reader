@@ -141,6 +141,7 @@ async def stream_chat_run(
         "project_id": str(project_id),
         "document_ids": [str(document_id) for document_id in document_ids],
         "selection": payload.selection,
+        "currentPdfName": payload.currentPdfName,
         "agentModel": payload.agentModel,
         "agentApiKey": payload.agentApiKey,
         "agentProvider": payload.agentProvider,
@@ -373,6 +374,7 @@ def _context_from_payload(
         "project_id": str(project_id),
         "document_ids": [str(document_id) for document_id in document_ids],
         "selection": selection,
+        "currentPdfName": payload.currentPdfName,
         "agentModel": payload.agentModel,
         "agentApiKey": payload.agentApiKey,
         "agentProvider": payload.agentProvider,
@@ -691,7 +693,6 @@ def _content_to_text(content: object) -> str:
 def _tool_step_title(tool_name: str) -> str:
     titles = {
         "retrieve_scoped_context": "Retrieving context",
-        "inspect_active_selection": "Inspecting selection",
         "get_document_context": "Reading document",
         "list_scoped_documents": "Listing documents",
     }

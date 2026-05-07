@@ -46,6 +46,7 @@ class ChatRunRequest(BaseModel):
     message_id: UUID | None = None
     document_ids: list[UUID] | None = None
     selection: SelectionInput | None = None
+    currentPdfName: str | None = None
     agentModel: str | None = None
     agentApiKey: str | None = None
     agentProvider: str | None = None
@@ -56,6 +57,7 @@ class ChatRunRequest(BaseModel):
 class ChatRerunRequest(BaseModel):
     document_ids: list[UUID] | None = None
     selection: SelectionInput | None = None
+    currentPdfName: str | None = None
     agentModel: str | None = None
     agentApiKey: str | None = None
     agentProvider: str | None = None
