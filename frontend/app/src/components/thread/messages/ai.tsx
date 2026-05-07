@@ -2,14 +2,18 @@ import type { Message } from "@/lib/chat-types";
 import { getContentString } from "../utils";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
+import { CommandBar } from "./shared";
 
 export function AssistantMessage({
   message,
   isLoading,
+  canRegenerate,
+  handleRegenerate,
 }: {
   message: Message | undefined;
   isLoading: boolean;
-  handleRegenerate: () => void;
+  canRegenerate?: boolean;
+  handleRegenerate?: () => void;
 }) {
   if (!message) return null;
 
@@ -26,6 +30,16 @@ export function AssistantMessage({
         {contentString.length > 0 && (
           <div className="py-1">
             <MarkdownText>{contentString}</MarkdownText>
+          </div>
+        )}
+        {contentString.length > 0 && canRegenerate && (
+          <div className="opacity-0 transition-opacity group-hover:opacity-100">
+            <CommandBar
+              content={contentString}
+              isAiMessage
+              isLoading={isLoading}
+              handleRegenerate={handleRegenerate}
+            />
           </div>
         )}
       </div>

@@ -72,6 +72,13 @@ class ChatRepository:
         )
         return list(result.all())
 
+    async def get_message(self, thread_id: UUID, message_id: UUID) -> ChatMessage | None:
+        return await self.session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.id == message_id)
+        )
+
     async def create_message(
         self,
         *,
@@ -99,3 +106,32 @@ class ChatRepository:
         await self.session.flush()
         await self.session.refresh(message)
         return message
+
+    async def update_message(
+        self,
+        message: ChatMessage,
+        *,
+        content: str,
+        metadata_json: dict | None,
+    ) -> ChatMessage:
+        message.content = content
+        message.metadata_json = metadata_json
+        await self._touch_thread(UUID(str(message.thread_id)))
+        await self.session.flush()
+        await self.session.refresh(message)
+        return message
+
+    async def delete_messages(self, messages: Sequence[ChatMessage]) -> None:
+        thread_ids = {UUID(str(message.thread_id)) for message in messages}
+        for message in messages:
+            await self.session.delete(message)
+        for thread_id in thread_ids:
+            await self._touch_thread(thread_id)
+        await self.session.flush()
+
+    async def _touch_thread(self, thread_id: UUID) -> None:
+        await self.session.execute(
+            update(ChatThread)
+            .where(ChatThread.id == thread_id)
+            .values(updated_at=func.now())
+        )

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import Any
 from uuid import uuid4
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.langgraph.pdf_chat import create_pdf_chat_agent
 
 
 def _sse_events(body: str) -> list[tuple[str, str]]:
@@ -319,8 +325,285 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     ]
 
 
+async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> None:
+    app.state.pdf_chat_graph = create_pdf_chat_agent(
+        model=_StreamingChatModel(["Hello ", "compiled stream"]),
+        checkpointer=InMemorySaver(),
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Compiled"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Stream through graph", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    assert [event for event, _ in events] == [
+        "message_start",
+        "text_delta",
+        "text_delta",
+        "message_end",
+        "done",
+    ]
+    assert "Hello compiled stream" in response.text
+
+
+async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    app.state.pdf_chat_graph = create_pdf_chat_agent(
+        model=model,
+        checkpointer=InMemorySaver(),
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Rerun"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Explain reruns", "document_ids": []},
+    )
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert [message["content"] for message in messages] == [
+        "Explain reruns",
+        "Answer 1: Explain reruns",
+    ]
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[-1]['id']}/rerun/stream",
+        json={"document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert "Answer 2: Explain reruns" in response.text
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert [message["content"] for message in messages] == [
+        "Explain reruns",
+        "Answer 2: Explain reruns",
+    ]
+
+    state = await app.state.pdf_chat_graph.aget_state(
+        {"configurable": {"thread_id": thread["id"]}}
+    )
+    checkpoint_contents = [
+        message.content
+        for message in state.values["messages"]
+        if getattr(message, "type", None) in {"human", "ai"}
+    ]
+    assert checkpoint_contents == ["Explain reruns", "Answer 2: Explain reruns"]
+
+
+async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    app.state.pdf_chat_graph = create_pdf_chat_agent(
+        model=model,
+        checkpointer=InMemorySaver(),
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Edit"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original text", "document_ids": []},
+    )
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/edit/stream",
+        json={"message": "Edited text", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert "Answer 2: Edited text" in response.text
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert [message["content"] for message in messages] == [
+        "Edited text",
+        "Answer 2: Edited text",
+    ]
+
+    state = await app.state.pdf_chat_graph.aget_state(
+        {"configurable": {"thread_id": thread["id"]}}
+    )
+    checkpoint_contents = [
+        message.content
+        for message in state.values["messages"]
+        if getattr(message, "type", None) in {"human", "ai"}
+    ]
+    assert checkpoint_contents == ["Edited text", "Answer 2: Edited text"]
+
+
+async def test_edit_latest_user_message_uses_client_provided_run_message_id(
+    client, app
+) -> None:
+    model = _CountingStreamingChatModel()
+    app.state.pdf_chat_graph = create_pdf_chat_agent(
+        model=model,
+        checkpointer=InMemorySaver(),
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Client ID"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+    client_message_id = uuid4()
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={
+            "message": "Original client-id text",
+            "message_id": str(client_message_id),
+            "document_ids": [],
+        },
+    )
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert messages[0]["id"] == str(client_message_id)
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{client_message_id}/edit/stream",
+        json={"message": "Edited client-id text", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert "Answer 2: Edited client-id text" in response.text
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert [message["content"] for message in messages] == [
+        "Edited client-id text",
+        "Answer 2: Edited client-id text",
+    ]
+
+
+async def test_rerun_and_edit_reject_non_latest_or_wrong_role(client) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Conflicts"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "First", "document_ids": []},
+    )
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Second", "document_ids": []},
+    )
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+
+    rerun_response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[1]['id']}/rerun/stream",
+        json={"document_ids": []},
+    )
+    edit_response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[1]['id']}/edit/stream",
+        json={"message": "Wrong role", "document_ids": []},
+    )
+
+    assert rerun_response.status_code == 409
+    assert edit_response.status_code == 409
+
+
 def _message_stream_part(text: str) -> dict:
     return {
         "type": "messages",
         "data": (AIMessage(content=text), {"langgraph_node": "agent"}),
     }
+
+
+class _StreamingChatModel(BaseChatModel):
+    def __init__(self, chunks: list[str]) -> None:
+        super().__init__()
+        self._chunks = chunks
+
+    @property
+    def _llm_type(self) -> str:
+        return "streaming-test-model"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        return ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content="".join(self._chunks)))]
+        )
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del messages, stop, kwargs
+        for text in self._chunks:
+            chunk = AIMessageChunk(content=text)
+            generation_chunk = ChatGenerationChunk(message=chunk)
+            if run_manager is not None:
+                await run_manager.on_llm_new_token(text, chunk=generation_chunk)
+            yield generation_chunk
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        del tools, tool_choice, kwargs
+        return self
+
+
+class _CountingStreamingChatModel(_StreamingChatModel):
+    def __init__(self) -> None:
+        super().__init__([])
+        self._calls = 0
+
+    def _answer(self, messages: list[BaseMessage]) -> str:
+        user_text = ""
+        for message in reversed(messages):
+            if getattr(message, "type", None) == "human":
+                user_text = str(message.content)
+                break
+        return f"Answer {self._calls}: {user_text}"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del stop, run_manager, kwargs
+        self._calls += 1
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self._answer(messages)))])
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del stop, kwargs
+        self._calls += 1
+        answer = self._answer(messages)
+        chunk = AIMessageChunk(content=answer)
+        generation_chunk = ChatGenerationChunk(message=chunk)
+        if run_manager is not None:
+            await run_manager.on_llm_new_token(answer, chunk=generation_chunk)
+        yield generation_chunk

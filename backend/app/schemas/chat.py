@@ -43,6 +43,7 @@ class ChatMessageRead(ORMModel):
 
 class ChatRunRequest(BaseModel):
     message: str
+    message_id: UUID | None = None
     document_ids: list[UUID] | None = None
     selection: SelectionInput | None = None
     agentModel: str | None = None
@@ -50,6 +51,20 @@ class ChatRunRequest(BaseModel):
     agentProvider: str | None = None
     agentBaseUrl: str | None = None
     agentReasoningEffort: str | None = None
+
+
+class ChatRerunRequest(BaseModel):
+    document_ids: list[UUID] | None = None
+    selection: SelectionInput | None = None
+    agentModel: str | None = None
+    agentApiKey: str | None = None
+    agentProvider: str | None = None
+    agentBaseUrl: str | None = None
+    agentReasoningEffort: str | None = None
+
+
+class ChatEditRequest(ChatRunRequest):
+    pass
 
 
 class ChatSseEvent(BaseModel):

@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -16,12 +16,14 @@ from app.db.session import get_session_factory
 from app.langgraph.checkpointer import generate_checkpointer
 from app.langgraph.pdf_chat import create_pdf_chat_agent
 from app.langgraph.types import PdfChatContext
-from app.models.chat import ChatThread
+from app.models.chat import ChatMessage, ChatThread
 from app.models.enums import ChatMessageRole
 from app.repositories.chat import ChatRepository
 from app.repositories.projects import ProjectsRepository
 from app.schemas.chat import (
+    ChatEditRequest,
     ChatMessageRead,
+    ChatRerunRequest,
     ChatRunRequest,
     ChatThreadCreate,
     ChatThreadRead,
@@ -124,7 +126,7 @@ async def stream_chat_run(
     if thread.title is None:
         thread.title = _default_thread_title(payload.message)
 
-    human_message_id = uuid4()
+    human_message_id = payload.message_id or uuid4()
     await ChatRepository(session).create_message(
         thread_id=thread_id,
         role=ChatMessageRole.human,
@@ -151,15 +153,126 @@ async def stream_chat_run(
             request=request,
             thread_id=thread_id,
             human_message_id=human_message_id,
-            user_text=payload.message,
+            graph_input={"messages": [HumanMessage(content=payload.message, id=str(human_message_id))]},
+            title_text=payload.message,
             context=context,
         ),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=_stream_headers(),
+    )
+
+
+@router.post("/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream")
+async def rerun_chat_message(
+    thread_id: UUID,
+    assistant_message_id: UUID,
+    payload: ChatRerunRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    repository = ChatRepository(session)
+    thread = await _require_thread(session, thread_id)
+    messages = await repository.list_messages(thread_id)
+    assistant_message = _require_latest_assistant_message(messages, assistant_message_id)
+    human_message = _human_before_message(messages, assistant_message)
+    if human_message is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot rerun a response without a preceding user message.",
+        )
+
+    project_id = UUID(str(thread.project_id))
+    document_ids = payload.document_ids if payload.document_ids is not None else _thread_document_ids(thread)
+    await _validate_document_scope(session, project_id, document_ids)
+    if payload.document_ids is not None:
+        thread.document_ids_json = [str(document_id) for document_id in document_ids]
+
+    await repository.delete_messages([assistant_message])
+    await session.commit()
+
+    context = _context_from_payload(
+        project_id=project_id,
+        document_ids=document_ids,
+        selection=_payload_selection_or_message_selection(payload, human_message),
+        payload=payload,
+    )
+    await _prune_graph_after_human(
+        request=request,
+        thread_id=thread_id,
+        human_message=human_message,
+    )
+    await session.close()
+
+    return StreamingResponse(
+        _stream_graph_response(
+            request=request,
+            thread_id=thread_id,
+            human_message_id=UUID(str(human_message.id)),
+            graph_input={"messages": []},
+            title_text=human_message.content,
+            context=context,
+        ),
+        media_type="text/event-stream",
+        headers=_stream_headers(),
+    )
+
+
+@router.post("/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream")
+async def edit_chat_message(
+    thread_id: UUID,
+    human_message_id: UUID,
+    payload: ChatEditRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    repository = ChatRepository(session)
+    thread = await _require_thread(session, thread_id)
+    messages = await repository.list_messages(thread_id)
+    human_message = _require_latest_human_message(messages, human_message_id)
+
+    project_id = UUID(str(thread.project_id))
+    document_ids = payload.document_ids if payload.document_ids is not None else _thread_document_ids(thread)
+    await _validate_document_scope(session, project_id, document_ids)
+    if payload.document_ids is not None:
+        thread.document_ids_json = [str(document_id) for document_id in document_ids]
+    if thread.title is None:
+        thread.title = _default_thread_title(payload.message)
+
+    next_metadata = _edited_message_metadata(payload, human_message)
+    following_messages = _messages_after_message(messages, human_message)
+    await repository.delete_messages(following_messages)
+    human_message = await repository.update_message(
+        human_message,
+        content=payload.message,
+        metadata_json=next_metadata,
+    )
+    await session.commit()
+
+    context = _context_from_payload(
+        project_id=project_id,
+        document_ids=document_ids,
+        selection=_message_selection(human_message),
+        payload=payload,
+    )
+    await _prune_graph_after_human(
+        request=request,
+        thread_id=thread_id,
+        human_message=human_message,
+        replacement_text=payload.message,
+    )
+    await session.close()
+
+    return StreamingResponse(
+        _stream_graph_response(
+            request=request,
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            graph_input={"messages": []},
+            title_text=payload.message,
+            context=context,
+        ),
+        media_type="text/event-stream",
+        headers=_stream_headers(),
     )
 
 
@@ -168,7 +281,8 @@ async def _stream_graph_response(
     request: Request,
     thread_id: UUID,
     human_message_id: UUID,
-    user_text: str,
+    graph_input: dict[str, Any],
+    title_text: str,
     context: PdfChatContext,
 ) -> AsyncIterator[str]:
     graph = await _get_pdf_chat_graph(request)
@@ -180,7 +294,7 @@ async def _stream_graph_response(
 
     try:
         async for chunk in graph.astream(
-            {"messages": [HumanMessage(content=user_text, id=str(human_message_id))]},
+            graph_input,
             config={"configurable": {"thread_id": str(thread_id)}},
             context=context,
             stream_mode=["updates", "messages"],
@@ -214,7 +328,7 @@ async def _stream_graph_response(
                 )
                 thread = await session.get(ChatThread, thread_id)
                 if thread is not None:
-                    thread.title = thread.title or _default_thread_title(user_text)
+                    thread.title = thread.title or _default_thread_title(title_text)
                 await session.commit()
 
             yield _sse(
@@ -240,6 +354,76 @@ async def _get_pdf_chat_graph(request: Request):
     return request.app.state.pdf_chat_graph
 
 
+def _stream_headers() -> dict[str, str]:
+    return {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    }
+
+
+def _context_from_payload(
+    *,
+    project_id: UUID,
+    document_ids: list[UUID],
+    selection: Any,
+    payload: ChatRunRequest | ChatRerunRequest,
+) -> PdfChatContext:
+    return {
+        "project_id": str(project_id),
+        "document_ids": [str(document_id) for document_id in document_ids],
+        "selection": selection,
+        "agentModel": payload.agentModel,
+        "agentApiKey": payload.agentApiKey,
+        "agentProvider": payload.agentProvider,
+        "agentBaseUrl": payload.agentBaseUrl,
+        "agentReasoningEffort": payload.agentReasoningEffort,
+    }
+
+
+async def _prune_graph_after_human(
+    *,
+    request: Request,
+    thread_id: UUID,
+    human_message: ChatMessage,
+    replacement_text: str | None = None,
+) -> None:
+    graph = await _get_pdf_chat_graph(request)
+    config = {"configurable": {"thread_id": str(thread_id)}}
+    state = await graph.aget_state(config)
+    graph_messages = state.values.get("messages", []) if state.values else []
+    target_id = str(human_message.id)
+    updates: list[BaseMessage] = []
+    found_target = False
+
+    for message in graph_messages:
+        message_id = getattr(message, "id", None)
+        if message_id == target_id:
+            found_target = True
+            if replacement_text is not None:
+                updates.append(HumanMessage(content=replacement_text, id=target_id))
+            continue
+        if found_target and message_id:
+            updates.append(RemoveMessage(id=str(message_id)))
+
+    if not found_target:
+        logger.warning(
+            "Chat graph state for thread %s did not contain human message %s; "
+            "adding the message before rewritten run.",
+            thread_id,
+            human_message.id,
+        )
+        updates.append(
+            HumanMessage(
+                content=replacement_text if replacement_text is not None else human_message.content,
+                id=target_id,
+            )
+        )
+
+    if updates:
+        await graph.aupdate_state(config, {"messages": updates})
+
+
 async def _require_project(session: AsyncSession, project_id: UUID):
     project = await ProjectsRepository(session).get(project_id)
     if project is None:
@@ -252,6 +436,94 @@ async def _require_thread(session: AsyncSession, thread_id: UUID) -> ChatThread:
     if thread is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thread not found.")
     return thread
+
+
+def _require_latest_assistant_message(
+    messages: list[ChatMessage],
+    message_id: UUID,
+) -> ChatMessage:
+    if not messages or UUID(str(messages[-1].id)) != message_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only the latest assistant response can be rerun.",
+        )
+    message = messages[-1]
+    if message.role != ChatMessageRole.ai:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The target message is not an assistant response.",
+        )
+    return message
+
+
+def _require_latest_human_message(
+    messages: list[ChatMessage],
+    message_id: UUID,
+) -> ChatMessage:
+    target = next(
+        (message for message in messages if UUID(str(message.id)) == message_id),
+        None,
+    )
+    if target is None or target.role != ChatMessageRole.human:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The target message is not a user message.",
+        )
+    latest_human = next(
+        (message for message in reversed(messages) if message.role == ChatMessageRole.human),
+        None,
+    )
+    if latest_human is None or UUID(str(latest_human.id)) != message_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only the latest user message can be edited.",
+        )
+    return target
+
+
+def _human_before_message(
+    messages: list[ChatMessage],
+    target: ChatMessage,
+) -> ChatMessage | None:
+    for message in reversed(messages[: messages.index(target)]):
+        if message.role == ChatMessageRole.human:
+            return message
+    return None
+
+
+def _messages_after_message(
+    messages: list[ChatMessage],
+    target: ChatMessage,
+) -> list[ChatMessage]:
+    try:
+        index = messages.index(target)
+    except ValueError:
+        return []
+    return messages[index + 1 :]
+
+
+def _edited_message_metadata(
+    payload: ChatEditRequest,
+    human_message: ChatMessage,
+) -> dict | None:
+    if "selection" not in payload.model_fields_set:
+        return human_message.metadata_json
+    return {"selection": payload.selection} if payload.selection else None
+
+
+def _payload_selection_or_message_selection(
+    payload: ChatRerunRequest,
+    human_message: ChatMessage,
+) -> Any:
+    if "selection" in payload.model_fields_set:
+        return payload.selection
+    return _message_selection(human_message)
+
+
+def _message_selection(message: ChatMessage) -> Any:
+    if not isinstance(message.metadata_json, dict):
+        return None
+    return message.metadata_json.get("selection")
 
 
 async def _validate_document_scope(
@@ -367,6 +639,11 @@ def _text_from_message_stream_part(stream_data: Any) -> str:
         return ""
     if _message_has_tool_calls(message):
         return ""
+    content_blocks = getattr(message, "content_blocks", None)
+    if isinstance(content_blocks, list):
+        text = _content_to_text(content_blocks)
+        if text:
+            return text
     return _content_to_text(message.content)
 
 

@@ -3,12 +3,17 @@ import type { Message } from "./chat-types";
 export function contentToString(content: Message["content"]): string {
   if (typeof content === "string") return content;
   return content
-    .filter((item): item is { type: "text"; text: string } => item.type === "text")
+    .filter(
+      (item): item is { type: "text"; text: string } => item.type === "text",
+    )
     .map((item) => item.text)
     .join("");
 }
 
-export function ensureAssistantMessage(messages: Message[], id: string): Message[] {
+export function ensureAssistantMessage(
+  messages: Message[],
+  id: string,
+): Message[] {
   if (messages.some((message) => message.id === id && message.type === "ai")) {
     return messages;
   }
@@ -20,13 +25,18 @@ export function appendAssistantText(
   id: string,
   delta: string,
 ): Message[] {
-  const existing = messages.some((message) => message.id === id && message.type === "ai");
+  const existing = messages.some(
+    (message) => message.id === id && message.type === "ai",
+  );
   if (!existing) {
     return [...messages, { id, type: "ai", content: delta }];
   }
   return messages.map((message) => {
     if (message.id !== id || message.type !== "ai") return message;
-    return { ...message, content: `${contentToString(message.content)}${delta}` };
+    return {
+      ...message,
+      content: `${contentToString(message.content)}${delta}`,
+    };
   });
 }
 
@@ -36,7 +46,9 @@ export function finalizeAssistantMessage(
   finalId: string,
   content: string,
 ): Message[] {
-  const existing = messages.some((message) => message.id === currentId && message.type === "ai");
+  const existing = messages.some(
+    (message) => message.id === currentId && message.type === "ai",
+  );
   if (!existing && content) {
     return [...messages, { id: finalId, type: "ai", content }];
   }
@@ -53,7 +65,9 @@ export function upsertStep(
   title: string,
   status: "in_progress" | "completed",
 ): Message[] {
-  const existing = messages.find((message) => message.id === id && message.type === "tool");
+  const existing = messages.find(
+    (message) => message.id === id && message.type === "tool",
+  );
   if (existing) {
     return messages.map((message) =>
       message.id === id && message.type === "tool"
@@ -83,4 +97,33 @@ export function hasAssistantTextOutput(messages: Message[]): boolean {
     if (message.type === "ai" && contentToString(message.content)) return true;
     return false;
   });
+}
+
+export function removeMessageAndFollowing(
+  messages: Message[],
+  id: string,
+): Message[] {
+  const index = messages.findIndex((message) => message.id === id);
+  if (index < 0) return messages;
+  return messages.slice(0, index);
+}
+
+export function replaceHumanMessageAndRemoveFollowing(
+  messages: Message[],
+  id: string,
+  content: string,
+): Message[] {
+  const index = messages.findIndex(
+    (message) => message.id === id && message.type === "human",
+  );
+  if (index < 0) return messages;
+  const message = messages[index];
+  if (!message || message.type !== "human") return messages;
+  return [
+    ...messages.slice(0, index),
+    {
+      ...message,
+      content,
+    },
+  ];
 }

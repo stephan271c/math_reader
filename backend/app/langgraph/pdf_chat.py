@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import BaseMessageChunk, SystemMessage, message_chunk_to_message
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.runtime import Runtime
@@ -38,9 +38,14 @@ def create_pdf_chat_agent(
     async def call_model(state: MessagesState, runtime: Runtime[PdfChatContext]):
         chat_model = explicit_model or create_chat_model(context=runtime.context)
         model_with_tools = chat_model.bind_tools(tools)
-        response = await model_with_tools.ainvoke(
-            [SystemMessage(content=PDF_CHAT_SYSTEM_PROMPT), *state["messages"]]
-        )
+        messages = [SystemMessage(content=PDF_CHAT_SYSTEM_PROMPT), *state["messages"]]
+        response_chunk: BaseMessageChunk | None = None
+        async for chunk in model_with_tools.astream(messages):
+            response_chunk = chunk if response_chunk is None else response_chunk + chunk
+        if response_chunk is None:
+            response = await model_with_tools.ainvoke(messages)
+        else:
+            response = message_chunk_to_message(response_chunk)
         return {"messages": [response]}
 
     builder = StateGraph(MessagesState, context_schema=PdfChatContext)

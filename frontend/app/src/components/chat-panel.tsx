@@ -146,7 +146,11 @@ export function ChatPanel() {
 
     setAssistantTextReceived(false);
 
-    const newHumanMessage = buildHumanMessage(uuidv4(), input, pendingSelection);
+    const newHumanMessage = buildHumanMessage(
+      uuidv4(),
+      input,
+      pendingSelection,
+    );
     activeRunHumanMessageId.current = newHumanMessage.id ?? null;
 
     const context = buildRunContext(
@@ -173,12 +177,44 @@ export function ChatPanel() {
     setPendingSelection(null);
   };
 
-  const handleRegenerate = () => {};
+  const buildCurrentRunContext = () =>
+    buildRunContext(projectId, selectedDocumentIds, null, {
+      agentApiKey,
+      agentModel,
+      agentProvider,
+      agentBaseUrl,
+      agentReasoningEffort,
+    });
+
+  const handleRegenerate = () => {
+    const latestAssistant = [...messages]
+      .reverse()
+      .find(
+        (message): message is Message & { type: "ai"; id: string } =>
+          message.type === "ai" && !!message.id,
+      );
+    if (!latestAssistant || isLoading) return;
+    setAssistantTextReceived(false);
+    stream.rerun(latestAssistant.id, buildCurrentRunContext());
+  };
+
+  const handleSubmitEdit = (messageId: string, content: string) => {
+    if (isLoading) return;
+    activeRunHumanMessageId.current = messageId;
+    setAssistantTextReceived(false);
+    stream.edit(messageId, content, buildCurrentRunContext());
+  };
 
   const chatStarted = !!threadId || !!messages.length;
   const hasNoAIOrToolMessages = !messages.find(
     (message: Message) => message.type === "ai" || message.type === "tool",
   );
+  const latestAssistantMessageId = [...messages]
+    .reverse()
+    .find((message) => message.type === "ai" && !!message.id)?.id;
+  const latestHumanMessageId = [...messages]
+    .reverse()
+    .find((message) => message.type === "human" && !!message.id)?.id;
 
   return (
     <div className="flex h-full w-full min-h-0 flex-col overflow-hidden bg-transparent">
@@ -213,25 +249,31 @@ export function ChatPanel() {
           contentClassName="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6 pb-20"
           content={
             <>
-              {messages
-                .map((message: Message, index: number) =>
-                  message.type === "human" ? (
-                    <HumanMessage
-                      key={message.id || `${message.type}-${index}`}
-                      message={message}
-                      isLoading={isLoading}
-                    />
-                  ) : (
-                    <AssistantMessage
-                      key={message.id || `${message.type}-${index}`}
-                      message={message}
-                      isLoading={isLoading}
-                      handleRegenerate={handleRegenerate}
-                    />
-                  ),
-                )}
+              {messages.map((message: Message, index: number) =>
+                message.type === "human" ? (
+                  <HumanMessage
+                    key={message.id || `${message.type}-${index}`}
+                    message={message}
+                    isLoading={isLoading}
+                    canEdit={message.id === latestHumanMessageId}
+                    onSubmitEdit={(content) => {
+                      if (message.id) handleSubmitEdit(message.id, content);
+                    }}
+                  />
+                ) : (
+                  <AssistantMessage
+                    key={message.id || `${message.type}-${index}`}
+                    message={message}
+                    isLoading={isLoading}
+                    canRegenerate={message.id === latestAssistantMessageId}
+                    handleRegenerate={handleRegenerate}
+                  />
+                ),
+              )}
               {hasNoAIOrToolMessages && !!stream.interrupt && null}
-              {isLoading && !assistantTextReceived && <AssistantMessageLoading />}
+              {isLoading && !assistantTextReceived && (
+                <AssistantMessageLoading />
+              )}
             </>
           }
           footer={
