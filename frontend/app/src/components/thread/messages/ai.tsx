@@ -32,7 +32,7 @@ export function AssistantMessage({
             <MarkdownText>{contentString}</MarkdownText>
           </div>
         )}
-        {contentString.length > 0 && canRegenerate && (
+        {contentString.length > 0 && canRegenerate && !isLoading && (
           <div className="opacity-0 transition-opacity group-hover:opacity-100">
             <CommandBar
               content={contentString}

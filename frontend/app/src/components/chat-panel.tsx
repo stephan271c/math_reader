@@ -30,6 +30,8 @@ import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 
+const STREAM_STALL_MS = 500;
+
 function StickyToBottomContent(props: {
   content: ReactNode;
   footer?: ReactNode;
@@ -76,6 +78,8 @@ export function ChatPanel() {
   );
   const [input, setInput] = useState("");
   const [assistantTextReceived, setAssistantTextReceived] = useState(false);
+  const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
+    useState(false);
   const { projectId, selectedDocumentIds } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const {
@@ -124,6 +128,20 @@ export function ChatPanel() {
   }, [stream.error]);
 
   const activeRunHumanMessageId = useRef<string | null>(null);
+  useEffect(() => {
+    setShowStalledStreamIndicator(false);
+
+    if (!isLoading) {
+      return;
+    }
+
+    const timeout = window.setTimeout(() => {
+      setShowStalledStreamIndicator(true);
+    }, STREAM_STALL_MS);
+
+    return () => window.clearTimeout(timeout);
+  }, [isLoading, messages]);
+
   useEffect(() => {
     if (!isLoading || !activeRunHumanMessageId.current) {
       return;
@@ -283,9 +301,10 @@ export function ChatPanel() {
                 ),
               )}
               {hasNoAIOrToolMessages && !!stream.interrupt && null}
-              {isLoading && !assistantTextReceived && (
-                <AssistantMessageLoading />
-              )}
+              {isLoading &&
+                (!assistantTextReceived || showStalledStreamIndicator) && (
+                  <AssistantMessageLoading />
+                )}
             </>
           }
           footer={
