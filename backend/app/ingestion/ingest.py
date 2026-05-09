@@ -10,11 +10,11 @@ from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models.document import Document
-from app.models.enums import DocumentStatus
-from app.repositories.documents import DocumentsRepository
-from app.repositories.projects import ProjectsRepository
-from app.schemas.documents import ExtractionPipelineConfig
+from app.documents.models import Document
+from app.documents.enums import DocumentStatus
+from app.documents.repository import DocumentsRepository
+from app.projects.repository import ProjectsRepository
+from app.ingestion.schemas import ExtractionPipelineConfig
 from app.ingestion.tasks import enqueue_document_ocr
 
 

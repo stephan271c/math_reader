@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from celery import Celery
 
+import app.db.models  # noqa: F401
 from app.core.config import get_settings
 
 
@@ -13,15 +14,15 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
-    task_default_queue=settings.ocr_queue_name,
+    task_default_queue=settings.worker_queue_name,
     task_routes={
-        "app.tasks.document_ocr.process_document_ocr_task": {"queue": settings.ocr_queue_name},
-        "app.tasks.document_pipeline.process_document_statements_task": {"queue": settings.ocr_queue_name},
-        "app.tasks.document_pipeline.process_document_rag_task": {"queue": settings.ocr_queue_name},
+        "app.ingestion.tasks.process_document_ocr_task": {"queue": settings.worker_queue_name},
+        "app.ingestion.tasks.process_document_statements_task": {"queue": settings.worker_queue_name},
+        "app.rag.tasks.process_document_rag_task": {"queue": settings.worker_queue_name},
     },
     task_serializer="json",
     accept_content=["json"],
     broker_connection_retry_on_startup=True,
 )
 
-celery_app.autodiscover_tasks(["app.tasks"])
+celery_app.autodiscover_tasks(["app.ingestion", "app.rag"])

@@ -4,10 +4,12 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from app.models.chat import ChatMessage, ChatThread
-from app.models.document import Document, DocumentArtifact, DocumentChunk
-from app.models.enums import ChatMessageRole, DocumentStatus
-from app.models.project import Project
+from app.chat.models import ChatMessage, ChatThread
+from app.documents.models import Document, DocumentArtifact
+from app.rag.models import DocumentChunk
+from app.chat.enums import ChatMessageRole
+from app.documents.enums import DocumentStatus
+from app.projects.models import Project
 from app.utils.sanitization import strip_nul_chars
 
 

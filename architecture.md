@@ -86,21 +86,23 @@ This package is the product backend.
 
 - `main.py`: creates the FastAPI app, configures CORS for local frontend development, initializes the LangGraph checkpointer/graph during lifespan, and starts OCR runtime verification when configured.
 - `api/router.py`: registers project, document, and chat routers under the configured API prefix.
-- `api/routes/projects.py`: project CRUD, project document listing, PDF upload, and linking/removing existing documents.
-- `api/routes/documents.py`: global document listing/lookup, PDF download, OCR retry, and selection resolution.
-- `api/routes/chat.py`: chat thread CRUD, message listing, new-run SSE streaming, latest-assistant rerun streaming, and latest-human edit streaming.
 - `core/config.py`: environment-driven settings for database, pgvector dimensions, embeddings, LLM routing, Redis/Celery, OCR runtime, and task time limits.
 - `db/session.py`: async SQLAlchemy engine/session factory.
 - `db/types.py`: pgvector type helper plus NUL-stripping string/text/JSON bind types.
+- `db/models.py`: central ORM model registry imported by Alembic, tests, FastAPI startup, and Celery startup so SQLAlchemy mapper metadata is populated intentionally.
 - App-domain packages:
-  - `ingestion/`: upload registration, OCR execution, OCR runtime management, and OCR task implementation.
-  - `statements/`: statement extraction orchestration and statement task implementation.
-  - `rag/`: embedding model access, indexing orchestration, chunk persistence, retrieval, and RAG task implementation.
+  - `projects/`: project models, schemas, repository, routes, upload/link/remove endpoints.
+  - `documents/`: document models, status enum, schemas, repository, routes, PDF bytes, OCR retry, and selection endpoint wiring.
+  - `chat/`: chat models, enum, schemas, repository, routes, and `graph/` runtime.
+  - `ingestion/`: upload registration, OCR execution, OCR runtime management, statement extraction orchestration, and OCR/statement Celery tasks.
+  - `rag/`: chunk model, embedding model access, indexing orchestration, chunk persistence, retrieval, and RAG task implementation.
   - `selection/`: PDF selection-to-OCR-markdown resolution.
+  - `alignment/`: cached selection-alignment index build/currentness service.
+  - `shared/`: cross-cutting Pydantic primitives such as ORM serialization and geometry rectangles.
 
 The REST surface is deliberately product-oriented. Public routes currently cover project/document management, PDF bytes, selection resolution, and chat. Statement extraction and RAG indexing are implemented as app-domain services/tasks rather than standalone public API routes.
 
-### 2.3 Domain Model and Persistence (`models`, `repositories`, `schemas`)
+### 2.3 Domain Model and Persistence
 
 The application model centers on projects, documents, artifacts, chunks, and chat.
 
@@ -133,11 +135,12 @@ Document statuses are explicit and reflect partial progress/failure:
 - `indexing_failed`
 
 Repository classes keep persistence logic out of route handlers:
-- `repositories/projects.py`: project CRUD and project/document membership.
-- `repositories/documents.py`: document/artifact creation, OCR persistence, statement persistence, and project-id lookup.
-- `repositories/chat.py`: thread/message CRUD, message update/delete for edit/regenerate, and thread timestamp updates.
+- `projects/repository.py`: project CRUD and project/document membership.
+- `documents/repository.py`: document/artifact creation, OCR persistence, statement persistence, selection-alignment persistence, and project-id lookup.
+- `chat/repository.py`: thread/message CRUD, message update/delete for edit/regenerate, and thread timestamp updates.
+- `rag/repository.py`: chunk replacement and RAG manifest persistence.
 
-Pydantic schemas under `app/schemas/` define route contracts for projects, documents, chat, common ORM serialization, and PDF selection payloads.
+Pydantic schemas live with their owning domains: `projects/schemas.py`, `documents/schemas.py`, `chat/schemas.py`, `ingestion/schemas.py`, and `selection/schemas.py`. Shared schema primitives live in `shared/schemas.py`. Domain package roots are intentionally not public export surfaces; imports should target concrete modules such as `app.documents.schemas` or `app.ingestion.tasks`.
 
 ### 2.4 Upload, OCR, Statement, and Indexing Jobs
 
@@ -160,8 +163,8 @@ The runtime document lifecycle is split across product-domain app packages and C
   - builds and stores `selection_alignment_json` when possible
   - stores OCR markdown/blocks and transitions to `ocr_ready`
 
-- `statements/service.py`:
-  - `StatementPipelineService.run_statement_pipeline(...)` reads OCR artifacts, calls the in-memory statement pipeline, stores resolved statements, clears legacy statement highlights, and transitions to `statements_ready`
+- `ingestion/statements.py`:
+  - `StatementExtractionService.run_statement_extraction(...)` reads OCR artifacts, calls the in-memory statement pipeline, stores resolved statements, clears legacy statement highlights, and transitions to `statements_ready`
 
 - `rag/indexing.py` and `rag/repository.py`:
   - `RAGIndexingService.run_rag_chunking(...)` reads OCR/resolved statements, creates retrieval chunks and a manifest, embeds chunks, stores `DocumentChunk` rows, and transitions to `indexed`
@@ -169,17 +172,15 @@ The runtime document lifecycle is split across product-domain app packages and C
 - `ingestion/tasks.py`:
   - Celery OCR task
   - optionally enqueues statement extraction after OCR when extraction config is supplied
-
-- `statements/tasks.py` and `rag/tasks.py`:
   - Celery statement extraction task
+
+- `rag/tasks.py`:
   - Celery RAG/indexing task
   - transitions failures to `statement_failed` or `indexing_failed`
 
-- `tasks/document_ocr.py` and `tasks/document_pipeline.py`:
-  - compatibility shims that preserve the existing Celery task names used by workers and route configuration
-
 - `celery_app.py`:
   - Celery configuration and queue routing.
+  - Task routing uses `Settings.worker_queue_name`, which prefers `DOCUMENT_PIPELINE_QUEUE_NAME` and falls back to the legacy `OCR_QUEUE_NAME`.
 
 The current Docker Compose setup runs PostgreSQL, Redis, the OCR container, and a Celery worker. FastAPI and the frontend are run separately during local development.
 
@@ -199,7 +200,7 @@ This package contains reusable, in-memory document transformations.
 
 This library does not know about SQLAlchemy or Celery. App-domain services pass OCR inputs in and persist returned dictionaries/chunks.
 
-### 2.6 LangGraph Chat Runtime (`backend/app/langgraph`)
+### 2.6 LangGraph Chat Runtime (`backend/app/chat/graph`)
 
 This package powers scoped document chat.
 
@@ -292,59 +293,60 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   ├── celery_app.py                          # Celery app config
 │   │   ├── api/
 │   │   │   ├── dependencies.py                    # DB session dependency
-│   │   │   ├── router.py                          # route registration
-│   │   │   └── routes/
-│   │   │       ├── projects.py                    # project CRUD, upload, links
-│   │   │       ├── documents.py                   # documents, PDF bytes, retry, selection
-│   │   │       └── chat.py                        # threads/messages/SSE edit/rerun/run
+│   │   │   └── router.py                          # route registration
 │   │   ├── core/
 │   │   │   └── config.py                          # env-driven settings
 │   │   ├── db/
 │   │   │   ├── base.py                            # ORM base/mixins
+│   │   │   ├── models.py                          # central ORM import registry
 │   │   │   ├── session.py                         # async engine/session factory
 │   │   │   └── types.py                           # pgvector + NUL-stripping types
-│   │   ├── langgraph/
-│   │   │   ├── chat_model.py                      # ChatLiteLLM factory/test model
-│   │   │   ├── checkpointer.py                    # Postgres/memory checkpointer
-│   │   │   ├── pdf_chat.py                        # StateGraph agent/tool loop
-│   │   │   ├── scope.py                           # scope dataclass/helpers
-│   │   │   ├── tools.py                           # scoped retrieval/document tools
-│   │   │   ├── types.py                           # PdfChatContext and selection types
-│   │   │   └── webapp.py                          # FastAPI bridge for LangGraph runtime
-│   │   ├── models/
-│   │   │   ├── project.py                         # Project and ProjectDocument
-│   │   │   ├── document.py                        # Document, Artifact, Chunk
-│   │   │   ├── chat.py                            # ChatThread, ChatMessage
-│   │   │   └── enums.py                           # document/chat enums
-│   │   ├── repositories/
-│   │   │   ├── projects.py
-│   │   │   ├── documents.py
-│   │   │   └── chat.py
+│   │   ├── alignment/
+│   │   │   └── service.py                         # selection-alignment build/cache service
+│   │   ├── chat/
+│   │   │   ├── enums.py                           # chat enums
+│   │   │   ├── models.py                          # ChatThread, ChatMessage
+│   │   │   ├── repository.py                      # thread/message persistence
+│   │   │   ├── routes.py                          # threads/messages/SSE edit/rerun/run
+│   │   │   ├── schemas.py                         # chat route contracts
+│   │   │   └── graph/
+│   │   │       ├── chat_model.py                  # ChatLiteLLM factory/test model
+│   │   │       ├── checkpointer.py                # Postgres/memory checkpointer
+│   │   │       ├── pdf_chat.py                    # StateGraph agent/tool loop
+│   │   │       ├── scope.py                       # scope dataclass/helpers
+│   │   │       ├── tools.py                       # scoped retrieval/document tools
+│   │   │       ├── types.py                       # PdfChatContext and selection types
+│   │   │       └── webapp.py                      # FastAPI bridge for LangGraph runtime
+│   │   ├── documents/
+│   │   │   ├── enums.py                           # document status enum
+│   │   │   ├── models.py                          # Document and DocumentArtifact
+│   │   │   ├── repository.py                      # document/artifact persistence
+│   │   │   ├── routes.py                          # documents, PDF bytes, retry, selection
+│   │   │   └── schemas.py                         # document route contracts
 │   │   ├── ingestion/
 │   │   │   ├── ingest.py                          # upload/link/retry/enqueue
 │   │   │   ├── ocr.py                             # GLM-OCR execution/persistence
 │   │   │   ├── runtime.py                         # OCR Docker/runtime management
-│   │   │   └── tasks.py                           # OCR Celery task implementation
-│   │   ├── statements/
-│   │   │   ├── service.py                         # statement pipeline orchestration
-│   │   │   └── tasks.py                           # statement Celery task implementation
+│   │   │   ├── schemas.py                         # extraction pipeline config
+│   │   │   ├── statements.py                      # statement extraction orchestration
+│   │   │   └── tasks.py                           # OCR and statement Celery tasks
+│   │   ├── projects/
+│   │   │   ├── models.py                          # Project and ProjectDocument
+│   │   │   ├── repository.py                      # project/member persistence
+│   │   │   ├── routes.py                          # project CRUD, upload, links
+│   │   │   └── schemas.py                         # project route contracts
 │   │   ├── rag/
+│   │   │   ├── models.py                          # DocumentChunk
 │   │   │   ├── embeddings.py                      # sentence-transformers embeddings
 │   │   │   ├── indexing.py                        # RAG indexing orchestration
 │   │   │   ├── repository.py                      # chunk/manifest persistence
 │   │   │   ├── retrieval.py                       # vector retrieval
 │   │   │   └── tasks.py                           # RAG Celery task implementation
 │   │   ├── selection/
-│   │   │   └── resolution.py                      # PDF selection to OCR markdown
-│   │   ├── schemas/
-│   │   │   ├── common.py
-│   │   │   ├── projects.py
-│   │   │   ├── documents.py
-│   │   │   ├── selection.py
-│   │   │   └── chat.py
-│   │   ├── tasks/
-│   │   │   ├── document_ocr.py                    # OCR task compatibility exports
-│   │   │   └── document_pipeline.py               # statement/RAG task compatibility exports
+│   │   │   ├── resolution.py                      # PDF selection to OCR markdown
+│   │   │   └── schemas.py                         # selection route contracts
+│   │   ├── shared/
+│   │   │   └── schemas.py                         # ORMModel and Rect primitives
 │   │   └── utils/
 │   │       └── sanitization.py                    # recursive NUL stripping
 │   ├── doc_processing/
@@ -440,7 +442,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 
 4. Statement extraction:
 - `process_document_statements_task` sets `statements_pending`.
-- `StatementPipelineService.run_statement_pipeline(...)` calls the in-memory statement pipeline.
+- `StatementExtractionService.run_statement_extraction(...)` calls the in-memory statement pipeline.
 - Resolved statements and attached offsets/regions are stored in `resolved_statements_json`.
 - Status moves to `statements_ready`; the task enqueues RAG indexing.
 
@@ -544,7 +546,8 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 ### 4.6 Boundaries
 
 - Frontend state is optimistic and user-facing; FastAPI/database state is authoritative.
-- `app/ingestion`, `app/statements`, `app/rag`, and `app/selection` bridge route/task orchestration to persistence and domain libraries.
+- App-domain packages own their models, schemas, repositories, routes, services, and tasks; code should import concrete modules rather than package-root re-exports.
+- `app/ingestion`, `app/rag`, `app/selection`, and `app/alignment` bridge route/task orchestration to persistence and domain libraries.
 - `doc_processing/document_pipeline` should remain free of database, Celery, and HTTP dependencies.
 - Chat tools are scoped by project/document context and should not perform global document search.
 - Research stages communicate through stable file artifacts; product runtime communicates through database records and SSE.
@@ -597,10 +600,10 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 
 ### 5.4 Architectural Patterns
 
-- Layered architecture:
+- Domain-oriented app architecture:
   - shared parsing/evaluation libraries
   - runtime document transformations
-  - DB-backed app-domain services/repositories/tasks
+  - DB-backed app-domain packages with colocated models, schemas, repositories, routes, services, and tasks
   - FastAPI routes and LangGraph tools
   - Next.js reader UI
 - Repository pattern for database access.

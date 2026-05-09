@@ -7,18 +7,24 @@ from uuid import UUID
 from app.celery_app import celery_app
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.documents.enums import DocumentStatus
+from app.documents.repository import update_document_status
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
-from app.models.enums import DocumentStatus
-from app.repositories.documents import update_document_status
-from app.statements.tasks import enqueue_document_statements
+from app.ingestion.schemas import ExtractionPipelineConfig
+from app.ingestion.statements import StatementExtractionService
+from app.rag.tasks import enqueue_document_rag
+from doc_processing.document_pipeline.contracts import (
+    ExtractionConfig,
+    StatementPipelineConfig as StatementPipelineContractConfig,
+)
 
 
 settings = get_settings()
 
 
 @celery_app.task(
-    name="app.tasks.document_ocr.process_document_ocr_task",
+    name="app.ingestion.tasks.process_document_ocr_task",
     soft_time_limit=settings.ocr_task_soft_time_limit_seconds,
     time_limit=settings.ocr_task_time_limit_seconds,
     lazy=False,
@@ -49,5 +55,63 @@ def process_document_ocr_task(document_id: str, extraction_config: dict[str, Any
 def enqueue_document_ocr(document_id: UUID | str, extraction_config: dict[str, Any] | None = None) -> None:
     process_document_ocr_task.apply_async(
         args=[str(document_id), extraction_config],
-        queue=settings.ocr_queue_name,
+        queue=settings.worker_queue_name,
+    )
+
+
+def _normalize_extraction_config(config: dict[str, Any] | None) -> ExtractionPipelineConfig:
+    payload = config or {}
+    return ExtractionPipelineConfig.model_validate(payload)
+
+
+def _build_statement_pipeline_config(config: ExtractionPipelineConfig) -> StatementPipelineContractConfig:
+    statement_config = StatementPipelineContractConfig(extraction_chunk_limit=config.chunk_limit)
+    statement_config.extraction = ExtractionConfig(
+        api_key=config.api_key,
+        base_url=config.base_url,
+        model=config.model,
+        concurrency=1,
+        delay_seconds=0,
+        delay_after_request=0,
+    )
+    return statement_config
+
+
+async def process_document_statements(
+    document_id: UUID | str,
+    extraction_config: dict[str, Any] | None = None,
+) -> None:
+    session_factory = get_session_factory()
+    document_uuid = UUID(str(document_id))
+    try:
+        await update_document_status(session_factory, document_uuid, DocumentStatus.statements_pending)
+        parsed_config = _normalize_extraction_config(extraction_config)
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_uuid,
+            config=_build_statement_pipeline_config(parsed_config),
+        )
+    except Exception:
+        await update_document_status(session_factory, document_uuid, DocumentStatus.statement_failed)
+        raise
+    try:
+        enqueue_document_rag(document_uuid)
+    except Exception:
+        await update_document_status(session_factory, document_uuid, DocumentStatus.indexing_failed)
+        raise
+
+
+@celery_app.task(
+    name="app.ingestion.tasks.process_document_statements_task",
+    soft_time_limit=settings.statement_task_soft_time_limit_seconds,
+    time_limit=settings.statement_task_time_limit_seconds,
+    lazy=False,
+)
+def process_document_statements_task(document_id: str, extraction_config: dict[str, Any] | None = None) -> None:
+    asyncio.run(process_document_statements(document_id, extraction_config))
+
+
+def enqueue_document_statements(document_id: UUID | str, extraction_config: dict[str, Any] | None) -> None:
+    process_document_statements_task.apply_async(
+        args=[str(document_id), extraction_config],
+        queue=settings.worker_queue_name,
     )

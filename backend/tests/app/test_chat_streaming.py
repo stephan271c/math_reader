@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Tool
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.langgraph.pdf_chat import create_pdf_chat_agent
+from app.chat.graph.pdf_chat import create_pdf_chat_agent
 
 
 def _sse_events(body: str) -> list[tuple[str, str]]:

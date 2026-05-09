@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID, uuid4
 
-from app.models.document import Document
-from app.models.enums import DocumentStatus
-from app.repositories.documents import DocumentsRepository
+from app.documents.models import Document
+from app.documents.enums import DocumentStatus
+from app.documents.repository import DocumentsRepository
 from app.ingestion.tasks import enqueue_document_ocr, process_document_ocr_task
 
 

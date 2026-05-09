@@ -5,8 +5,8 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from app.models.document import Document, DocumentArtifact
-from app.models.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.documents.enums import DocumentStatus
 from doc_processing.document_pipeline.selection_alignment import SELECTION_ALIGNMENT_VERSION
 
 
@@ -465,7 +465,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
     client,
     session_factory,
 ) -> None:
-    import app.selection.resolution as selection_resolution_module
+    import app.alignment.service as alignment_service_module
 
     async with session_factory() as session:
         document = Document(
@@ -490,7 +490,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         document_id = document.id
 
     calls: list[str] = []
-    original_builder = selection_resolution_module.build_selection_alignment_index
+    original_builder = alignment_service_module.build_selection_alignment_index
 
     def fake_builder(**kwargs):
         calls.append(kwargs["document_id"])
@@ -516,7 +516,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             ],
         }
 
-    selection_resolution_module.build_selection_alignment_index = fake_builder
+    alignment_service_module.build_selection_alignment_index = fake_builder
     try:
         response = await client.post(
             f"/api/v1/documents/{document_id}/selection/resolve",
@@ -531,7 +531,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             },
         )
     finally:
-        selection_resolution_module.build_selection_alignment_index = original_builder
+        alignment_service_module.build_selection_alignment_index = original_builder
 
     assert response.status_code == 200
     payload = response.json()

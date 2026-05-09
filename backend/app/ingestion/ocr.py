@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
@@ -8,16 +9,12 @@ from uuid import UUID
 from glmocr import GlmOcr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.alignment.service import AlignmentIndexService
 from app.core.config import Settings, get_settings
-from app.models.enums import DocumentStatus
-from app.repositories.documents import DocumentsRepository
+from app.documents.enums import DocumentStatus
+from app.documents.repository import DocumentsRepository
 from app.ingestion.runtime import OcrRuntimeManager
 from app.utils.sanitization import strip_nul_chars
-from doc_processing.document_pipeline.selection_alignment import (
-    build_selection_alignment_index,
-)
-
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -92,14 +89,12 @@ class DocumentOcrService:
         # Build selection alignment index defensively.
         alignment: dict | None = None
         try:
-            alignment = await asyncio.to_thread(
-                build_selection_alignment_index,
+            alignment = await AlignmentIndexService().build_index(
                 document_id=str(document_id),
                 markdown_text=markdown,
                 ocr_blocks=blocks,
                 source_pdf=source_pdf,
             )
-            alignment = strip_nul_chars(alignment)
         except Exception:
             logger.warning(
                 "Failed to build selection alignment for document %s; storing OCR without alignment.",

@@ -5,8 +5,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
-from app.models.document import Document, DocumentArtifact
-from app.models.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.documents.enums import DocumentStatus
 from app.ingestion.ocr import DocumentOcrService
 
 

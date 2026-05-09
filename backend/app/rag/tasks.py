@@ -6,9 +6,9 @@ from uuid import UUID
 from app.celery_app import celery_app
 from app.core.config import get_settings
 from app.db.session import get_session_factory
-from app.models.enums import DocumentStatus
+from app.documents.enums import DocumentStatus
+from app.documents.repository import update_document_status
 from app.rag.indexing import RAGIndexingService
-from app.repositories.documents import update_document_status
 from doc_processing.document_pipeline.contracts import RAGChunkingConfig
 
 
@@ -30,7 +30,7 @@ async def process_document_rag(document_id: UUID | str) -> None:
 
 
 @celery_app.task(
-    name="app.tasks.document_pipeline.process_document_rag_task",
+    name="app.rag.tasks.process_document_rag_task",
     soft_time_limit=settings.rag_task_soft_time_limit_seconds,
     time_limit=settings.rag_task_time_limit_seconds,
     lazy=False,
@@ -42,5 +42,5 @@ def process_document_rag_task(document_id: str) -> None:
 def enqueue_document_rag(document_id: UUID | str) -> None:
     process_document_rag_task.apply_async(
         args=[str(document_id)],
-        queue=settings.ocr_queue_name,
+        queue=settings.worker_queue_name,
     )

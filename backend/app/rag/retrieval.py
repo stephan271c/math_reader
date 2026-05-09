@@ -8,7 +8,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.document import DocumentChunk
+from app.rag.models import DocumentChunk
 from app.rag.embeddings import embed_query
 
 

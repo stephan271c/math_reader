@@ -3,10 +3,11 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import app.db.models  # noqa: F401
 from app.api.router import api_router
+from app.chat.graph.checkpointer import generate_checkpointer
+from app.chat.graph.pdf_chat import create_pdf_chat_agent
 from app.core.config import Settings, get_settings
-from app.langgraph.checkpointer import generate_checkpointer
-from app.langgraph.pdf_chat import create_pdf_chat_agent
 from app.ingestion.runtime import OcrRuntimeManager
 
 

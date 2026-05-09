@@ -8,7 +8,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-import app.models  # noqa: F401
+import app.db.models  # noqa: F401
 from app.api.dependencies import get_session
 from app.core.config import get_settings
 from app.db.base import Base

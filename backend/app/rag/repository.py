@@ -7,9 +7,10 @@ from uuid import UUID
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.document import Document, DocumentChunk
-from app.models.enums import DocumentStatus
-from app.repositories.documents import DocumentsRepository
+from app.documents.models import Document
+from app.documents.enums import DocumentStatus
+from app.documents.repository import DocumentsRepository
+from app.rag.models import DocumentChunk
 
 
 class RAGRepository:

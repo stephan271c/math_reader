@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import logging
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -10,17 +8,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.document import Document
-from app.repositories.documents import DocumentsRepository
-from app.schemas.selection import SelectionPageRequest
-from doc_processing.document_pipeline.selection_alignment import (
-    SELECTION_ALIGNMENT_VERSION,
-    build_selection_alignment_index,
-    selection_alignment_is_current,
-)
+from app.alignment.service import AlignmentIndexService
+from app.documents.models import Document
+from app.selection.schemas import SelectionPageRequest
 from doc_processing.document_pipeline.pdf_line_index import normalize_geometry_match_text
-
-logger = logging.getLogger(__name__)
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _RAW_EDGE_MIN_MATCH_TOKENS = 3
@@ -551,37 +542,10 @@ class SelectionResolutionService:
         if artifact is None or artifact.ocr_markdown is None or artifact.ocr_blocks_json is None:
             return self._raw_fallback(document.id, raw_text)
 
-        alignment = artifact.selection_alignment_json
-
-        # Lazy rebuild if absent or stale or older version.
-        if not selection_alignment_is_current(
-            alignment,
-            markdown_text=artifact.ocr_markdown,
-            ocr_blocks=artifact.ocr_blocks_json,
-            source_pdf=artifact.source_pdf,
-        ) or alignment.get("version") != SELECTION_ALIGNMENT_VERSION:
-            try:
-                alignment = await asyncio.to_thread(
-                    build_selection_alignment_index,
-                    document_id=str(document.id),
-                    markdown_text=artifact.ocr_markdown,
-                    ocr_blocks=artifact.ocr_blocks_json,
-                    source_pdf=artifact.source_pdf,
-                )
-                # Persist the rebuilt index.
-                repo = DocumentsRepository(session)
-                await repo.store_selection_alignment(
-                    document_id=document.id,
-                    selection_alignment_json=alignment,
-                )
-                await session.commit()
-            except Exception:
-                logger.warning(
-                    "Failed to rebuild selection alignment for document %s",
-                    document.id,
-                    exc_info=True,
-                )
-                alignment = None
+        alignment = await AlignmentIndexService().get_current_index(
+            document=document,
+            session=session,
+        )
 
         if alignment is not None:
             result = _resolve_from_alignment_index(

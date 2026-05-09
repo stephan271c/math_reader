@@ -5,10 +5,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models.enums import DocumentStatus
+from app.documents.enums import DocumentStatus
 from app.rag.embeddings import embed_texts
 from app.rag.repository import RAGRepository
-from app.repositories.documents import DocumentsRepository
+from app.documents.repository import DocumentsRepository
 from doc_processing.document_pipeline.contracts import RAGChunkingConfig
 from doc_processing.document_pipeline.rag_chunking import run_rag_chunking
 

@@ -5,10 +5,11 @@ from uuid import uuid4
 import pymupdf
 from sqlalchemy import select
 
-from app.models.document import Document, DocumentArtifact, DocumentChunk
-from app.models.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.rag.models import DocumentChunk
+from app.documents.enums import DocumentStatus
 from app.rag.indexing import RAGIndexingService
-from app.statements.service import StatementPipelineService
+from app.ingestion.statements import StatementExtractionService
 from doc_processing.document_pipeline.contracts import RAGChunkingConfig, StatementPipelineConfig
 from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
 
@@ -64,12 +65,12 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
         }
 
     monkeypatch.setattr(
-        "app.statements.service.run_statement_pipeline_async",
+        "app.ingestion.statements.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
     )
 
-    service = StatementPipelineService(session_factory)
-    result = await service.run_statement_pipeline(
+    service = StatementExtractionService(session_factory)
+    result = await service.run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
     )
@@ -112,11 +113,11 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         }
 
     monkeypatch.setattr(
-        "app.statements.service.run_statement_pipeline_async",
+        "app.ingestion.statements.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
     )
 
-    await StatementPipelineService(session_factory).run_statement_pipeline(
+    await StatementExtractionService(session_factory).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
     )
