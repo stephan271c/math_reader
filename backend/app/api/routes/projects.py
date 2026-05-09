@@ -13,7 +13,7 @@ from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
 from app.schemas.documents import DocumentRead, ExtractionPipelineConfig, LinkExistingDocumentsRequest
 from app.schemas.projects import ProjectCreate, ProjectRead, ProjectUpdate
-from app.services.document_ingest import DocumentIngestService
+from app.ingestion.ingest import DocumentIngestService
 
 router = APIRouter()
 

@@ -23,7 +23,7 @@ from app.langgraph.scope import extract_scope
 from app.langgraph.types import PdfChatContext, SelectionInput
 from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
-from app.services.embedding import embed_query
+from app.rag.embeddings import embed_query
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):

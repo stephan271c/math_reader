@@ -7,7 +7,7 @@ from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.langgraph.checkpointer import generate_checkpointer
 from app.langgraph.pdf_chat import create_pdf_chat_agent
-from app.services.ocr_runtime import OcrRuntimeManager
+from app.ingestion.runtime import OcrRuntimeManager
 
 
 @asynccontextmanager

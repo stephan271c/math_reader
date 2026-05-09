@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.models.document import Document, DocumentArtifact
 from app.models.enums import DocumentStatus
-from app.services.document_ocr import DocumentOcrService
+from app.ingestion.ocr import DocumentOcrService
 
 
 class _FakeRuntimeManager:
@@ -69,7 +69,7 @@ async def test_document_ocr_service_persists_results(session_factory, monkeypatc
     document_id = uuid4()
     await _seed_document(session_factory, document_id)
 
-    monkeypatch.setattr("app.services.document_ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     runtime_manager = _FakeRuntimeManager()
     service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
 
@@ -96,7 +96,7 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     document_id = uuid4()
     await _seed_document(session_factory, document_id)
 
-    monkeypatch.setattr("app.services.document_ocr.GlmOcr", _FailingParser)
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _FailingParser)
     service = DocumentOcrService(session_factory, runtime_manager=_FakeRuntimeManager())
 
     try:

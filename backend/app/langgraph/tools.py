@@ -18,7 +18,7 @@ from app.langgraph.types import (
 )
 from app.models.document import Document
 from app.repositories.projects import ProjectsRepository
-from app.services.retrieval import RetrievalResult, RetrievalService
+from app.rag.retrieval import RetrievalResult, RetrievalService
 
 
 def context_to_scope(context: PdfChatContext | None) -> ChatScope:

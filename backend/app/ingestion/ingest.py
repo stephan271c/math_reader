@@ -15,7 +15,7 @@ from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
 from app.repositories.projects import ProjectsRepository
 from app.schemas.documents import ExtractionPipelineConfig
-from app.tasks.document_ocr import enqueue_document_ocr
+from app.ingestion.tasks import enqueue_document_ocr
 
 
 logger = logging.getLogger(__name__)

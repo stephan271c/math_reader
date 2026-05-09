@@ -7,7 +7,8 @@ from sqlalchemy import select
 
 from app.models.document import Document, DocumentArtifact, DocumentChunk
 from app.models.enums import DocumentStatus
-from app.services.document_pipeline import DocumentPipelineService
+from app.rag.indexing import RAGIndexingService
+from app.statements.service import StatementPipelineService
 from doc_processing.document_pipeline.contracts import RAGChunkingConfig, StatementPipelineConfig
 from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
 
@@ -63,11 +64,11 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
         }
 
     monkeypatch.setattr(
-        "app.services.document_pipeline.run_statement_pipeline_async",
+        "app.statements.service.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
     )
 
-    service = DocumentPipelineService(session_factory)
+    service = StatementPipelineService(session_factory)
     result = await service.run_statement_pipeline(
         document_id=document_id,
         config=StatementPipelineConfig(),
@@ -111,11 +112,11 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         }
 
     monkeypatch.setattr(
-        "app.services.document_pipeline.run_statement_pipeline_async",
+        "app.statements.service.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
     )
 
-    await DocumentPipelineService(session_factory).run_statement_pipeline(
+    await StatementPipelineService(session_factory).run_statement_pipeline(
         document_id=document_id,
         config=StatementPipelineConfig(),
     )
@@ -131,7 +132,7 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert stored["summary"]["note"] == "badchar"
 
 
-async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> None:
+async def test_document_pipeline_service_stores_rag_chunks(session_factory, monkeypatch) -> None:
     document_id = uuid4()
     statement = "Theorem 1. For every epsilon there exists delta."
     document = pymupdf.open()
@@ -175,7 +176,12 @@ async def test_document_pipeline_service_stores_rag_chunks(session_factory) -> N
         source_pdf=source_pdf,
     )
 
-    service = DocumentPipelineService(session_factory)
+    monkeypatch.setattr(
+        "app.rag.indexing.embed_texts",
+        lambda texts: [[0.1] * 1024 for _ in texts],
+    )
+
+    service = RAGIndexingService(session_factory)
     result = await service.run_rag_chunking(
         document_id=document_id,
         config=RAGChunkingConfig(model="test-model", max_chars=120, min_chunk_chars=20),

@@ -5,7 +5,7 @@ import subprocess
 import requests
 
 from app.core.config import Settings
-from app.services.ocr_runtime import OcrRuntimeManager
+from app.ingestion.runtime import OcrRuntimeManager
 
 
 class _FakeResponse:
@@ -52,9 +52,9 @@ def test_ocr_runtime_manager_builds_runs_and_waits(monkeypatch) -> None:
             return _FakeResponse(200)
         return _FakeResponse(200, {"data": [{"id": "glm-ocr"}]})
 
-    monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
-    monkeypatch.setattr("app.services.ocr_runtime.requests.get", fake_get)
-    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+    monkeypatch.setattr("app.ingestion.runtime.requests.get", fake_get)
+    monkeypatch.setattr("app.ingestion.runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -110,12 +110,12 @@ def test_ocr_runtime_manager_starts_existing_stopped_container(monkeypatch) -> N
             raise requests.ConnectionError("not running yet")
         return _FakeResponse(200, {"data": [{"id": "glm-ocr"}]})
 
-    monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
     monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.get",
+        "app.ingestion.runtime.requests.get",
         lambda url, timeout: raise_once_then_ready(),
     )
-    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
+    monkeypatch.setattr("app.ingestion.runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -162,12 +162,12 @@ def test_ocr_runtime_manager_recreates_existing_container_without_gpu(monkeypatc
             raise requests.ConnectionError("not running yet")
         return _FakeResponse(200, {"data": [{"id": "glm-ocr"}]})
 
-    monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
     monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.get",
+        "app.ingestion.runtime.requests.get",
         lambda url, timeout: raise_once_then_ready(),
     )
-    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
+    monkeypatch.setattr("app.ingestion.runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -193,12 +193,12 @@ def test_ocr_runtime_manager_reuses_ready_runtime_before_managing_container(monk
         commands.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
     monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.get",
+        "app.ingestion.runtime.requests.get",
         lambda url, timeout: _FakeResponse(200, {"data": [{"id": "glm-ocr"}]}),
     )
-    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _ok_post)
+    monkeypatch.setattr("app.ingestion.runtime.requests.post", _ok_post)
 
     manager = OcrRuntimeManager(
         Settings(
@@ -221,12 +221,12 @@ def test_ocr_runtime_manager_can_skip_generation_probe_for_app_startup(monkeypat
         commands.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr("app.services.ocr_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
     monkeypatch.setattr(
-        "app.services.ocr_runtime.requests.get",
+        "app.ingestion.runtime.requests.get",
         lambda url, timeout: _FakeResponse(200, {"data": [{"id": "glm-ocr"}]}),
     )
-    monkeypatch.setattr("app.services.ocr_runtime.requests.post", _fail_post)
+    monkeypatch.setattr("app.ingestion.runtime.requests.post", _fail_post)
 
     manager = OcrRuntimeManager(
         Settings(

@@ -12,8 +12,8 @@ from app.schemas.selection import (
     ResolvedSelectionResponse,
     SelectionResolveRequest,
 )
-from app.services.document_ingest import DocumentIngestService, DocumentOcrEnqueueError
-from app.services.selection_resolution import SelectionResolutionService
+from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
+from app.selection.resolution import SelectionResolutionService
 
 router = APIRouter()
 

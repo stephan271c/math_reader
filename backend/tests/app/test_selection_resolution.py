@@ -7,7 +7,7 @@ import pytest
 
 from app.schemas.common import Rect
 from app.schemas.selection import SelectionPageRequest
-from app.services.selection_resolution import (
+from app.selection.resolution import (
     SelectionResolutionService,
     _resolve_from_alignment_index,
 )

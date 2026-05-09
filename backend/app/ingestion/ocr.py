@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
-from app.services.ocr_runtime import OcrRuntimeManager
+from app.ingestion.runtime import OcrRuntimeManager
 from app.utils.sanitization import strip_nul_chars
 from doc_processing.document_pipeline.selection_alignment import (
     build_selection_alignment_index,

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import DocumentChunk
-from app.services.embedding import embed_query
+from app.rag.embeddings import embed_query
 
 
 @dataclass(slots=True)

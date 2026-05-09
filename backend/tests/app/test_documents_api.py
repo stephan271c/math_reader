@@ -12,7 +12,7 @@ from doc_processing.document_pipeline.selection_alignment import SELECTION_ALIGN
 
 async def test_upload_persists_document_and_artifact(client, session_factory, pdf_bytes: bytes) -> None:
     enqueued: list[tuple[str, dict | None]] = []
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = (
@@ -61,7 +61,7 @@ async def test_upload_persists_document_and_artifact(client, session_factory, pd
 
 async def test_upload_without_extraction_settings_enqueues_ocr_only(client, pdf_bytes: bytes) -> None:
     enqueued: list[tuple[str, dict | None]] = []
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = (
@@ -90,7 +90,7 @@ async def test_upload_without_extraction_settings_enqueues_ocr_only(client, pdf_
 
 async def test_upload_with_partial_extraction_settings_returns_422(client, pdf_bytes: bytes) -> None:
     enqueued: list[tuple[str, dict | None]] = []
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = (
@@ -121,7 +121,7 @@ async def test_upload_reports_enqueue_failure_after_saving_document(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
 
@@ -161,7 +161,7 @@ async def test_retry_document_ocr_reports_enqueue_failure(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
@@ -197,7 +197,7 @@ async def test_retry_document_ocr_requeues_failed_document(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     enqueued: list[tuple[str, dict | None]] = []
@@ -243,7 +243,7 @@ async def test_retry_document_ocr_with_partial_extraction_settings_returns_422(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     enqueued: list[tuple[str, dict | None]] = []
@@ -286,7 +286,7 @@ async def test_retry_document_ocr_enqueues_off_event_loop_thread(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     enqueued: list[str] = []
@@ -350,7 +350,7 @@ async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
 
 
 async def test_link_existing_document_into_new_project(client, pdf_bytes: bytes) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
@@ -379,7 +379,7 @@ async def test_link_existing_document_into_new_project(client, pdf_bytes: bytes)
 
 
 async def test_remove_project_document_unlinks_only_from_target_project(client, pdf_bytes: bytes) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
@@ -416,7 +416,7 @@ async def test_remove_project_document_unlinks_only_from_target_project(client, 
 
 
 async def test_get_document_pdf_returns_source_bytes(client, pdf_bytes: bytes) -> None:
-    import app.services.document_ingest as document_ingest_module
+    import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
@@ -465,7 +465,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
     client,
     session_factory,
 ) -> None:
-    import app.services.selection_resolution as selection_resolution_module
+    import app.selection.resolution as selection_resolution_module
 
     async with session_factory() as session:
         document = Document(

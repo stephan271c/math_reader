@@ -8,11 +8,13 @@ from app.core.config import get_settings
 from app.models.document import Document, DocumentArtifact
 from app.models.enums import DocumentStatus
 from app.repositories.documents import DocumentsRepository
-from app.tasks.document_pipeline import (
+from app.rag.tasks import (
     enqueue_document_rag,
-    enqueue_document_statements,
     process_document_rag,
     process_document_rag_task,
+)
+from app.statements.tasks import (
+    enqueue_document_statements,
     process_document_statements,
     process_document_statements_task,
 )
@@ -106,10 +108,10 @@ async def test_process_document_statements_task_uses_frontend_config_and_enqueue
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
-    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FakeService)
+    monkeypatch.setattr("app.statements.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.statements.tasks.StatementPipelineService", _FakeService)
     monkeypatch.setattr(
-        "app.tasks.document_pipeline.enqueue_document_rag",
+        "app.statements.tasks.enqueue_document_rag",
         lambda queued_document_id: captured.update({"queued_document_id": queued_document_id}),
     )
 
@@ -140,7 +142,7 @@ async def test_process_document_statements_task_marks_failed_on_invalid_config(
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
-    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.statements.tasks.get_session_factory", lambda: session_factory)
 
     try:
         await process_document_statements(
@@ -164,7 +166,7 @@ async def test_process_document_statements_task_marks_failed_on_missing_base_url
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
-    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.statements.tasks.get_session_factory", lambda: session_factory)
 
     try:
         await process_document_statements(
@@ -202,9 +204,9 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
     def fail_enqueue(document_id) -> None:
         raise ConnectionError("Redis is unavailable.")
 
-    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FakeService)
-    monkeypatch.setattr("app.tasks.document_pipeline.enqueue_document_rag", fail_enqueue)
+    monkeypatch.setattr("app.statements.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.statements.tasks.StatementPipelineService", _FakeService)
+    monkeypatch.setattr("app.statements.tasks.enqueue_document_rag", fail_enqueue)
 
     extraction_config = {
         "api_key": "frontend-key",
@@ -239,8 +241,8 @@ async def test_process_document_rag_task_marks_indexed_on_success(session_factor
                 await session.commit()
             return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
 
-    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FakeService)
+    monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
 
     await process_document_rag(str(document_id))
 
@@ -261,8 +263,8 @@ async def test_process_document_rag_task_marks_failed_on_exception(session_facto
         async def run_rag_chunking(self, *, document_id: UUID, config):
             raise RuntimeError("index failed")
 
-    monkeypatch.setattr("app.tasks.document_pipeline.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.tasks.document_pipeline.DocumentPipelineService", _FailingService)
+    monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FailingService)
 
     try:
         await process_document_rag(str(document_id))
