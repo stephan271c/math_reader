@@ -14,21 +14,21 @@ import json
 import logging
 from typing import Any
 
-from .document_layout import build_document_layout_context
-from .layout_region_types import (
+from doc_processing.layout.document_layout import build_document_layout_context
+from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     NormalizedToken,
     _normalize_tokens_with_spans,
     _token_values,
 )
-from .fragment_alignment import (
+from doc_processing.layout.fragment_alignment import (
     candidate_region_for_tokens,
     line_region_from_candidate,
     line_span_candidates_for_window,
     select_monotonic_line_candidates,
 )
-from .markdown_parsing import (
+from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
     split_markdown_sentences,
 )

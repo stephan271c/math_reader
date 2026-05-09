@@ -1,4 +1,4 @@
-from doc_processing.document_pipeline.contracts import ExtractionConfig
+from doc_processing.extraction.contracts import ExtractionConfig
 from project_paths import DATA_ROOT, PROJECT_ROOT, PROMPTS_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT, WORKSPACE_ROOT
 from doc_processing.statement_verifier.cli import build_parser as build_verifier_parser
 from doc_processing.statement_verifier.policy_eval import build_parser as build_policy_eval_parser

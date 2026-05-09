@@ -9,7 +9,7 @@ from app.db.session import get_session_factory
 from app.documents.enums import DocumentStatus
 from app.documents.repository import update_document_status
 from app.rag.indexing import RAGIndexingService
-from doc_processing.document_pipeline.contracts import RAGChunkingConfig
+from doc_processing.retrieval.contracts import RAGChunkingConfig
 
 
 settings = get_settings()

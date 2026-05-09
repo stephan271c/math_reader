@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.alignment.service import AlignmentIndexService
 from app.documents.models import Document
 from app.selection.schemas import SelectionPageRequest
-from doc_processing.document_pipeline.pdf_line_index import normalize_geometry_match_text
+from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _RAW_EDGE_MIN_MATCH_TOKENS = 3

@@ -11,7 +11,7 @@ from app.selection.resolution import (
     SelectionResolutionService,
     _resolve_from_alignment_index,
 )
-from doc_processing.document_pipeline.selection_alignment import (
+from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
 )

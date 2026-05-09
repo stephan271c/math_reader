@@ -1,6 +1,6 @@
 import unittest
 
-from doc_processing.document_pipeline.statement_offsets import (
+from doc_processing.extraction.statement_offsets import (
     find_statement_span,
     find_statement_start_offset,
 )

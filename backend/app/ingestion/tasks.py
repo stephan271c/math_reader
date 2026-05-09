@@ -14,7 +14,7 @@ from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import ExtractionPipelineConfig
 from app.ingestion.statements import StatementExtractionService
 from app.rag.tasks import enqueue_document_rag
-from doc_processing.document_pipeline.contracts import (
+from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig as StatementPipelineContractConfig,
 )

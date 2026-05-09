@@ -41,10 +41,3 @@ class StatementPipelineConfig:
     extraction_chunk_limit: int = _DEFAULT_CHUNK_LIMIT
     extraction: ExtractionConfig = field(default_factory=ExtractionConfig)
     enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
-
-
-@dataclass(slots=True)
-class RAGChunkingConfig:
-    model: str = _DEFAULT_MODEL
-    max_chars: int = 4_000
-    min_chunk_chars: int = 1_000

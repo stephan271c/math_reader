@@ -9,8 +9,8 @@ from app.documents.enums import DocumentStatus
 from app.rag.embeddings import embed_texts
 from app.rag.repository import RAGRepository
 from app.documents.repository import DocumentsRepository
-from doc_processing.document_pipeline.contracts import RAGChunkingConfig
-from doc_processing.document_pipeline.rag_chunking import run_rag_chunking
+from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
 
 class RAGIndexingService:

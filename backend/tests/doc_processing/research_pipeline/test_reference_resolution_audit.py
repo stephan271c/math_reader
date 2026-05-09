@@ -1,6 +1,6 @@
 import unittest
 
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.audit import (
+from doc_processing.references.audit import (
     _consume_exact_matches,
     _locator_similarity,
     _ordered_fuzzy_match,

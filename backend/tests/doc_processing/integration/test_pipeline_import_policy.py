@@ -8,20 +8,34 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DOC_PROCESSING_ROOT = PROJECT_ROOT / "doc_processing"
 PIPELINE_ROOT = DOC_PROCESSING_ROOT / "research_pipeline"
 LATEX_UTILS_ROOT = DOC_PROCESSING_ROOT / "latex_utils"
+APP_ROOT = PROJECT_ROOT / "app"
+DOCUMENT_PIPELINE_ROOT = DOC_PROCESSING_ROOT / "document_pipeline"
 
 
 def _iter_pipeline_python_files() -> list[Path]:
     return sorted(path for path in PIPELINE_ROOT.rglob("*.py") if path.is_file())
 
 
+def _iter_non_research_doc_processing_python_files() -> list[Path]:
+    return sorted(
+        path
+        for path in DOC_PROCESSING_ROOT.rglob("*.py")
+        if path.is_file() and PIPELINE_ROOT not in path.parents
+    )
+
+
+def _iter_app_python_files() -> list[Path]:
+    return sorted(path for path in APP_ROOT.rglob("*.py") if path.is_file())
+
+
 def _relative_path(path: Path) -> str:
     return str(path.relative_to(PROJECT_ROOT))
 
 
-def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
+def _collect_forbidden_imports(paths: list[Path], forbidden_prefixes: set[str]) -> list[str]:
     violations: list[str] = []
 
-    for path in _iter_pipeline_python_files():
+    for path in paths:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
         rel = _relative_path(path)
@@ -30,14 +44,42 @@ def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if name == "doc_processing.research_pipeline" or name.startswith("doc_processing.research_pipeline."):
+                    if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden_prefixes):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if module == "doc_processing.research_pipeline" or module.startswith("doc_processing.research_pipeline."):
+                if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden_prefixes):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
+    return violations
+
+
+def test_legacy_document_pipeline_package_is_absent() -> None:
+    assert not DOCUMENT_PIPELINE_ROOT.exists()
+
+
+def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_pipeline_python_files(),
+        {"doc_processing.research_pipeline"},
+    )
     assert not violations, "Absolute pipeline imports are forbidden:\n" + "\n".join(violations)
+
+
+def test_shared_doc_processing_packages_do_not_import_research_pipeline() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_non_research_doc_processing_python_files(),
+        {"doc_processing.research_pipeline"},
+    )
+    assert not violations, "Shared doc_processing packages must not import research_pipeline:\n" + "\n".join(violations)
+
+
+def test_app_does_not_import_research_pipeline() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_app_python_files(),
+        {"doc_processing.research_pipeline"},
+    )
+    assert not violations, "app packages must not import research_pipeline:\n" + "\n".join(violations)
 
 
 def test_pipeline_does_not_bootstrap_sys_path() -> None:

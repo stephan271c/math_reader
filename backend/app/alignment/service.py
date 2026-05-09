@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
 from app.utils.sanitization import strip_nul_chars
-from doc_processing.document_pipeline.selection_alignment import (
+from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     build_selection_alignment_index,
     selection_alignment_is_current,

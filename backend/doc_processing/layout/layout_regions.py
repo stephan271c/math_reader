@@ -36,7 +36,7 @@ from .layout_region_types import (
     line_to_region,
     merge_regions,
 )
-from .markdown_parsing import (
+from doc_processing.markdown.parsing import (
     is_display_math_end,
     is_display_math_start,
     split_sentence_text,

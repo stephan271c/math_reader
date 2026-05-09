@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from doc_processing.document_pipeline.statement_pipeline import _build_markdown_chunks
+from doc_processing.extraction.statement_pipeline import _build_markdown_chunks
 
 
 def test_build_markdown_chunks_carries_absolute_offsets() -> None:

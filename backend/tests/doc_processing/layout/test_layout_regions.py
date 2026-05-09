@@ -2,23 +2,23 @@ from __future__ import annotations
 
 import pymupdf
 
-from doc_processing.document_pipeline.fragment_alignment import (
+from doc_processing.layout.fragment_alignment import (
     build_document_fragment_spans,
     gapped_edge_line_span_candidates,
     line_span_candidates_for_window,
 )
-from doc_processing.document_pipeline.layout_region_types import (
+from doc_processing.layout.layout_region_types import (
     CandidateLine,
     _normalize_tokens_with_spans,
     _token_values,
 )
-from doc_processing.document_pipeline.layout_regions import LayoutRegionResolver, _split_query_units
-from doc_processing.document_pipeline.pdf_line_index import (
+from doc_processing.layout.layout_regions import LayoutRegionResolver, _split_query_units
+from doc_processing.layout.pdf_line_index import (
     PdfLine,
     build_pdf_line_index,
     normalize_geometry_match_text,
 )
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.equations import (
+from doc_processing.references.equations import (
     build_bbox_index,
 )
 

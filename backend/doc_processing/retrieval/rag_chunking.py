@@ -7,20 +7,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from .contracts import RAGChunkingConfig
-from .document_layout import (
+from doc_processing.layout.document_layout import (
     DocumentLayoutContext,
     build_document_layout_context,
     resolve_span_regions,
 )
-from .layout_region_types import merge_regions
-from .markdown_parsing import (
+from doc_processing.layout.layout_region_types import merge_regions
+from doc_processing.markdown.parsing import (
     SENTENCE_BREAK_RE,
     is_closing_fence,
     iter_lines,
     normalize_fence_probe,
     opening_fence,
 )
-from .statement_offsets import find_statement_start_offset
+from doc_processing.extraction.statement_offsets import find_statement_start_offset
 
 logger = logging.getLogger(__name__)
 

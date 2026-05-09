@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
-from doc_processing.document_pipeline.selection_alignment import SELECTION_ALIGNMENT_VERSION
+from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
 
 
 async def test_upload_persists_document_and_artifact(client, session_factory, pdf_bytes: bytes) -> None:

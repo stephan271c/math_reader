@@ -1,6 +1,6 @@
 import unittest
 
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.classification import (
+from doc_processing.references.classification import (
     assign_analysis_status,
     enrich_reference_classification,
     expand_reference_variants,

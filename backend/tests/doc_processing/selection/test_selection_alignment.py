@@ -1,4 +1,4 @@
-"""Tests for doc_processing.document_pipeline.selection_alignment."""
+"""Tests for doc_processing.selection.alignment."""
 
 from __future__ import annotations
 
@@ -9,19 +9,19 @@ from typing import Any
 import pymupdf
 import pytest
 
-from doc_processing.document_pipeline import pdf_line_index as pdf_line_index_module
-from doc_processing.document_pipeline import selection_alignment as selection_alignment_module
-from doc_processing.document_pipeline.fragment_alignment import (
+from doc_processing.layout import pdf_line_index as pdf_line_index_module
+from doc_processing.selection import alignment as selection_alignment_module
+from doc_processing.layout.fragment_alignment import (
     line_span_candidates_for_window,
 )
-from doc_processing.document_pipeline.layout_region_types import (
+from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     _normalize_tokens_with_spans,
     _token_values,
 )
-from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
-from doc_processing.document_pipeline.selection_alignment import (
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.selection.alignment import (
     MarkdownSentenceSpan,
     SELECTION_ALIGNMENT_VERSION,
     build_selection_alignment_index,
@@ -301,7 +301,7 @@ class TestSelectionAlignmentIsCurrent:
 
         # Build an index to get correct hashes.
         # We'll manually construct a minimal alignment dict.
-        from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
+        from doc_processing.selection.alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks, pdf)
         alignment = {
@@ -321,7 +321,7 @@ class TestSelectionAlignmentIsCurrent:
     def test_changed_markdown_returns_false(self) -> None:
         md = "Original."
         blocks: dict[str, Any] = {"pages": []}
-        from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
+        from doc_processing.selection.alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks, None)
         alignment = {
@@ -342,7 +342,7 @@ class TestSelectionAlignmentIsCurrent:
         md = "Test."
         blocks1: dict[str, Any] = {"pages": []}
         blocks2: dict[str, Any] = {"pages": [{"content": "x"}]}
-        from doc_processing.document_pipeline.selection_alignment import _build_source_hashes
+        from doc_processing.selection.alignment import _build_source_hashes
 
         hashes = _build_source_hashes(md, blocks1, None)
         alignment = {

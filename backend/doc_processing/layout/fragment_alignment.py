@@ -24,7 +24,7 @@ from .layout_region_types import (
     line_to_region,
 )
 from .pdf_line_index import normalize_geometry_match_text
-from .statement_offsets import find_statement_span_near
+from doc_processing.extraction.statement_offsets import find_statement_span_near
 
 def _find_token_sequence_matches(
     haystack: list[str],

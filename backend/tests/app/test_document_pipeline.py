@@ -10,8 +10,9 @@ from app.rag.models import DocumentChunk
 from app.documents.enums import DocumentStatus
 from app.rag.indexing import RAGIndexingService
 from app.ingestion.statements import StatementExtractionService
-from doc_processing.document_pipeline.contracts import RAGChunkingConfig, StatementPipelineConfig
-from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
+from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.retrieval.contracts import RAGChunkingConfig
 
 
 async def _seed_document(

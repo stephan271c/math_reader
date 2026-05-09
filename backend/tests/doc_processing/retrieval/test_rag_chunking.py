@@ -2,8 +2,8 @@ import unittest
 
 import pymupdf
 
-from doc_processing.document_pipeline.pdf_line_index import build_pdf_line_index
-from doc_processing.document_pipeline.rag_chunking import build_rag_chunks
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.retrieval.rag_chunking import build_rag_chunks
 
 
 class RagChunkingTests(unittest.TestCase):

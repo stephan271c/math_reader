@@ -6,8 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
-from doc_processing.document_pipeline.contracts import StatementPipelineConfig
-from doc_processing.document_pipeline.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 
 
 class StatementExtractionService:

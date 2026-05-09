@@ -7,21 +7,19 @@ from pathlib import Path
 from typing import Any
 
 from doc_processing.llm_io.litellm_client import get_client, send_llm_request
-from doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown import (
+from doc_processing.markdown.splitting import (
     parse_markdown_text,
     split_sections_to_chunks,
 )
-from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import (
-    _normalize_extraction_completion,
-)
-from doc_processing.research_pipeline.s05_postprocess.reference_resolution.resolver import (
+from doc_processing.extraction.normalization import normalize_extraction_completion
+from doc_processing.references.resolver import (
     build_equation_statement_registry,
     build_statement_registry,
     resolve_references,
 )
 
 from .contracts import _DEFAULT_CHUNK_LIMIT, EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
-from .document_layout import (
+from doc_processing.layout.document_layout import (
     DocumentLayoutContext,
     build_document_layout_context,
     resolve_span_regions,
@@ -87,7 +85,7 @@ async def _extract_markdown_chunk(
     async with semaphore:
         logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
         completion = await send_llm_request(client, chunk.source_text, system_prompt, model)
-        payload = _normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
+        payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
         payload["source_file"] = f"{chunk.chunk_id}.md"
         if delay_after_request > 0:
             await asyncio.sleep(delay_after_request)

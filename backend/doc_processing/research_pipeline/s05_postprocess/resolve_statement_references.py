@@ -3,7 +3,7 @@
 Resolve statement references across GLM-5 part JSON files.
 
 This facade preserves the original CLI and import surface while delegating the
-implementation to smaller modules under ``reference_resolution``.
+implementation to shared reference-resolution modules.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ import json
 import logging
 from pathlib import Path
 
-from .reference_resolution.audit import _locator_similarity
-from .reference_resolution.resolver import resolve_directory, resolve_references
+from doc_processing.references.audit import _locator_similarity
+from doc_processing.references.resolver import resolve_directory, resolve_references
 
 logger = logging.getLogger(__name__)
 
