@@ -7,7 +7,6 @@ import { threadPreview } from "./thread-preview";
 function thread(overrides: Partial<ChatThread>): ChatThread {
   return {
     id: "thread-123",
-    thread_id: "thread-123",
     project_id: "project-1",
     title: null,
     document_ids: [],

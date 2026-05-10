@@ -8,7 +8,7 @@ import {
   SetStateAction,
 } from "react";
 
-import { fetchChatThreads } from "@/lib/chat-api";
+import { listProjectChatThreadsForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
 import { useProject } from "./Project";
 
@@ -29,7 +29,7 @@ export function ThreadProvider({ children }: { children: ReactNode }) {
 
   const getThreads = useCallback(async (): Promise<ChatThread[]> => {
     if (!apiUrl || !projectId) return [];
-    return fetchChatThreads(apiUrl, projectId);
+    return listProjectChatThreadsForApi(apiUrl, projectId);
   }, [apiUrl, projectId]);
 
   const value = {

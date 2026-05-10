@@ -1,159 +1,162 @@
-export interface ProjectRead {
-  id: string;
-  name: string;
-}
+import {
+  createProject as createProjectRequest,
+  getDocumentPdf,
+  listProjectDocuments as listProjectDocumentsRequest,
+  listProjects as listProjectsRequest,
+  resolveDocumentSelection as resolveDocumentSelectionRequest,
+  retryDocumentOcr as retryDocumentOcrRequest,
+  uploadProjectDocument as uploadProjectDocumentRequest,
+} from "./api-client/sdk.gen";
+import type {
+  DocumentRead,
+  ExtractionPipelineConfig,
+  ProjectRead,
+  ResolvedSelectionResponse,
+  SelectionResolveRequest,
+} from "./api-client/types.gen";
 
-export interface DocumentRead {
-  id: string;
-  title: string;
-  status: string;
-}
-
-export interface ExtractionPipelineSettings {
+export type { DocumentRead, ProjectRead };
+export type ExtractionPipelineSettings = {
   apiKey: string;
   model: string;
   baseUrl: string;
   chunkLimit?: number;
-}
+};
+export type ResolvedSelection = Omit<
+  ResolvedSelectionResponse,
+  "source_offsets"
+> & {
+  source_offsets: { start: number | null; end: number | null };
+};
 
 const DEFAULT_EXTRACTION_CHUNK_LIMIT = 10_000;
 
 function completeExtractionSettings(
   settings?: ExtractionPipelineSettings,
-): ExtractionPipelineSettings | undefined {
+): ExtractionPipelineConfig | undefined {
   if (!settings) {
     return undefined;
   }
-  const apiKey = settings.apiKey.trim();
+  const api_key = settings.apiKey.trim();
   const model = settings.model.trim();
-  const baseUrl = settings.baseUrl.trim();
-  if (!apiKey || !model || !baseUrl) {
+  const base_url = settings.baseUrl.trim();
+  if (!api_key || !model || !base_url) {
     return undefined;
   }
   return {
-    apiKey,
+    api_key,
     model,
-    baseUrl,
-    chunkLimit: settings.chunkLimit,
+    base_url,
+    chunk_limit: settings.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT,
   };
 }
 
-async function responseErrorMessage(
-  response: Response,
-  fallback: string,
-): Promise<string> {
-  const contentType = response.headers.get("content-type") ?? "";
-  let detail = "";
-
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) {
+    return `${fallback}: ${error.message}`;
+  }
+  if (typeof error === "string" && error) {
+    return `${fallback}: ${error}`;
+  }
+  if (
+    error &&
+    typeof error === "object" &&
+    "detail" in error &&
+    typeof (error as { detail?: unknown }).detail === "string"
+  ) {
+    return `${fallback}: ${(error as { detail: string }).detail}`;
+  }
   try {
-    if (contentType.includes("application/json")) {
-      const body = (await response.json()) as unknown;
-      const payload = body as { detail?: unknown };
-      if (
-        body &&
-        typeof body === "object" &&
-        "detail" in body &&
-        (typeof payload.detail === "string" || Array.isArray(payload.detail))
-      ) {
-        detail =
-          typeof payload.detail === "string"
-            ? payload.detail
-            : JSON.stringify(payload.detail);
-      }
-    } else {
-      detail = await response.text();
-    }
+    return `${fallback}: ${JSON.stringify(error)}`;
   } catch {
-    detail = "";
+    return fallback;
   }
-
-  return detail
-    ? `${fallback}: ${response.status} - ${detail}`
-    : `${fallback}: ${response.status}`;
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "Request failed"));
+async function withRequestError<T>(
+  fallback: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw new Error(errorMessage(error, fallback));
   }
-  return response.json() as Promise<T>;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "Request failed"));
-  }
-  return response.json() as Promise<T>;
+export async function listProjects(apiUrl: string): Promise<ProjectRead[]> {
+  return withRequestError("Failed to load projects", () =>
+    listProjectsRequest({ baseUrl: apiUrl, throwOnError: true }),
+  );
 }
 
-export async function fetchProjects(apiUrl: string): Promise<ProjectRead[]> {
-  return fetchJson<ProjectRead[]>(`${apiUrl}/api/v1/projects`);
-}
-
-export async function fetchProjectByName(
+export async function getProjectByName(
   apiUrl: string,
   name: string,
 ): Promise<ProjectRead | null> {
-  const projects = await fetchJson<ProjectRead[]>(
-    `${apiUrl}/api/v1/projects?name=${encodeURIComponent(name)}`,
+  const projects = await withRequestError("Failed to load project", () =>
+    listProjectsRequest({
+      baseUrl: apiUrl,
+      query: { name },
+      throwOnError: true,
+    }),
   );
-  return projects.length > 0 ? projects[0] : null;
+  return projects[0] ?? null;
 }
 
 export async function createProject(
   apiUrl: string,
   name: string,
 ): Promise<ProjectRead> {
-  return postJson<ProjectRead>(`${apiUrl}/api/v1/projects`, { name });
-}
-
-export async function fetchProjectDocuments(
-  apiUrl: string,
-  projectId: string,
-): Promise<DocumentRead[]> {
-  return fetchJson<DocumentRead[]>(
-    `${apiUrl}/api/v1/projects/${projectId}/documents`,
+  return withRequestError("Failed to create project", () =>
+    createProjectRequest({
+      baseUrl: apiUrl,
+      body: { name },
+      throwOnError: true,
+    }),
   );
 }
 
-export async function uploadDocument(
+export async function listProjectDocuments(
+  apiUrl: string,
+  projectId: string,
+): Promise<DocumentRead[]> {
+  return withRequestError("Failed to load project documents", () =>
+    listProjectDocumentsRequest({
+      baseUrl: apiUrl,
+      path: { project_id: projectId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function uploadProjectDocument(
   apiUrl: string,
   projectId: string,
   file: File,
   title?: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<DocumentRead> {
-  const formData = new FormData();
-  formData.append("file", file);
-  if (title) {
-    formData.append("title", title);
-  }
   const extractionPayload = completeExtractionSettings(extractionSettings);
-  if (extractionPayload) {
-    formData.append("extraction_api_key", extractionPayload.apiKey);
-    formData.append("extraction_model", extractionPayload.model);
-    formData.append("extraction_base_url", extractionPayload.baseUrl);
-    formData.append(
-      "extraction_chunk_limit",
-      String(extractionPayload.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT),
-    );
-  }
-  const response = await fetch(
-    `${apiUrl}/api/v1/projects/${projectId}/documents/upload`,
-    { method: "POST", body: formData },
+  return withRequestError("Upload failed", () =>
+    uploadProjectDocumentRequest({
+      baseUrl: apiUrl,
+      body: {
+        file,
+        ...(title ? { title } : {}),
+        ...(extractionPayload
+          ? {
+              extraction_api_key: extractionPayload.api_key,
+              extraction_model: extractionPayload.model,
+              extraction_base_url: extractionPayload.base_url,
+              extraction_chunk_limit: extractionPayload.chunk_limit,
+            }
+          : {}),
+      },
+      path: { project_id: projectId },
+      throwOnError: true,
+    }),
   );
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "Upload failed"));
-  }
-  return response.json() as Promise<DocumentRead>;
 }
 
 export async function retryDocumentOcr(
@@ -162,72 +165,52 @@ export async function retryDocumentOcr(
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<DocumentRead> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
-  const response = await fetch(
-    `${apiUrl}/api/v1/documents/${documentId}/ocr/retry`,
-    {
-      method: "POST",
-      headers: extractionPayload
-        ? {
-            "Content-Type": "application/json",
-          }
-        : undefined,
-      body: extractionPayload
-        ? JSON.stringify({
-            api_key: extractionPayload.apiKey,
-            model: extractionPayload.model,
-            base_url: extractionPayload.baseUrl,
-            chunk_limit:
-              extractionPayload.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT,
-          })
-        : undefined,
-    },
+  return withRequestError("OCR retry failed", () =>
+    retryDocumentOcrRequest({
+      baseUrl: apiUrl,
+      body: extractionPayload,
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
   );
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "OCR retry failed"));
-  }
-  return response.json() as Promise<DocumentRead>;
 }
 
-export async function fetchDocumentPdfBuffer(
+export async function getDocumentPdfBuffer(
   documentId: string,
   apiUrl: string,
 ): Promise<ArrayBuffer> {
-  const target = new URL(
-    `/api/documents/${documentId}/pdf`,
-    window.location.origin,
+  const data = await withRequestError("PDF request failed", () =>
+    getDocumentPdf({
+      baseUrl: apiUrl,
+      parseAs: "arrayBuffer",
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
   );
-  target.searchParams.set("apiUrl", apiUrl);
-
-  const response = await fetch(target.toString());
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "PDF request failed"));
-  }
-  return response.arrayBuffer();
-}
-
-export interface ResolvedSelection {
-  document_id: string;
-  text: string;
-  raw_pdf_text: string;
-  sentence_indices: number[];
-  source_offsets: { start: number | null; end: number | null };
-  matched_page_indices: number[];
-  line_regions: Record<string, unknown>[];
-  matched_blocks_by_page: Record<string, unknown>[];
-  text_match_score: number;
-  resolution_method: string;
+  // TODO: Remove this cast if Hey API exposes parseAs-specific binary response
+  // typing. The generated schema type is Blob/File, but arrayBuffer parsing
+  // returns ArrayBuffer at runtime.
+  return data as unknown as ArrayBuffer;
 }
 
 export async function resolveDocumentSelection(
   apiUrl: string,
   documentId: string,
-  payload: {
-    pages: { page_index: number; rects: { x0: number; y0: number; x1: number; y1: number }[] }[];
-    text: string;
-  },
+  payload: SelectionResolveRequest,
 ): Promise<ResolvedSelection> {
-  return postJson<ResolvedSelection>(
-    `${apiUrl}/api/v1/documents/${documentId}/selection/resolve`,
-    payload,
+  const resolved = await withRequestError("Selection resolution failed", () =>
+    resolveDocumentSelectionRequest({
+      baseUrl: apiUrl,
+      body: payload,
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
   );
+  return {
+    ...resolved,
+    source_offsets: {
+      start: resolved.source_offsets.start ?? null,
+      end: resolved.source_offsets.end ?? null,
+    },
+  };
 }

@@ -23,7 +23,11 @@ def _serialize_document(document, project_ids: list[UUID]) -> DocumentRead:
     return DocumentRead.model_validate(document).model_copy(update={"project_ids": project_ids})
 
 
-@router.get("/documents", response_model=list[DocumentRead])
+@router.get(
+    "/documents",
+    response_model=list[DocumentRead],
+    operation_id="listDocuments",
+)
 async def list_documents(session: AsyncSession = Depends(get_session)) -> list[DocumentRead]:
     repository = DocumentsRepository(session)
     documents = await repository.list()
@@ -36,7 +40,11 @@ async def list_documents(session: AsyncSession = Depends(get_session)) -> list[D
     return serialized
 
 
-@router.get("/documents/{document_id}", response_model=DocumentRead)
+@router.get(
+    "/documents/{document_id}",
+    response_model=DocumentRead,
+    operation_id="getDocument",
+)
 async def get_document(document_id: UUID, session: AsyncSession = Depends(get_session)) -> DocumentRead:
     repository = DocumentsRepository(session)
     document = await repository.get(document_id)
@@ -46,7 +54,21 @@ async def get_document(document_id: UUID, session: AsyncSession = Depends(get_se
     return _serialize_document(document, project_ids)
 
 
-@router.get("/documents/{document_id}/pdf")
+@router.get(
+    "/documents/{document_id}/pdf",
+    operation_id="getDocumentPdf",
+    response_class=Response,
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Document PDF bytes.",
+            "content": {
+                "application/pdf": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+    },
+)
 async def get_document_pdf(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
@@ -70,7 +92,11 @@ async def get_document_pdf(
     )
 
 
-@router.post("/documents/{document_id}/ocr/retry", response_model=DocumentRead)
+@router.post(
+    "/documents/{document_id}/ocr/retry",
+    response_model=DocumentRead,
+    operation_id="retryDocumentOcr",
+)
 async def retry_document_ocr(
     document_id: UUID,
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
@@ -104,6 +130,7 @@ async def retry_document_ocr(
 @router.post(
     "/documents/{document_id}/selection/resolve",
     response_model=ResolvedSelectionResponse,
+    operation_id="resolveDocumentSelection",
 )
 async def resolve_document_selection(
     document_id: UUID,

@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+
+def _operation(schema: dict, path: str, method: str) -> dict:
+    return schema["paths"][path][method]
+
+
+def test_openapi_uses_stable_operation_ids(app) -> None:
+    schema = app.openapi()
+
+    expected = {
+        ("post", "/api/v1/projects"): "createProject",
+        ("get", "/api/v1/projects"): "listProjects",
+        ("get", "/api/v1/projects/{project_id}"): "getProject",
+        ("patch", "/api/v1/projects/{project_id}"): "updateProject",
+        ("get", "/api/v1/projects/{project_id}/documents"): "listProjectDocuments",
+        ("post", "/api/v1/projects/{project_id}/documents/upload"): "uploadProjectDocument",
+        ("post", "/api/v1/projects/{project_id}/documents/link-existing"): "linkExistingDocuments",
+        ("delete", "/api/v1/projects/{project_id}/documents/{document_id}"): "removeProjectDocument",
+        ("get", "/api/v1/documents"): "listDocuments",
+        ("get", "/api/v1/documents/{document_id}"): "getDocument",
+        ("get", "/api/v1/documents/{document_id}/pdf"): "getDocumentPdf",
+        ("post", "/api/v1/documents/{document_id}/ocr/retry"): "retryDocumentOcr",
+        ("post", "/api/v1/documents/{document_id}/selection/resolve"): "resolveDocumentSelection",
+        ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
+        ("post", "/api/v1/projects/{project_id}/chat/threads"): "createProjectChatThread",
+        ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
+        ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
+        ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
+        ("post", "/api/v1/chat/threads/{thread_id}/runs/stream"): "streamChatRun",
+        (
+            "post",
+            "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
+        ): "rerunChatMessageStream",
+        (
+            "post",
+            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
+        ): "editChatMessageStream",
+    }
+
+    for (method, path), operation_id in expected.items():
+        assert _operation(schema, path, method)["operationId"] == operation_id
+
+
+def test_openapi_documents_binary_pdf_response(app) -> None:
+    schema = app.openapi()
+    content = _operation(
+        schema,
+        "/api/v1/documents/{document_id}/pdf",
+        "get",
+    )["responses"]["200"]["content"]
+
+    assert set(content) == {"application/pdf"}
+    assert content["application/pdf"]["schema"] == {
+        "type": "string",
+        "format": "binary",
+    }
+
+
+def test_openapi_documents_chat_stream_responses(app) -> None:
+    schema = app.openapi()
+    paths = [
+        "/api/v1/chat/threads/{thread_id}/runs/stream",
+        "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
+        "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
+    ]
+
+    for path in paths:
+        content = _operation(schema, path, "post")["responses"]["200"]["content"]
+        assert set(content) == {"text/event-stream"}
+        assert content["text/event-stream"]["schema"] == {"type": "string"}

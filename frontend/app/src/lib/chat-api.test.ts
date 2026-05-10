@@ -3,40 +3,86 @@ import assert from "node:assert/strict";
 
 import {
   editChatMessage,
-  fetchChatMessages,
+  listChatThreadMessagesForApi,
   readChatSse,
   rerunChatMessage,
   streamChatRun,
+  type ChatSseStream,
 } from "./chat-api";
 
-test("readChatSse parses chat stream events", async () => {
-  const response = new Response(
-    [
-      'event: message_start\ndata: {"id":"a1"}\n\n',
-      'event: step_start\ndata: {"id":"s1","title":"Retrieving context"}\n\n',
-      'event: step_end\ndata: {"id":"s1","title":"Retrieving context"}\n\n',
-      'event: text_delta\ndata: {"delta":"Hello"}\n\n',
-      'event: text_delta\ndata: {"delta":" stream"}\n\n',
-      "event: done\ndata: {}\n\n",
-    ].join(""),
-  );
+type FetchCall = {
+  body: unknown;
+  url: string;
+};
 
-  const events = [];
-  for await (const event of readChatSse(response)) {
-    events.push(event);
+const context = {
+  project_id: "project-1",
+  document_ids: [],
+  selection: null,
+  currentPdfName: "Active Paper.pdf",
+  agentModel: null,
+  agentApiKey: null,
+  agentProvider: null,
+  agentBaseUrl: null,
+  agentReasoningEffort: null,
+};
+
+async function captureJsonCall(input: RequestInfo | URL): Promise<FetchCall> {
+  const request = input instanceof Request ? input : new Request(input);
+  const text = await request.clone().text();
+  return {
+    url: request.url,
+    body: text ? JSON.parse(text) : undefined,
+  };
+}
+
+async function drain(source: ChatSseStream): Promise<void> {
+  for await (const _ of readChatSse(source)) {
+    // drain stream
   }
+}
 
-  assert.deepEqual(events, [
-    { event: "message_start", data: { id: "a1" } },
-    { event: "step_start", data: { id: "s1", title: "Retrieving context" } },
-    { event: "step_end", data: { id: "s1", title: "Retrieving context" } },
-    { event: "text_delta", data: { delta: "Hello" } },
-    { event: "text_delta", data: { delta: " stream" } },
-    { event: "done", data: {} },
-  ]);
+test("readChatSse parses generated Hey API chat stream events", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      [
+        'event: message_start\ndata: {"id":"a1"}\n\n',
+        'event: step_start\ndata: {"id":"s1","title":"Retrieving context"}\n\n',
+        'event: step_end\ndata: {"id":"s1","title":"Retrieving context"}\n\n',
+        'event: text_delta\ndata: {"delta":"Hello"}\n\n',
+        'event: text_delta\ndata: {"delta":" stream"}\n\n',
+        "event: done\ndata: {}\n\n",
+      ].join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+
+  try {
+    const source = await streamChatRun(
+      "http://api.test",
+      "thread-1",
+      "Hello",
+      context,
+    );
+    const events = [];
+    for await (const event of readChatSse(source)) {
+      events.push(event);
+    }
+
+    assert.deepEqual(events, [
+      { event: "message_start", data: { id: "a1" } },
+      { event: "step_start", data: { id: "s1", title: "Retrieving context" } },
+      { event: "step_end", data: { id: "s1", title: "Retrieving context" } },
+      { event: "text_delta", data: { delta: "Hello" } },
+      { event: "text_delta", data: { delta: " stream" } },
+      { event: "done", data: {} },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
-test("fetchChatMessages preserves human selection metadata", async () => {
+test("listChatThreadMessagesForApi preserves human selection metadata", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     new Response(
@@ -75,7 +121,7 @@ test("fetchChatMessages preserves human selection metadata", async () => {
     );
 
   try {
-    const messages = await fetchChatMessages("http://api.test", "t1");
+    const messages = await listChatThreadMessagesForApi("http://api.test", "t1");
 
     assert.deepEqual(messages[0], {
       id: "h1",
@@ -104,37 +150,25 @@ test("fetchChatMessages preserves human selection metadata", async () => {
   }
 });
 
-test("streamChatRun posts optional client human message id", async () => {
+test("streamChatRun posts optional client human message id through generated SDK", async () => {
   const originalFetch = globalThis.fetch;
-  const calls: Array<{ url: string; body: unknown }> = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({
-      url: String(url),
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
-    });
-    return new Response("", { status: 200 });
-  };
-  const context = {
-    project_id: "project-1",
-    document_ids: [],
-    selection: null,
-    currentPdfName: "Active Paper.pdf",
-    agentModel: null,
-    agentApiKey: null,
-    agentProvider: null,
-    agentBaseUrl: null,
-    agentReasoningEffort: null,
+  const calls: FetchCall[] = [];
+  globalThis.fetch = async (input) => {
+    calls.push(await captureJsonCall(input));
+    return new Response("", { headers: { "content-type": "text/event-stream" } });
   };
 
   try {
-    await streamChatRun(
-      "http://api.test",
-      "thread-1",
-      "With id",
-      context,
-      "human-1",
+    await drain(
+      await streamChatRun(
+        "http://api.test",
+        "thread-1",
+        "With id",
+        context,
+        "human-1",
+      ),
     );
-    await streamChatRun("http://api.test", "thread-1", "No id", context);
+    await drain(await streamChatRun("http://api.test", "thread-1", "No id", context));
 
     assert.deepEqual(calls[0].body, {
       message: "With id",
@@ -166,31 +200,30 @@ test("streamChatRun posts optional client human message id", async () => {
 
 test("rerunChatMessage posts rewritten run settings without selection", async () => {
   const originalFetch = globalThis.fetch;
-  const calls: Array<{ url: string; body: unknown }> = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({
-      url: String(url),
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
-    });
-    return new Response("", { status: 200 });
+  const calls: FetchCall[] = [];
+  globalThis.fetch = async (input) => {
+    calls.push(await captureJsonCall(input));
+    return new Response("", { headers: { "content-type": "text/event-stream" } });
   };
 
   try {
-    await rerunChatMessage("http://api.test", "thread-1", "ai-1", {
-      project_id: "project-1",
-      document_ids: ["doc-1"],
-      selection: {
-        document_id: "doc-1",
-        pages: [],
-        text: "current selection should not be sent",
-      },
-      currentPdfName: "Active Paper.pdf",
-      agentModel: "model-a",
-      agentApiKey: "key-a",
-      agentProvider: "openai",
-      agentBaseUrl: "https://api.example.test/v1",
-      agentReasoningEffort: "low",
-    });
+    await drain(
+      await rerunChatMessage("http://api.test", "thread-1", "ai-1", {
+        project_id: "project-1",
+        document_ids: ["doc-1"],
+        selection: {
+          document_id: "doc-1",
+          pages: [],
+          text: "current selection should not be sent",
+        },
+        currentPdfName: "Active Paper.pdf",
+        agentModel: "model-a",
+        agentApiKey: "key-a",
+        agentProvider: "openai",
+        agentBaseUrl: "https://api.example.test/v1",
+        agentReasoningEffort: "low",
+      }),
+    );
 
     assert.equal(
       calls[0].url,
@@ -212,27 +245,26 @@ test("rerunChatMessage posts rewritten run settings without selection", async ()
 
 test("editChatMessage posts edited text and rewritten run settings", async () => {
   const originalFetch = globalThis.fetch;
-  const calls: Array<{ url: string; body: unknown }> = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({
-      url: String(url),
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
-    });
-    return new Response("", { status: 200 });
+  const calls: FetchCall[] = [];
+  globalThis.fetch = async (input) => {
+    calls.push(await captureJsonCall(input));
+    return new Response("", { headers: { "content-type": "text/event-stream" } });
   };
 
   try {
-    await editChatMessage("http://api.test", "thread-1", "human-1", "Edited", {
-      project_id: "project-1",
-      document_ids: [],
-      selection: null,
-      currentPdfName: "Active Paper.pdf",
-      agentModel: null,
-      agentApiKey: null,
-      agentProvider: null,
-      agentBaseUrl: null,
-      agentReasoningEffort: null,
-    });
+    await drain(
+      await editChatMessage("http://api.test", "thread-1", "human-1", "Edited", {
+        project_id: "project-1",
+        document_ids: [],
+        selection: null,
+        currentPdfName: "Active Paper.pdf",
+        agentModel: null,
+        agentApiKey: null,
+        agentProvider: null,
+        agentBaseUrl: null,
+        agentReasoningEffort: null,
+      }),
+    );
 
     assert.equal(
       calls[0].url,

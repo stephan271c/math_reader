@@ -17,8 +17,8 @@ import { useQueryState } from "nuqs";
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
 import {
   createProject as createProjectRequest,
-  fetchProjectDocuments,
-  fetchProjects,
+  listProjectDocuments,
+  listProjects,
   type DocumentRead,
   type ProjectRead,
 } from "@/lib/backend-api";
@@ -70,7 +70,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchProjects(apiUrl)
+    listProjects(apiUrl)
       .then((items) => {
         if (cancelled) return;
         setProjects(items);
@@ -96,7 +96,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
-    fetchProjectDocuments(apiUrl, projectId)
+    listProjectDocuments(apiUrl, projectId)
       .then((items) => {
         if (cancelled) return;
         setProjectDocuments(items);
@@ -115,7 +115,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
     let cancelled = false;
     const pollProjectDocuments = () => {
-      fetchProjectDocuments(apiUrl, projectId)
+      listProjectDocuments(apiUrl, projectId)
         .then((items) => {
           if (!cancelled) {
             setProjectDocuments(items);
@@ -187,7 +187,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     (projectIdOverride?: string) => {
       const targetProjectId = projectIdOverride ?? projectId;
       if (!targetProjectId) return;
-      fetchProjectDocuments(apiUrl, targetProjectId)
+      listProjectDocuments(apiUrl, targetProjectId)
         .then((items) => setProjectDocuments(items))
         .catch(console.error);
     },

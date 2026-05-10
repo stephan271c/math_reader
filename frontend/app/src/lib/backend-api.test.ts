@@ -4,8 +4,16 @@ import assert from "node:assert/strict";
 import {
   resolveDocumentSelection,
   retryDocumentOcr,
-  uploadDocument,
+  uploadProjectDocument,
 } from "./backend-api";
+
+type FetchCall = {
+  bodyText: string;
+  contentType: string;
+  formData: FormData | null;
+  method: string;
+  url: string;
+};
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -14,17 +22,38 @@ function jsonResponse(body: unknown): Response {
   });
 }
 
-test("uploadDocument sends extraction settings in multipart payload", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
+async function requestFrom(input: RequestInfo | URL): Promise<Request> {
+  return input instanceof Request ? input : new Request(input);
+}
+
+async function captureCall(input: RequestInfo | URL): Promise<FetchCall> {
+  const request = await requestFrom(input);
+  const clone = request.clone();
+  const contentType = clone.headers.get("content-type") ?? "";
+  return {
+    bodyText: contentType.includes("multipart/form-data")
+      ? ""
+      : await clone.text(),
+    contentType,
+    formData: contentType.includes("multipart/form-data")
+      ? await clone.formData()
+      : null,
+    method: request.method,
+    url: request.url,
+  };
+}
+
+test("uploadProjectDocument sends extraction settings in multipart payload", async () => {
+  const calls: FetchCall[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
     return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
   };
 
   try {
     const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
-    await uploadDocument("http://api.test", "project-1", file, "Paper", {
+    await uploadProjectDocument("http://api.test", "project-1", file, "Paper", {
       apiKey: "frontend-key",
       model: "openrouter/owl-alpha",
       baseUrl: "https://openrouter.ai/api/v1",
@@ -35,7 +64,8 @@ test("uploadDocument sends extraction settings in multipart payload", async () =
       calls[0].url,
       "http://api.test/api/v1/projects/project-1/documents/upload",
     );
-    const body = calls[0].init?.body;
+    assert.equal(calls[0].method, "POST");
+    const body = calls[0].formData;
     assert.ok(body instanceof FormData);
     assert.equal(body.get("extraction_api_key"), "frontend-key");
     assert.equal(body.get("extraction_model"), "openrouter/owl-alpha");
@@ -46,24 +76,24 @@ test("uploadDocument sends extraction settings in multipart payload", async () =
   }
 });
 
-test("uploadDocument omits incomplete extraction settings", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
+test("uploadProjectDocument omits incomplete extraction settings", async () => {
+  const calls: FetchCall[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
     return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
   };
 
   try {
     const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
-    await uploadDocument("http://api.test", "project-1", file, "Paper", {
+    await uploadProjectDocument("http://api.test", "project-1", file, "Paper", {
       apiKey: "frontend-key",
       model: "openrouter/owl-alpha",
       baseUrl: "",
     });
 
     assert.equal(calls.length, 1);
-    const body = calls[0].init?.body;
+    const body = calls[0].formData;
     assert.ok(body instanceof FormData);
     assert.equal(body.get("extraction_api_key"), null);
     assert.equal(body.get("extraction_model"), null);
@@ -75,10 +105,10 @@ test("uploadDocument omits incomplete extraction settings", async () => {
 });
 
 test("retryDocumentOcr sends extraction settings as JSON", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const calls: FetchCall[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
     return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
   };
 
@@ -91,7 +121,7 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, "http://api.test/api/v1/documents/doc-1/ocr/retry");
-    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
       api_key: "frontend-key",
       model: "openrouter/owl-alpha",
       base_url: "https://openrouter.ai/api/v1",
@@ -103,10 +133,10 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
 });
 
 test("retryDocumentOcr omits incomplete extraction settings", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const calls: FetchCall[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
     return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
   };
 
@@ -118,18 +148,18 @@ test("retryDocumentOcr omits incomplete extraction settings", async () => {
     });
 
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].init?.headers, undefined);
-    assert.equal(calls[0].init?.body, undefined);
+    assert.equal(calls[0].bodyText, "");
+    assert.equal(calls[0].contentType, "");
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
 test("resolveDocumentSelection posts selection geometry to resolve endpoint", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const calls: FetchCall[] = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
     return jsonResponse({
       document_id: "doc-1",
       text: "resolved markdown",
@@ -160,8 +190,8 @@ test("resolveDocumentSelection posts selection geometry to resolve endpoint", as
       calls[0].url,
       "http://api.test/api/v1/documents/doc-1/selection/resolve",
     );
-    assert.equal(calls[0].init?.method, "POST");
-    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+    assert.equal(calls[0].method, "POST");
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
       pages: [
         {
           page_index: 0,

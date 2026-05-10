@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
+    "api:schema": "bash scripts/export-openapi.sh",
+    "api:generate": "pnpm api:schema && openapi-ts",
+    "api:check": "pnpm api:generate && git diff --exit-code -- .openapi/backend.json src/lib/api-client",
     "build": "turbo build:internal --filter=app",
     "build:internal": "next build",
     "start": "next start",
@@ -60,6 +63,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.19.0",
+    "@hey-api/openapi-ts": "^0.97.1",
     "@tailwindcss/postcss": "^4.0.13",
     "@types/lodash": "^4.17.16",
     "@types/node": "^22.13.5",

@@ -29,15 +29,15 @@ function ThreadList({
       {threads.map((t) => {
         const itemText = threadPreview(t);
         return (
-          <div key={t.thread_id} className="w-full px-1">
+          <div key={t.id} className="w-full px-1">
             <Button
               variant="ghost"
               className="text-left items-start justify-start font-normal w-[280px]"
               onClick={(e) => {
                 e.preventDefault();
-                onThreadClick?.(t.thread_id);
-                if (t.thread_id === threadId) return;
-                setThreadId(t.thread_id);
+                onThreadClick?.(t.id);
+                if (t.id === threadId) return;
+                setThreadId(t.id);
               }}
             >
               <p className="truncate text-ellipsis">{itemText}</p>

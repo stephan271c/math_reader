@@ -1,4 +1,5 @@
 import type { Message } from "@/lib/chat-types";
+import type { SelectionInput } from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
   | ""
@@ -114,11 +115,10 @@ export interface SelectionPage {
   rects: SelectionRect[];
 }
 
-export interface PendingSelection {
-  document_id: string;
+export interface PendingSelection extends SelectionInput {
   pages: SelectionPage[];
-  text: string; // resolved OCR markdown text
-  raw_pdf_text?: string;
+  // Resolved OCR markdown text, enriched with client-side alignment metadata.
+  text: string;
   sentence_indices?: number[];
   source_offsets?: { start: number | null; end: number | null };
 }

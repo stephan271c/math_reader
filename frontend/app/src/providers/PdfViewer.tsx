@@ -21,10 +21,10 @@ import {
 import { toast } from "sonner";
 
 import {
-  fetchDocumentPdfBuffer,
-  fetchProjectByName,
+  getDocumentPdfBuffer,
+  getProjectByName,
   resolveDocumentSelection,
-  uploadDocument,
+  uploadProjectDocument,
   type DocumentRead,
 } from "@/lib/backend-api";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
@@ -521,7 +521,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       setSelectedDocumentIds(nextOrder);
 
       try {
-        const buffer = await fetchDocumentPdfBuffer(document.id, apiUrl);
+        const buffer = await getDocumentPdfBuffer(document.id, apiUrl);
         await docManager
           .openDocumentBuffer({
             buffer,
@@ -564,18 +564,18 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       if (!projectId) {
         try {
           const desiredName = projectNameFromFileName(file.name);
-          let project = await fetchProjectByName(apiUrl, desiredName);
+          let project = await getProjectByName(apiUrl, desiredName);
           if (!project) {
             try {
               project = await createProject(desiredName);
             } catch (error) {
               if (error instanceof Error && error.message.includes("409")) {
-                project = await fetchProjectByName(apiUrl, desiredName);
+                project = await getProjectByName(apiUrl, desiredName);
               }
               if (!project) throw error;
             }
           }
-          const document = await uploadDocument(
+          const document = await uploadProjectDocument(
             apiUrl,
             project.id,
             file,
@@ -635,7 +635,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         syncFromManager();
 
         // Fire-and-forget background upload.
-        void uploadDocument(
+        void uploadProjectDocument(
           apiUrl,
           projectId,
           file,
@@ -728,7 +728,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         }),
       );
 
-      void uploadDocument(
+      void uploadProjectDocument(
         apiUrl,
         projectId,
         file,

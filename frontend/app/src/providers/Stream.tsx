@@ -11,12 +11,13 @@ import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 
 import {
-  createChatThread,
+  createProjectChatThreadForApi,
   editChatMessage,
-  fetchChatMessages,
+  listChatThreadMessagesForApi,
   readChatSse,
   rerunChatMessage,
   streamChatRun,
+  type ChatSseStream,
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
@@ -91,7 +92,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       return;
     }
     let cancelled = false;
-    fetchChatMessages(apiUrl, threadId)
+    listChatThreadMessagesForApi(apiUrl, threadId)
       .then((items) => {
         if (!cancelled) setMessages(items);
       })
@@ -111,10 +112,10 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   }, []);
 
   const processStreamResponse = useCallback(
-    async (activeThreadId: string, response: Response) => {
+    async (activeThreadId: string, source: ChatSseStream) => {
       let assistantId = "";
       const fallbackAssistantId = `assistant-${Date.now()}`;
-      for await (const event of readChatSse(response)) {
+      for await (const event of readChatSse(source)) {
         switch (event.event) {
           case "message_start":
             assistantId = event.data.id;
@@ -170,7 +171,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     (
       start: (
         signal: AbortSignal,
-      ) => Promise<{ response: Response; threadId: string }>,
+      ) => Promise<{ source: ChatSseStream; threadId: string }>,
       options?: RunStreamingOptions,
     ) => {
       setError(null);
@@ -179,8 +180,8 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       abortController.current = controller;
 
       void start(controller.signal)
-        .then(({ response, threadId: activeThreadId }) =>
-          processStreamResponse(activeThreadId, response),
+        .then(({ source, threadId: activeThreadId }) =>
+          processStreamResponse(activeThreadId, source),
         )
         .catch((err) => {
           if ((err as Error).name === "AbortError") return;
@@ -227,7 +228,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       runStreamingRequest(async (signal) => {
         let activeThreadId = threadId;
         if (!activeThreadId) {
-          const thread = await createChatThread(
+          const thread = await createProjectChatThreadForApi(
             apiUrl,
             projectId,
             selectedDocumentIds,
@@ -237,7 +238,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           setThreadId(thread.id);
         }
 
-        const response = await streamChatRun(
+        const source = await streamChatRun(
           apiUrl,
           activeThreadId,
           userText,
@@ -245,7 +246,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           humanMessage.id,
           signal,
         );
-        return { response, threadId: activeThreadId };
+        return { source, threadId: activeThreadId };
       });
     },
     [
@@ -267,14 +268,14 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       );
       runStreamingRequest(
         async (signal) => {
-          const response = await rerunChatMessage(
+          const source = await rerunChatMessage(
             apiUrl,
             threadId,
             assistantMessageId,
             context,
             signal,
           );
-          return { response, threadId };
+          return { source, threadId };
         },
         { onError: () => setMessages(previousMessages) },
       );
@@ -297,7 +298,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       );
       runStreamingRequest(
         async (signal) => {
-          const response = await editChatMessage(
+          const source = await editChatMessage(
             apiUrl,
             threadId,
             humanMessageId,
@@ -305,7 +306,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
             context,
             signal,
           );
-          return { response, threadId };
+          return { source, threadId };
         },
         { onError: () => setMessages(previousMessages) },
       );

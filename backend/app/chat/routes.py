@@ -34,7 +34,23 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get("/projects/{project_id}/chat/threads", response_model=list[ChatThreadRead])
+STREAM_RESPONSE = {
+    status.HTTP_200_OK: {
+        "description": "Server-sent chat events.",
+        "content": {
+            "text/event-stream": {
+                "schema": {"type": "string"},
+            },
+        },
+    },
+}
+
+
+@router.get(
+    "/projects/{project_id}/chat/threads",
+    response_model=list[ChatThreadRead],
+    operation_id="listProjectChatThreads",
+)
 async def list_project_chat_threads(
     project_id: UUID,
     session: AsyncSession = Depends(get_session),
@@ -48,6 +64,7 @@ async def list_project_chat_threads(
     "/projects/{project_id}/chat/threads",
     response_model=ChatThreadRead,
     status_code=status.HTTP_201_CREATED,
+    operation_id="createProjectChatThread",
 )
 async def create_project_chat_thread(
     project_id: UUID,
@@ -65,7 +82,11 @@ async def create_project_chat_thread(
     return _serialize_thread(thread)
 
 
-@router.get("/chat/threads/{thread_id}", response_model=ChatThreadRead)
+@router.get(
+    "/chat/threads/{thread_id}",
+    response_model=ChatThreadRead,
+    operation_id="getChatThread",
+)
 async def get_chat_thread(
     thread_id: UUID,
     session: AsyncSession = Depends(get_session),
@@ -74,7 +95,11 @@ async def get_chat_thread(
     return _serialize_thread(thread)
 
 
-@router.get("/chat/threads/{thread_id}/messages", response_model=list[ChatMessageRead])
+@router.get(
+    "/chat/threads/{thread_id}/messages",
+    response_model=list[ChatMessageRead],
+    operation_id="listChatThreadMessages",
+)
 async def list_chat_thread_messages(
     thread_id: UUID,
     session: AsyncSession = Depends(get_session),
@@ -84,7 +109,11 @@ async def list_chat_thread_messages(
     return [ChatMessageRead.model_validate(message) for message in messages]
 
 
-@router.patch("/chat/threads/{thread_id}", response_model=ChatThreadRead)
+@router.patch(
+    "/chat/threads/{thread_id}",
+    response_model=ChatThreadRead,
+    operation_id="updateChatThread",
+)
 async def update_chat_thread(
     thread_id: UUID,
     payload: ChatThreadUpdate,
@@ -107,7 +136,12 @@ async def update_chat_thread(
     return _serialize_thread(thread)
 
 
-@router.post("/chat/threads/{thread_id}/runs/stream")
+@router.post(
+    "/chat/threads/{thread_id}/runs/stream",
+    operation_id="streamChatRun",
+    response_class=StreamingResponse,
+    responses=STREAM_RESPONSE,
+)
 async def stream_chat_run(
     thread_id: UUID,
     payload: ChatRunRequest,
@@ -163,7 +197,12 @@ async def stream_chat_run(
     )
 
 
-@router.post("/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream")
+@router.post(
+    "/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
+    operation_id="rerunChatMessageStream",
+    response_class=StreamingResponse,
+    responses=STREAM_RESPONSE,
+)
 async def rerun_chat_message(
     thread_id: UUID,
     assistant_message_id: UUID,
@@ -218,7 +257,12 @@ async def rerun_chat_message(
     )
 
 
-@router.post("/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream")
+@router.post(
+    "/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
+    operation_id="editChatMessageStream",
+    response_class=StreamingResponse,
+    responses=STREAM_RESPONSE,
+)
 async def edit_chat_message(
     thread_id: UUID,
     human_message_id: UUID,

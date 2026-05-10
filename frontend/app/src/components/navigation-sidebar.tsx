@@ -95,7 +95,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const threadItems = useMemo(
     () =>
       threads.map((thread) => ({
-        id: thread.thread_id,
+        id: thread.id,
         preview: threadPreview(thread),
       })),
     [threads],

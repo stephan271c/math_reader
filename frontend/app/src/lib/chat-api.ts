@@ -1,42 +1,108 @@
+import {
+  createProjectChatThread,
+  editChatMessageStream,
+  listChatThreadMessages,
+  listProjectChatThreads,
+  rerunChatMessageStream,
+  streamChatRun as streamChatRunRequest,
+} from "./api-client/sdk.gen";
 import type {
+  ChatEditRequest,
   ChatMessageRead,
+  ChatRerunRequest,
+  ChatThreadRead,
+} from "./api-client/types.gen";
+import type { ServerSentEventsResult, StreamEvent } from "./api-client/core/serverSentEvents.gen";
+import type { ChatRunContext } from "./chat-scope";
+import type {
   ChatMessageSelection,
   ChatThread,
   Message,
 } from "./chat-types";
-import type { ChatRunContext } from "./chat-scope";
 
-async function responseErrorMessage(
-  response: Response,
-  fallback: string,
-): Promise<string> {
-  const contentType = response.headers.get("content-type") ?? "";
-  try {
-    if (contentType.includes("application/json")) {
-      const body = (await response.json()) as { detail?: unknown };
-      if (typeof body.detail === "string") {
-        return `${fallback}: ${response.status} - ${body.detail}`;
-      }
-      if (Array.isArray(body.detail)) {
-        return `${fallback}: ${response.status} - ${JSON.stringify(body.detail)}`;
-      }
-    }
-    const text = await response.text();
-    return text
-      ? `${fallback}: ${response.status} - ${text}`
-      : `${fallback}: ${response.status}`;
-  } catch {
-    return `${fallback}: ${response.status}`;
-  }
+type QueueState<T> = {
+  closed: boolean;
+  error: unknown;
+  items: T[];
+  waiters: Array<() => void>;
+};
+
+export interface ChatSseStream {
+  events: AsyncGenerator<ChatStreamEvent>;
 }
 
-function normalizeThread(
-  raw: Omit<ChatThread, "thread_id"> & { thread_id?: string },
-): ChatThread {
-  return {
-    ...raw,
-    thread_id: raw.thread_id ?? raw.id,
+function createAsyncQueue<T>() {
+  const state: QueueState<T> = {
+    closed: false,
+    error: undefined,
+    items: [],
+    waiters: [],
   };
+
+  const wake = () => {
+    const waiters = state.waiters.splice(0);
+    waiters.forEach((waiter) => waiter());
+  };
+
+  return {
+    close() {
+      state.closed = true;
+      wake();
+    },
+    fail(error: unknown) {
+      state.error = error;
+      state.closed = true;
+      wake();
+    },
+    push(item: T) {
+      if (state.closed) return;
+      state.items.push(item);
+      wake();
+    },
+    async *iterate(): AsyncGenerator<T> {
+      while (true) {
+        if (state.items.length > 0) {
+          yield state.items.shift() as T;
+          continue;
+        }
+        if (state.error) {
+          throw asError(state.error, "Chat stream failed");
+        }
+        if (state.closed) {
+          return;
+        }
+        await new Promise<void>((resolve) => state.waiters.push(resolve));
+      }
+    },
+  };
+}
+
+function asError(error: unknown, fallback: string): Error {
+  if (error instanceof Error) return error;
+  if (
+    error &&
+    typeof error === "object" &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "AbortError"
+  ) {
+    const abortError = new Error("The chat request was aborted.");
+    abortError.name = "AbortError";
+    return abortError;
+  }
+  if (typeof error === "string" && error) return new Error(error);
+  if (
+    error &&
+    typeof error === "object" &&
+    "detail" in error &&
+    typeof (error as { detail?: unknown }).detail === "string"
+  ) {
+    return new Error((error as { detail: string }).detail);
+  }
+  try {
+    return new Error(`${fallback}: ${JSON.stringify(error)}`);
+  } catch {
+    return new Error(fallback);
+  }
 }
 
 function messageSelection(
@@ -53,76 +119,69 @@ function messageSelection(
   return selection as ChatMessageSelection;
 }
 
-export async function fetchChatThreads(
+function toMessage(message: ChatMessageRead): Message {
+  const selection = messageSelection(message);
+  if (message.role === "human") {
+    return {
+      id: message.id,
+      type: "human",
+      content: message.content,
+      ...(selection ? { metadata: { selection } } : {}),
+    };
+  }
+  return {
+    id: message.id,
+    type: "ai",
+    content: message.content,
+  };
+}
+
+export async function listProjectChatThreadsForApi(
   apiUrl: string,
   projectId: string,
 ): Promise<ChatThread[]> {
-  const response = await fetch(
-    `${apiUrl}/api/v1/projects/${projectId}/chat/threads`,
-  );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(response, "Failed to load threads"),
-    );
+  try {
+    return await listProjectChatThreads({
+      baseUrl: apiUrl,
+      path: { project_id: projectId },
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw asError(error, "Failed to load threads");
   }
-  const threads = (await response.json()) as Array<
-    Omit<ChatThread, "thread_id">
-  >;
-  return threads.map(normalizeThread);
 }
 
-export async function createChatThread(
+export async function createProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
   documentIds: string[],
 ): Promise<ChatThread> {
-  const response = await fetch(
-    `${apiUrl}/api/v1/projects/${projectId}/chat/threads`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ document_ids: documentIds }),
-    },
-  );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(response, "Failed to create thread"),
-    );
+  try {
+    return await createProjectChatThread({
+      baseUrl: apiUrl,
+      body: { document_ids: documentIds },
+      path: { project_id: projectId },
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw asError(error, "Failed to create thread");
   }
-  return normalizeThread(
-    (await response.json()) as Omit<ChatThread, "thread_id">,
-  );
 }
 
-export async function fetchChatMessages(
+export async function listChatThreadMessagesForApi(
   apiUrl: string,
   threadId: string,
 ): Promise<Message[]> {
-  const response = await fetch(
-    `${apiUrl}/api/v1/chat/threads/${threadId}/messages`,
-  );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(response, "Failed to load messages"),
-    );
+  try {
+    const messages = await listChatThreadMessages({
+      baseUrl: apiUrl,
+      path: { thread_id: threadId },
+      throwOnError: true,
+    });
+    return messages.map(toMessage);
+  } catch (error) {
+    throw asError(error, "Failed to load messages");
   }
-  const messages = (await response.json()) as ChatMessageRead[];
-  return messages.map((message): Message => {
-    const selection = messageSelection(message);
-    if (message.role === "human") {
-      return {
-        id: message.id,
-        type: "human",
-        content: message.content,
-        ...(selection ? { metadata: { selection } } : {}),
-      };
-    }
-    return {
-      id: message.id,
-      type: "ai",
-      content: message.content,
-    };
-  });
 }
 
 export type ChatStreamEvent =
@@ -134,89 +193,63 @@ export type ChatStreamEvent =
   | { event: "error"; data: { message: string } }
   | { event: "done"; data: Record<string, never> };
 
-export async function* readChatSse(
-  response: Response,
-): AsyncGenerator<ChatStreamEvent> {
-  const reader = response.body?.getReader();
-  if (!reader) return;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
 
-  const decoder = new TextDecoder();
-  let buffer = "";
+function stringField(value: Record<string, unknown>, key: string): string {
+  const field = value[key];
+  return typeof field === "string" ? field : "";
+}
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    let boundary = buffer.indexOf("\n\n");
-    while (boundary >= 0) {
-      const block = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
-      const parsed = parseSseBlock(block);
-      if (parsed) yield parsed;
-      boundary = buffer.indexOf("\n\n");
-    }
-  }
-
-  if (buffer.trim()) {
-    const parsed = parseSseBlock(buffer);
-    if (parsed) yield parsed;
+function toChatStreamEvent(event: StreamEvent<unknown>): ChatStreamEvent | null {
+  const data = isRecord(event.data) ? event.data : {};
+  switch (event.event) {
+    case "message_start":
+      return { event: "message_start", data: { id: stringField(data, "id") } };
+    case "step_start":
+      return {
+        event: "step_start",
+        data: {
+          id: stringField(data, "id"),
+          title: stringField(data, "title"),
+        },
+      };
+    case "step_end":
+      return {
+        event: "step_end",
+        data: {
+          id: stringField(data, "id"),
+          title: stringField(data, "title"),
+        },
+      };
+    case "text_delta":
+      return {
+        event: "text_delta",
+        data: { delta: stringField(data, "delta") },
+      };
+    case "message_end":
+      return {
+        event: "message_end",
+        data: {
+          id: stringField(data, "id"),
+          content: stringField(data, "content"),
+        },
+      };
+    case "error":
+      return {
+        event: "error",
+        data: { message: stringField(data, "message") },
+      };
+    case "done":
+      return { event: "done", data: {} };
+    default:
+      return null;
   }
 }
 
-function parseSseBlock(block: string): ChatStreamEvent | null {
-  let event = "";
-  let data = "{}";
-  for (const line of block.split("\n")) {
-    if (line.startsWith("event: ")) event = line.slice("event: ".length);
-    if (line.startsWith("data: ")) data = line.slice("data: ".length);
-  }
-  if (!event) return null;
-  return { event, data: JSON.parse(data) } as ChatStreamEvent;
-}
-
-export async function streamChatRun(
-  apiUrl: string,
-  threadId: string,
-  message: string,
-  context: ChatRunContext,
-  humanMessageId?: string,
-  signal?: AbortSignal,
-): Promise<Response> {
-  const response = await fetch(
-    `${apiUrl}/api/v1/chat/threads/${threadId}/runs/stream`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message,
-        ...(humanMessageId ? { message_id: humanMessageId } : {}),
-        document_ids: context.document_ids,
-        selection: context.selection,
-        currentPdfName: context.currentPdfName,
-        agentModel: context.agentModel,
-        agentApiKey: context.agentApiKey,
-        agentProvider: context.agentProvider,
-        agentBaseUrl: context.agentBaseUrl,
-        agentReasoningEffort: context.agentReasoningEffort,
-      }),
-      signal,
-    },
-  );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(response, "Chat request failed"),
-    );
-  }
-  return response;
-}
-
-function rewrittenRunBody(
-  context: ChatRunContext,
-  message?: string,
-): Record<string, unknown> {
+function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
   return {
-    ...(message !== undefined ? { message } : {}),
     document_ids: context.document_ids,
     currentPdfName: context.currentPdfName,
     agentModel: context.agentModel,
@@ -227,26 +260,103 @@ function rewrittenRunBody(
   };
 }
 
+function editRunBody(context: ChatRunContext, message: string): ChatEditRequest {
+  return {
+    ...rerunRunBody(context),
+    message,
+  };
+}
+
+async function createChatSseStream(
+  start: (callbacks: {
+    onSseError: (error: unknown) => void;
+    onSseEvent: (event: StreamEvent<unknown>) => void;
+  }) => Promise<ServerSentEventsResult<unknown, unknown>>,
+): Promise<ChatSseStream> {
+  const queue = createAsyncQueue<ChatStreamEvent>();
+  let streamError: unknown;
+  const result = await start({
+    onSseError: (error) => {
+      streamError = error;
+    },
+    onSseEvent: (event) => {
+      const parsed = toChatStreamEvent(event);
+      if (parsed) queue.push(parsed);
+    },
+  });
+
+  void (async () => {
+    try {
+      for await (const _ of result.stream) {
+        // Draining the generated stream drives Hey API's SSE parser.
+      }
+      if (streamError) {
+        throw streamError;
+      }
+      queue.close();
+    } catch (error) {
+      queue.fail(error);
+    }
+  })();
+
+  return { events: queue.iterate() };
+}
+
+export function readChatSse(source: ChatSseStream): AsyncGenerator<ChatStreamEvent> {
+  return source.events;
+}
+
+export async function streamChatRun(
+  apiUrl: string,
+  threadId: string,
+  message: string,
+  context: ChatRunContext,
+  humanMessageId?: string,
+  signal?: AbortSignal,
+): Promise<ChatSseStream> {
+  return createChatSseStream((callbacks) =>
+    streamChatRunRequest({
+      ...callbacks,
+      baseUrl: apiUrl,
+      body: {
+        message,
+        ...(humanMessageId ? { message_id: humanMessageId } : {}),
+        document_ids: context.document_ids,
+        selection: context.selection,
+        currentPdfName: context.currentPdfName,
+        agentModel: context.agentModel,
+        agentApiKey: context.agentApiKey,
+        agentProvider: context.agentProvider,
+        agentBaseUrl: context.agentBaseUrl,
+        agentReasoningEffort: context.agentReasoningEffort,
+      },
+      path: { thread_id: threadId },
+      signal,
+      sseMaxRetryAttempts: 1,
+    }),
+  );
+}
+
 export async function rerunChatMessage(
   apiUrl: string,
   threadId: string,
   assistantMessageId: string,
   context: ChatRunContext,
   signal?: AbortSignal,
-): Promise<Response> {
-  const response = await fetch(
-    `${apiUrl}/api/v1/chat/threads/${threadId}/messages/${assistantMessageId}/rerun/stream`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(rewrittenRunBody(context)),
+): Promise<ChatSseStream> {
+  return createChatSseStream((callbacks) =>
+    rerunChatMessageStream({
+      ...callbacks,
+      baseUrl: apiUrl,
+      body: rerunRunBody(context),
+      path: {
+        thread_id: threadId,
+        assistant_message_id: assistantMessageId,
+      },
       signal,
-    },
+      sseMaxRetryAttempts: 1,
+    }),
   );
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "Chat rerun failed"));
-  }
-  return response;
 }
 
 export async function editChatMessage(
@@ -256,18 +366,18 @@ export async function editChatMessage(
   message: string,
   context: ChatRunContext,
   signal?: AbortSignal,
-): Promise<Response> {
-  const response = await fetch(
-    `${apiUrl}/api/v1/chat/threads/${threadId}/messages/${humanMessageId}/edit/stream`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(rewrittenRunBody(context, message)),
+): Promise<ChatSseStream> {
+  return createChatSseStream((callbacks) =>
+    editChatMessageStream({
+      ...callbacks,
+      baseUrl: apiUrl,
+      body: editRunBody(context, message),
+      path: {
+        thread_id: threadId,
+        human_message_id: humanMessageId,
+      },
       signal,
-    },
+      sseMaxRetryAttempts: 1,
+    }),
   );
-  if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, "Chat edit failed"));
-  }
-  return response;
 }

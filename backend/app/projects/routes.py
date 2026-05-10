@@ -58,7 +58,12 @@ async def _serialize_document(session: AsyncSession, document_id: UUID) -> Docum
     return DocumentRead.model_validate(document).model_copy(update={"project_ids": project_ids})
 
 
-@router.post("/projects", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/projects",
+    response_model=ProjectRead,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="createProject",
+)
 async def create_project(
     payload: ProjectCreate,
     session: AsyncSession = Depends(get_session),
@@ -75,7 +80,11 @@ async def create_project(
     return ProjectRead.model_validate(project)
 
 
-@router.get("/projects", response_model=list[ProjectRead])
+@router.get(
+    "/projects",
+    response_model=list[ProjectRead],
+    operation_id="listProjects",
+)
 async def list_projects(
     name: str | None = None,
     session: AsyncSession = Depends(get_session),
@@ -87,7 +96,11 @@ async def list_projects(
     return [ProjectRead.model_validate(project) for project in projects]
 
 
-@router.get("/projects/{project_id}", response_model=ProjectRead)
+@router.get(
+    "/projects/{project_id}",
+    response_model=ProjectRead,
+    operation_id="getProject",
+)
 async def get_project(project_id: UUID, session: AsyncSession = Depends(get_session)) -> ProjectRead:
     project = await ProjectsRepository(session).get(project_id)
     if project is None:
@@ -95,7 +108,11 @@ async def get_project(project_id: UUID, session: AsyncSession = Depends(get_sess
     return ProjectRead.model_validate(project)
 
 
-@router.patch("/projects/{project_id}", response_model=ProjectRead)
+@router.patch(
+    "/projects/{project_id}",
+    response_model=ProjectRead,
+    operation_id="updateProject",
+)
 async def update_project(
     project_id: UUID,
     payload: ProjectUpdate,
@@ -117,7 +134,11 @@ async def update_project(
     return ProjectRead.model_validate(project)
 
 
-@router.get("/projects/{project_id}/documents", response_model=list[DocumentRead])
+@router.get(
+    "/projects/{project_id}/documents",
+    response_model=list[DocumentRead],
+    operation_id="listProjectDocuments",
+)
 async def list_project_documents(
     project_id: UUID,
     session: AsyncSession = Depends(get_session),
@@ -140,6 +161,7 @@ async def list_project_documents(
     "/projects/{project_id}/documents/upload",
     response_model=DocumentRead,
     status_code=status.HTTP_201_CREATED,
+    operation_id="uploadProjectDocument",
 )
 async def upload_project_document(
     project_id: UUID,
@@ -170,7 +192,11 @@ async def upload_project_document(
     return await _serialize_document(session, document.id)
 
 
-@router.post("/projects/{project_id}/documents/link-existing", response_model=list[DocumentRead])
+@router.post(
+    "/projects/{project_id}/documents/link-existing",
+    response_model=list[DocumentRead],
+    operation_id="linkExistingDocuments",
+)
 async def link_existing_documents(
     project_id: UUID,
     payload: LinkExistingDocumentsRequest,
@@ -195,7 +221,11 @@ async def link_existing_documents(
     return serialized
 
 
-@router.delete("/projects/{project_id}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/projects/{project_id}/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="removeProjectDocument",
+)
 async def remove_project_document(
     project_id: UUID,
     document_id: UUID,
