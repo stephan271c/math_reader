@@ -5,7 +5,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.shared.schemas import Rect
+
+class Rect(BaseModel):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
 
 
 class SelectionPageRequest(BaseModel):
