@@ -1,3 +1,4 @@
+import type { UIMessage, UITools } from "ai";
 import type {
   ChatMessageRead,
   ChatThreadRead,
@@ -8,41 +9,63 @@ export type { ChatMessageRead };
 export type ChatMessageSelection = SelectionInput;
 export type ChatThread = ChatThreadRead;
 
-export type ChatContent = string | Array<{ type: "text"; text: string }>;
-
-export interface ToolCall {
-  id?: string;
-  name: string;
-  args: Record<string, unknown>;
-  type?: "tool_call";
+export interface DocumentSummary {
+  id: string;
+  title: string;
+  status: string;
+  has_ocr: boolean;
 }
 
-export interface HumanMessage {
-  id?: string;
-  type: "human";
-  content: ChatContent;
-  metadata?: {
-    selection?: ChatMessageSelection;
+export interface RetrievalResult {
+  document_id: string;
+  chunk_id: string;
+  score: number;
+  text: string;
+}
+
+export interface DocumentContext {
+  document_id: string;
+  title: string;
+  content_type?: string;
+  text?: string;
+  chunk_id?: string;
+  source_offsets?: unknown;
+  metadata?: unknown;
+  chunks?: Array<{
+    chunk_id: string;
+    text: string;
+    source_offsets?: unknown;
+    metadata?: unknown;
+  }>;
+}
+
+export interface PdfChatMetadata {
+  backend_message_id?: string;
+  selection?: ChatMessageSelection;
+}
+
+export type PdfChatDataParts = Record<string, never>;
+
+export interface PdfChatTools extends UITools {
+  list_scoped_documents: {
+    input: Record<string, never>;
+    output: DocumentSummary[];
+  };
+  retrieve_scoped_context: {
+    input: { query: string; limit?: number };
+    output: RetrievalResult[];
+  };
+  get_document_context: {
+    input: { document_id: string; chunk_id?: string | null; max_chars?: number };
+    output: DocumentContext;
   };
 }
 
-export interface AIMessage {
-  id?: string;
-  type: "ai";
-  content: ChatContent;
-  tool_calls?: ToolCall[];
-}
+export type PdfChatMessage = UIMessage<
+  PdfChatMetadata,
+  PdfChatDataParts,
+  PdfChatTools
+>;
 
-export interface ToolMessage {
-  id?: string;
-  type: "tool";
-  name?: string;
-  tool_call_id: string;
-  content: ChatContent;
-  metadata?: {
-    stepTitle?: string;
-    stepStatus?: "in_progress" | "completed";
-  };
-}
-
-export type Message = HumanMessage | AIMessage | ToolMessage;
+/** @deprecated Use PdfChatMessage directly. */
+export type Message = PdfChatMessage;

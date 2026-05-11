@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -12,19 +13,22 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.chat.graph.pdf_chat import create_pdf_chat_agent
 
 
-def _sse_events(body: str) -> list[tuple[str, str]]:
-    events: list[tuple[str, str]] = []
+def _ui_chunks(body: str) -> list[dict | str]:
+    chunks: list[dict | str] = []
     for block in body.strip().split("\n\n"):
-        event_name = ""
         data = ""
         for line in block.splitlines():
-            if line.startswith("event: "):
-                event_name = line.removeprefix("event: ")
-            elif line.startswith("data: "):
+            if line.startswith("data: "):
                 data = line.removeprefix("data: ")
-        if event_name:
-            events.append((event_name, data))
-    return events
+        if data == "[DONE]":
+            chunks.append("[DONE]")
+        elif data:
+            chunks.append(json.loads(data))
+    return chunks
+
+
+def _chunk_types(body: str) -> list[str]:
+    return [chunk if isinstance(chunk, str) else chunk["type"] for chunk in _ui_chunks(body)]
 
 
 async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
@@ -41,12 +45,15 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
         json={"message": "Hello graph", "document_ids": []},
     )
     assert first.status_code == 200
-    first_events = _sse_events(first.text)
-    assert [event for event, _ in first_events] == [
-        "message_start",
-        "text_delta",
-        "message_end",
-        "done",
+    assert first.headers["x-vercel-ai-ui-message-stream"] == "v1"
+    assert _chunk_types(first.text) == [
+        "start",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
     ]
     assert "Echo: Hello graph" in first.text
 
@@ -201,15 +208,81 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     )
 
     assert response.status_code == 200
-    assert [event for event, _ in _sse_events(response.text)] == [
+    assert _chunk_types(response.text) == [
+        "start",
         "error",
-        "done",
+        "finish",
+        "[DONE]",
     ]
     assert "bad llm configuration" in response.text
 
     messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
     assert [message["role"] for message in messages] == ["human"]
     assert messages[0]["content"] == "This should fail"
+
+
+async def test_stream_error_closes_open_tool_step(client, app) -> None:
+    class FailingAfterToolStartGraph:
+        async def astream(
+            self,
+            graph_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del graph_input, config, context, stream_mode, version
+            yield {
+                "type": "updates",
+                "data": {
+                    "agent": {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "list_scoped_documents",
+                                        "args": {},
+                                        "id": "call-list",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+                        ]
+                    }
+                },
+            }
+            raise RuntimeError("tool node failed")
+
+    app.state.pdf_chat_graph = FailingAfterToolStartGraph()
+    project = (await client.post("/api/v1/projects", json={"name": "Step errors"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Start a tool then fail", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "start-step",
+        "tool-input-available",
+        "finish-step",
+        "error",
+        "finish",
+        "[DONE]",
+    ]
+    assert "tool node failed" in response.text
+
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert [message["role"] for message in messages] == ["human"]
 
 
 async def test_chat_streams_multiple_text_deltas(client, app) -> None:
@@ -244,18 +317,130 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
     )
 
     assert response.status_code == 200
-    events = _sse_events(response.text)
-    assert [event for event, _ in events] == [
-        "message_start",
-        "text_delta",
-        "text_delta",
-        "message_end",
-        "done",
+    assert _chunk_types(response.text) == [
+        "start",
+        "text-start",
+        "text-delta",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
     ]
-    assert "Hello stream" in response.text
-
     messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
     assert messages[-1]["content"] == "Hello stream"
+
+
+async def test_chat_streams_reasoning_without_persisting_reasoning_text(client, app) -> None:
+    class ReasoningGraph:
+        async def astream(
+            self,
+            graph_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del graph_input, config, context, stream_mode, version
+            yield {
+                "type": "messages",
+                "data": (
+                    AIMessageChunk(
+                        content=[
+                            {"type": "reasoning", "text": "private thought"},
+                            {"type": "text", "text": "Public answer"},
+                        ]
+                    ),
+                    {"langgraph_node": "agent"},
+                ),
+            }
+
+    app.state.pdf_chat_graph = ReasoningGraph()
+    project = (await client.post("/api/v1/projects", json={"name": "Reasoning"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Think", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "reasoning-start",
+        "reasoning-delta",
+        "text-start",
+        "text-delta",
+        "reasoning-end",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert messages[-1]["content"] == "Public answer"
+    assert "private thought" not in messages[-1]["content"]
+
+
+async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
+    class UnknownBlockGraph:
+        async def astream(
+            self,
+            graph_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del graph_input, config, context, stream_mode, version
+            yield {
+                "type": "messages",
+                "data": (
+                    AIMessageChunk(content=[{"type": "code", "text": "x = 1"}]),
+                    {"langgraph_node": "agent"},
+                ),
+            }
+
+    app.state.pdf_chat_graph = UnknownBlockGraph()
+    project = (await client.post("/api/v1/projects", json={"name": "Blocks"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"document_ids": []},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Show code", "document_ids": []},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    chunks = _ui_chunks(response.text)
+    text_delta = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "text-delta"
+    )
+    assert text_delta["delta"] == "x = 1"
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert messages[-1]["content"] == "x = 1"
 
 
 async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
@@ -321,14 +506,28 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert [event for event, _ in _sse_events(response.text)] == [
-        "step_start",
-        "step_end",
-        "message_start",
-        "text_delta",
-        "message_end",
-        "done",
+    assert _chunk_types(response.text) == [
+        "start",
+        "start-step",
+        "tool-input-available",
+        "tool-output-available",
+        "finish-step",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
     ]
+    chunks = _ui_chunks(response.text)
+    tool_input = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
+    )
+    assert tool_input["toolName"] == "list_scoped_documents"
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert messages[-1]["metadata_json"]["ui_parts"][1]["state"] == "output-available"
 
 
 async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> None:
@@ -350,15 +549,18 @@ async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> No
     )
 
     assert response.status_code == 200
-    events = _sse_events(response.text)
-    assert [event for event, _ in events] == [
-        "message_start",
-        "text_delta",
-        "text_delta",
-        "message_end",
-        "done",
+    assert _chunk_types(response.text) == [
+        "start",
+        "text-start",
+        "text-delta",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
     ]
-    assert "Hello compiled stream" in response.text
+    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    assert messages[-1]["content"] == "Hello compiled stream"
 
 
 async def test_rerun_replaces_latest_assistant_response(client, app) -> None:

@@ -76,6 +76,10 @@ export function ChatPanel() {
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
   );
+  const [showReasoning, setShowReasoning] = useQueryState(
+    "showReasoning",
+    parseAsBoolean.withDefault(false),
+  );
   const [input, setInput] = useState("");
   const [assistantTextReceived, setAssistantTextReceived] = useState(false);
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
@@ -220,8 +224,8 @@ export function ChatPanel() {
     const latestAssistant = [...messages]
       .reverse()
       .find(
-        (message): message is Message & { type: "ai"; id: string } =>
-          message.type === "ai" && !!message.id,
+        (message): message is Message & { role: "assistant"; id: string } =>
+          message.role === "assistant" && !!message.id,
       );
     if (!latestAssistant || isLoading) return;
     setAssistantTextReceived(false);
@@ -237,14 +241,14 @@ export function ChatPanel() {
 
   const chatStarted = !!threadId || !!messages.length;
   const hasNoAIOrToolMessages = !messages.find(
-    (message: Message) => message.type === "ai" || message.type === "tool",
+    (message: Message) => message.role === "assistant",
   );
   const latestAssistantMessageId = [...messages]
     .reverse()
-    .find((message) => message.type === "ai" && !!message.id)?.id;
+    .find((message) => message.role === "assistant" && !!message.id)?.id;
   const latestHumanMessageId = [...messages]
     .reverse()
-    .find((message) => message.type === "human" && !!message.id)?.id;
+    .find((message) => message.role === "user" && !!message.id)?.id;
 
   return (
     <div className="flex h-full w-full min-h-0 flex-col overflow-hidden bg-transparent">
@@ -280,9 +284,9 @@ export function ChatPanel() {
           content={
             <>
               {messages.map((message: Message, index: number) =>
-                message.type === "human" ? (
+                message.role === "user" ? (
                   <HumanMessage
-                    key={message.id || `${message.type}-${index}`}
+                    key={message.id || `${message.role}-${index}`}
                     message={message}
                     isLoading={isLoading}
                     canEdit={message.id === latestHumanMessageId}
@@ -292,11 +296,13 @@ export function ChatPanel() {
                   />
                 ) : (
                   <AssistantMessage
-                    key={message.id || `${message.type}-${index}`}
+                    key={message.id || `${message.role}-${index}`}
                     message={message}
                     isLoading={isLoading}
                     canRegenerate={message.id === latestAssistantMessageId}
                     handleRegenerate={handleRegenerate}
+                    hideToolCalls={hideToolCalls ?? false}
+                    showReasoning={showReasoning ?? false}
                   />
                 ),
               )}
@@ -384,6 +390,19 @@ export function ChatPanel() {
                         className="text-sm text-slate-600"
                       >
                         Hide Steps
+                      </Label>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <Switch
+                        id="render-reasoning"
+                        checked={showReasoning ?? false}
+                        onCheckedChange={setShowReasoning}
+                      />
+                      <Label
+                        htmlFor="render-reasoning"
+                        className="text-sm text-slate-600"
+                      >
+                        Show Reasoning
                       </Label>
                     </div>
 

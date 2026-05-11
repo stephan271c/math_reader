@@ -1,144 +1,67 @@
 import { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronUp, Highlighter, LoaderCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Highlighter, LoaderCircle, XCircle } from "lucide-react";
+import { getToolName, type UIMessagePart } from "ai";
 
 import { Button } from "@/components/ui/button";
 import { extractHighlightTargetsFromToolPayload } from "@/lib/pdf-highlights";
-import type { AIMessage, ToolMessage } from "@/lib/chat-types";
+import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
-function isComplexValue(value: any): boolean {
+type PdfChatPart = UIMessagePart<PdfChatDataParts, PdfChatTools>;
+type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
+
+function isComplexValue(value: unknown): boolean {
   return Array.isArray(value) || (typeof value === "object" && value !== null);
 }
 
-export function ToolCalls({
-  toolCalls,
-}: {
-  toolCalls: AIMessage["tool_calls"];
-}) {
-  if (!toolCalls || toolCalls.length === 0) return null;
-
-  return (
-    <div className="space-y-4 w-full max-w-4xl">
-      {toolCalls.map((tc, idx) => {
-        const args = tc.args as Record<string, any>;
-        const hasArgs = Object.keys(args).length > 0;
-        return (
-          <div
-            key={idx}
-            className="border border-gray-200 rounded-lg overflow-hidden"
-          >
-            <div className="bg-gray-50 px-4 py-2 border-b border-gray-200">
-              <h3 className="font-medium text-gray-900">
-                {tc.name}
-                {tc.id && (
-                  <code className="ml-2 text-sm bg-gray-100 px-2 py-1 rounded">
-                    {tc.id}
-                  </code>
-                )}
-              </h3>
-            </div>
-            {hasArgs ? (
-              <table className="min-w-full divide-y divide-gray-200">
-                <tbody className="divide-y divide-gray-200">
-                  {Object.entries(args).map(([key, value], argIdx) => (
-                    <tr key={argIdx}>
-                      <td className="px-4 py-2 text-sm font-medium text-gray-900 whitespace-nowrap">
-                        {key}
-                      </td>
-                      <td className="px-4 py-2 text-sm text-gray-500">
-                        {isComplexValue(value) ? (
-                          <code className="bg-gray-50 rounded px-2 py-1 font-mono text-sm break-all">
-                            {JSON.stringify(value, null, 2)}
-                          </code>
-                        ) : (
-                          String(value)
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <code className="text-sm block p-3">{"{}"}</code>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
+function toolTitle(part: ToolPart): string {
+  return part.title ?? getToolName(part).replaceAll("_", " ");
 }
 
-export function ToolResult({ message }: { message: ToolMessage }) {
+function prettyJson(value: unknown): string {
+  return isComplexValue(value) ? JSON.stringify(value, null, 2) : String(value ?? "");
+}
+
+export function ToolResult({ part }: { part: ToolPart }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const { highlightDocumentRegions } = usePdfViewer();
-  const stepTitle = message.metadata?.stepTitle;
-  const stepStatus = message.metadata?.stepStatus;
-
-  if (stepTitle) {
-    return (
-      <div className="mr-auto flex max-w-xl items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-        {stepStatus === "completed" ? (
-          <CheckCircle2 className="size-4 text-[#2F6868]" />
-        ) : (
-          <LoaderCircle className="size-4 animate-spin text-slate-500" />
-        )}
-        <span>{stepTitle}</span>
-      </div>
-    );
-  }
-
-  let parsedContent: any;
-  let isJsonContent = false;
-
-  try {
-    if (typeof message.content === "string") {
-      parsedContent = JSON.parse(message.content);
-      isJsonContent = true;
-    }
-  } catch {
-    // Content is not JSON, use as is
-    parsedContent = message.content;
-  }
-
-  const contentStr = isJsonContent
-    ? JSON.stringify(parsedContent, null, 2)
-    : String(message.content);
-  const contentLines = contentStr.split("\n");
-  const shouldTruncate = contentLines.length > 4 || contentStr.length > 500;
+  const isDone = part.state === "output-available";
+  const isError = part.state === "output-error";
+  const content = isDone
+    ? prettyJson(part.output)
+    : isError
+      ? part.errorText
+      : prettyJson(part.input);
+  const contentLines = content.split("\n");
+  const shouldTruncate = contentLines.length > 4 || content.length > 500;
   const displayedContent =
     shouldTruncate && !isExpanded
-      ? contentStr.length > 500
-        ? contentStr.slice(0, 500) + "..."
-        : contentLines.slice(0, 4).join("\n") + "\n..."
-      : contentStr;
-  const highlightTargets = isJsonContent
-    ? extractHighlightTargetsFromToolPayload(parsedContent)
+      ? content.length > 500
+        ? `${content.slice(0, 500)}...`
+        : `${contentLines.slice(0, 4).join("\n")}\n...`
+      : content;
+  const highlightTargets = isDone
+    ? extractHighlightTargetsFromToolPayload(part.output)
     : [];
 
   return (
-    <div className="border border-gray-200 rounded-lg overflow-hidden">
-      <div className="bg-gray-50 px-4 py-2 border-b border-gray-200">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          {message.name ? (
-            <h3 className="font-medium text-gray-900">
-              Tool Result:{" "}
-              <code className="bg-gray-100 px-2 py-1 rounded">
-                {message.name}
-              </code>
-            </h3>
-          ) : (
-            <h3 className="font-medium text-gray-900">Tool Result</h3>
-          )}
-          {message.tool_call_id && (
-            <code className="ml-2 text-sm bg-gray-100 px-2 py-1 rounded">
-              {message.tool_call_id}
-            </code>
-          )}
-        </div>
+    <div className="mr-auto w-full max-w-xl rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-700">
+      <div className="flex items-center gap-2 px-3 py-2">
+        {isDone ? (
+          <CheckCircle2 className="size-4 text-[#2F6868]" />
+        ) : isError ? (
+          <XCircle className="size-4 text-red-600" />
+        ) : (
+          <LoaderCircle className="size-4 animate-spin text-slate-500" />
+        )}
+        <span>{toolTitle(part)}</span>
+        <code className="ml-auto rounded bg-white px-1.5 py-0.5 text-xs text-slate-500">
+          {part.toolCallId}
+        </code>
       </div>
+
       {highlightTargets.length > 0 && (
-        <div className="flex flex-wrap gap-2 border-b border-gray-200 bg-amber-50/60 px-4 py-3">
+        <div className="flex flex-wrap gap-2 border-t border-slate-200 bg-amber-50/60 px-3 py-2">
           {highlightTargets.map((target, index) => (
             <Button
               key={`${target.documentId}-${target.chunkId ?? index}`}
@@ -150,79 +73,44 @@ export function ToolResult({ message }: { message: ToolMessage }) {
                 void highlightDocumentRegions(target.documentId, target.regions)
               }
             >
-              <Highlighter className="mr-2 size-4" />
-              {target.label}
+              <Highlighter className="mr-1 size-4" />
+              Highlight source
             </Button>
           ))}
         </div>
       )}
-      <motion.div
-        className="min-w-full bg-gray-100"
-        initial={false}
-        animate={{ height: "auto" }}
-        transition={{ duration: 0.3 }}
-      >
-        <div className="p-3">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={isExpanded ? "expanded" : "collapsed"}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.2 }}
+
+      <div className="border-t border-slate-200 px-3 py-2">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">
+            {isDone ? "Output" : isError ? "Error" : "Input"}
+          </span>
+          {shouldTruncate && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => setIsExpanded((value) => !value)}
             >
-              {isJsonContent ? (
-                <table className="min-w-full divide-y divide-gray-200">
-                  <tbody className="divide-y divide-gray-200">
-                    {(Array.isArray(parsedContent)
-                      ? isExpanded
-                        ? parsedContent
-                        : parsedContent.slice(0, 5)
-                      : Object.entries(parsedContent)
-                    ).map((item, argIdx) => {
-                      const [key, value] = Array.isArray(parsedContent)
-                        ? [argIdx, item]
-                        : [item[0], item[1]];
-                      return (
-                        <tr key={argIdx}>
-                          <td className="px-4 py-2 text-sm font-medium text-gray-900 whitespace-nowrap">
-                            {key}
-                          </td>
-                          <td className="px-4 py-2 text-sm text-gray-500">
-                            {isComplexValue(value) ? (
-                              <code className="bg-gray-50 rounded px-2 py-1 font-mono text-sm break-all">
-                                {JSON.stringify(value, null, 2)}
-                              </code>
-                            ) : (
-                              String(value)
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              {isExpanded ? (
+                <>
+                  <ChevronUp className="mr-1 size-3" />
+                  Collapse
+                </>
               ) : (
-                <code className="text-sm block">{displayedContent}</code>
+                <>
+                  <ChevronDown className="mr-1 size-3" />
+                  Expand
+                </>
               )}
-            </motion.div>
-          </AnimatePresence>
+            </Button>
+          )}
         </div>
-        {((shouldTruncate && !isJsonContent) ||
-          (isJsonContent &&
-            Array.isArray(parsedContent) &&
-            parsedContent.length > 5)) && (
-          <motion.button
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="w-full py-2 flex items-center justify-center border-t-[1px] border-gray-200 text-gray-500 hover:text-gray-600 hover:bg-gray-50 transition-all ease-in-out duration-200 cursor-pointer"
-            initial={{ scale: 1 }}
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-          >
-            {isExpanded ? <ChevronUp /> : <ChevronDown />}
-          </motion.button>
-        )}
-      </motion.div>
+        <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-white p-2 text-xs text-slate-700">
+          {displayedContent}
+        </pre>
+      </div>
     </div>
   );
 }

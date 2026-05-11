@@ -77,8 +77,8 @@ test("run context includes transient selection and model settings", () => {
 test("submit payload contains only graph input", () => {
   const message: Message = {
     id: "m1",
-    type: "human",
-    content: "Hello",
+    role: "user",
+    parts: [{ type: "text", text: "Hello" }],
   };
 
   assert.deepEqual(buildSubmitPayload([message]), {
@@ -95,9 +95,10 @@ test("human message includes sent selection metadata", () => {
 
   assert.deepEqual(message, {
     id: "m1",
-    type: "human",
-    content: "Explain this",
+    role: "user",
+    parts: [{ type: "text", text: "Explain this" }],
     metadata: {
+      backend_message_id: "m1",
       selection: {
         document_id: "doc-1",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],

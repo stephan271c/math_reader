@@ -94,6 +94,10 @@ function buildChunkHighlightTarget(
 export function extractHighlightTargetsFromToolPayload(
   payload: unknown,
 ): DocumentHighlightTarget[] {
+  if (Array.isArray(payload)) {
+    return payload.flatMap((item) => extractHighlightTargetsFromToolPayload(item));
+  }
+
   if (!payload || typeof payload !== "object") {
     return [];
   }

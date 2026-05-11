@@ -333,9 +333,21 @@ async def _stream_graph_response(
     graph = await _get_pdf_chat_graph(request)
     assistant_message_id = uuid4()
     emitted_text = ""
-    message_started = False
+    text_part_id = f"text-{assistant_message_id}"
+    text_started = False
+    reasoning_part_id: str | None = None
     active_steps: dict[str, str] = {}
+    active_tool_part_indexes: dict[str, int] = {}
     completed_steps: set[str] = set()
+    persisted_ui_parts: list[dict[str, Any]] = []
+
+    yield _ui_sse(
+        {
+            "type": "start",
+            "messageId": str(assistant_message_id),
+            "messageMetadata": {"backend_message_id": str(assistant_message_id)},
+        }
+    )
 
     try:
         async for chunk in graph.astream(
@@ -350,19 +362,45 @@ async def _stream_graph_response(
                 async for event in _step_events_from_updates(
                     stream_data,
                     active_steps=active_steps,
+                    active_tool_part_indexes=active_tool_part_indexes,
                     completed_steps=completed_steps,
+                    persisted_ui_parts=persisted_ui_parts,
                 ):
                     yield event
             elif stream_type == "messages":
-                text = _text_from_message_stream_part(stream_data)
-                if text:
-                    if not message_started:
-                        message_started = True
-                        yield _sse("message_start", {"id": str(assistant_message_id)})
-                    emitted_text += text
-                    yield _sse("text_delta", {"delta": text})
+                for content_part in _content_parts_from_message_stream_part(stream_data):
+                    if content_part["type"] == "reasoning":
+                        if reasoning_part_id is None:
+                            reasoning_part_id = f"reasoning-{assistant_message_id}"
+                            yield _ui_sse(
+                                {"type": "reasoning-start", "id": reasoning_part_id}
+                            )
+                        yield _ui_sse(
+                            {
+                                "type": "reasoning-delta",
+                                "id": reasoning_part_id,
+                                "delta": content_part["text"],
+                            }
+                        )
+                    elif content_part["type"] == "text":
+                        if not text_started:
+                            text_started = True
+                            yield _ui_sse({"type": "text-start", "id": text_part_id})
+                        emitted_text += content_part["text"]
+                        yield _ui_sse(
+                            {
+                                "type": "text-delta",
+                                "id": text_part_id,
+                                "delta": content_part["text"],
+                            }
+                        )
 
-        if message_started:
+        if reasoning_part_id is not None:
+            yield _ui_sse({"type": "reasoning-end", "id": reasoning_part_id})
+        if text_started:
+            yield _ui_sse({"type": "text-end", "id": text_part_id})
+
+        if text_started or persisted_ui_parts:
             session_factory = get_session_factory()
             async with session_factory() as session:
                 await ChatRepository(session).create_message(
@@ -370,21 +408,32 @@ async def _stream_graph_response(
                     role=ChatMessageRole.ai,
                     content=emitted_text,
                     message_id=assistant_message_id,
+                    metadata_json={"ui_parts": persisted_ui_parts}
+                    if persisted_ui_parts
+                    else None,
                 )
                 thread = await session.get(ChatThread, thread_id)
                 if thread is not None:
                     thread.title = thread.title or _default_thread_title(title_text)
                 await session.commit()
 
-            yield _sse(
-                "message_end",
-                {"id": str(assistant_message_id), "content": emitted_text},
+            yield _ui_sse(
+                {
+                    "type": "message-metadata",
+                    "messageMetadata": {"backend_message_id": str(assistant_message_id)},
+                }
             )
-        yield _sse("done", {})
+        yield _ui_sse({"type": "finish", "finishReason": "stop"})
+        yield _ui_done()
     except Exception as exc:
         logger.exception("PDF chat stream failed for thread %s", thread_id)
-        yield _sse("error", {"message": str(exc)})
-        yield _sse("done", {})
+        for tool_call_id in active_steps:
+            if tool_call_id not in completed_steps:
+                completed_steps.add(tool_call_id)
+                yield _ui_sse({"type": "finish-step"})
+        yield _ui_sse({"type": "error", "errorText": str(exc)})
+        yield _ui_sse({"type": "finish", "finishReason": "error"})
+        yield _ui_done()
 
 
 async def _get_pdf_chat_graph(request: Request):
@@ -404,6 +453,8 @@ def _stream_headers() -> dict[str, str]:
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
+        # AI SDK clients use this to select the UI Message Stream Protocol v1.
+        "x-vercel-ai-ui-message-stream": "v1",
     }
 
 
@@ -623,8 +674,16 @@ def _default_thread_title(text: str) -> str:
     return title[:80] if title else "New chat"
 
 
-def _sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+# Manual implementation of the Vercel AI SDK UI Message Stream Protocol v1.
+# Wire chunks and persisted UI parts do not always use the same names: for
+# example, "start-step" streams as a chunk but persists as a "step-start" part,
+# while tool chunks update a persisted "tool-{name}" UIMessage part.
+def _ui_sse(data: dict[str, Any]) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+def _ui_done() -> str:
+    return "data: [DONE]\n\n"
 
 
 def _stream_part(chunk: Any) -> tuple[str, Any]:
@@ -639,7 +698,9 @@ async def _step_events_from_updates(
     stream_data: Any,
     *,
     active_steps: dict[str, str],
+    active_tool_part_indexes: dict[str, int],
     completed_steps: set[str],
+    persisted_ui_parts: list[dict[str, Any]],
 ) -> AsyncIterator[str]:
     if not isinstance(stream_data, dict):
         return
@@ -650,15 +711,41 @@ async def _step_events_from_updates(
                 for tool_call in message.tool_calls:
                     tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
                     if tool_call_id not in active_steps:
-                        title = _tool_step_title(str(tool_call.get("name", "")))
+                        tool_name = str(tool_call.get("name", ""))
+                        title = _tool_step_title(tool_name)
                         active_steps[tool_call_id] = title
-                        yield _sse("step_start", {"id": tool_call_id, "title": title})
+                        persisted_ui_parts.append({"type": "step-start"})
+                        yield _ui_sse({"type": "start-step"})
+                        input_part = _tool_input_part(
+                            tool_call_id,
+                            tool_name,
+                            tool_call.get("args"),
+                            title,
+                        )
+                        tool_part = input_part["part"]
+                        tool_part_index = len(persisted_ui_parts)
+                        persisted_ui_parts.append(tool_part)
+                        active_tool_part_indexes[tool_call_id] = tool_part_index
+                        yield _ui_sse(input_part["chunk"])
             elif isinstance(message, ToolMessage):
                 tool_call_id = str(message.tool_call_id)
                 if tool_call_id not in completed_steps:
                     completed_steps.add(tool_call_id)
-                    title = active_steps.get(tool_call_id, _tool_step_title(message.name or "tool"))
-                    yield _sse("step_end", {"id": tool_call_id, "title": title})
+                    tool_part_index = active_tool_part_indexes.get(tool_call_id)
+                    matching_part = (
+                        persisted_ui_parts[tool_part_index]
+                        if tool_part_index is not None
+                        else None
+                    )
+                    output_chunk, updated_part = _tool_output_part(
+                        tool_call_id,
+                        message,
+                        matching_part,
+                    )
+                    if tool_part_index is not None and updated_part is not None:
+                        persisted_ui_parts[tool_part_index] = updated_part
+                    yield _ui_sse(output_chunk)
+                    yield _ui_sse({"type": "finish-step"})
 
 
 def _messages_from_update(node_update: Any) -> list[BaseMessage]:
@@ -674,23 +761,55 @@ def _messages_from_update(node_update: Any) -> list[BaseMessage]:
     return []
 
 
-def _text_from_message_stream_part(stream_data: Any) -> str:
+def _content_parts_from_message_stream_part(stream_data: Any) -> list[dict[str, str]]:
     if not isinstance(stream_data, tuple | list) or not stream_data:
-        return ""
+        return []
     message = stream_data[0]
     metadata = stream_data[1] if len(stream_data) > 1 else {}
     if isinstance(metadata, dict) and metadata.get("langgraph_node") != "agent":
-        return ""
+        return []
     if not isinstance(message, BaseMessage):
-        return ""
+        return []
     if _message_has_tool_calls(message):
-        return ""
+        return []
     content_blocks = getattr(message, "content_blocks", None)
     if isinstance(content_blocks, list):
-        text = _content_to_text(content_blocks)
-        if text:
-            return text
-    return _content_to_text(message.content)
+        parts = _content_blocks_to_ui_parts(content_blocks)
+        if parts:
+            return parts
+    text = _content_to_text(message.content)
+    return [{"type": "text", "text": text}] if text else []
+
+
+def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[dict[str, str]]:
+    parts: list[dict[str, str]] = []
+    for item in content_blocks:
+        if isinstance(item, str):
+            parts.append({"type": "text", "text": item})
+            continue
+        if not isinstance(item, dict):
+            continue
+        block_type = item.get("type")
+        block = item
+        if block_type == "non_standard" and isinstance(item.get("value"), dict):
+            block = item["value"]
+            block_type = block.get("type", block_type)
+        text = block.get("text")
+        if not isinstance(text, str):
+            text = block.get("reasoning") if isinstance(block.get("reasoning"), str) else ""
+        if not text:
+            continue
+        if block_type in {"reasoning", "thinking"}:
+            parts.append({"type": "reasoning", "text": text})
+        elif block_type == "text":
+            parts.append({"type": "text", "text": text})
+        else:
+            logger.warning(
+                "Unknown chat content block type %r; streaming it as text",
+                block_type,
+            )
+            parts.append({"type": "text", "text": text})
+    return parts
 
 
 def _message_has_tool_calls(message: BaseMessage) -> bool:
@@ -732,6 +851,80 @@ def _content_to_text(content: object) -> str:
                     parts.append(text)
         return "".join(parts)
     return str(content) if content is not None else ""
+
+
+def _tool_input_part(
+    tool_call_id: str,
+    tool_name: str,
+    args: Any,
+    title: str,
+) -> dict[str, Any]:
+    tool_input = args if isinstance(args, dict) else {}
+    chunk = {
+        "type": "tool-input-available",
+        "toolCallId": tool_call_id,
+        "toolName": tool_name,
+        "input": tool_input,
+        "title": title,
+    }
+    part = {
+        "type": f"tool-{tool_name}",
+        "toolCallId": tool_call_id,
+        "state": "input-available",
+        "input": tool_input,
+        "title": title,
+    }
+    return {"chunk": chunk, "part": part}
+
+
+def _tool_output_part(
+    tool_call_id: str,
+    message: ToolMessage,
+    matching_part: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    output = _parse_tool_output(message.content)
+    status = getattr(message, "status", "success")
+    if status == "error":
+        error_text = output if isinstance(output, str) else _content_to_text(message.content)
+        updated_part = None
+        if matching_part is not None:
+            updated_part = {
+                key: value for key, value in matching_part.items() if key != "output"
+            }
+            updated_part["state"] = "output-error"
+            updated_part["errorText"] = error_text
+        return (
+            {
+                "type": "tool-output-error",
+                "toolCallId": tool_call_id,
+                "errorText": error_text,
+            },
+            updated_part,
+        )
+    updated_part = None
+    if matching_part is not None:
+        updated_part = {
+            key: value for key, value in matching_part.items() if key != "errorText"
+        }
+        updated_part["state"] = "output-available"
+        updated_part["output"] = output
+    return (
+        {
+            "type": "tool-output-available",
+            "toolCallId": tool_call_id,
+            "output": output,
+        },
+        updated_part,
+    )
+
+
+def _parse_tool_output(content: object) -> Any:
+    if isinstance(content, str):
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError:
+            return content
+    return content
 
 
 def _tool_step_title(tool_name: str) -> str:

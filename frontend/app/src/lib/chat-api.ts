@@ -1,80 +1,30 @@
 import {
   createProjectChatThread,
-  editChatMessageStream,
   listChatThreadMessages,
   listProjectChatThreads,
-  rerunChatMessageStream,
-  streamChatRun as streamChatRunRequest,
 } from "./api-client/sdk.gen";
 import type {
   ChatEditRequest,
   ChatMessageRead,
   ChatRerunRequest,
-  ChatThreadRead,
+  ChatRunRequest,
 } from "./api-client/types.gen";
-import type { ServerSentEventsResult, StreamEvent } from "./api-client/core/serverSentEvents.gen";
+import {
+  parseJsonEventStream,
+  readUIMessageStream,
+  uiMessageChunkSchema,
+  type UIMessageChunk,
+} from "ai";
+import { z } from "zod";
 import type { ChatRunContext } from "./chat-scope";
 import type {
   ChatMessageSelection,
   ChatThread,
-  Message,
+  PdfChatMessage,
 } from "./chat-types";
 
-type QueueState<T> = {
-  closed: boolean;
-  error: unknown;
-  items: T[];
-  waiters: Array<() => void>;
-};
-
-export interface ChatSseStream {
-  events: AsyncGenerator<ChatStreamEvent>;
-}
-
-function createAsyncQueue<T>() {
-  const state: QueueState<T> = {
-    closed: false,
-    error: undefined,
-    items: [],
-    waiters: [],
-  };
-
-  const wake = () => {
-    const waiters = state.waiters.splice(0);
-    waiters.forEach((waiter) => waiter());
-  };
-
-  return {
-    close() {
-      state.closed = true;
-      wake();
-    },
-    fail(error: unknown) {
-      state.error = error;
-      state.closed = true;
-      wake();
-    },
-    push(item: T) {
-      if (state.closed) return;
-      state.items.push(item);
-      wake();
-    },
-    async *iterate(): AsyncGenerator<T> {
-      while (true) {
-        if (state.items.length > 0) {
-          yield state.items.shift() as T;
-          continue;
-        }
-        if (state.error) {
-          throw asError(state.error, "Chat stream failed");
-        }
-        if (state.closed) {
-          return;
-        }
-        await new Promise<void>((resolve) => state.waiters.push(resolve));
-      }
-    },
-  };
+export interface ChatUiMessageStream {
+  messages: AsyncIterable<PdfChatMessage>;
 }
 
 function asError(error: unknown, fallback: string): Error {
@@ -119,20 +69,99 @@ function messageSelection(
   return selection as ChatMessageSelection;
 }
 
-function toMessage(message: ChatMessageRead): Message {
+const textStateSchema = z.enum(["streaming", "done"]).optional();
+const persistedStepStartPartSchema = z
+  .object({ type: z.literal("step-start") })
+  .passthrough();
+const persistedTextPartSchema = z
+  .object({
+    type: z.union([z.literal("text"), z.literal("reasoning")]),
+    text: z.string(),
+    state: textStateSchema,
+  })
+  .passthrough();
+const persistedToolBaseSchema = z
+  .object({
+    type: z.string().startsWith("tool-"),
+    toolCallId: z.string().min(1),
+    title: z.string().optional(),
+  })
+  .passthrough();
+function hasOwnKey(value: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+const persistedToolPartSchema = z.union([
+  persistedToolBaseSchema.extend({
+    state: z.literal("input-streaming"),
+    output: z.never().optional(),
+    errorText: z.never().optional(),
+  }),
+  persistedToolBaseSchema
+    .extend({
+      state: z.literal("input-available"),
+      input: z.unknown(),
+      output: z.never().optional(),
+      errorText: z.never().optional(),
+    })
+    .refine((part) => hasOwnKey(part, "input")),
+  persistedToolBaseSchema
+    .extend({
+      state: z.literal("output-available"),
+      input: z.unknown(),
+      output: z.unknown(),
+      errorText: z.never().optional(),
+    })
+    .refine((part) => hasOwnKey(part, "input") && hasOwnKey(part, "output")),
+  persistedToolBaseSchema
+    .extend({
+      state: z.literal("output-error"),
+      input: z.unknown(),
+      output: z.never().optional(),
+      errorText: z.string(),
+    })
+    .refine((part) => hasOwnKey(part, "input")),
+]);
+const persistedUiPartSchema = z.union([
+  persistedStepStartPartSchema,
+  persistedTextPartSchema,
+  persistedToolPartSchema,
+]);
+
+function isPersistedUiPart(part: unknown): boolean {
+  return persistedUiPartSchema.safeParse(part).success;
+}
+
+function persistedUiParts(message: ChatMessageRead): PdfChatMessage["parts"] {
+  const parts = message.metadata_json?.ui_parts;
+  return Array.isArray(parts)
+    ? (parts.filter(isPersistedUiPart) as PdfChatMessage["parts"])
+    : [];
+}
+
+function toMessage(message: ChatMessageRead): PdfChatMessage {
   const selection = messageSelection(message);
   if (message.role === "human") {
     return {
       id: message.id,
-      type: "human",
-      content: message.content,
-      ...(selection ? { metadata: { selection } } : {}),
+      role: "user",
+      metadata: {
+        backend_message_id: message.id,
+        ...(selection ? { selection } : {}),
+      },
+      parts: [{ type: "text", text: message.content }],
     };
   }
   return {
     id: message.id,
-    type: "ai",
-    content: message.content,
+    role: "assistant",
+    metadata: { backend_message_id: message.id },
+    parts: [
+      ...persistedUiParts(message),
+      ...(message.content
+        ? ([{ type: "text", text: message.content, state: "done" }] as const)
+        : []),
+    ],
   };
 }
 
@@ -171,7 +200,7 @@ export async function createProjectChatThreadForApi(
 export async function listChatThreadMessagesForApi(
   apiUrl: string,
   threadId: string,
-): Promise<Message[]> {
+): Promise<PdfChatMessage[]> {
   try {
     const messages = await listChatThreadMessages({
       baseUrl: apiUrl,
@@ -181,70 +210,6 @@ export async function listChatThreadMessagesForApi(
     return messages.map(toMessage);
   } catch (error) {
     throw asError(error, "Failed to load messages");
-  }
-}
-
-export type ChatStreamEvent =
-  | { event: "message_start"; data: { id: string } }
-  | { event: "step_start"; data: { id: string; title: string } }
-  | { event: "step_end"; data: { id: string; title: string } }
-  | { event: "text_delta"; data: { delta: string } }
-  | { event: "message_end"; data: { id: string; content: string } }
-  | { event: "error"; data: { message: string } }
-  | { event: "done"; data: Record<string, never> };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function stringField(value: Record<string, unknown>, key: string): string {
-  const field = value[key];
-  return typeof field === "string" ? field : "";
-}
-
-function toChatStreamEvent(event: StreamEvent<unknown>): ChatStreamEvent | null {
-  const data = isRecord(event.data) ? event.data : {};
-  switch (event.event) {
-    case "message_start":
-      return { event: "message_start", data: { id: stringField(data, "id") } };
-    case "step_start":
-      return {
-        event: "step_start",
-        data: {
-          id: stringField(data, "id"),
-          title: stringField(data, "title"),
-        },
-      };
-    case "step_end":
-      return {
-        event: "step_end",
-        data: {
-          id: stringField(data, "id"),
-          title: stringField(data, "title"),
-        },
-      };
-    case "text_delta":
-      return {
-        event: "text_delta",
-        data: { delta: stringField(data, "delta") },
-      };
-    case "message_end":
-      return {
-        event: "message_end",
-        data: {
-          id: stringField(data, "id"),
-          content: stringField(data, "content"),
-        },
-      };
-    case "error":
-      return {
-        event: "error",
-        data: { message: stringField(data, "message") },
-      };
-    case "done":
-      return { event: "done", data: {} };
-    default:
-      return null;
   }
 }
 
@@ -267,43 +232,72 @@ function editRunBody(context: ChatRunContext, message: string): ChatEditRequest 
   };
 }
 
-async function createChatSseStream(
-  start: (callbacks: {
-    onSseError: (error: unknown) => void;
-    onSseEvent: (event: StreamEvent<unknown>) => void;
-  }) => Promise<ServerSentEventsResult<unknown, unknown>>,
-): Promise<ChatSseStream> {
-  const queue = createAsyncQueue<ChatStreamEvent>();
-  let streamError: unknown;
-  const result = await start({
-    onSseError: (error) => {
-      streamError = error;
-    },
-    onSseEvent: (event) => {
-      const parsed = toChatStreamEvent(event);
-      if (parsed) queue.push(parsed);
-    },
-  });
-
-  void (async () => {
-    try {
-      for await (const _ of result.stream) {
-        // Draining the generated stream drives Hey API's SSE parser.
-      }
-      if (streamError) {
-        throw streamError;
-      }
-      queue.close();
-    } catch (error) {
-      queue.fail(error);
-    }
-  })();
-
-  return { events: queue.iterate() };
+function streamRunBody(
+  context: ChatRunContext,
+  message: string,
+  humanMessageId?: string,
+): ChatRunRequest {
+  return {
+    ...rerunRunBody(context),
+    message,
+    selection: context.selection,
+    ...(humanMessageId ? { message_id: humanMessageId } : {}),
+  };
 }
 
-export function readChatSse(source: ChatSseStream): AsyncGenerator<ChatStreamEvent> {
-  return source.events;
+function streamUrl(apiUrl: string, path: string): string {
+  return `${apiUrl.replace(/\/$/, "")}/api/v1${path}`;
+}
+
+function parseUiMessageChunkStream(
+  stream: ReadableStream<Uint8Array>,
+): ReadableStream<UIMessageChunk> {
+  return parseJsonEventStream({
+    stream,
+    schema: uiMessageChunkSchema,
+  }).pipeThrough(
+    new TransformStream({
+      transform(chunk, controller) {
+        if (!chunk.success) {
+          throw chunk.error;
+        }
+        controller.enqueue(chunk.value);
+      },
+    }),
+  );
+}
+
+async function postUiMessageStream(
+  url: string,
+  body: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+  signal?: AbortSignal,
+): Promise<ChatUiMessageStream> {
+  // Streaming uses raw fetch because the AI SDK needs the response body's
+  // ReadableStream<Uint8Array>; the generated Hey client consumes responses.
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error((await response.text()) || "Chat stream request failed");
+  }
+  if (!response.body) {
+    throw new Error("Chat stream response body is empty");
+  }
+  return {
+    messages: readUIMessageStream<PdfChatMessage>({
+      stream: parseUiMessageChunkStream(response.body),
+      terminateOnError: true,
+    }),
+  };
+}
+
+export function readChatSse(
+  source: ChatUiMessageStream,
+): AsyncIterable<PdfChatMessage> {
+  return source.messages;
 }
 
 export async function streamChatRun(
@@ -313,27 +307,11 @@ export async function streamChatRun(
   context: ChatRunContext,
   humanMessageId?: string,
   signal?: AbortSignal,
-): Promise<ChatSseStream> {
-  return createChatSseStream((callbacks) =>
-    streamChatRunRequest({
-      ...callbacks,
-      baseUrl: apiUrl,
-      body: {
-        message,
-        ...(humanMessageId ? { message_id: humanMessageId } : {}),
-        document_ids: context.document_ids,
-        selection: context.selection,
-        currentPdfName: context.currentPdfName,
-        agentModel: context.agentModel,
-        agentApiKey: context.agentApiKey,
-        agentProvider: context.agentProvider,
-        agentBaseUrl: context.agentBaseUrl,
-        agentReasoningEffort: context.agentReasoningEffort,
-      },
-      path: { thread_id: threadId },
-      signal,
-      sseMaxRetryAttempts: 1,
-    }),
+): Promise<ChatUiMessageStream> {
+  return postUiMessageStream(
+    streamUrl(apiUrl, `/chat/threads/${threadId}/runs/stream`),
+    streamRunBody(context, message, humanMessageId),
+    signal,
   );
 }
 
@@ -343,19 +321,14 @@ export async function rerunChatMessage(
   assistantMessageId: string,
   context: ChatRunContext,
   signal?: AbortSignal,
-): Promise<ChatSseStream> {
-  return createChatSseStream((callbacks) =>
-    rerunChatMessageStream({
-      ...callbacks,
-      baseUrl: apiUrl,
-      body: rerunRunBody(context),
-      path: {
-        thread_id: threadId,
-        assistant_message_id: assistantMessageId,
-      },
-      signal,
-      sseMaxRetryAttempts: 1,
-    }),
+): Promise<ChatUiMessageStream> {
+  return postUiMessageStream(
+    streamUrl(
+      apiUrl,
+      `/chat/threads/${threadId}/messages/${assistantMessageId}/rerun/stream`,
+    ),
+    rerunRunBody(context),
+    signal,
   );
 }
 
@@ -366,18 +339,13 @@ export async function editChatMessage(
   message: string,
   context: ChatRunContext,
   signal?: AbortSignal,
-): Promise<ChatSseStream> {
-  return createChatSseStream((callbacks) =>
-    editChatMessageStream({
-      ...callbacks,
-      baseUrl: apiUrl,
-      body: editRunBody(context, message),
-      path: {
-        thread_id: threadId,
-        human_message_id: humanMessageId,
-      },
-      signal,
-      sseMaxRetryAttempts: 1,
-    }),
+): Promise<ChatUiMessageStream> {
+  return postUiMessageStream(
+    streamUrl(
+      apiUrl,
+      `/chat/threads/${threadId}/messages/${humanMessageId}/edit/stream`,
+    ),
+    editRunBody(context, message),
+    signal,
   );
 }

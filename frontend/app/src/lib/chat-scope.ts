@@ -221,9 +221,12 @@ export function buildHumanMessage(
 ): Message {
   return {
     id,
-    type: "human",
-    content,
-    ...(selection ? { metadata: { selection } } : {}),
+    role: "user",
+    parts: [{ type: "text", text: content }],
+    metadata: {
+      backend_message_id: id,
+      ...(selection ? { selection } : {}),
+    },
   };
 }
 

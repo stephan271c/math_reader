@@ -1,4 +1,5 @@
 import type { Message } from "@/lib/chat-types";
+import { isToolUIPart } from "ai";
 import { getContentString } from "../utils";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
@@ -9,28 +10,39 @@ export function AssistantMessage({
   isLoading,
   canRegenerate,
   handleRegenerate,
+  showReasoning = false,
+  hideToolCalls = false,
 }: {
   message: Message | undefined;
   isLoading: boolean;
   canRegenerate?: boolean;
   handleRegenerate?: () => void;
+  showReasoning?: boolean;
+  hideToolCalls?: boolean;
 }) {
   if (!message) return null;
 
-  if (message.type === "tool") {
-    return <ToolResult message={message} />;
-  }
-
-  const contentString = getContentString(message.content);
+  const contentString = getContentString(message);
   if (!contentString && isLoading) return null;
 
   return (
     <div className="flex items-start mr-auto gap-2 group">
       <div className="flex flex-col gap-2">
-        {contentString.length > 0 && (
-          <div className="py-1">
-            <MarkdownText>{contentString}</MarkdownText>
-          </div>
+        {message.parts.map((part, index) =>
+          part.type === "text" && part.text ? (
+            <div key={`${message.id}-text-${index}`} className="py-1">
+              <MarkdownText>{part.text}</MarkdownText>
+            </div>
+          ) : part.type === "reasoning" && showReasoning ? (
+            <div
+              key={`${message.id}-reasoning-${index}`}
+              className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+            >
+              <MarkdownText>{part.text}</MarkdownText>
+            </div>
+          ) : isToolUIPart(part) && !hideToolCalls ? (
+            <ToolResult key={`${message.id}-${part.toolCallId}`} part={part} />
+          ) : null,
         )}
         {contentString.length > 0 && canRegenerate && !isLoading && (
           <div className="opacity-0 transition-opacity group-hover:opacity-100">

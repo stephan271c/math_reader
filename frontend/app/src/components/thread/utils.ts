@@ -1,9 +1,8 @@
 import type { Message } from "@/lib/chat-types";
 
-export function getContentString(content: Message["content"]): string {
-  if (typeof content === "string") return content;
-  const texts = content
-    .filter((c): c is { type: "text"; text: string } => c.type === "text")
-    .map((c) => c.text);
-  return texts.join(" ");
+export function getContentString(message: Message): string {
+  return message.parts
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
+    .map((part) => part.text)
+    .join("");
 }

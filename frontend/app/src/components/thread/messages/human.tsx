@@ -1,7 +1,7 @@
 import { Check, Pencil, X } from "lucide-react";
 import { useState } from "react";
 
-import type { HumanMessage as HumanMessageType } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat-types";
 import { formatSelectionPages } from "@/lib/chat-scope";
 import { getContentString } from "../utils";
 import { cn } from "@/lib/utils";
@@ -13,12 +13,12 @@ export function HumanMessage({
   canEdit,
   onSubmitEdit,
 }: {
-  message: HumanMessageType;
+  message: Message;
   isLoading: boolean;
   canEdit?: boolean;
   onSubmitEdit?: (content: string) => void;
 }) {
-  const contentString = getContentString(message.content);
+  const contentString = getContentString(message);
   const selection = message.metadata?.selection;
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(contentString);

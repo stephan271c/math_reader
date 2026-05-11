@@ -7,7 +7,7 @@ import {
   readChatSse,
   rerunChatMessage,
   streamChatRun,
-  type ChatSseStream,
+  type ChatUiMessageStream,
 } from "./chat-api";
 
 type FetchCall = {
@@ -27,8 +27,11 @@ const context = {
   agentReasoningEffort: null,
 };
 
-async function captureJsonCall(input: RequestInfo | URL): Promise<FetchCall> {
-  const request = input instanceof Request ? input : new Request(input);
+async function captureJsonCall(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<FetchCall> {
+  const request = input instanceof Request ? input : new Request(input, init);
   const text = await request.clone().text();
   return {
     url: request.url,
@@ -36,26 +39,37 @@ async function captureJsonCall(input: RequestInfo | URL): Promise<FetchCall> {
   };
 }
 
-async function drain(source: ChatSseStream): Promise<void> {
+function uiStream(chunks: string[]): Response {
+  return new Response(chunks.join(""), {
+    headers: {
+      "content-type": "text/event-stream",
+      "x-vercel-ai-ui-message-stream": "v1",
+    },
+  });
+}
+
+async function drain(source: ChatUiMessageStream): Promise<void> {
   for await (const _ of readChatSse(source)) {
     // drain stream
   }
 }
 
-test("readChatSse parses generated Hey API chat stream events", async () => {
+test("readChatSse parses AI SDK UI message stream chunks", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
-    new Response(
-      [
-        'event: message_start\ndata: {"id":"a1"}\n\n',
-        'event: step_start\ndata: {"id":"s1","title":"Retrieving context"}\n\n',
-        'event: step_end\ndata: {"id":"s1","title":"Retrieving context"}\n\n',
-        'event: text_delta\ndata: {"delta":"Hello"}\n\n',
-        'event: text_delta\ndata: {"delta":" stream"}\n\n',
-        "event: done\ndata: {}\n\n",
-      ].join(""),
-      { headers: { "content-type": "text/event-stream" } },
-    );
+    uiStream([
+      'data: {"type":"start","messageId":"a1"}\n\n',
+      'data: {"type":"start-step"}\n\n',
+      'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_scoped_documents","input":{},"title":"Listing documents"}\n\n',
+      'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
+      'data: {"type":"finish-step"}\n\n',
+      'data: {"type":"text-start","id":"text-1"}\n\n',
+      'data: {"type":"text-delta","id":"text-1","delta":"Hello"}\n\n',
+      'data: {"type":"text-delta","id":"text-1","delta":" stream"}\n\n',
+      'data: {"type":"text-end","id":"text-1"}\n\n',
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ]);
 
   try {
     const source = await streamChatRun(
@@ -64,25 +78,27 @@ test("readChatSse parses generated Hey API chat stream events", async () => {
       "Hello",
       context,
     );
-    const events = [];
-    for await (const event of readChatSse(source)) {
-      events.push(event);
+    const snapshots = [];
+    for await (const message of readChatSse(source)) {
+      snapshots.push(message);
     }
 
-    assert.deepEqual(events, [
-      { event: "message_start", data: { id: "a1" } },
-      { event: "step_start", data: { id: "s1", title: "Retrieving context" } },
-      { event: "step_end", data: { id: "s1", title: "Retrieving context" } },
-      { event: "text_delta", data: { delta: "Hello" } },
-      { event: "text_delta", data: { delta: " stream" } },
-      { event: "done", data: {} },
-    ]);
+    const final = snapshots.at(-1);
+    assert.equal(final?.id, "a1");
+    assert.equal(final?.role, "assistant");
+    assert.deepEqual(
+      final?.parts.map((part) => part.type),
+      ["step-start", "tool-list_scoped_documents", "text"],
+    );
+    const finalPart = final?.parts.at(-1);
+    assert.equal(finalPart?.type, "text");
+    assert.equal(finalPart?.type === "text" ? finalPart.text : "", "Hello stream");
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("listChatThreadMessagesForApi preserves human selection metadata", async () => {
+test("listChatThreadMessagesForApi preserves selection and filters persisted ui parts", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     new Response(
@@ -112,7 +128,38 @@ test("listChatThreadMessagesForApi preserves human selection metadata", async ()
           thread_id: "t1",
           role: "ai",
           content: "Answer",
-          metadata_json: null,
+          metadata_json: {
+            ui_parts: [
+              { type: "step-start" },
+              { type: "text", text: 42 },
+              {
+                type: "source-url",
+                sourceId: "source-1",
+                url: "https://example.test/source",
+              },
+              {
+                type: "tool-list_scoped_documents",
+                toolCallId: "call-1",
+                state: "output-available",
+                input: {},
+                output: [],
+                title: "Listing documents",
+              },
+              {
+                type: "tool-list_scoped_documents",
+                toolCallId: "call-missing-output",
+                state: "output-available",
+                input: {},
+              },
+              {
+                type: "tool-list_scoped_documents",
+                state: "input-available",
+                input: {},
+              },
+              { type: "text", text: "Persisted text", state: "done" },
+              { type: "reasoning", text: "Private note", state: "done" },
+            ],
+          },
           created_at: "2026-01-01T00:00:00Z",
           updated_at: "2026-01-01T00:00:00Z",
         },
@@ -123,39 +170,41 @@ test("listChatThreadMessagesForApi preserves human selection metadata", async ()
   try {
     const messages = await listChatThreadMessagesForApi("http://api.test", "t1");
 
-    assert.deepEqual(messages[0], {
-      id: "h1",
-      type: "human",
-      content: "Explain this",
-      metadata: {
-        selection: {
-          document_id: "doc-1",
-          pages: [
-            {
-              page_index: 0,
-              rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
-            },
-          ],
-          text: "Selected text",
-        },
-      },
-    });
-    assert.deepEqual(messages[1], {
-      id: "a1",
-      type: "ai",
-      content: "Answer",
-    });
+    assert.equal(messages[0].role, "user");
+    assert.equal(messages[0].metadata?.selection?.text, "Selected text");
+    assert.deepEqual(messages[0].parts, [{ type: "text", text: "Explain this" }]);
+    assert.equal(messages[1].role, "assistant");
+    assert.deepEqual(
+      messages[1].parts.map((part) => part.type),
+      [
+        "step-start",
+        "tool-list_scoped_documents",
+        "text",
+        "reasoning",
+        "text",
+      ],
+    );
+    assert.equal(
+      messages[1].parts[2]?.type === "text" ? messages[1].parts[2].text : "",
+      "Persisted text",
+    );
+    assert.equal(
+      messages[1].parts[3]?.type === "reasoning"
+        ? messages[1].parts[3].text
+        : "",
+      "Private note",
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("streamChatRun posts optional client human message id through generated SDK", async () => {
+test("streamChatRun posts optional client human message id", async () => {
   const originalFetch = globalThis.fetch;
   const calls: FetchCall[] = [];
-  globalThis.fetch = async (input) => {
-    calls.push(await captureJsonCall(input));
-    return new Response("", { headers: { "content-type": "text/event-stream" } });
+  globalThis.fetch = async (input, init) => {
+    calls.push(await captureJsonCall(input, init));
+    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
   };
 
   try {
@@ -201,9 +250,9 @@ test("streamChatRun posts optional client human message id through generated SDK
 test("rerunChatMessage posts rewritten run settings without selection", async () => {
   const originalFetch = globalThis.fetch;
   const calls: FetchCall[] = [];
-  globalThis.fetch = async (input) => {
-    calls.push(await captureJsonCall(input));
-    return new Response("", { headers: { "content-type": "text/event-stream" } });
+  globalThis.fetch = async (input, init) => {
+    calls.push(await captureJsonCall(input, init));
+    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
   };
 
   try {
@@ -246,9 +295,9 @@ test("rerunChatMessage posts rewritten run settings without selection", async ()
 test("editChatMessage posts edited text and rewritten run settings", async () => {
   const originalFetch = globalThis.fetch;
   const calls: FetchCall[] = [];
-  globalThis.fetch = async (input) => {
-    calls.push(await captureJsonCall(input));
-    return new Response("", { headers: { "content-type": "text/event-stream" } });
+  globalThis.fetch = async (input, init) => {
+    calls.push(await captureJsonCall(input, init));
+    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
   };
 
   try {

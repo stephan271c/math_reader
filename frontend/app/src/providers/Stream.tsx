@@ -17,18 +17,15 @@ import {
   readChatSse,
   rerunChatMessage,
   streamChatRun,
-  type ChatSseStream,
+  type ChatUiMessageStream,
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import {
-  appendAssistantText,
   contentToString,
-  ensureAssistantMessage,
-  finalizeAssistantMessage,
-  upsertStep,
   removeMessageAndFollowing,
   replaceHumanMessageAndRemoveFollowing,
+  upsertStreamingAssistantMessage,
 } from "@/lib/chat-stream-state";
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
@@ -112,53 +109,14 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   }, []);
 
   const processStreamResponse = useCallback(
-    async (activeThreadId: string, source: ChatSseStream) => {
-      let assistantId = "";
-      const fallbackAssistantId = `assistant-${Date.now()}`;
-      for await (const event of readChatSse(source)) {
-        switch (event.event) {
-          case "message_start":
-            assistantId = event.data.id;
-            setMessages((current) =>
-              ensureAssistantMessage(current, assistantId),
-            );
-            break;
-          case "step_start":
-            setMessages((current) =>
-              upsertStep(
-                current,
-                event.data.id,
-                event.data.title,
-                "in_progress",
-              ),
-            );
-            break;
-          case "step_end":
-            setMessages((current) =>
-              upsertStep(current, event.data.id, event.data.title, "completed"),
-            );
-            break;
-          case "text_delta":
-            if (!assistantId) assistantId = fallbackAssistantId;
-            setMessages((current) =>
-              appendAssistantText(current, assistantId, event.data.delta),
-            );
-            break;
-          case "message_end":
-            setMessages((current) =>
-              finalizeAssistantMessage(
-                current,
-                assistantId || event.data.id,
-                event.data.id,
-                event.data.content,
-              ),
-            );
-            break;
-          case "error":
-            throw new Error(event.data.message || "Chat stream failed");
-          case "done":
-            break;
+    async (activeThreadId: string, source: ChatUiMessageStream) => {
+      for await (const assistant of readChatSse(source)) {
+        if (assistant.parts.length === 0) {
+          continue;
         }
+        setMessages((current) =>
+          upsertStreamingAssistantMessage(current, assistant),
+        );
       }
       if (activeThreadId) {
         setThreads(await getThreads());
@@ -171,7 +129,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     (
       start: (
         signal: AbortSignal,
-      ) => Promise<{ source: ChatSseStream; threadId: string }>,
+      ) => Promise<{ source: ChatUiMessageStream; threadId: string }>,
       options?: RunStreamingOptions,
     ) => {
       setError(null);
@@ -207,11 +165,11 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         : [];
       const humanMessage = [...payloadMessages]
         .reverse()
-        .find((message) => message.type === "human");
+        .find((message) => message.role === "user");
       const context = options?.context;
       if (!humanMessage || !context || !projectId) return;
 
-      const userText = contentToString(humanMessage.content);
+      const userText = contentToString(humanMessage);
       if (!userText.trim()) return;
 
       setError(null);
