@@ -11,6 +11,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.chat.graph.pdf_chat import create_pdf_chat_agent
+from app.chat.routes import _step_events_from_updates
 
 
 def _ui_chunks(body: str) -> list[dict | str]:
@@ -528,6 +529,33 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     assert tool_input["toolName"] == "list_scoped_documents"
     messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
     assert messages[-1]["metadata_json"]["ui_parts"][1]["state"] == "output-available"
+
+
+async def test_step_events_ignore_stale_tool_part_index() -> None:
+    persisted_ui_parts = [{"type": "step-start"}]
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content="[]",
+                            name="list_scoped_documents",
+                            tool_call_id="call-list",
+                        )
+                    ]
+                }
+            },
+            active_steps={"call-list": "Listing documents"},
+            active_tool_part_indexes={"call-list": 99},
+            completed_steps=set(),
+            persisted_ui_parts=persisted_ui_parts,
+        )
+    ]
+
+    assert _chunk_types("".join(events)) == ["tool-output-available", "finish-step"]
+    assert persisted_ui_parts == [{"type": "step-start"}]
 
 
 async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> None:

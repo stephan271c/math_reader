@@ -395,6 +395,8 @@ async def _stream_graph_response(
                             }
                         )
 
+        # Reasoning is live-only: do not persist private thinking text in message
+        # content or metadata_json.ui_parts for historical rehydration.
         if reasoning_part_id is not None:
             yield _ui_sse({"type": "reasoning-end", "id": reasoning_part_id})
         if text_started:
@@ -735,6 +737,7 @@ async def _step_events_from_updates(
                     matching_part = (
                         persisted_ui_parts[tool_part_index]
                         if tool_part_index is not None
+                        and 0 <= tool_part_index < len(persisted_ui_parts)
                         else None
                     )
                     output_chunk, updated_part = _tool_output_part(
@@ -859,6 +862,11 @@ def _tool_input_part(
     args: Any,
     title: str,
 ) -> dict[str, Any]:
+    """Return the AI SDK wire chunk and the persisted UIMessage tool part.
+
+    The stream uses "tool-input-available" with toolName, while persisted
+    UIMessage parts use "tool-{name}" with state for client rehydration.
+    """
     tool_input = args if isinstance(args, dict) else {}
     chunk = {
         "type": "tool-input-available",
@@ -883,8 +891,8 @@ def _tool_output_part(
     matching_part: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     output = _parse_tool_output(message.content)
-    status = getattr(message, "status", "success")
-    if status == "error":
+    tool_status = getattr(message, "status", "success")
+    if tool_status == "error":
         error_text = output if isinstance(output, str) else _content_to_text(message.content)
         updated_part = None
         if matching_part is not None:

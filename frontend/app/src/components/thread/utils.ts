@@ -1,8 +1,1 @@
-import type { Message } from "@/lib/chat-types";
-
-export function getContentString(message: Message): string {
-  return message.parts
-    .filter((part): part is { type: "text"; text: string } => part.type === "text")
-    .map((part) => part.text)
-    .join("");
-}
+export { contentToString as getContentString } from "@/lib/chat-stream-state";

@@ -5,6 +5,7 @@ import { getToolName, type UIMessagePart } from "ai";
 import { Button } from "@/components/ui/button";
 import { extractHighlightTargetsFromToolPayload } from "@/lib/pdf-highlights";
 import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
+import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
 type PdfChatPart = UIMessagePart<PdfChatDataParts, PdfChatTools>;
@@ -45,7 +46,12 @@ export function ToolResult({ part }: { part: ToolPart }) {
     : [];
 
   return (
-    <div className="mr-auto w-full max-w-xl rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-700">
+    <div
+      className={cn(
+        "mr-auto w-full max-w-xl rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-700",
+        isError && "border-red-200 bg-red-50 text-red-900",
+      )}
+    >
       <div className="flex items-center gap-2 px-3 py-2">
         {isDone ? (
           <CheckCircle2 className="size-4 text-[#2F6868]" />
@@ -80,7 +86,12 @@ export function ToolResult({ part }: { part: ToolPart }) {
         </div>
       )}
 
-      <div className="border-t border-slate-200 px-3 py-2">
+      <div
+        className={cn(
+          "border-t border-slate-200 px-3 py-2",
+          isError && "border-red-100",
+        )}
+      >
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">
             {isDone ? "Output" : isError ? "Error" : "Input"}
@@ -107,7 +118,12 @@ export function ToolResult({ part }: { part: ToolPart }) {
             </Button>
           )}
         </div>
-        <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-white p-2 text-xs text-slate-700">
+        <pre
+          className={cn(
+            "overflow-x-auto whitespace-pre-wrap rounded-xl bg-white p-2 text-xs text-slate-700",
+            isError && "text-red-900",
+          )}
+        >
           {displayedContent}
         </pre>
       </div>
