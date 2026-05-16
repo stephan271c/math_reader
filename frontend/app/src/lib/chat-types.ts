@@ -39,6 +39,22 @@ export interface DocumentContext {
   }>;
 }
 
+export interface DocumentMarkdownRead {
+  document_id: string;
+  title: string;
+  content_type: "ocr_markdown";
+  line_numbering: "1-indexed";
+  offset: number;
+  limit: number;
+  total_lines: number;
+  start_line: number;
+  end_line: number;
+  has_more: boolean;
+  next_offset: number | null;
+  truncated_by: "total_chars" | "line_limit" | null;
+  text: string;
+}
+
 export interface PdfChatMetadata {
   backend_message_id?: string;
   selection?: ChatMessageSelection;
@@ -58,6 +74,10 @@ export interface PdfChatTools extends UITools {
   get_document_context: {
     input: { document_id: string; chunk_id?: string | null; max_chars?: number };
     output: DocumentContext;
+  };
+  read_document_markdown: {
+    input: { document_id: string; offset?: number; limit?: number };
+    output: DocumentMarkdownRead;
   };
 }
 

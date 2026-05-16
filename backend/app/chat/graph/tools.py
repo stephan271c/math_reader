@@ -21,6 +21,12 @@ from app.projects.repository import ProjectsRepository
 from app.rag.retrieval import RetrievalResult, RetrievalService
 
 
+DEFAULT_READ_DOCUMENT_MARKDOWN_LIMIT = 200
+MAX_READ_DOCUMENT_MARKDOWN_LIMIT = 2000
+MAX_READ_DOCUMENT_MARKDOWN_LINE_CHARS = 2000
+MAX_READ_DOCUMENT_MARKDOWN_TOTAL_CHARS = 50_000
+
+
 def context_to_scope(context: PdfChatContext | None) -> ChatScope:
     if context is None:
         raise ValueError("PDF chat tools require runtime context.")
@@ -146,6 +152,90 @@ async def get_document_context_impl(
     }
 
 
+async def read_document_markdown_impl(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    scope: ChatScope,
+    document_id: str,
+    offset: int = 1,
+    limit: int = DEFAULT_READ_DOCUMENT_MARKDOWN_LIMIT,
+) -> dict[str, Any]:
+    requested_document_id = UUID(document_id)
+    if offset < 1:
+        raise ValueError("Markdown read offset must be greater than or equal to 1.")
+    if limit < 1:
+        raise ValueError("Markdown read limit must be greater than or equal to 1.")
+
+    effective_limit = min(limit, MAX_READ_DOCUMENT_MARKDOWN_LIMIT)
+    async with session_factory() as session:
+        documents = await load_scope_documents(session=session, scope=scope)
+        available_ids = {document.id for document in documents}
+        if requested_document_id not in available_ids:
+            raise ValueError("Requested document is not in the configured chat scope.")
+
+        document = await session.scalar(
+            select(Document)
+            .options(selectinload(Document.artifact))
+            .where(Document.id == requested_document_id)
+        )
+        if document is None:
+            raise ValueError("Requested document does not exist.")
+
+    markdown = document.artifact.ocr_markdown if document.artifact else None
+    if not markdown:
+        raise ValueError("Requested document does not have OCR markdown available.")
+
+    lines = markdown.splitlines()
+    total_lines = len(lines)
+    if offset > total_lines:
+        raise ValueError(
+            f"Markdown read offset {offset} is beyond end of document ({total_lines} lines total)."
+        )
+
+    start_index = offset - 1
+    line_limit_end_index = min(start_index + effective_limit, total_lines)
+    rendered_lines: list[str] = []
+    rendered_chars = 0
+    next_line_number = offset
+    truncated_by: str | None = None
+    for line_number, line in enumerate(
+        lines[start_index:line_limit_end_index],
+        start=offset,
+    ):
+        rendered_line = _format_markdown_read_line(line_number, line)
+        separator_chars = 1 if rendered_lines else 0
+        if (
+            rendered_chars + separator_chars + len(rendered_line)
+            > MAX_READ_DOCUMENT_MARKDOWN_TOTAL_CHARS
+        ):
+            truncated_by = "total_chars"
+            break
+        rendered_lines.append(rendered_line)
+        rendered_chars += separator_chars + len(rendered_line)
+        next_line_number = line_number + 1
+    else:
+        next_line_number = line_limit_end_index + 1
+        if line_limit_end_index < total_lines:
+            truncated_by = "line_limit"
+
+    has_more = next_line_number <= total_lines
+    return {
+        "document_id": str(document.id),
+        "title": document.title,
+        "content_type": "ocr_markdown",
+        "line_numbering": "1-indexed",
+        "offset": offset,
+        "limit": effective_limit,
+        "total_lines": total_lines,
+        "start_line": offset,
+        "end_line": next_line_number - 1,
+        "has_more": has_more,
+        "next_offset": next_line_number if has_more else None,
+        "truncated_by": truncated_by,
+        "text": "\n".join(rendered_lines),
+    }
+
+
 def build_pdf_chat_tools(
     *,
     session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
@@ -202,11 +292,36 @@ def build_pdf_chat_tools(
             max_chars=max_chars,
         )
 
+    @tool
+    async def read_document_markdown(
+        document_id: str,
+        runtime: ToolRuntime,
+        offset: int = 1,
+        limit: int = DEFAULT_READ_DOCUMENT_MARKDOWN_LIMIT,
+    ) -> dict[str, Any]:
+        """Read OCR markdown lines for a scoped document using 1-indexed pagination."""
+        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
+        return await read_document_markdown_impl(
+            session_factory=session_factory_provider(),
+            scope=scope,
+            document_id=document_id,
+            offset=offset,
+            limit=limit,
+        )
+
     return [
         list_scoped_documents,
         retrieve_scoped_context,
         get_document_context,
+        read_document_markdown,
     ]
+
+
+def _format_markdown_read_line(line_number: int, line: str) -> str:
+    rendered = line
+    if len(rendered) > MAX_READ_DOCUMENT_MARKDOWN_LINE_CHARS:
+        rendered = f"{rendered[:MAX_READ_DOCUMENT_MARKDOWN_LINE_CHARS]}..."
+    return f"{line_number:05d} | {rendered}"
 
 
 def _serialize_retrieval_result(item: RetrievalResult) -> dict[str, Any]:

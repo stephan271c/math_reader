@@ -61,7 +61,8 @@ async def app(session_factory: async_sessionmaker[AsyncSession], monkeypatch):
 
     test_app.dependency_overrides[get_session] = override_get_session
     try:
-        yield test_app
+        async with test_app.router.lifespan_context(test_app):
+            yield test_app
     finally:
         test_app.dependency_overrides.clear()
         get_settings.cache_clear()

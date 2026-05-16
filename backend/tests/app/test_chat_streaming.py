@@ -11,7 +11,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.chat.graph.pdf_chat import create_pdf_chat_agent
-from app.chat.routes import _step_events_from_updates
+from app.chat.streaming import _step_events_from_updates
 
 
 def _ui_chunks(body: str) -> list[dict | str]:
@@ -556,6 +556,48 @@ async def test_step_events_ignore_stale_tool_part_index() -> None:
 
     assert _chunk_types("".join(events)) == ["tool-output-available", "finish-step"]
     assert persisted_ui_parts == [{"type": "step-start"}]
+
+
+async def test_step_events_title_read_document_markdown_tool() -> None:
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "read_document_markdown",
+                                    "args": {
+                                        "document_id": "doc-1",
+                                        "offset": 2,
+                                        "limit": 5,
+                                    },
+                                    "id": "call-read",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+            },
+            active_steps={},
+            active_tool_part_indexes={},
+            completed_steps=set(),
+            persisted_ui_parts=[],
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    tool_input = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
+    )
+    assert tool_input["toolName"] == "read_document_markdown"
+    assert tool_input["title"] == "Reading PDF markdown"
 
 
 async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> None:

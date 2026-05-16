@@ -6,6 +6,7 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessageChunk, SystemMessage, message_chunk_to_message
 from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.runtime import Runtime
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -16,11 +17,14 @@ from app.chat.graph.tools import build_pdf_chat_tools
 from app.chat.graph.types import PdfChatContext
 
 
+PdfChatGraph = CompiledStateGraph[Any, PdfChatContext, Any, Any]
+
 PDF_CHAT_SYSTEM_PROMPT = (
     "You are an expert assistant for answering questions about scoped PDF documents.\n\n"
     "Ground every answer in the available project/document scope.\n"
     "Use `retrieve_scoped_context` as the primary evidence-gathering tool.\n"
-    "Use `get_document_context` for deeper inspection of a specific document or chunk.\n"
+    "Use `read_document_markdown` when you need a specific 1-indexed OCR markdown line window.\n"
+    "Use `get_document_context` for deeper inspection of a specific chunk.\n"
     "Use `list_scoped_documents` when you need to understand which documents are available."
 )
 
@@ -30,7 +34,7 @@ def create_pdf_chat_agent(
     model: str | BaseChatModel | None = None,
     checkpointer: Any | None = None,
     session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
-):
+) -> PdfChatGraph:
     tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
     explicit_model = _resolve_explicit_model(model)
 
@@ -59,7 +63,7 @@ def create_pdf_chat_agent(
     return builder.compile(checkpointer=checkpointer)
 
 
-def get_pdf_chat_agent():
+def get_pdf_chat_agent() -> PdfChatGraph:
     return create_pdf_chat_agent()
 
 
@@ -111,13 +115,10 @@ def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel 
     return create_chat_model(model=model)
 
 
-graph = create_pdf_chat_agent()
-
-
 __all__ = [
     "PDF_CHAT_SYSTEM_PROMPT",
     "build_pdf_chat_system_prompt",
     "create_pdf_chat_agent",
     "get_pdf_chat_agent",
-    "graph",
+    "PdfChatGraph",
 ]

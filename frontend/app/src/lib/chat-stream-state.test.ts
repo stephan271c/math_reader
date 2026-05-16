@@ -52,6 +52,36 @@ test("chat stream state only treats assistant text as answer output", () => {
   };
   assert.equal(hasAssistantTextOutput([withTool]), false);
 
+  const withMarkdownReadTool: Message = {
+    id: "a-read",
+    role: "assistant",
+    parts: [
+      { type: "step-start" },
+      {
+        type: "tool-read_document_markdown",
+        toolCallId: "call-read",
+        state: "output-available",
+        input: { document_id: "doc-1", offset: 1, limit: 2 },
+        output: {
+          document_id: "doc-1",
+          title: "Paper",
+          content_type: "ocr_markdown",
+          line_numbering: "1-indexed",
+          offset: 1,
+          limit: 2,
+          total_lines: 3,
+          start_line: 1,
+          end_line: 2,
+          has_more: true,
+          next_offset: 3,
+          truncated_by: "line_limit",
+          text: "00001 | Alpha\n00002 | Beta",
+        },
+      },
+    ],
+  };
+  assert.equal(hasAssistantTextOutput([withMarkdownReadTool]), false);
+
   const withText: Message = {
     id: "a2",
     role: "assistant",
