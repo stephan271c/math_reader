@@ -12,6 +12,7 @@ from doc_processing.markdown.splitting import (
     split_sections_to_chunks,
 )
 from doc_processing.extraction.normalization import normalize_extraction_completion
+from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.references.resolver import (
     build_equation_statement_registry,
     build_statement_registry,
@@ -195,33 +196,15 @@ async def _run_extraction_async(
 
 
 def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[str, Any]], dict[str, ExtractionPart], int]:
-    statements: list[dict[str, Any]] = []
-    part_sources: dict[str, ExtractionPart] = {}
-    skipped = 0
+    flattened = flatten_statement_payloads((part.part_name, part.payload) for part in parts)
+    parts_by_name = {part.part_name: part for part in parts}
+    part_sources = {
+        part_name: parts_by_name[part_name]
+        for part_name in flattened.valid_part_names
+        if part_name in parts_by_name
+    }
+    return flattened.statements, part_sources, flattened.skipped
 
-    for part in parts:
-        response = part.payload.get("response")
-        if not isinstance(response, list):
-            logger.warning("Skipping extraction part with invalid response payload: %s", part.part_name)
-            skipped += 1
-            continue
-
-        part_sources[part.part_name] = part
-        for local_idx, item in enumerate(response):
-            if not isinstance(item, dict):
-                logger.warning(
-                    "Skipping non-object statement in %s at response[%d]",
-                    part.part_name,
-                    local_idx,
-                )
-                continue
-            entry = dict(item)
-            entry["index"] = len(statements)
-            entry["part_file"] = part.part_name
-            entry["part_statement_index"] = local_idx
-            statements.append(entry)
-
-    return statements, part_sources, skipped
 
 def _attach_statement_regions(
     statements: list[dict[str, Any]],

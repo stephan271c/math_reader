@@ -6,10 +6,8 @@ from uuid import uuid4
 import pytest
 
 from app.selection.schemas import Rect, SelectionPageRequest
-from app.selection.resolution import (
-    SelectionResolutionService,
-    _resolve_from_alignment_index,
-)
+from app.selection.resolution import SelectionResolutionService
+from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
@@ -38,7 +36,7 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -98,7 +96,7 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -142,7 +140,7 @@ def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -197,7 +195,7 @@ def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -250,7 +248,7 @@ def test_resolve_from_alignment_index_returns_only_selected_line_fragment():
         ],
     }
 
-    second_line = _resolve_from_alignment_index(
+    second_line = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -260,7 +258,7 @@ def test_resolve_from_alignment_index_returns_only_selected_line_fragment():
         ],
         raw_text="Beta z conclusion.",
     )
-    both_lines = _resolve_from_alignment_index(
+    both_lines = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -328,7 +326,7 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
         "is understanding the nature of the selection rule -"
     )
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -370,7 +368,7 @@ def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle()
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -410,7 +408,7 @@ def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -457,7 +455,7 @@ def test_resolve_from_alignment_index_keeps_related_superset_result():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -524,7 +522,7 @@ def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_gro
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -589,7 +587,7 @@ def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_spa
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -684,7 +682,7 @@ def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -744,7 +742,7 @@ def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -808,7 +806,7 @@ def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(
@@ -840,7 +838,7 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
         ],
     }
 
-    result = _resolve_from_alignment_index(
+    result = resolve_from_alignment_index(
         alignment=alignment,
         pages=[
             SelectionPageRequest(

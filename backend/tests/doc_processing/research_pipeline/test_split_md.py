@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import doc_processing.markdown.parsing as markdown_parsing
 import doc_processing.markdown.splitting as split_md
 import doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown as split_ocr_markdown
 
@@ -124,18 +125,18 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertEqual(sections[1].text, "body")
 
     def test_opening_fence_accepts_up_to_three_leading_spaces_only(self) -> None:
-        self.assertEqual(split_md._opening_fence("   ```python"), ("`", 3))
-        self.assertIsNone(split_md._opening_fence("\t~~~"))
-        self.assertIsNone(split_md._opening_fence("   \t~~~"))
-        self.assertIsNone(split_md._opening_fence("    ```python"))
+        self.assertEqual(markdown_parsing.opening_fence("   ```python"), ("`", 3))
+        self.assertIsNone(markdown_parsing.opening_fence("\t~~~"))
+        self.assertIsNone(markdown_parsing.opening_fence("   \t~~~"))
+        self.assertIsNone(markdown_parsing.opening_fence("    ```python"))
 
     def test_opening_backtick_fence_rejects_backtick_in_info_string(self) -> None:
-        self.assertIsNone(split_md._opening_fence("```lang`oops"))
-        self.assertEqual(split_md._opening_fence("```python"), ("`", 3))
+        self.assertIsNone(markdown_parsing.opening_fence("```lang`oops"))
+        self.assertEqual(markdown_parsing.opening_fence("```python"), ("`", 3))
 
     def test_closing_fence_rejects_more_than_three_leading_spaces(self) -> None:
-        self.assertTrue(split_md._is_closing_fence("   ```", "`", 3))
-        self.assertFalse(split_md._is_closing_fence("    ```", "`", 3))
+        self.assertTrue(markdown_parsing.is_closing_fence("   ```", "`", 3))
+        self.assertFalse(markdown_parsing.is_closing_fence("    ```", "`", 3))
 
     def test_split_paragraph_spans_fence_markers_must_match(self) -> None:
         text = "\n".join(
@@ -459,11 +460,11 @@ class SplitMarkdownTests(unittest.TestCase):
     def test_fence_with_4_spaces_is_not_recognized(self) -> None:
         """Test that 4+ space indentation doesn't create a fence (CommonMark compliance)."""
         # 4 spaces before ``` should be an indented code block, not a fence
-        self.assertIsNone(split_md._opening_fence("    ```python"))
-        self.assertIsNone(split_md._opening_fence("     ```python"))
-        self.assertIsNone(split_md._opening_fence("      ```python"))
+        self.assertIsNone(markdown_parsing.opening_fence("    ```python"))
+        self.assertIsNone(markdown_parsing.opening_fence("     ```python"))
+        self.assertIsNone(markdown_parsing.opening_fence("      ```python"))
         # 3 spaces is fine
-        self.assertIsNotNone(split_md._opening_fence("   ```python"))
+        self.assertIsNotNone(markdown_parsing.opening_fence("   ```python"))
 
     def test_nested_blockquote_keyword_recognized(self) -> None:
         """Test that >> **Theorem** is recognized as protected."""

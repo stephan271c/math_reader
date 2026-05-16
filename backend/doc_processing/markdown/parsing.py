@@ -15,23 +15,37 @@ class MarkdownSentenceSpan:
     text: str
 
 
+@dataclass(frozen=True, slots=True)
+class SourceLine:
+    text: str
+    raw: str
+    start: int
+    end: int
+
+
 def normalize_fence_probe(line: str) -> str:
     return BLOCKQUOTE_PREFIX_RE.sub("", line)
 
 
 def iter_lines(text: str) -> list[tuple[str, int, int]]:
     """Return ``(line_content, start_offset, end_offset)`` records."""
-    lines: list[tuple[str, int, int]] = []
+    return [(line.text, line.start, line.end) for line in iter_source_lines(text)]
+
+
+def iter_source_lines(text: str) -> list[SourceLine]:
+    """Return source lines with both stripped and raw text plus offsets."""
+    lines: list[SourceLine] = []
     offset = 0
     for raw_line in text.splitlines(keepends=True):
-        line = raw_line.rstrip("\r\n")
+        start = offset
         end = offset + len(raw_line)
-        lines.append((line, offset, end))
+        lines.append(SourceLine(raw_line.rstrip("\r\n"), raw_line, start, end))
         offset = end
     if not lines and text == "":
         return []
     if offset < len(text):
-        lines.append((text[offset:], offset, len(text)))
+        raw_line = text[offset:]
+        lines.append(SourceLine(raw_line.rstrip("\r\n"), raw_line, offset, len(text)))
     return lines
 
 
@@ -76,6 +90,32 @@ def is_closing_fence(line: str, marker_char: str, marker_len: int) -> bool:
         return False
     rest = line[indent + marker_run :]
     return not rest.strip()
+
+
+class FenceTracker:
+    """Tracks fenced code block state across lines."""
+
+    def __init__(self) -> None:
+        self._marker: tuple[str, int] | None = None
+
+    @property
+    def inside_fence(self) -> bool:
+        return self._marker is not None
+
+    def consume(self, line: str) -> bool:
+        """Update fence state for one line; return True if line is fence-scoped."""
+        probe = normalize_fence_probe(line)
+
+        if self._marker is not None:
+            if is_closing_fence(probe, self._marker[0], self._marker[1]):
+                self._marker = None
+            return True
+
+        opening = opening_fence(probe)
+        if opening:
+            self._marker = opening
+            return True
+        return False
 
 
 def is_display_math_start(line: str) -> bool:
@@ -202,4 +242,3 @@ def split_markdown_sentences(markdown_text: str) -> list[MarkdownSentenceSpan]:
             sentence_index += 1
 
     return spans
-

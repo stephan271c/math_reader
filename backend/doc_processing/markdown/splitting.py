@@ -14,6 +14,14 @@ import sys
 from pathlib import Path
 from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
+from doc_processing.markdown.parsing import (
+    FenceTracker,
+    iter_source_lines,
+    is_closing_fence,
+    normalize_fence_probe,
+    opening_fence,
+)
+
 
 PROTECTED_BLOCK_KEYWORDS: Tuple[str, ...] = (
     "Definition", "Notation", "Algorithm", "Example", "Remark", "Assumption",
@@ -40,7 +48,6 @@ PROTECTED_BLOCK_KEYWORD_RE = re.compile(
 )
 PROOF_END_RE = re.compile(r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)\s*$", re.IGNORECASE)
 THEMATIC_BREAK_RE = re.compile(r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$")
-BLOCKQUOTE_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
 
 logger = logging.getLogger(__name__)
 
@@ -83,61 +90,6 @@ class ParagraphInfo(NamedTuple):
     is_thematic_break: bool
 
 
-def _opening_fence(line: str) -> Optional[Tuple[str, int]]:
-    """Returns (marker_char, marker_len) if line opens a fence, else None.
-    
-    Per CommonMark spec, fences are recognized with 0-3 leading spaces only.
-    Lines with 4+ spaces are indented code blocks, not fences.
-    """
-    indent = 0
-    while indent < len(line) and line[indent] == " ":
-        indent += 1
-    if indent > 3:
-        return None  # 4+ spaces = indented code block, not fences
-    # Only spaces are allowed for indentation; tabs before marker are invalid.
-    if indent < len(line) and line[indent] == "\t":
-        return None
-    if indent >= len(line) or line[indent] not in ("`", "~"):
-        return None
-
-    marker_char = line[indent]
-    marker_len = 0
-    while indent + marker_len < len(line) and line[indent + marker_len] == marker_char:
-        marker_len += 1
-    if marker_len < 3:
-        return None
-
-    rest = line[indent + marker_len :]
-    # CommonMark: backtick fence info string may not contain backticks.
-    if marker_char == "`" and "`" in rest:
-        return None
-    return (marker_char, marker_len)
-
-
-def _is_closing_fence(line: str, marker_char: str, marker_len: int) -> bool:
-    indent = 0
-    while indent < len(line) and line[indent] == " ":
-        indent += 1
-    if indent > 3:
-        return False
-    if indent < len(line) and line[indent] == "\t":
-        return False
-
-    marker_run = 0
-    while indent + marker_run < len(line) and line[indent + marker_run] == marker_char:
-        marker_run += 1
-    if marker_run < marker_len:
-        return False
-    rest = line[indent + marker_run :]
-    return not rest.strip()
-
-
-def _normalize_fence_probe(line: str) -> str:
-    """Normalize a line for fence detection, stripping blockquote prefixes only."""
-    line = BLOCKQUOTE_PREFIX_RE.sub("", line)
-    return line
-
-
 def _first_non_empty_line(text: str) -> str:
     return next((line for line in text.splitlines() if line.strip()), "")
 
@@ -145,7 +97,7 @@ def _first_non_empty_line(text: str) -> str:
 def _analyze_paragraph(paragraph: str) -> ParagraphInfo:
     """Analyze a paragraph's first line for all relevant properties at once."""
     first_line = _first_non_empty_line(paragraph)
-    probe = _normalize_fence_probe(first_line)
+    probe = normalize_fence_probe(first_line)
     
     keyword_match = PROTECTED_BLOCK_KEYWORD_RE.match(first_line)
     keyword = keyword_match.group("keyword").lower() if keyword_match else None
@@ -153,7 +105,7 @@ def _analyze_paragraph(paragraph: str) -> ParagraphInfo:
     return ParagraphInfo(
         keyword=keyword,
         is_header=_ATX_HEADING_RE.match(first_line) is not None,
-        is_fenced=_opening_fence(probe) is not None,
+        is_fenced=opening_fence(probe) is not None,
         is_thematic_break=THEMATIC_BREAK_RE.match(first_line) is not None,
     )
 
@@ -163,49 +115,9 @@ def _ends_proof(paragraph: str) -> bool:
     return bool(PROOF_END_RE.search(last_line))
 
 
-class _FenceTracker:
-    """Tracks fenced code block state across lines."""
-
-    def __init__(self) -> None:
-        self._marker: Optional[Tuple[str, int]] = None
-
-    @property
-    def inside_fence(self) -> bool:
-        return self._marker is not None
-
-    def consume(self, line: str) -> bool:
-        """Updates fence state for one line; returns True if line is fence-scoped."""
-        probe = _normalize_fence_probe(line)
-        
-        if self._marker is not None:
-            if _is_closing_fence(probe, self._marker[0], self._marker[1]):
-                self._marker = None
-            return True
-
-        opening = _opening_fence(probe)
-        if opening:
-            self._marker = opening
-            return True
-        return False
-
-
 def _parse_atx_heading(line: str) -> Optional[Tuple[int, str]]:
     match = _ATX_HEADING_RE.match(line)
     return (len(match.group(1)), match.group(2).strip()) if match else None
-
-
-def _iter_source_lines(text: str) -> list[tuple[str, str, int, int]]:
-    lines: list[tuple[str, str, int, int]] = []
-    offset = 0
-    for raw_line in text.splitlines(keepends=True):
-        start = offset
-        end = start + len(raw_line)
-        lines.append((raw_line.rstrip("\r\n"), raw_line, start, end))
-        offset = end
-    if offset < len(text):
-        raw_line = text[offset:]
-        lines.append((raw_line.rstrip("\r\n"), raw_line, offset, len(text)))
-    return lines
 
 
 def parse_markdown_text(text: str) -> List[Section]:
@@ -235,13 +147,13 @@ def parse_markdown_text(text: str) -> List[Section]:
                 )
             )
 
-    lines = _iter_source_lines(text)
+    lines = iter_source_lines(text)
     index = 0
 
     # Preserve YAML front matter
-    if lines and lines[0][0].strip() == "---":
+    if lines and lines[0].text.strip() == "---":
         for idx in range(1, len(lines)):
-            if lines[idx][0].strip() in ("---", "..."):
+            if lines[idx].text.strip() in ("---", "..."):
                 index = idx + 1
                 current_body_start = 0
                 break
@@ -249,10 +161,13 @@ def parse_markdown_text(text: str) -> List[Section]:
             # No closing delimiter found
             logger.warning("Unclosed YAML front matter; treating as regular content.")
 
-    fence_tracker = _FenceTracker()
+    fence_tracker = FenceTracker()
 
     while index < len(lines):
-        line, _raw_line, line_start, line_end = lines[index]
+        source_line = lines[index]
+        line = source_line.text
+        line_start = source_line.start
+        line_end = source_line.end
 
         if fence_tracker.consume(line):
             index += 1
@@ -271,7 +186,7 @@ def parse_markdown_text(text: str) -> List[Section]:
 
         # Check for setext headings
         if index + 1 < len(lines) and line.strip():
-            next_line = lines[index + 1][0]
+            next_line = lines[index + 1].text
             setext_level = 1 if SETEXT_H1_RE.match(next_line) else (2 if SETEXT_H2_RE.match(next_line) else 0)
             if setext_level:
                 flush_section(line_start)
@@ -279,7 +194,7 @@ def parse_markdown_text(text: str) -> List[Section]:
                 current_heading = line.strip()
                 current_source_start = line_start
                 current_heading_start = line_start
-                current_heading_end = lines[index + 1][3]
+                current_heading_end = lines[index + 1].end
                 current_body_start = current_heading_end
                 index += 2
                 continue
@@ -301,7 +216,7 @@ def _split_paragraph_spans(text: str) -> list[_TextSpan]:
     paragraphs: list[_TextSpan] = []
     current_start: int | None = None
     current_end = 0
-    fence_tracker = _FenceTracker()
+    fence_tracker = FenceTracker()
 
     def flush_current() -> None:
         nonlocal current_start, current_end
@@ -310,7 +225,10 @@ def _split_paragraph_spans(text: str) -> list[_TextSpan]:
         current_start = None
         current_end = 0
 
-    for line, _raw_line, line_start, line_end in _iter_source_lines(text):
+    for source_line in iter_source_lines(text):
+        line = source_line.text
+        line_start = source_line.start
+        line_end = source_line.end
         was_inside_fence = fence_tracker.inside_fence
         is_fence_scoped = fence_tracker.consume(line)
         now_inside_fence = fence_tracker.inside_fence

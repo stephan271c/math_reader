@@ -94,6 +94,118 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertEqual(ref["resolved_index"], 0)
             self.assertEqual(ref["resolved_type"], "Proposition")
 
+    def test_resolved_internal_reference_adds_used_by_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Lemma", "author_label": "1", "system_number": "1", "references": []},
+                    {
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "system_number": "2",
+                        "references": [{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            used_by = result["statements"][0]["used_by"]
+
+            self.assertEqual(len(used_by), 1)
+            self.assertEqual(used_by[0]["statement_index"], 1)
+            self.assertEqual(used_by[0]["part_file"], "paper_part_001.json")
+            self.assertEqual(used_by[0]["part_statement_index"], 1)
+            self.assertEqual(
+                used_by[0]["references"],
+                [
+                    {
+                        "raw": "Lemma 1",
+                        "kind": "absolute",
+                        "resolved_type": "Lemma",
+                        "resolution_method": "absolute_target_registry",
+                        "resolution_confidence": "high",
+                    }
+                ],
+            )
+            self.assertEqual(result["statements"][1]["used_by"], [])
+
+    def test_used_by_groups_multiple_references_from_same_source_statement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Lemma", "author_label": "1", "system_number": "1", "references": []},
+                    {
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "system_number": "2",
+                        "references": [
+                            {"raw": "Lemma 1", "kind": "absolute", "target": "1"},
+                            {"raw": "the proof of Lemma 1", "kind": "absolute", "target": None},
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            used_by = result["statements"][0]["used_by"]
+
+            self.assertEqual(len(used_by), 1)
+            self.assertEqual(used_by[0]["statement_index"], 1)
+            self.assertEqual([ref["raw"] for ref in used_by[0]["references"]], ["Lemma 1", "the proof of Lemma 1"])
+
+    def test_unresolved_and_external_citation_references_do_not_add_used_by_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Lemma", "author_label": "1", "system_number": "1", "references": []},
+                    {
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "system_number": "2",
+                        "references": [
+                            {"raw": "Proposition 9", "kind": "absolute", "target": "9"},
+                            {
+                                "raw": "[AB16, Thm. 1.6]",
+                                "kind": "semantic",
+                                "citation": "[AB16]",
+                                "target": None,
+                                "resolved_index": 0,
+                            },
+                        ],
+                    },
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+
+            self.assertEqual(result["statements"][0]["used_by"], [])
+            self.assertEqual(result["statements"][1]["used_by"], [])
+
+    def test_all_statements_get_empty_used_by_when_no_reverse_links_exist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {"type": "Definition", "author_label": "1", "system_number": "1", "references": []},
+                    {"type": "Theorem", "author_label": "2", "system_number": "2", "references": []},
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+
+            self.assertEqual([statement["used_by"] for statement in result["statements"]], [[], []])
+
     def test_target_precedence_over_raw_label(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             input_dir = Path(tmp)

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.latex_utils.label_classification import parse_typed_label_suffix
 from doc_processing.latex_utils.reference_normalization import (
     normalize_label_canonical as normalize_label,
@@ -77,10 +78,8 @@ def discover_part_files(input_dir: Path) -> list[Path]:
 def load_flattened_statements(
     part_files: list[Path],
 ) -> tuple[list[dict[str, Any]], int, int, list[str]]:
-    statements: list[dict[str, Any]] = []
-    processed = 0
     skipped = 0
-    source_files: list[str] = []
+    payloads: list[tuple[str, dict[str, Any]]] = []
 
     for part_file in part_files:
         try:
@@ -89,34 +88,20 @@ def load_flattened_statements(
             logger.warning("Skipping unreadable JSON file %s: %s", part_file, exc)
             skipped += 1
             continue
-
-        response = payload.get("response")
-        if not isinstance(response, list):
-            logger.warning("Skipping %s: missing or non-list 'response'", part_file)
+        if not isinstance(payload, dict):
+            logger.warning("Skipping %s: JSON payload is not an object", part_file)
             skipped += 1
             continue
 
-        source_file = payload.get("source_file")
-        if isinstance(source_file, str) and source_file:
-            source_files.append(source_file)
+        payloads.append((part_file.name, payload))
 
-        processed += 1
-        for local_idx, item in enumerate(response):
-            if not isinstance(item, dict):
-                logger.warning(
-                    "Skipping non-object statement in %s at response[%d]",
-                    part_file.name,
-                    local_idx,
-                )
-                continue
-
-            entry = dict(item)
-            entry["index"] = len(statements)
-            entry["part_file"] = part_file.name
-            entry["part_statement_index"] = local_idx
-            statements.append(entry)
-
-    return statements, processed, skipped, source_files
+    flattened = flatten_statement_payloads(payloads)
+    return (
+        flattened.statements,
+        flattened.processed,
+        skipped + flattened.skipped,
+        flattened.source_files,
+    )
 
 
 def build_statement_registry(statements: list[dict[str, Any]]) -> dict[tuple[str, str], list[int]]:
@@ -539,6 +524,69 @@ def _resolve_semantic_reference(
     )
 
 
+def _compact_used_by_reference(ref: dict[str, Any]) -> dict[str, Any]:
+    compact: dict[str, Any] = {}
+    for field_name in (
+        "raw",
+        "kind",
+        "resolved_type",
+        "resolution_method",
+        "resolution_confidence",
+    ):
+        value = ref.get(field_name)
+        if value is not None:
+            compact[field_name] = value
+    return compact
+
+
+def attach_used_by_links(statements: list[dict[str, Any]]) -> None:
+    """Attach reverse statement-use links derived from resolved references."""
+    for statement in statements:
+        statement["used_by"] = []
+
+    pending_by_target: dict[int, dict[int, dict[str, Any]]] = defaultdict(dict)
+    for fallback_index, source_statement in enumerate(statements):
+        source_index = source_statement.get("index")
+        if not isinstance(source_index, int):
+            source_index = fallback_index
+
+        references = source_statement.get("references")
+        if not isinstance(references, list):
+            continue
+
+        for ref in references:
+            if not isinstance(ref, dict):
+                continue
+
+            target_index = ref.get("resolved_index")
+            if not isinstance(target_index, int):
+                continue
+            if target_index == source_index:
+                continue
+            if target_index < 0 or target_index >= len(statements):
+                continue
+            if ref.get("citation") is not None:
+                continue
+
+            target_links = pending_by_target[target_index]
+            source_entry = target_links.get(source_index)
+            if source_entry is None:
+                source_entry = {
+                    "statement_index": source_index,
+                    "part_file": source_statement.get("part_file"),
+                    "part_statement_index": source_statement.get("part_statement_index"),
+                    "references": [],
+                }
+                target_links[source_index] = source_entry
+            source_entry["references"].append(_compact_used_by_reference(ref))
+
+    for target_index, source_entries in pending_by_target.items():
+        statements[target_index]["used_by"] = sorted(
+            source_entries.values(),
+            key=lambda entry: entry["statement_index"],
+        )
+
+
 def resolve_references(
     statements: list[dict[str, Any]],
     registry: dict[tuple[str, str], list[int]],
@@ -704,6 +752,7 @@ def resolve_references(
     for kind in ("absolute", "semantic", "relative"):
         analysis_by_kind.setdefault(kind, {"success": 0, "citation": 0, "failure": 0})
     stats["analysis_by_kind"] = analysis_by_kind
+    attach_used_by_links(statements)
     return stats, unresolved
 
 
