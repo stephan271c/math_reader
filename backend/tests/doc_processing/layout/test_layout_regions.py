@@ -9,8 +9,6 @@ from doc_processing.layout.fragment_alignment import (
 )
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
-    _normalize_tokens_with_spans,
-    _token_values,
 )
 from doc_processing.layout.layout_regions import LayoutRegionResolver, _split_query_units
 from doc_processing.layout.pdf_line_index import (
@@ -18,6 +16,7 @@ from doc_processing.layout.pdf_line_index import (
     build_pdf_line_index,
     normalize_geometry_match_text,
 )
+from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 from doc_processing.references.equations import (
     build_bbox_index,
 )
@@ -47,6 +46,27 @@ def _build_pdf(lines: list[str]) -> dict:
     line_index = build_pdf_line_index(pdf_bytes)
     assert line_index is not None
     return line_index
+
+
+def test_candidate_line_derives_tokens_from_normalized_line_text() -> None:
+    raw_text = "Alpha-\nBeta  <=  gamma"
+    candidate_line = CandidateLine(
+        line={
+            "page_index": 0,
+            "block_index": 0,
+            "line_index": 0,
+            "global_line_index": 0,
+            "text": raw_text,
+        },
+        group_index=0,
+        line_index_in_group=0,
+        spatial_score=1.0,
+        geometry_relation="contained",
+    )
+
+    assert candidate_line.line_norm == normalize_geometry_match_text(raw_text)
+    assert candidate_line.line_tokens == tuple(candidate_line.line_norm.split())
+    assert candidate_line.line_tokens != tuple(raw_text.split())
 
 
 def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
@@ -376,8 +396,8 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
         spatial_score=1.0,
         geometry_relation="contained",
     )
-    block_tokens = _normalize_tokens_with_spans(markdown)
-    block_values = _token_values(block_tokens)
+    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
+    block_values = token_values(block_tokens)
 
     first_pass_candidates = line_span_candidates_for_window(
         candidate_line,

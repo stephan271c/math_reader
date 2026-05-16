@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import get_client, send_llm_request
 from doc_processing.markdown.splitting import (
     parse_markdown_text,
@@ -80,17 +80,12 @@ async def _extract_markdown_chunk(
     model: str,
     idx: int,
     total: int,
-    semaphore: asyncio.Semaphore,
-    delay_after_request: float,
 ) -> dict[str, Any]:
-    async with semaphore:
-        logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
-        completion = await send_llm_request(client, chunk.source_text, system_prompt, model)
-        payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
-        payload["source_file"] = f"{chunk.chunk_id}.md"
-        if delay_after_request > 0:
-            await asyncio.sleep(delay_after_request)
-        return payload
+    logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
+    completion = await send_llm_request(client, chunk.source_text, system_prompt, model)
+    payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
+    payload["source_file"] = f"{chunk.chunk_id}.md"
+    return payload
 
 
 async def _run_llm_extraction(
@@ -98,41 +93,42 @@ async def _run_llm_extraction(
     config: ExtractionConfig,
 ) -> list[ExtractionPart]:
     prompt_path = Path(config.prompt_file)
-    if not prompt_path.exists():
-        raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
-
-    system_prompt = prompt_path.read_text(encoding="utf-8").strip()
-    if not system_prompt:
-        raise ValueError(f"Prompt file is empty: {prompt_path}")
+    system_prompt = load_prompt_file(prompt_path)
 
     client = get_client(
         api_key=config.api_key,
         base_url=config.base_url,
     )
-    semaphore = asyncio.Semaphore(max(1, config.concurrency))
     try:
-        tasks: list[asyncio.Task[dict[str, Any]]] = []
-        for idx, chunk in enumerate(chunks, start=1):
-            tasks.append(
-                asyncio.create_task(
-                    _extract_markdown_chunk(
-                        client=client,
-                        chunk=chunk,
-                        system_prompt=system_prompt,
-                        model=config.model,
-                        idx=idx,
-                        total=len(chunks),
-                        semaphore=semaphore,
-                        delay_after_request=config.delay_after_request,
-                    )
-                )
-            )
-            if idx < len(chunks) and config.delay_seconds > 0:
-                await asyncio.sleep(config.delay_seconds)
-        payloads = await asyncio.gather(*tasks)
+        results = await run_llm_jobs(
+            chunks,
+            lambda chunk, idx, total: _extract_markdown_chunk(
+                client=client,
+                chunk=chunk,
+                system_prompt=system_prompt,
+                model=config.model,
+                idx=idx,
+                total=total,
+            ),
+            concurrency=config.concurrency,
+            delay_between_starts=config.delay_seconds,
+            delay_after_success=config.delay_after_request,
+        )
     finally:
         await client.close()
 
+    failures = [result for result in results if not result.succeeded]
+    if failures:
+        first_failure = failures[0]
+        if first_failure.exception is not None:
+            raise first_failure.exception
+        raise RuntimeError(first_failure.error or "LLM extraction job failed")
+
+    payloads: list[dict[str, Any]] = []
+    for result in results:
+        if result.value is None:
+            raise RuntimeError("LLM extraction job returned no payload.")
+        payloads.append(result.value)
     return [
         ExtractionPart(
             part_name=f"{chunk.chunk_id}.json",

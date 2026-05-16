@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from doc_processing.extraction.normalization import normalize_extraction_completion
+from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.model_paths import llm_output_path_for_split
 from doc_processing.llm_io.litellm_client import (
     get_client,
@@ -41,6 +42,8 @@ DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 3
 
 logger = logging.getLogger(__name__)
+
+FileJob = tuple[int, Path, Path]
 
 
 def find_split_files(input_path: Path) -> Iterator[Path]:
@@ -75,7 +78,7 @@ def collect_split_files(input_paths: list[Path]) -> list[Path]:
     return sorted(split_files)
 
 
-async def process_single_file(
+async def _process_single_file_body(
     client,
     split_file: Path,
     output_path: Path,
@@ -83,59 +86,42 @@ async def process_single_file(
     model: str,
     idx: int,
     total: int,
-    semaphore: asyncio.Semaphore,
-    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
 ) -> tuple[bool, Optional[str]]:
-    """Process a single file. Returns (success, error_message)."""
-    async with semaphore:
-        if is_shutdown_requested():
-            return False, "Shutdown requested"
-        
-        logger.info("[%d/%d] Processing: %s", idx, total, split_file)
-        
-        try:
-            # Read input
-            content = split_file.read_text(encoding="utf-8")
+    logger.info("[%d/%d] Processing: %s", idx, total, split_file)
 
-            # Send to API and track time
-            start_time = time.monotonic()
-            completion = await send_llm_request(
-                client,
-                content,
-                system_prompt,
-                model,
-            )
-            normalized_output = normalize_extraction_completion(split_file, completion)
+    # Read input
+    content = split_file.read_text(encoding="utf-8")
 
-            # Save normalized completion payload directly.
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(
-                json.dumps(normalized_output, indent=2, ensure_ascii=False),
-                encoding="utf-8"
-            )
-            elapsed = time.monotonic() - start_time
+    # Send to API and track time
+    start_time = time.monotonic()
+    completion = await send_llm_request(
+        client,
+        content,
+        system_prompt,
+        model,
+    )
+    normalized_output = normalize_extraction_completion(split_file, completion)
 
-            # Log useful summary
-            usage = normalized_output.get("usage")
-            token_info = ""
-            if isinstance(usage, dict):
-                pt = usage.get("prompt_tokens", "?")
-                ct = usage.get("completion_tokens", "?")
-                token_info = f" (prompt: {pt}, completion: {ct}, {elapsed:.1f}s)"
-            else:
-                token_info = f" ({elapsed:.1f}s)"
-            logger.info("  -> SAVED: %s%s", output_path, token_info)
-            
-            # Wait before releasing semaphore to allow next request
-            if delay_after_request > 0:
-                logger.debug("  -> Waiting %.1fs before next request...", delay_after_request)
-                await asyncio.sleep(delay_after_request)
-            
-            return True, None
-            
-        except Exception as e:
-            logger.error("  -> Error processing %s: %s", split_file.name, e)
-            return False, str(e)
+    # Save normalized completion payload directly.
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(normalized_output, indent=2, ensure_ascii=False),
+        encoding="utf-8"
+    )
+    elapsed = time.monotonic() - start_time
+
+    # Log useful summary
+    usage = normalized_output.get("usage")
+    token_info = ""
+    if isinstance(usage, dict):
+        pt = usage.get("prompt_tokens", "?")
+        ct = usage.get("completion_tokens", "?")
+        token_info = f" (prompt: {pt}, completion: {ct}, {elapsed:.1f}s)"
+    else:
+        token_info = f" ({elapsed:.1f}s)"
+    logger.info("  -> SAVED: %s%s", output_path, token_info)
+
+    return True, None
 
 
 async def process_files_async(
@@ -143,6 +129,7 @@ async def process_files_async(
     prompt_file: Path,
     model: str = DEFAULT_MODEL,
     delay: float = DEFAULT_DELAY_SECONDS,
+    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
     concurrency: int = DEFAULT_CONCURRENCY,
     dry_run: bool = False,
     skip_existing: bool = True,
@@ -153,13 +140,7 @@ async def process_files_async(
     
     Returns (processed_count, skipped_count, error_count).
     """
-    # Read system prompt
-    if not prompt_file.exists():
-        raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
-    
-    system_prompt = prompt_file.read_text(encoding="utf-8").strip()
-    if not system_prompt:
-        raise ValueError(f"Prompt file is empty: {prompt_file}")
+    system_prompt = load_prompt_file(prompt_file)
     
     logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
     
@@ -207,49 +188,50 @@ async def process_files_async(
     # Initialize client
     client = get_client(api_key=api_key, base_url=base_url)
     
-    # Create semaphore for concurrency control
-    semaphore = asyncio.Semaphore(concurrency)
-    
     # Process files with controlled concurrency
     processed = 0
     errors = 0
     total = len(split_files)
-    
-    # Create tasks with staggered start to avoid burst
-    tasks: list[asyncio.Task] = []
-    
-    for i, (idx, split_file, output_path) in enumerate(files_to_process):
-        if is_shutdown_requested():
-            logger.info("Shutdown requested, stopping new task creation...")
-            break
-        
-        task = asyncio.create_task(
-            process_single_file(
-                client, split_file, output_path, system_prompt,
-                model, idx, total, semaphore, delay_after_request
-            )
+
+    async def run_file_job(job: FileJob, _position: int, _scheduled_total: int) -> tuple[bool, Optional[str]]:
+        idx, split_file, output_path = job
+        return await _process_single_file_body(
+            client,
+            split_file,
+            output_path,
+            system_prompt,
+            model,
+            idx,
+            total,
         )
-        tasks.append(task)
-        
-        # Stagger task creation to avoid rate limit burst
-        if i < len(files_to_process) - 1 and delay > 0:
-            await asyncio.sleep(delay)
-    
-    # Wait for all tasks to complete
-    if tasks:
-        logger.info("Waiting for %d tasks to complete...", len(tasks))
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        for result in results:
-            if isinstance(result, Exception):
+
+    results = await run_llm_jobs(
+        files_to_process,
+        run_file_job,
+        concurrency=concurrency,
+        delay_between_starts=delay,
+        delay_after_success=delay_after_request,
+        stop_requested=is_shutdown_requested,
+    )
+
+    if len(results) < len(files_to_process):
+        logger.info("Shutdown requested, stopping new task creation...")
+
+    if results:
+        logger.info("Processing %d task results...", len(results))
+
+    for result in results:
+        if result.succeeded:
+            assert result.value is not None
+            success, error_msg = result.value
+            if success:
+                processed += 1
+            elif error_msg != "Shutdown requested":
                 errors += 1
-                logger.error("Task failed with exception: %s", result)
-            elif isinstance(result, tuple):
-                success, error_msg = result
-                if success:
-                    processed += 1
-                elif error_msg != "Shutdown requested":
-                    errors += 1
+            continue
+        if result.error != "Shutdown requested":
+            errors += 1
+            logger.error("Task failed with exception: %s", result.error)
     
     return processed, skipped, errors
 

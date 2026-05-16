@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
+from doc_processing.matching.tokens import NormalizedToken, normalize_tokens_with_spans
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _RAW_EDGE_MIN_MATCH_TOKENS = 3
@@ -46,21 +46,8 @@ def _selection_text_is_related(
     return text_match_score >= _RELATED_RAW_SELECTION_MIN_SCORE
 
 
-@dataclass(frozen=True, slots=True)
-class _ComparisonToken:
-    value: str
-    start: int
-    end: int
-
-
-def _comparison_tokens(value: str) -> list[_ComparisonToken]:
-    tokens: list[_ComparisonToken] = []
-    for match in re.finditer(r"\S+", value):
-        normalized = normalize_geometry_match_text(match.group(0))
-        for part in normalized.split():
-            if part:
-                tokens.append(_ComparisonToken(part, match.start(), match.end()))
-    return tokens
+def _comparison_tokens(value: str) -> list[NormalizedToken]:
+    return normalize_tokens_with_spans(value, normalize_geometry_match_text)
 
 
 def _minimum_edge_match_tokens(result_token_count: int) -> int:
@@ -68,8 +55,8 @@ def _minimum_edge_match_tokens(result_token_count: int) -> int:
 
 
 def _find_result_prefix_in_raw(
-    raw_tokens: list[_ComparisonToken],
-    result_tokens: list[_ComparisonToken],
+    raw_tokens: list[NormalizedToken],
+    result_tokens: list[NormalizedToken],
 ) -> tuple[int, int] | None:
     if not raw_tokens or not result_tokens:
         return None
@@ -92,8 +79,8 @@ def _find_result_prefix_in_raw(
 
 
 def _find_result_suffix_in_raw(
-    raw_tokens: list[_ComparisonToken],
-    result_tokens: list[_ComparisonToken],
+    raw_tokens: list[NormalizedToken],
+    result_tokens: list[NormalizedToken],
 ) -> tuple[int, int] | None:
     if not raw_tokens or not result_tokens:
         return None
@@ -141,12 +128,12 @@ def _preserve_raw_selection_edges(
     if prefix_match is not None:
         raw_start, _raw_end = prefix_match
         if raw_start > 0:
-            prefix = raw_text[: raw_tokens[raw_start].start]
+            prefix = raw_text[: raw_tokens[raw_start].raw_start]
 
     if suffix_match is not None:
         _raw_start, raw_end = suffix_match
         if raw_end < len(raw_tokens):
-            suffix = raw_text[raw_tokens[raw_end - 1].end :]
+            suffix = raw_text[raw_tokens[raw_end - 1].raw_end :]
 
     if prefix or suffix:
         return _join_selection_parts([prefix, result_text, suffix]), True, False

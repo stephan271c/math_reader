@@ -9,7 +9,6 @@ from .candidate_lines import candidate_line_groups
 from .fragment_alignment import (
     _build_document_fragment_spans as _build_document_fragment_spans_impl,
     _gapped_edge_line_span_candidates,
-    candidate_region_for_tokens as _candidate_region_for_tokens,
     line_region_from_candidate as _line_region_from_candidate,
     line_span_candidates_for_window as _line_span_candidates_for_window,
     select_monotonic_line_candidates as _select_monotonic_line_candidates,
@@ -30,8 +29,6 @@ from .layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     QueryUnit,
-    _normalize_tokens_with_spans,
-    _token_values,
     block_to_region,
     line_to_region,
     merge_regions,

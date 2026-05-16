@@ -17,72 +17,20 @@ from .layout_region_types import (
     DocumentFragmentSpan,
     LineSpanCandidate,
     MarkdownBlockSpan,
-    NormalizedToken,
-    _normalize_tokens_with_spans,
-    _token_values,
     block_to_region,
     line_to_region,
 )
 from .pdf_line_index import normalize_geometry_match_text
 from doc_processing.extraction.statement_offsets import find_statement_span_near
+from doc_processing.matching.tokens import (
+    NormalizedToken,
+    find_token_sequence_matches,
+    normalize_tokens_with_spans,
+    prefix_suffix_token_variants,
+    raw_span_for_token_range,
+    token_values,
+)
 
-def _find_token_sequence_matches(
-    haystack: list[str],
-    needle: list[str],
-    *,
-    start_token: int = 0,
-    end_token: int | None = None,
-) -> list[tuple[int, int]]:
-    if not needle:
-        return []
-    if end_token is None:
-        end_token = len(haystack)
-    end_token = max(start_token, min(end_token, len(haystack)))
-    max_start = end_token - len(needle)
-    if max_start < start_token:
-        return []
-
-    matches: list[tuple[int, int]] = []
-    for index in range(start_token, max_start + 1):
-        if haystack[index : index + len(needle)] == needle:
-            matches.append((index, index + len(needle)))
-    return matches
-
-def _line_token_variants(line_text: str | tuple[str, ...] | list[str]) -> list[tuple[str, list[str], int]]:
-    if isinstance(line_text, str):
-        full_tokens = normalize_geometry_match_text(line_text).split()
-    else:
-        full_tokens = list(line_text)
-    if not full_tokens:
-        return []
-
-    variants: list[tuple[str, list[str], int]] = [("full", full_tokens, len(full_tokens))]
-    unique: set[tuple[str, ...]] = {tuple(full_tokens)}
-    if len(full_tokens) >= 4:
-        for count in (8, 6, 4, 3):
-            if len(full_tokens) <= count:
-                continue
-            prefix = tuple(full_tokens[:count])
-            if prefix not in unique:
-                unique.add(prefix)
-                variants.append(("prefix", list(prefix), count))
-            suffix = tuple(full_tokens[-count:])
-            if suffix not in unique:
-                unique.add(suffix)
-                variants.append(("suffix", list(suffix), count))
-    return variants
-
-def _candidate_region_for_tokens(
-    block_tokens: list[NormalizedToken],
-    *,
-    token_start: int,
-    token_end: int,
-) -> tuple[int, int] | None:
-    if not block_tokens or token_start >= token_end:
-        return None
-    token_start = max(0, min(token_start, len(block_tokens) - 1))
-    token_end = max(token_start + 1, min(token_end, len(block_tokens)))
-    return block_tokens[token_start].raw_start, block_tokens[token_end - 1].raw_end
 
 def _window_length_bounds(expected_len: int, available_len: int) -> range:
     expected_len = max(1, expected_len)
@@ -121,7 +69,7 @@ def _fuzzy_line_span_candidates(
             if accepted is None:
                 continue
             scores, composite = accepted
-            raw_span = _candidate_region_for_tokens(
+            raw_span = raw_span_for_token_range(
                 block_tokens,
                 token_start=token_start,
                 token_end=token_end,
@@ -286,7 +234,7 @@ def _compact_line_span_candidates(
         if token_start >= token_end:
             cursor = compact_start + 1
             continue
-        raw_span = _candidate_region_for_tokens(
+        raw_span = raw_span_for_token_range(
             block_tokens,
             token_start=token_start,
             token_end=token_end,
@@ -368,13 +316,13 @@ def _variant_span_candidates(
     token_count = len(variant_tokens)
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
 
-    for token_start, token_end in _find_token_sequence_matches(
+    for token_start, token_end in find_token_sequence_matches(
         block_values,
         variant_tokens,
         start_token=start_token,
         end_token=end_token,
     ):
-        raw_span = _candidate_region_for_tokens(
+        raw_span = raw_span_for_token_range(
             block_tokens,
             token_start=token_start,
             token_end=token_end,
@@ -429,7 +377,7 @@ def _line_span_candidates_for_window(
     if not block_tokens or start_token >= end_token:
         return []
 
-    variants = _line_token_variants(line.line_tokens)
+    variants = prefix_suffix_token_variants(line.line_tokens)
     if not variants:
         return []
 
@@ -582,7 +530,7 @@ def _interpolated_fragment_spans(
             token_end = max(token_start + 1, token_end)
             token_end = min(right_boundary, token_end)
             token_start = min(token_start, token_end - 1)
-            raw_span = _candidate_region_for_tokens(
+            raw_span = raw_span_for_token_range(
                 block_tokens,
                 token_start=token_start,
                 token_end=token_end,
@@ -654,8 +602,8 @@ def _align_block_line_fragments(
     if not lines:
         return []
 
-    block_tokens = _normalize_tokens_with_spans(block_text)
-    block_values = _token_values(block_tokens)
+    block_tokens = normalize_tokens_with_spans(block_text, normalize_geometry_match_text)
+    block_values = token_values(block_tokens)
     if not block_tokens:
         return []
 
@@ -881,7 +829,6 @@ def _build_document_fragment_spans(
 
 
 build_document_fragment_spans = _build_document_fragment_spans
-candidate_region_for_tokens = _candidate_region_for_tokens
 compact_line_span_candidates = _compact_line_span_candidates
 gapped_edge_line_span_candidates = _gapped_edge_line_span_candidates
 line_region_from_candidate = _line_region_from_candidate

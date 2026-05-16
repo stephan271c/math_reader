@@ -18,20 +18,24 @@ from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
-    NormalizedToken,
-    _normalize_tokens_with_spans,
-    _token_values,
 )
 from doc_processing.layout.fragment_alignment import (
-    candidate_region_for_tokens,
     line_region_from_candidate,
     line_span_candidates_for_window,
     select_monotonic_line_candidates,
 )
+from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
     split_markdown_sentences,
 )
+from doc_processing.matching.tokens import (
+    NormalizedToken,
+    normalize_tokens_with_spans,
+    raw_span_for_token_range,
+    token_values,
+)
+from doc_processing.text_spans import TextSpan, spans_overlap, trim_text_span
 
 logger = logging.getLogger(__name__)
 
@@ -74,16 +78,11 @@ def _build_source_hashes(
 
 
 def _trimmed_markdown_slice(markdown_text: str, start: int, end: int) -> tuple[int, int, str] | None:
-    start = max(0, min(start, len(markdown_text)))
-    end = max(start, min(end, len(markdown_text)))
-    text = markdown_text[start:end]
-    if not text.strip():
+    trimmed = trim_text_span(markdown_text, start, end)
+    if trimmed is None:
         return None
-    leading = len(text) - len(text.lstrip())
-    trailing = len(text.rstrip())
-    trimmed_start = start + leading
-    trimmed_end = start + trailing
-    return trimmed_start, trimmed_end, markdown_text[trimmed_start:trimmed_end]
+    span, text = trimmed
+    return span.start, span.end, text
 
 
 def _sentence_indices_for_span(
@@ -94,7 +93,7 @@ def _sentence_indices_for_span(
     return [
         sentence.sentence_index
         for sentence in sentence_spans
-        if sentence.start < end and sentence.end > start
+        if spans_overlap(TextSpan(sentence.start, sentence.end), TextSpan(start, end))
     ]
 
 
@@ -216,7 +215,7 @@ def _markdown_slice_for_token_span(
     token_end: int,
     block_tokens: list[NormalizedToken],
 ) -> tuple[int, int, str] | None:
-    raw_span = candidate_region_for_tokens(
+    raw_span = raw_span_for_token_range(
         block_tokens,
         token_start=token_start,
         token_end=token_end,
@@ -240,19 +239,11 @@ def _markdown_slice_for_relative_span(
     relative_start: int,
     relative_end: int,
 ) -> tuple[int, int, str] | None:
-    relative_start = max(0, min(relative_start, len(fragment_text)))
-    relative_end = max(relative_start, min(relative_end, len(fragment_text)))
-    text = fragment_text[relative_start:relative_end]
-    if not text.strip():
+    trimmed = trim_text_span(fragment_text, relative_start, relative_end)
+    if trimmed is None:
         return None
-    leading = len(text) - len(text.lstrip())
-    trailing = len(text.rstrip())
-    relative_start += leading
-    relative_end = relative_start - leading + trailing
-    text = fragment_text[relative_start:relative_end]
-    if not text:
-        return None
-    return fragment_start + relative_start, fragment_start + relative_end, text
+    span, text = trimmed
+    return fragment_start + span.start, fragment_start + span.end, text
 
 
 def _interpolate_bounded_line_slices(
@@ -310,7 +301,7 @@ def _interpolate_bounded_line_slices(
             if index == unresolved_indices[-1]:
                 token_end = right_boundary
 
-            raw_span = candidate_region_for_tokens(
+            raw_span = raw_span_for_token_range(
                 block_tokens,
                 token_start=token_start,
                 token_end=token_end,
@@ -367,8 +358,8 @@ def _split_markdown_fragment_by_lines(
     if not ordered_regions:
         return []
 
-    block_tokens = _normalize_tokens_with_spans(fragment_text)
-    block_values = _token_values(block_tokens)
+    block_tokens = normalize_tokens_with_spans(fragment_text, normalize_geometry_match_text)
+    block_values = token_values(block_tokens)
     if not block_tokens:
         return []
 

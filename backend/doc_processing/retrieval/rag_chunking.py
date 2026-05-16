@@ -21,6 +21,7 @@ from doc_processing.markdown.parsing import (
     opening_fence,
 )
 from doc_processing.extraction.statement_offsets import find_statement_start_offset
+from doc_processing.text_spans import TextSpan, spans_overlap, trim_text_span
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +37,6 @@ class Interval:
     end: int
     kind: str
     payload: dict[str, Any] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Span:
-    start: int
-    end: int
 
 
 def _collect_fence_intervals(text: str) -> list[Interval]:
@@ -333,9 +328,9 @@ def _split_span(
     boundary_positions: dict[str, list[int]],
     protected: list[Interval],
     protected_starts: list[int],
-) -> list[Span]:
+) -> list[TextSpan]:
     if end - start <= max_chars:
-        return [Span(start, end)]
+        return [TextSpan(start, end)]
 
     for boundary_kind in _BOUNDARY_PRIORITY:
         cut = _choose_boundary(
@@ -368,39 +363,32 @@ def _split_span(
         start,
         end,
     )
-    return [Span(start, end)]
-
-
-def _trim_span(text: str, span: Span) -> Span | None:
-    start = span.start
-    end = span.end
-    while start < end and text[start].isspace():
-        start += 1
-    while end > start and text[end - 1].isspace():
-        end -= 1
-    if start >= end:
-        return None
-    return Span(start, end)
+    return [TextSpan(start, end)]
 
 
 def _merge_adjacent_spans(
     text: str,
-    spans: list[Span],
+    spans: list[TextSpan],
     *,
     max_chars: int,
     min_chunk_chars: int,
-) -> list[Span]:
-    trimmed = [candidate for candidate in (_trim_span(text, span) for span in spans) if candidate is not None]
+) -> list[TextSpan]:
+    trimmed: list[TextSpan] = []
+    for candidate in spans:
+        trimmed_result = trim_text_span(text, candidate.start, candidate.end)
+        if trimmed_result is not None:
+            trimmed.append(trimmed_result[0])
     if not trimmed:
         return []
 
-    merged: list[Span] = []
+    merged: list[TextSpan] = []
     current = trimmed[0]
 
     for candidate in trimmed[1:]:
-        combined = _trim_span(text, Span(current.start, candidate.end))
-        if combined is None:
+        combined_result = trim_text_span(text, current.start, candidate.end)
+        if combined_result is None:
             continue
+        combined = combined_result[0]
 
         current_len = current.end - current.start
         candidate_len = candidate.end - candidate.start
@@ -484,13 +472,12 @@ def build_rag_chunks(
             interval.payload["statement_index"]
             for interval in statement_intervals
             if interval.payload is not None
-            and interval.start < span.end
-            and interval.end > span.start
+            and spans_overlap(TextSpan(interval.start, interval.end), span)
         ]
         overlapping_math = [
             interval.kind
             for interval in math_intervals
-            if interval.start < span.end and interval.end > span.start
+            if spans_overlap(TextSpan(interval.start, interval.end), span)
         ]
         statement_indices = sorted(set(overlapping_statements))
         bbox_regions = layout_context.region_resolver.regions_for_span(

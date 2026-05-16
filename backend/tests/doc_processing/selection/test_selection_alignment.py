@@ -17,10 +17,9 @@ from doc_processing.layout.fragment_alignment import (
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
-    _normalize_tokens_with_spans,
-    _token_values,
 )
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.pdf_line_index import build_pdf_line_index, normalize_geometry_match_text
+from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 from doc_processing.selection.alignment import (
     MarkdownSentenceSpan,
     SELECTION_ALIGNMENT_VERSION,
@@ -522,8 +521,8 @@ class TestBuildSelectionAlignmentIndex:
             "... every violet glim should make sure it reaches the zero shimmer error. "
             "While more polishing is usually needed"
         )
-        block_tokens = _normalize_tokens_with_spans(md)
-        block_values = _token_values(block_tokens)
+        block_tokens = normalize_tokens_with_spans(md, normalize_geometry_match_text)
+        block_values = token_values(block_tokens)
         line = CandidateLine(
             line={
                 "global_line_index": 0,

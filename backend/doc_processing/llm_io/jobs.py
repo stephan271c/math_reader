@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Generic, TypeVar
+
+InputT = TypeVar("InputT")
+ResultT = TypeVar("ResultT")
+
+
+@dataclass(frozen=True, slots=True)
+class LLMJobResult(Generic[InputT, ResultT]):
+    """Result for one scheduled LLM job.
+
+    ``succeeded`` means the worker completed without orchestration or worker
+    errors. ``value`` may still be ``None`` if the worker returns ``None``.
+    """
+
+    item: InputT
+    value: ResultT | None
+    error: str | None
+    exception: BaseException | None = None
+
+    @property
+    def succeeded(self) -> bool:
+        return self.error is None and self.exception is None
+
+
+def load_prompt_file(prompt_file: Path) -> str:
+    if not prompt_file.exists():
+        raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
+
+    prompt_text = prompt_file.read_text(encoding="utf-8").strip()
+    if not prompt_text:
+        raise ValueError(f"Prompt file is empty: {prompt_file}")
+    return prompt_text
+
+
+async def _run_llm_job(
+    *,
+    item: InputT,
+    worker: Callable[[], Awaitable[ResultT]],
+    semaphore: asyncio.Semaphore,
+    delay_after_success: float = 0,
+    stop_requested: Callable[[], bool] | None = None,
+    stop_error: str = "Shutdown requested",
+) -> LLMJobResult[InputT, ResultT]:
+    async with semaphore:
+        if stop_requested is not None and stop_requested():
+            return LLMJobResult(item=item, value=None, error=stop_error)
+
+        try:
+            value = await worker()
+        except Exception as exc:  # noqa: BLE001
+            return LLMJobResult(item=item, value=None, error=str(exc), exception=exc)
+
+        if delay_after_success > 0:
+            await asyncio.sleep(delay_after_success)
+
+        return LLMJobResult(item=item, value=value, error=None)
+
+
+async def run_llm_jobs(
+    items: Sequence[InputT],
+    worker: Callable[[InputT, int, int], Awaitable[ResultT]],
+    *,
+    concurrency: int,
+    delay_between_starts: float = 0,
+    delay_after_success: float = 0,
+    stop_requested: Callable[[], bool] | None = None,
+    stop_error: str = "Shutdown requested",
+) -> list[LLMJobResult[InputT, ResultT]]:
+    semaphore = asyncio.Semaphore(max(1, concurrency))
+    tasks: list[asyncio.Task[LLMJobResult[InputT, ResultT]]] = []
+    total = len(items)
+
+    for position, item in enumerate(items, start=1):
+        if stop_requested is not None and stop_requested():
+            break
+
+        tasks.append(
+            asyncio.create_task(
+                _run_llm_job(
+                    item=item,
+                    worker=lambda item=item, position=position: worker(item, position, total),
+                    semaphore=semaphore,
+                    delay_after_success=delay_after_success,
+                    stop_requested=stop_requested,
+                    stop_error=stop_error,
+                )
+            )
+        )
+
+        if position < total and delay_between_starts > 0:
+            await asyncio.sleep(delay_between_starts)
+
+    if not tasks:
+        return []
+    return await asyncio.gather(*tasks)
+
+
+__all__ = [
+    "LLMJobResult",
+    "load_prompt_file",
+    "run_llm_jobs",
+]

@@ -30,6 +30,7 @@ from doc_processing.llm_io.litellm_client import (
     send_llm_request,
     setup_signal_handlers,
 )
+from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
 from project_paths import PROMPTS_ROOT
 
@@ -507,147 +508,130 @@ def _build_part_jobs(
     return state, jobs, None
 
 
-async def process_statement_batch_job(
+async def _process_statement_batch_job_body(
     client,
     batch_job: StatementBatchJob,
     system_prompt: str,
     model: str,
-    semaphore: asyncio.Semaphore,
     idx: int,
     total: int,
-    delay_after_request: float,
 ) -> list[dict[str, Any]]:
-    async with semaphore:
-        if is_shutdown_requested():
-            return [
-                build_statement_result(
-                    statement_job,
-                    response=None,
-                    audited_references=None,
-                    audited_equations=None,
-                    usage=None,
-                    finish_reason=None,
-                    raw_response_chars=None,
-                    error="Shutdown requested",
-                )
-                for statement_job in batch_job.statement_jobs
-            ]
+    statement_indices = [statement_job.statement_index for statement_job in batch_job.statement_jobs]
+    logger.info(
+        "[%d/%d] Processing: %s statements=%s batch_size=%d chars=%d",
+        idx,
+        total,
+        batch_job.part_file,
+        statement_indices,
+        batch_job.batch_size,
+        batch_job.request_char_count,
+    )
+    content = json.dumps(batch_job.request_payload, indent=2, ensure_ascii=False)
 
-        statement_indices = [statement_job.statement_index for statement_job in batch_job.statement_jobs]
-        logger.info(
-            "[%d/%d] Processing: %s statements=%s batch_size=%d chars=%d",
-            idx,
-            total,
+    start_time = time.monotonic()
+    completion = await send_llm_request(
+        client,
+        content,
+        system_prompt,
+        model,
+    )
+    parsed_response, normalized, parse_error = parse_reference_response(
+        str(batch_job.source_part_path),
+        completion,
+    )
+    elapsed = time.monotonic() - start_time
+    fallback_usage, fallback_finish_reason, fallback_raw_response_chars = extract_completion_metadata(completion)
+    usage = normalized.get("usage") if isinstance(normalized, dict) else fallback_usage
+    finish_reason = normalized.get("finish_reason") if isinstance(normalized, dict) else fallback_finish_reason
+    raw_response_chars = (
+        normalized.get("raw_response_chars") if isinstance(normalized, dict) else fallback_raw_response_chars
+    )
+
+    token_info = ""
+    if isinstance(usage, dict):
+        prompt_tokens = usage.get("prompt_tokens", "?")
+        completion_tokens = usage.get("completion_tokens", "?")
+        token_info = f" (prompt: {prompt_tokens}, completion: {completion_tokens}, {elapsed:.1f}s)"
+    else:
+        token_info = f" ({elapsed:.1f}s)"
+
+    batched_results: dict[int, dict[str, Any]] | None = None
+    if parse_error is None and batch_job.batched_request:
+        assert parsed_response is not None
+        batched_results, parse_error = parse_batched_statement_results(batch_job, parsed_response)
+
+    if parse_error is None:
+        logger.info("  -> Parsed: %s statements=%s%s", batch_job.part_file, statement_indices, token_info)
+    else:
+        logger.warning(
+            "  -> Parse error: %s statements=%s: %s%s",
             batch_job.part_file,
             statement_indices,
-            batch_job.batch_size,
-            batch_job.request_char_count,
+            parse_error,
+            token_info,
         )
-        content = json.dumps(batch_job.request_payload, indent=2, ensure_ascii=False)
 
-        try:
-            start_time = time.monotonic()
-            completion = await send_llm_request(
-                client,
-                content,
-                system_prompt,
-                model,
+    if parse_error is not None:
+        return [
+            build_statement_result(
+                statement_job,
+                response=None,
+                audited_references=None,
+                audited_equations=None,
+                usage=usage,
+                finish_reason=finish_reason,
+                raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
+                error=parse_error,
             )
-            parsed_response, normalized, parse_error = parse_reference_response(
-                str(batch_job.source_part_path),
-                completion,
+            for statement_job in batch_job.statement_jobs
+        ]
+
+    if batch_job.batched_request:
+        assert batched_results is not None
+        return [
+            build_statement_result(
+                statement_job,
+                response=batched_results.get(statement_job.statement_index),
+                audited_references=(batched_results.get(statement_job.statement_index) or {}).get("references"),
+                audited_equations=(batched_results.get(statement_job.statement_index) or {}).get("equations"),
+                usage=usage,
+                finish_reason=finish_reason,
+                raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
+                error=None,
             )
-            elapsed = time.monotonic() - start_time
-            fallback_usage, fallback_finish_reason, fallback_raw_response_chars = extract_completion_metadata(completion)
-            usage = normalized.get("usage") if isinstance(normalized, dict) else fallback_usage
-            finish_reason = (
-                normalized.get("finish_reason") if isinstance(normalized, dict) else fallback_finish_reason
-            )
-            raw_response_chars = (
-                normalized.get("raw_response_chars") if isinstance(normalized, dict) else fallback_raw_response_chars
-            )
+            for statement_job in batch_job.statement_jobs
+        ]
 
-            token_info = ""
-            if isinstance(usage, dict):
-                prompt_tokens = usage.get("prompt_tokens", "?")
-                completion_tokens = usage.get("completion_tokens", "?")
-                token_info = f" (prompt: {prompt_tokens}, completion: {completion_tokens}, {elapsed:.1f}s)"
-            else:
-                token_info = f" ({elapsed:.1f}s)"
+    assert parsed_response is not None
+    audited_references, audited_equations, audit_error = extract_audited_fields_from_response_items(parsed_response)
+    return [
+        build_statement_result(
+            batch_job.statement_jobs[0],
+            response=parsed_response,
+            audited_references=audited_references,
+            audited_equations=audited_equations,
+            usage=usage,
+            finish_reason=finish_reason,
+            raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
+            error=audit_error,
+        )
+    ]
 
-            batched_results: dict[int, dict[str, Any]] | None = None
-            if parse_error is None and batch_job.batched_request:
-                assert parsed_response is not None
-                batched_results, parse_error = parse_batched_statement_results(batch_job, parsed_response)
 
-            if parse_error is None:
-                logger.info("  -> Parsed: %s statements=%s%s", batch_job.part_file, statement_indices, token_info)
-            else:
-                logger.warning("  -> Parse error: %s statements=%s: %s%s", batch_job.part_file, statement_indices, parse_error, token_info)
-
-            if delay_after_request > 0:
-                await asyncio.sleep(delay_after_request)
-
-            if parse_error is not None:
-                return [
-                    build_statement_result(
-                        statement_job,
-                        response=None,
-                        audited_references=None,
-                        audited_equations=None,
-                        usage=usage,
-                        finish_reason=finish_reason,
-                        raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
-                        error=parse_error,
-                    )
-                    for statement_job in batch_job.statement_jobs
-                ]
-
-            if batch_job.batched_request:
-                assert batched_results is not None
-                return [
-                    build_statement_result(
-                        statement_job,
-                        response=batched_results.get(statement_job.statement_index),
-                        audited_references=(batched_results.get(statement_job.statement_index) or {}).get("references"),
-                        audited_equations=(batched_results.get(statement_job.statement_index) or {}).get("equations"),
-                        usage=usage,
-                        finish_reason=finish_reason,
-                        raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
-                        error=None,
-                    )
-                    for statement_job in batch_job.statement_jobs
-                ]
-
-            assert parsed_response is not None
-            audited_references, audited_equations, audit_error = extract_audited_fields_from_response_items(parsed_response)
-            return [
-                build_statement_result(
-                    batch_job.statement_jobs[0],
-                    response=parsed_response,
-                    audited_references=audited_references,
-                    audited_equations=audited_equations,
-                    usage=usage,
-                    finish_reason=finish_reason,
-                    raw_response_chars=raw_response_chars if isinstance(raw_response_chars, int) else None,
-                    error=audit_error,
-                )
-            ]
-        except Exception as exc:  # noqa: BLE001
-            logger.error("  -> Error processing %s statements=%s: %s", batch_job.part_file, statement_indices, exc)
-            return [
-                build_statement_result(
-                    statement_job,
-                    response=None,
-                    audited_references=None,
-                    audited_equations=None,
-                    usage=None,
-                    finish_reason=None,
-                    raw_response_chars=None,
-                    error=str(exc),
-                )
-                for statement_job in batch_job.statement_jobs
-            ]
+def _batch_error_results(batch_job: StatementBatchJob, error: str) -> list[dict[str, Any]]:
+    return [
+        build_statement_result(
+            statement_job,
+            response=None,
+            audited_references=None,
+            audited_equations=None,
+            usage=None,
+            finish_reason=None,
+            raw_response_chars=None,
+            error=error,
+        )
+        for statement_job in batch_job.statement_jobs
+    ]
 
 
 def write_part_audit(state: PartAuditState) -> tuple[int, int]:
@@ -685,12 +669,7 @@ async def process_files_async(
     dry_run: bool = False,
     skip_existing: bool = True,
 ) -> RunStats:
-    if not prompt_file.exists():
-        raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
-
-    prompt_text = prompt_file.read_text(encoding="utf-8").strip()
-    if not prompt_text:
-        raise ValueError(f"Prompt file is empty: {prompt_file}")
+    prompt_text = load_prompt_file(prompt_file)
     system_prompt = build_system_prompt(prompt_text, batch_char_limit=batch_char_limit)
 
     selected_output_model = output_model or f"reference-audit-{sanitize_model_name(model)}"
@@ -767,53 +746,57 @@ async def process_files_async(
         return stats
 
     client = get_client()
-    semaphore = asyncio.Semaphore(concurrency)
-    tasks: list[asyncio.Task] = []
 
-    for idx, batch_job in enumerate(batch_jobs, start=1):
-        if is_shutdown_requested():
-            logger.info("Shutdown requested, stopping new task creation...")
-            break
-        tasks.append(
-            asyncio.create_task(
-                process_statement_batch_job(
-                    client=client,
-                    batch_job=batch_job,
-                    system_prompt=system_prompt,
-                    model=model,
-                    semaphore=semaphore,
-                    idx=idx,
-                    total=len(batch_jobs),
-                    delay_after_request=delay_after_request,
-                )
-            )
+    async def run_batch_job(batch_job: StatementBatchJob, idx: int, total: int) -> list[dict[str, Any]]:
+        return await _process_statement_batch_job_body(
+            client,
+            batch_job,
+            system_prompt,
+            model,
+            idx,
+            total,
         )
-        if idx < len(batch_jobs) and delay > 0:
-            await asyncio.sleep(delay)
 
-    if tasks:
-        logger.info("Waiting for %d statement batch tasks to complete...", len(tasks))
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for result in results:
-            if isinstance(result, Exception):
+    results = await run_llm_jobs(
+        batch_jobs,
+        run_batch_job,
+        concurrency=concurrency,
+        delay_between_starts=delay,
+        delay_after_success=delay_after_request,
+        stop_requested=is_shutdown_requested,
+    )
+
+    if len(results) < len(batch_jobs):
+        logger.info("Shutdown requested, stopping new task creation...")
+
+    if results:
+        logger.info("Processing %d statement batch results...", len(results))
+
+    for result in results:
+        if result.succeeded:
+            batch_results = result.value
+        else:
+            error = result.error or "Statement batch job failed"
+            if error != "Shutdown requested":
+                logger.error("Statement task failed with exception: %s", error)
+            batch_results = _batch_error_results(result.item, error)
+
+        if not isinstance(batch_results, list):
+            stats.statements_failed += 1
+            logger.error("Statement batch task returned unexpected result type: %r", type(batch_results))
+            continue
+
+        for statement_result in batch_results:
+            part_path = Path(statement_result["source_part_path"])
+            if part_path not in states:
                 stats.statements_failed += 1
-                logger.error("Statement task failed with exception: %s", result)
+                logger.error("Could not map statement result back to source part: %s", statement_result["request"])
                 continue
-            if not isinstance(result, list):
+            states[part_path].results_by_index[statement_result["statement_index"]] = statement_result
+            if statement_result.get("error") is None:
+                stats.statements_succeeded += 1
+            elif statement_result.get("error") != "Shutdown requested":
                 stats.statements_failed += 1
-                logger.error("Statement batch task returned unexpected result type: %r", type(result))
-                continue
-            for statement_result in result:
-                part_path = Path(statement_result["source_part_path"])
-                if part_path not in states:
-                    stats.statements_failed += 1
-                    logger.error("Could not map statement result back to source part: %s", statement_result["request"])
-                    continue
-                states[part_path].results_by_index[statement_result["statement_index"]] = statement_result
-                if statement_result.get("error") is None:
-                    stats.statements_succeeded += 1
-                elif statement_result.get("error") != "Shutdown requested":
-                    stats.statements_failed += 1
 
     for state in states.values():
         expected_count = state.total_statements - state.invalid_source_entries

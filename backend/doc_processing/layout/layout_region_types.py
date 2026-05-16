@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -50,13 +49,6 @@ class CandidateLine:
 class QueryUnit:
     text: str
     norm: str
-
-
-@dataclass(frozen=True, slots=True)
-class NormalizedToken:
-    value: str
-    raw_start: int
-    raw_end: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,26 +143,3 @@ def merge_regions(region_groups: Iterable[Iterable[dict[str, Any]]]) -> list[dic
 
     merged.sort(key=_region_sort_key)
     return merged
-
-
-def _normalize_tokens_with_spans(text: str) -> list[NormalizedToken]:
-    tokens: list[NormalizedToken] = []
-    for match in re.finditer(r"\S+", text):
-        raw = match.group(0)
-        normalized = normalize_geometry_match_text(raw)
-        if not normalized:
-            continue
-        for part in normalized.split():
-            if part:
-                tokens.append(
-                    NormalizedToken(
-                        value=part,
-                        raw_start=match.start(),
-                        raw_end=match.end(),
-                    )
-                )
-    return tokens
-
-
-def _token_values(tokens: list[NormalizedToken]) -> list[str]:
-    return [token.value for token in tokens]

@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class TextSpan:
+    start: int
+    end: int
+
+
+def clamp_span(start: int, end: int, text_len: int) -> TextSpan:
+    clamped_start = max(0, min(start, text_len))
+    clamped_end = max(clamped_start, min(end, text_len))
+    return TextSpan(clamped_start, clamped_end)
+
+
+def trim_text_span(text: str, start: int, end: int) -> tuple[TextSpan, str] | None:
+    span = clamp_span(start, end, len(text))
+    start = span.start
+    end = span.end
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    if start >= end:
+        return None
+    trimmed = TextSpan(start, end)
+    return trimmed, text[start:end]
+
+
+def spans_overlap(left: TextSpan, right: TextSpan) -> bool:
+    return left.start < right.end and left.end > right.start
+
