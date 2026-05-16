@@ -1,6 +1,7 @@
 import unittest
 
 from doc_processing.references.audit import (
+    ReferenceFuzzyConfig,
     _consume_exact_matches,
     _locator_similarity,
     _ordered_fuzzy_match,
@@ -56,6 +57,28 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
         self.assertEqual(remaining_programmatic, [])
         self.assertEqual(ambiguities, [])
         self.assertEqual(mismatches[0]["issue_type"], "same_type_wrong_locator")
+
+    def test_ordered_fuzzy_match_accepts_configured_thresholds(self) -> None:
+        structured = [make_statement_entry("theorem", "2.10.1")]
+        programmatic = [make_statement_entry("theorem", "2.10.2")]
+
+        strict_config = ReferenceFuzzyConfig(
+            ambig_min_composite=98.0,
+            ambig_min_edit=98.0,
+            high_min_composite=99.0,
+            high_min_edit=99.0,
+            margin_min=8.0,
+        )
+        remaining_structured, remaining_programmatic, mismatches, ambiguities = _ordered_fuzzy_match(
+            structured,
+            programmatic,
+            strict_config,
+        )
+
+        self.assertEqual(mismatches, [])
+        self.assertEqual(ambiguities, [])
+        self.assertEqual(remaining_structured, structured)
+        self.assertEqual(remaining_programmatic, programmatic)
 
     def test_ordered_fuzzy_match_reports_ambiguity_when_multiple_candidates_compete(self) -> None:
         structured = [make_statement_entry("theorem", "2.1")]

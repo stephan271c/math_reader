@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 from rapidfuzz import fuzz
@@ -51,6 +52,15 @@ REF_MATCH_AMBIG_MIN_EDIT = 72.0
 REF_MATCH_HIGH_MIN_COMPOSITE = 88.0
 REF_MATCH_HIGH_MIN_EDIT = 82.0
 REF_MATCH_MARGIN_MIN = 8.0
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceFuzzyConfig:
+    ambig_min_composite: float = REF_MATCH_AMBIG_MIN_COMPOSITE
+    ambig_min_edit: float = REF_MATCH_AMBIG_MIN_EDIT
+    high_min_composite: float = REF_MATCH_HIGH_MIN_COMPOSITE
+    high_min_edit: float = REF_MATCH_HIGH_MIN_EDIT
+    margin_min: float = REF_MATCH_MARGIN_MIN
 
 
 def _semantic_prefix_window(text: str, bracket_start: int, *, max_window: int = 120) -> str:
@@ -545,7 +555,9 @@ def _build_locator_edge(
     programmatic_index: int,
     structured_entry: dict[str, Any],
     programmatic_entry: dict[str, Any],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> dict[str, Any] | None:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     if _compatible_partition_key(structured_entry) != _compatible_partition_key(programmatic_entry):
         return None
     if structured_entry.get("signature") == programmatic_entry.get("signature"):
@@ -556,8 +568,8 @@ def _build_locator_edge(
         programmatic_entry.get("locator"),
     )
     if (
-        score["composite"] < REF_MATCH_AMBIG_MIN_COMPOSITE
-        or score["effective_edit_ratio"] < REF_MATCH_AMBIG_MIN_EDIT
+        score["composite"] < fuzzy_config.ambig_min_composite
+        or score["effective_edit_ratio"] < fuzzy_config.ambig_min_edit
     ):
         return None
 
@@ -574,7 +586,11 @@ def _build_locator_edge(
     }
 
 
-def _annotate_edge_confidence(edges: list[dict[str, Any]]) -> None:
+def _annotate_edge_confidence(
+    edges: list[dict[str, Any]],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+) -> None:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     by_structured: dict[int, list[dict[str, Any]]] = defaultdict(list)
     by_programmatic: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for edge in edges:
@@ -612,10 +628,10 @@ def _annotate_edge_confidence(edges: list[dict[str, Any]]) -> None:
         )
         same_parent_context = edge["score"]["common_prefix_segments"] >= max_segment_count - 1
         edge["high_confidence"] = (
-            edge["score"]["composite"] >= REF_MATCH_HIGH_MIN_COMPOSITE
-            and edge["score"]["effective_edit_ratio"] >= REF_MATCH_HIGH_MIN_EDIT
-            and structured_margin >= REF_MATCH_MARGIN_MIN
-            and programmatic_margin >= REF_MATCH_MARGIN_MIN
+            edge["score"]["composite"] >= fuzzy_config.high_min_composite
+            and edge["score"]["effective_edit_ratio"] >= fuzzy_config.high_min_edit
+            and structured_margin >= fuzzy_config.margin_min
+            and programmatic_margin >= fuzzy_config.margin_min
             and same_parent_context
         )
 
@@ -679,18 +695,26 @@ def _ambiguity_record(
 def _ordered_fuzzy_partition_match(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     edges: list[dict[str, Any]] = []
     for structured_index, structured_entry in enumerate(structured_entries):
         for programmatic_index, programmatic_entry in enumerate(programmatic_entries):
-            edge = _build_locator_edge(structured_index, programmatic_index, structured_entry, programmatic_entry)
+            edge = _build_locator_edge(
+                structured_index,
+                programmatic_index,
+                structured_entry,
+                programmatic_entry,
+                fuzzy_config,
+            )
             if edge is not None:
                 edges.append(edge)
 
     if not edges:
         return structured_entries, programmatic_entries, [], []
 
-    _annotate_edge_confidence(edges)
+    _annotate_edge_confidence(edges, fuzzy_config)
     high_confidence_lookup = {
         (edge["structured_index"], edge["programmatic_index"]): edge
         for edge in edges
@@ -817,7 +841,9 @@ def _ordered_fuzzy_partition_match(
 def _ordered_fuzzy_match(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     partitioned_structured: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     partitioned_programmatic: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     remaining_structured: list[dict[str, Any]] = []
@@ -851,7 +877,7 @@ def _ordered_fuzzy_match(
             continue
 
         leftover_structured, leftover_programmatic, partition_mismatches, partition_ambiguities = (
-            _ordered_fuzzy_partition_match(partition_structured, partition_programmatic)
+            _ordered_fuzzy_partition_match(partition_structured, partition_programmatic, fuzzy_config)
         )
         remaining_structured.extend(leftover_structured)
         remaining_programmatic.extend(leftover_programmatic)
@@ -938,7 +964,9 @@ def _pair_statement_mismatches(
 def audit_references_for_statement(
     statement: dict[str, Any],
     structured_refs: list[dict[str, Any]],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     programmatic_refs = _extract_programmatic_references(statement)
     structured_entries = _expand_comparable_entries(structured_refs, origin="structured")
     programmatic_entries = _expand_comparable_entries(programmatic_refs, origin="programmatic")
@@ -954,6 +982,7 @@ def audit_references_for_statement(
     remaining_structured, remaining_programmatic, wrong_locator, ambiguities = _ordered_fuzzy_match(
         remaining_structured,
         remaining_programmatic,
+        fuzzy_config,
     )
 
     mismatches = wrong_type + wrong_locator + ambiguities
