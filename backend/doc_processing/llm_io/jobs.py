@@ -84,7 +84,9 @@ async def run_llm_jobs(
             asyncio.create_task(
                 _run_llm_job(
                     item=item,
-                    worker=lambda item=item, position=position: worker(item, position, total),
+                    worker=lambda item=item, position=position: worker(
+                        item, position, total
+                    ),
                     semaphore=semaphore,
                     delay_after_success=delay_after_success,
                     stop_requested=stop_requested,

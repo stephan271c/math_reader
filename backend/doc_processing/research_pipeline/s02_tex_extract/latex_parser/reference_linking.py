@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from typing import Any
 
@@ -35,7 +34,9 @@ def _extract_statement_equation_numbers(
         normalized_label = normalize_reference_label_canonical(raw_label)
         if not normalized_label:
             continue
-        mapped = normalize_reference_label_canonical(aux_label_to_number.get(normalized_label))
+        mapped = normalize_reference_label_canonical(
+            aux_label_to_number.get(normalized_label)
+        )
         if mapped and mapped not in numbers:
             numbers.append(mapped)
 
@@ -105,13 +106,17 @@ def build_statement_registries(
                     by_type_label_suffix[typed_suffix].append(index)
 
         for label_key in unique_label_keys:
-            resolved_number = normalize_reference_label_canonical(aux_label_to_number.get(label_key))
+            resolved_number = normalize_reference_label_canonical(
+                aux_label_to_number.get(label_key)
+            )
             if not resolved_number or not normalized_type:
                 continue
             statement["_resolved_number"] = resolved_number
             by_type_number[(normalized_type, resolved_number)].append(index)
 
-        equation_numbers = _extract_statement_equation_numbers(statement, aux_label_to_number)
+        equation_numbers = _extract_statement_equation_numbers(
+            statement, aux_label_to_number
+        )
         statement["_equation_numbers"] = equation_numbers
         for eq in equation_numbers:
             by_equation_number[eq].append(index)
@@ -121,7 +126,13 @@ def build_statement_registries(
         for eq_label in equation_labels:
             by_equation_label[eq_label].append(index)
 
-    return by_label, by_type_number, by_type_label_suffix, by_equation_number, by_equation_label
+    return (
+        by_label,
+        by_type_number,
+        by_type_label_suffix,
+        by_equation_number,
+        by_equation_label,
+    )
 
 
 def _mark_orphan(ref: dict[str, Any], reason: str, count: int) -> None:
@@ -146,7 +157,9 @@ def _mark_out_of_scope(ref: dict[str, Any], reason: str) -> None:
     ref["out_of_scope_reason"] = reason
 
 
-def _mark_non_math_orphan(ref: dict[str, Any], reason: str, count: int, scope_reason: str) -> None:
+def _mark_non_math_orphan(
+    ref: dict[str, Any], reason: str, count: int, scope_reason: str
+) -> None:
     ref["target_collection"] = None
     ref["target_index"] = None
     ref["orphaned"] = True
@@ -157,7 +170,9 @@ def _mark_non_math_orphan(ref: dict[str, Any], reason: str, count: int, scope_re
     ref["out_of_scope_reason"] = scope_reason
 
 
-def _link_statement_ref(ref: dict[str, Any], statement_index: int, target_value: str | None) -> None:
+def _link_statement_ref(
+    ref: dict[str, Any], statement_index: int, target_value: str | None
+) -> None:
     ref["target_collection"] = "statements"
     ref["target_index"] = statement_index
     ref["target"] = target_value
@@ -181,7 +196,9 @@ def _link_ref_object_ref(ref: dict[str, Any], ref_object_index: int) -> None:
     ref["out_of_scope_reason"] = None
 
 
-def _link_non_math_ref_object_ref(ref: dict[str, Any], ref_object_index: int, reason: str) -> None:
+def _link_non_math_ref_object_ref(
+    ref: dict[str, Any], ref_object_index: int, reason: str
+) -> None:
     ref["target_collection"] = "ref_objects"
     ref["target_index"] = ref_object_index
     ref["target"] = None
@@ -210,8 +227,12 @@ def _create_or_get_equation_ref_object(
     eq_object_index: dict[tuple[str, int, str, str, str], int],
     provenance: str = "source_registry",
 ) -> int:
-    display_number = matched_display_number or (candidate["display_numbers"][0] if candidate["display_numbers"] else None)
-    latex_label = matched_latex_label or (candidate["latex_labels"][0] if candidate["latex_labels"] else None)
+    display_number = matched_display_number or (
+        candidate["display_numbers"][0] if candidate["display_numbers"] else None
+    )
+    latex_label = matched_latex_label or (
+        candidate["latex_labels"][0] if candidate["latex_labels"] else None
+    )
     source_file_rel = str(candidate.get("source_file_rel") or "")
 
     key = (
@@ -385,7 +406,9 @@ def _dedupe_preserve_order(values: list[int]) -> list[int]:
     return deduped
 
 
-def _should_suppress_ref(ref: dict[str, Any], reference_policy: ReferencePolicy) -> bool:
+def _should_suppress_ref(
+    ref: dict[str, Any], reference_policy: ReferencePolicy
+) -> bool:
     if not reference_policy.suppress_low_confidence_textual_unlinked:
         return False
     if not ref.get("_textual_absolute"):
@@ -463,9 +486,17 @@ def link_references(
     for statement in statements:
         raw_refs: list[dict[str, Any]] = []
         if isinstance(statement.get("statement"), str):
-            raw_refs.extend(extract_references_from_text(statement["statement"], reference_policy=reference_policy))
+            raw_refs.extend(
+                extract_references_from_text(
+                    statement["statement"], reference_policy=reference_policy
+                )
+            )
         if isinstance(statement.get("proof"), str):
-            raw_refs.extend(extract_references_from_text(statement["proof"], reference_policy=reference_policy))
+            raw_refs.extend(
+                extract_references_from_text(
+                    statement["proof"], reference_policy=reference_policy
+                )
+            )
 
         resolved_refs: list[dict[str, Any]] = []
         for ref in raw_refs:
@@ -480,13 +511,19 @@ def link_references(
                 command_label = ref_copy.get("_ref_label")
                 parsed_label_key = normalize_reference_label_canonical(parsed_label)
                 command_label_key = normalize_reference_label_canonical(command_label)
-                is_command_ref = isinstance(ref_copy.get("_command"), str) and isinstance(command_label_key, str)
+                is_command_ref = isinstance(
+                    ref_copy.get("_command"), str
+                ) and isinstance(command_label_key, str)
 
                 if is_command_ref and isinstance(command_label_key, str):
                     statement_candidates = statement_by_label.get(command_label_key, [])
                     if len(statement_candidates) == 1:
                         target_stmt = statements[statement_candidates[0]]
-                        _link_statement_ref(ref_copy, statement_candidates[0], _primary_target_value(target_stmt))
+                        _link_statement_ref(
+                            ref_copy,
+                            statement_candidates[0],
+                            _primary_target_value(target_stmt),
+                        )
                         resolved_refs.append(ref_copy)
                         continue
                     if len(statement_candidates) > 1:
@@ -494,20 +531,32 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                    statement_eq_candidates = statement_by_equation_label.get(command_label_key, [])
+                    statement_eq_candidates = statement_by_equation_label.get(
+                        command_label_key, []
+                    )
                     if len(statement_eq_candidates) == 1:
                         target_stmt = statements[statement_eq_candidates[0]]
-                        _link_statement_ref(ref_copy, statement_eq_candidates[0], _primary_target_value(target_stmt))
+                        _link_statement_ref(
+                            ref_copy,
+                            statement_eq_candidates[0],
+                            _primary_target_value(target_stmt),
+                        )
                         resolved_refs.append(ref_copy)
                         continue
                     if len(statement_eq_candidates) > 1:
-                        _mark_orphan(ref_copy, "ambiguous", len(statement_eq_candidates))
+                        _mark_orphan(
+                            ref_copy, "ambiguous", len(statement_eq_candidates)
+                        )
                         resolved_refs.append(ref_copy)
                         continue
 
-                    equation_candidates_by_label = equation_by_label.get(command_label_key, [])
+                    equation_candidates_by_label = equation_by_label.get(
+                        command_label_key, []
+                    )
                     if len(equation_candidates_by_label) == 1:
-                        eq_candidate = equation_candidates[equation_candidates_by_label[0]]
+                        eq_candidate = equation_candidates[
+                            equation_candidates_by_label[0]
+                        ]
                         obj_idx = _create_or_get_equation_ref_object(
                             eq_candidate,
                             matched_display_number=None,
@@ -519,7 +568,9 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
                     if len(equation_candidates_by_label) > 1:
-                        _mark_orphan(ref_copy, "ambiguous", len(equation_candidates_by_label))
+                        _mark_orphan(
+                            ref_copy, "ambiguous", len(equation_candidates_by_label)
+                        )
                         resolved_refs.append(ref_copy)
                         continue
 
@@ -537,11 +588,15 @@ def link_references(
                                 ref_objects=ref_objects,
                                 non_math_object_index=non_math_object_index,
                             )
-                            _link_non_math_ref_object_ref(ref_copy, obj_idx, non_math_reason)
+                            _link_non_math_ref_object_ref(
+                                ref_copy, obj_idx, non_math_reason
+                            )
                             resolved_refs.append(ref_copy)
                             continue
                         if len(candidates) > 1:
-                            _mark_non_math_orphan(ref_copy, "ambiguous", len(candidates), non_math_reason)
+                            _mark_non_math_orphan(
+                                ref_copy, "ambiguous", len(candidates), non_math_reason
+                            )
                             resolved_refs.append(ref_copy)
                             continue
 
@@ -565,7 +620,9 @@ def link_references(
                         continue
 
                     if str(ref_copy.get("_command") or "").lower() == "eqref":
-                        aux_display_number = normalize_reference_label_canonical(aux_label_to_number.get(command_label_key))
+                        aux_display_number = normalize_reference_label_canonical(
+                            aux_label_to_number.get(command_label_key)
+                        )
                         if aux_display_number:
                             aux_candidate = _aux_equation_candidate(
                                 latex_label=command_label_key,
@@ -583,11 +640,21 @@ def link_references(
                             resolved_refs.append(ref_copy)
                             continue
 
-                if not is_command_ref and isinstance(parsed_type, str) and isinstance(parsed_label_key, str):
-                    type_number_candidates = statement_by_type_number.get((parsed_type, parsed_label_key), [])
+                if (
+                    not is_command_ref
+                    and isinstance(parsed_type, str)
+                    and isinstance(parsed_label_key, str)
+                ):
+                    type_number_candidates = statement_by_type_number.get(
+                        (parsed_type, parsed_label_key), []
+                    )
                     if len(type_number_candidates) == 1:
                         target_stmt = statements[type_number_candidates[0]]
-                        _link_statement_ref(ref_copy, type_number_candidates[0], _primary_target_value(target_stmt))
+                        _link_statement_ref(
+                            ref_copy,
+                            type_number_candidates[0],
+                            _primary_target_value(target_stmt),
+                        )
                         resolved_refs.append(ref_copy)
                         continue
                     if len(type_number_candidates) > 1:
@@ -595,10 +662,16 @@ def link_references(
                         resolved_refs.append(ref_copy)
                         continue
 
-                    suffix_candidates = statement_by_type_label_suffix.get((parsed_type, parsed_label_key), [])
+                    suffix_candidates = statement_by_type_label_suffix.get(
+                        (parsed_type, parsed_label_key), []
+                    )
                     if len(suffix_candidates) == 1:
                         target_stmt = statements[suffix_candidates[0]]
-                        _link_statement_ref(ref_copy, suffix_candidates[0], _primary_target_value(target_stmt))
+                        _link_statement_ref(
+                            ref_copy,
+                            suffix_candidates[0],
+                            _primary_target_value(target_stmt),
+                        )
                         resolved_refs.append(ref_copy)
                         continue
                     if len(suffix_candidates) > 1:
@@ -619,7 +692,11 @@ def link_references(
                         stmt_candidates = statement_by_equation_number.get(eq_label, [])
                         if len(stmt_candidates) == 1:
                             target_stmt = statements[stmt_candidates[0]]
-                            _link_statement_ref(ref_copy, stmt_candidates[0], _primary_target_value(target_stmt))
+                            _link_statement_ref(
+                                ref_copy,
+                                stmt_candidates[0],
+                                _primary_target_value(target_stmt),
+                            )
                             resolved_refs.append(ref_copy)
                             continue
                         if len(stmt_candidates) > 1:
@@ -649,8 +726,12 @@ def link_references(
                         if aux_label_keys:
                             aux_statement_candidates: list[int] = []
                             for label_key in aux_label_keys:
-                                aux_statement_candidates.extend(statement_by_label.get(label_key, []))
-                            aux_statement_candidates = _dedupe_preserve_order(aux_statement_candidates)
+                                aux_statement_candidates.extend(
+                                    statement_by_label.get(label_key, [])
+                                )
+                            aux_statement_candidates = _dedupe_preserve_order(
+                                aux_statement_candidates
+                            )
                             if len(aux_statement_candidates) == 1:
                                 target_stmt = statements[aux_statement_candidates[0]]
                                 _link_statement_ref(
@@ -661,14 +742,20 @@ def link_references(
                                 resolved_refs.append(ref_copy)
                                 continue
                             if len(aux_statement_candidates) > 1:
-                                _mark_orphan(ref_copy, "ambiguous", len(aux_statement_candidates))
+                                _mark_orphan(
+                                    ref_copy, "ambiguous", len(aux_statement_candidates)
+                                )
                                 resolved_refs.append(ref_copy)
                                 continue
 
                             aux_statement_eq_candidates: list[int] = []
                             for label_key in aux_label_keys:
-                                aux_statement_eq_candidates.extend(statement_by_equation_label.get(label_key, []))
-                            aux_statement_eq_candidates = _dedupe_preserve_order(aux_statement_eq_candidates)
+                                aux_statement_eq_candidates.extend(
+                                    statement_by_equation_label.get(label_key, [])
+                                )
+                            aux_statement_eq_candidates = _dedupe_preserve_order(
+                                aux_statement_eq_candidates
+                            )
                             if len(aux_statement_eq_candidates) == 1:
                                 target_stmt = statements[aux_statement_eq_candidates[0]]
                                 _link_statement_ref(
@@ -679,7 +766,11 @@ def link_references(
                                 resolved_refs.append(ref_copy)
                                 continue
                             if len(aux_statement_eq_candidates) > 1:
-                                _mark_orphan(ref_copy, "ambiguous", len(aux_statement_eq_candidates))
+                                _mark_orphan(
+                                    ref_copy,
+                                    "ambiguous",
+                                    len(aux_statement_eq_candidates),
+                                )
                                 resolved_refs.append(ref_copy)
                                 continue
 
@@ -690,14 +781,18 @@ def link_references(
                                     aux_equation_candidates.append(eq_idx)
                                     if eq_idx not in equation_label_for_idx:
                                         equation_label_for_idx[eq_idx] = label_key
-                            aux_equation_candidates = _dedupe_preserve_order(aux_equation_candidates)
+                            aux_equation_candidates = _dedupe_preserve_order(
+                                aux_equation_candidates
+                            )
                             if len(aux_equation_candidates) == 1:
                                 eq_idx = aux_equation_candidates[0]
                                 eq_candidate = equation_candidates[eq_idx]
                                 obj_idx = _create_or_get_equation_ref_object(
                                     eq_candidate,
                                     matched_display_number=eq_label,
-                                    matched_latex_label=equation_label_for_idx.get(eq_idx),
+                                    matched_latex_label=equation_label_for_idx.get(
+                                        eq_idx
+                                    ),
                                     ref_objects=ref_objects,
                                     eq_object_index=eq_object_index,
                                 )
@@ -705,7 +800,9 @@ def link_references(
                                 resolved_refs.append(ref_copy)
                                 continue
                             if len(aux_equation_candidates) > 1:
-                                _mark_orphan(ref_copy, "ambiguous", len(aux_equation_candidates))
+                                _mark_orphan(
+                                    ref_copy, "ambiguous", len(aux_equation_candidates)
+                                )
                                 resolved_refs.append(ref_copy)
                                 continue
 
@@ -715,7 +812,11 @@ def link_references(
                                 for candidate in label_index.get(label_key, []):
                                     dedupe_key = (
                                         str(candidate.get("latex_label") or ""),
-                                        str(candidate.get("source_file_rel") or candidate.get("source_file") or ""),
+                                        str(
+                                            candidate.get("source_file_rel")
+                                            or candidate.get("source_file")
+                                            or ""
+                                        ),
                                         int(candidate.get("line_number") or 0),
                                     )
                                     if dedupe_key in seen_label_candidates:
@@ -733,7 +834,9 @@ def link_references(
                                 resolved_refs.append(ref_copy)
                                 continue
                             if len(aux_label_candidates) > 1:
-                                _mark_orphan(ref_copy, "ambiguous", len(aux_label_candidates))
+                                _mark_orphan(
+                                    ref_copy, "ambiguous", len(aux_label_candidates)
+                                )
                                 resolved_refs.append(ref_copy)
                                 continue
 
@@ -759,32 +862,50 @@ def link_references(
                     if citation_item in bibliography_registry:
                         candidate_keys = [citation_item]
                     else:
-                        casefold_candidates = _lookup_casefold_unique(citation_item, bib_keys_by_casefold)
+                        casefold_candidates = _lookup_casefold_unique(
+                            citation_item, bib_keys_by_casefold
+                        )
                         if casefold_candidates:
                             candidate_keys = casefold_candidates
-                        elif citation_item.isdigit() and citation_item in marker_to_bib_keys:
+                        elif (
+                            citation_item.isdigit()
+                            and citation_item in marker_to_bib_keys
+                        ):
                             candidate_keys = marker_to_bib_keys[citation_item]
-                        elif citation_item.startswith("[") and citation_item.endswith("]"):
+                        elif citation_item.startswith("[") and citation_item.endswith(
+                            "]"
+                        ):
                             token = citation_item.strip("[]")
                             if token in bibliography_registry:
                                 candidate_keys = [token]
                             else:
-                                candidate_keys = _lookup_casefold_unique(token, bib_keys_by_casefold)
+                                candidate_keys = _lookup_casefold_unique(
+                                    token, bib_keys_by_casefold
+                                )
 
                     if citation_item in aux_bib_key_to_marker:
                         aux_candidate_keys = [citation_item]
                     else:
-                        aux_casefold_candidates = _lookup_casefold_unique(citation_item, aux_bib_keys_by_casefold)
+                        aux_casefold_candidates = _lookup_casefold_unique(
+                            citation_item, aux_bib_keys_by_casefold
+                        )
                         if aux_casefold_candidates:
                             aux_candidate_keys = aux_casefold_candidates
-                        elif citation_item.isdigit() and citation_item in marker_to_bib_keys:
+                        elif (
+                            citation_item.isdigit()
+                            and citation_item in marker_to_bib_keys
+                        ):
                             aux_candidate_keys = marker_to_bib_keys[citation_item]
-                        elif citation_item.startswith("[") and citation_item.endswith("]"):
+                        elif citation_item.startswith("[") and citation_item.endswith(
+                            "]"
+                        ):
                             token = citation_item.strip("[]")
                             if token in aux_bib_key_to_marker:
                                 aux_candidate_keys = [token]
                             else:
-                                aux_candidate_keys = _lookup_casefold_unique(token, aux_bib_keys_by_casefold)
+                                aux_candidate_keys = _lookup_casefold_unique(
+                                    token, aux_bib_keys_by_casefold
+                                )
 
                 if len(candidate_keys) == 1:
                     bib_entry = bibliography_registry.get(candidate_keys[0])
@@ -802,7 +923,9 @@ def link_references(
                     _link_ref_object_ref(ref_copy, obj_idx)
                 elif len(aux_candidate_keys) == 1:
                     aux_key = aux_candidate_keys[0]
-                    aux_entry = _aux_bibliography_entry(aux_key, aux_bib_key_to_marker.get(aux_key))
+                    aux_entry = _aux_bibliography_entry(
+                        aux_key, aux_bib_key_to_marker.get(aux_key)
+                    )
                     obj_idx = _create_or_get_bib_ref_object(
                         aux_entry,
                         ref_objects=ref_objects,

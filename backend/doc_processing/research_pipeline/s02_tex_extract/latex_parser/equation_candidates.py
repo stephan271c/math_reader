@@ -6,9 +6,16 @@ from typing import Any
 
 from doc_processing.latex_utils.core import LABEL_RE
 from doc_processing.latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_canonical
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_canonical,
+)
 from doc_processing.latex_utils.reference_parsing import parse_equation_labels
-from doc_processing.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
+from doc_processing.latex_utils.statement_text import (
+    extract_line_context,
+    is_position_commented,
+    line_number_from_pos,
+    line_positions,
+)
 
 
 def _span_overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:

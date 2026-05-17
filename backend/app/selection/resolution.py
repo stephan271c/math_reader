@@ -22,7 +22,11 @@ class SelectionResolutionService:
     ) -> dict[str, Any]:
         """Resolve selection geometry using cached ``selection_alignment_json``."""
         artifact = document.artifact
-        if artifact is None or artifact.ocr_markdown is None or artifact.ocr_blocks_json is None:
+        if (
+            artifact is None
+            or artifact.ocr_markdown is None
+            or artifact.ocr_blocks_json is None
+        ):
             return self._raw_fallback(document.id, raw_text)
 
         alignment = await AlignmentIndexService().get_current_index(

@@ -15,7 +15,10 @@ from doc_processing.latex_utils.reference_normalization import (
     normalize_type,
 )
 from doc_processing.latex_utils.reference_expansion import expand_grouped_reference
-from doc_processing.latex_utils.reference_parsing import parse_absolute_reference, parse_sub_locator
+from doc_processing.latex_utils.reference_parsing import (
+    parse_absolute_reference,
+    parse_sub_locator,
+)
 from doc_processing.latex_utils.reference_semantics import (
     enrich_reference_classification,
     expand_reference_variants,
@@ -104,7 +107,9 @@ def load_flattened_statements(
     )
 
 
-def build_statement_registry(statements: list[dict[str, Any]]) -> dict[tuple[str, str], list[int]]:
+def build_statement_registry(
+    statements: list[dict[str, Any]],
+) -> dict[tuple[str, str], list[int]]:
     registry: dict[tuple[str, str], list[int]] = defaultdict(list)
 
     for statement in statements:
@@ -123,7 +128,9 @@ def build_statement_registry(statements: list[dict[str, Any]]) -> dict[tuple[str
     return registry
 
 
-def build_equation_statement_registry(statements: list[dict[str, Any]]) -> dict[str, list[int]]:
+def build_equation_statement_registry(
+    statements: list[dict[str, Any]],
+) -> dict[str, list[int]]:
     eq_registry: dict[str, list[int]] = defaultdict(list)
     for statement in statements:
         statement_index = statement["index"]
@@ -140,19 +147,23 @@ def build_equation_statement_registry(statements: list[dict[str, Any]]) -> dict[
 def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | None:
     if not candidates:
         return None
-    return min(candidates, key=lambda candidate: (abs(candidate - source_index), candidate))
+    return min(
+        candidates, key=lambda candidate: (abs(candidate - source_index), candidate)
+    )
 
 
 def _statement_label_keys(statement: dict[str, Any]) -> set[str]:
     keys: set[str] = set()
-    for field in ("author_label", "system_number"):
-        normalized = normalize_label(statement.get(field))
+    for label_field in ("author_label", "system_number"):
+        normalized = normalize_label(statement.get(label_field))
         if normalized:
             keys.add(normalized)
     return keys
 
 
-def _typed_label_suffix_match(statement: dict[str, Any], parsed_type: str | None, parsed_label: str | None) -> bool:
+def _typed_label_suffix_match(
+    statement: dict[str, Any], parsed_type: str | None, parsed_label: str | None
+) -> bool:
     if not parsed_type or not parsed_label:
         return False
 
@@ -172,12 +183,16 @@ def _candidate_resolution_score(
     parsed_type: str | None,
 ) -> dict[str, Any]:
     candidate_labels = _statement_label_keys(candidate_statement)
-    same_part = source_statement.get("part_file") == candidate_statement.get("part_file")
+    same_part = source_statement.get("part_file") == candidate_statement.get(
+        "part_file"
+    )
     distance = abs(candidate_statement["index"] - source_statement["index"])
     self_link = candidate_statement["index"] == source_statement["index"]
     label_match_target = bool(requested_label and requested_label in candidate_labels)
     label_match_raw = bool(parsed_label and parsed_label in candidate_labels)
-    typed_suffix_match = _typed_label_suffix_match(candidate_statement, parsed_type, requested_label or parsed_label)
+    typed_suffix_match = _typed_label_suffix_match(
+        candidate_statement, parsed_type, requested_label or parsed_label
+    )
 
     score = 0.0
     if label_match_target:
@@ -260,7 +275,9 @@ def _resolve_candidate_choice(
 
     confidence = "medium"
     if top["score"] >= RESOLUTION_HIGH_CONFIDENCE_SCORE and (
-        runner_up is None or margin is None or margin >= RESOLUTION_HIGH_CONFIDENCE_MARGIN
+        runner_up is None
+        or margin is None
+        or margin >= RESOLUTION_HIGH_CONFIDENCE_MARGIN
     ):
         confidence = "high"
 
@@ -353,7 +370,9 @@ def _resolve_primary_absolute_reference(
     elif parsed_type == "assumption":
         from doc_processing.latex_utils.reference_parsing import parse_assumption_labels
 
-        assumption_labels = [normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))]
+        assumption_labels = [
+            normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))
+        ]
         selected_labels = [lbl for lbl in assumption_labels if lbl]
         method = "absolute_assumption_registry"
     elif parsed_label_from_raw:
@@ -377,10 +396,17 @@ def _resolve_primary_absolute_reference(
                 parsed_label=parsed_label_from_raw,
                 parsed_type=parsed_type,
             )
-            if decision.chosen_index is not None and decision.chosen_index not in seen_indices:
+            if (
+                decision.chosen_index is not None
+                and decision.chosen_index not in seen_indices
+            ):
                 seen_indices.add(decision.chosen_index)
                 resolved_indices.append(decision.chosen_index)
-                confidence = "high" if decision.confidence == "high" and confidence != "medium" else "medium"
+                confidence = (
+                    "high"
+                    if decision.confidence == "high" and confidence != "medium"
+                    else "medium"
+                )
                 continue
 
             failure_reason = decision.reason
@@ -402,7 +428,11 @@ def _resolve_primary_absolute_reference(
     )
 
     if resolved_indices:
-        final_confidence = "high" if confidence == "high" and len(resolved_indices) == len(selected_labels) else "medium"
+        final_confidence = (
+            "high"
+            if confidence == "high" and len(resolved_indices) == len(selected_labels)
+            else "medium"
+        )
         _set_resolution_metadata(
             ref_copy,
             method=method,
@@ -456,7 +486,10 @@ def _resolve_single_absolute_reference(
             )
         prefer_statement_target = bool(
             parsed_type
-            or (normalize_reference_label(ref_copy.get("target")) and not ref_copy.get("equation_reference"))
+            or (
+                normalize_reference_label(ref_copy.get("target"))
+                and not ref_copy.get("equation_reference")
+            )
         )
         linked_indices = _link_equation_reference(
             ref_copy,
@@ -574,7 +607,9 @@ def attach_used_by_links(statements: list[dict[str, Any]]) -> None:
                 source_entry = {
                     "statement_index": source_index,
                     "part_file": source_statement.get("part_file"),
-                    "part_statement_index": source_statement.get("part_statement_index"),
+                    "part_statement_index": source_statement.get(
+                        "part_statement_index"
+                    ),
                     "references": [],
                 }
                 target_links[source_index] = source_entry
@@ -676,7 +711,9 @@ def resolve_references(
                             context=context,
                         )
                     elif kind_key != "absolute":
-                        ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
+                        ref_copy.setdefault(
+                            "resolution_method", "non_absolute_unresolved"
+                        )
                         ref_copy.setdefault("resolution_confidence", "low")
 
                     if kind_key != "absolute":
@@ -684,7 +721,9 @@ def resolve_references(
                         if isinstance(method, str) and method:
                             stats["resolution_method_counts"][method] += 1
                             if not _normalize_resolved_indices(ref_copy):
-                                stats["unresolved_resolution_method_counts"][method] += 1
+                                stats["unresolved_resolution_method_counts"][
+                                    method
+                                ] += 1
                         status = assign_analysis_status(ref_copy)
                         stats[f"analysis_{status}_total"] += 1
                         if kind_key in {"absolute", "semantic", "relative"}:
@@ -718,13 +757,19 @@ def resolve_references(
                         unresolved.append(
                             {
                                 "part_file": statement.get("part_file"),
-                                "part_statement_index": statement.get("part_statement_index"),
+                                "part_statement_index": statement.get(
+                                    "part_statement_index"
+                                ),
                                 "index": statement.get("index"),
                                 "raw": ref_copy.get("raw"),
                                 "target": ref_copy.get("target"),
                                 "resolution_method": ref_copy.get("resolution_method"),
-                                "resolution_confidence": ref_copy.get("resolution_confidence"),
-                                "candidate_resolutions": ref_copy.get("candidate_resolutions"),
+                                "resolution_confidence": ref_copy.get(
+                                    "resolution_confidence"
+                                ),
+                                "candidate_resolutions": ref_copy.get(
+                                    "candidate_resolutions"
+                                ),
                             }
                         )
 
@@ -734,7 +779,9 @@ def resolve_references(
                     updated_references.append(ref_copy)
 
         statement["references"] = updated_references
-        programmatic_refs, reference_audit = audit_references_for_statement(statement, updated_references)
+        programmatic_refs, reference_audit = audit_references_for_statement(
+            statement, updated_references
+        )
         statement["programmatic_references"] = programmatic_refs
         statement["reference_audit"] = reference_audit
         for field_name in (
@@ -767,9 +814,13 @@ def resolve_directory(
 ) -> dict[str, Any]:
     part_files = discover_part_files(input_dir)
     if not part_files:
-        raise FileNotFoundError(f"No part files matching {PART_PATTERN!r} found in {input_dir}")
+        raise FileNotFoundError(
+            f"No part files matching {PART_PATTERN!r} found in {input_dir}"
+        )
 
-    statements, parts_processed, parts_skipped, source_files = load_flattened_statements(part_files)
+    statements, parts_processed, parts_skipped, source_files = (
+        load_flattened_statements(part_files)
+    )
     registry = build_statement_registry(statements)
     equation_statement_registry = build_equation_statement_registry(statements)
     bbox_index = load_bbox_index(source_files) if link_equation_bboxes else None
@@ -788,30 +839,48 @@ def resolve_directory(
     absolute_total = stats["absolute_references_total"]
     references_total = stats["references_total"]
     resolution_rate = (
-        round(stats["absolute_references_resolved"] / absolute_total, 6) if absolute_total else 0.0
+        round(stats["absolute_references_resolved"] / absolute_total, 6)
+        if absolute_total
+        else 0.0
     )
     analysis_success_rate = (
-        round(stats["analysis_success_total"] / references_total, 6) if references_total else 0.0
+        round(stats["analysis_success_total"] / references_total, 6)
+        if references_total
+        else 0.0
     )
     analysis_citation_rate = (
-        round(stats["analysis_citation_total"] / references_total, 6) if references_total else 0.0
+        round(stats["analysis_citation_total"] / references_total, 6)
+        if references_total
+        else 0.0
     )
     analysis_failure_rate = (
-        round(stats["analysis_failure_total"] / references_total, 6) if references_total else 0.0
+        round(stats["analysis_failure_total"] / references_total, 6)
+        if references_total
+        else 0.0
     )
     analysis_by_kind_summary: dict[str, dict[str, float | int]] = {}
     raw_analysis_by_kind = stats.get("analysis_by_kind", {})
     for kind in ("absolute", "semantic", "relative"):
-        kind_counts = raw_analysis_by_kind.get(kind, {"success": 0, "citation": 0, "failure": 0})
-        kind_total = kind_counts["success"] + kind_counts["citation"] + kind_counts["failure"]
+        kind_counts = raw_analysis_by_kind.get(
+            kind, {"success": 0, "citation": 0, "failure": 0}
+        )
+        kind_total = (
+            kind_counts["success"] + kind_counts["citation"] + kind_counts["failure"]
+        )
         analysis_by_kind_summary[kind] = {
             "total": kind_total,
             "success": kind_counts["success"],
             "citation": kind_counts["citation"],
             "failure": kind_counts["failure"],
-            "success_rate": round(kind_counts["success"] / kind_total, 6) if kind_total else 0.0,
-            "citation_rate": round(kind_counts["citation"] / kind_total, 6) if kind_total else 0.0,
-            "failure_rate": round(kind_counts["failure"] / kind_total, 6) if kind_total else 0.0,
+            "success_rate": round(kind_counts["success"] / kind_total, 6)
+            if kind_total
+            else 0.0,
+            "citation_rate": round(kind_counts["citation"] / kind_total, 6)
+            if kind_total
+            else 0.0,
+            "failure_rate": round(kind_counts["failure"] / kind_total, 6)
+            if kind_total
+            else 0.0,
         }
 
     summary = {
@@ -832,26 +901,38 @@ def resolve_directory(
         "analysis_failure_rate": analysis_failure_rate,
         "analysis_by_kind": analysis_by_kind_summary,
         "equation_references_total": stats["equation_references_total"],
-        "equation_references_linked_statement": stats["equation_references_linked_statement"],
-        "equation_references_linked_bbox_only": stats["equation_references_linked_bbox_only"],
+        "equation_references_linked_statement": stats[
+            "equation_references_linked_statement"
+        ],
+        "equation_references_linked_bbox_only": stats[
+            "equation_references_linked_bbox_only"
+        ],
         "equation_references_unresolved": stats["equation_references_unresolved"],
         "equation_labels_total": stats["equation_labels_total"],
         "equation_labels_matched_near_bbox": stats["equation_labels_matched_near_bbox"],
-        "equation_labels_matched_global_bbox": stats["equation_labels_matched_global_bbox"],
+        "equation_labels_matched_global_bbox": stats[
+            "equation_labels_matched_global_bbox"
+        ],
         "equation_labels_matched_statement_fallback": stats[
             "equation_labels_matched_statement_fallback"
         ],
         "equation_labels_unmatched": stats["equation_labels_unmatched"],
         "programmatic_reference_total": stats["programmatic_reference_total"],
-        "structured_comparable_reference_total": stats["structured_comparable_reference_total"],
+        "structured_comparable_reference_total": stats[
+            "structured_comparable_reference_total"
+        ],
         "exact_match_total": stats["exact_match_total"],
         "same_type_wrong_locator_total": stats["same_type_wrong_locator_total"],
         "same_locator_wrong_type_total": stats["same_locator_wrong_type_total"],
         "ambiguous_total": stats["ambiguous_total"],
         "structured_only_total": stats["structured_only_total"],
         "programmatic_only_total": stats["programmatic_only_total"],
-        "resolution_method_counts": dict(sorted(stats["resolution_method_counts"].items())),
-        "unresolved_resolution_method_counts": dict(sorted(stats["unresolved_resolution_method_counts"].items())),
+        "resolution_method_counts": dict(
+            sorted(stats["resolution_method_counts"].items())
+        ),
+        "unresolved_resolution_method_counts": dict(
+            sorted(stats["unresolved_resolution_method_counts"].items())
+        ),
         "bbox_index_loaded": bool(bbox_index),
     }
 

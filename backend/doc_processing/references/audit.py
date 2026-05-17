@@ -14,7 +14,10 @@ from doc_processing.latex_utils.reference_normalization import (
     normalize_type,
 )
 from doc_processing.latex_utils.reference_expansion import expand_grouped_reference
-from doc_processing.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
+from doc_processing.latex_utils.reference_mentions import (
+    TEXTUAL_LABEL_TOKEN,
+    extract_references_from_text,
+)
 from doc_processing.latex_utils.reference_parsing import (
     extract_citation_token,
     parse_absolute_reference,
@@ -25,7 +28,6 @@ from doc_processing.latex_utils.reference_semantics import (
     merge_citation_items,
     parse_citation_statement_details,
 )
-from doc_processing.statement_verifier.normalize import normalize_statement_text
 
 TYPE_TRAILING_SEGMENT_RE = re.compile(
     rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",
@@ -45,8 +47,12 @@ PRE_BRACKET_TYPED_LOCATOR_RE = re.compile(
     r")\s*$",
     re.IGNORECASE,
 )
-LEADING_SEMANTIC_CONTEXT_RE = re.compile(r"^(?:by|see|cf\.?|compare|from|in|via)\s+", re.IGNORECASE)
-PROGRAMMATIC_REFERENCE_POLICY = ReferencePolicy(profile="gold", textual_absolute_mode="guarded")
+LEADING_SEMANTIC_CONTEXT_RE = re.compile(
+    r"^(?:by|see|cf\.?|compare|from|in|via)\s+", re.IGNORECASE
+)
+PROGRAMMATIC_REFERENCE_POLICY = ReferencePolicy(
+    profile="gold", textual_absolute_mode="guarded"
+)
 REF_MATCH_AMBIG_MIN_COMPOSITE = 78.0
 REF_MATCH_AMBIG_MIN_EDIT = 72.0
 REF_MATCH_HIGH_MIN_COMPOSITE = 88.0
@@ -63,7 +69,9 @@ class ReferenceFuzzyConfig:
     margin_min: float = REF_MATCH_MARGIN_MIN
 
 
-def _semantic_prefix_window(text: str, bracket_start: int, *, max_window: int = 120) -> str:
+def _semantic_prefix_window(
+    text: str, bracket_start: int, *, max_window: int = 120
+) -> str:
     return text[max(0, bracket_start - max_window) : bracket_start]
 
 
@@ -81,7 +89,9 @@ def _citation_item_looks_local(token: str) -> bool:
 
 
 def _semantic_citation_items_are_valid(citation_items: list[str]) -> bool:
-    return bool(citation_items) and all(_citation_item_looks_local(item) for item in citation_items)
+    return bool(citation_items) and all(
+        _citation_item_looks_local(item) for item in citation_items
+    )
 
 
 def _build_semantic_candidate_raw(text: str, match: re.Match[str]) -> str | None:
@@ -96,7 +106,9 @@ def _build_semantic_candidate_raw(text: str, match: re.Match[str]) -> str | None
         type_matches = list(TYPE_TRAILING_SEGMENT_RE.finditer(prefix))
         type_match = type_matches[-1] if type_matches else None
         if type_match is not None:
-            segment = LEADING_SEMANTIC_CONTEXT_RE.sub("", type_match.group("segment")).strip(" ,;:.")
+            segment = LEADING_SEMANTIC_CONTEXT_RE.sub(
+                "", type_match.group("segment")
+            ).strip(" ,;:.")
             if segment:
                 return f"{segment} {bracket_text}".strip()
         return bracket_text
@@ -106,7 +118,9 @@ def _build_semantic_candidate_raw(text: str, match: re.Match[str]) -> str | None
     if typed_locator_match is None:
         return None
 
-    segment = LEADING_SEMANTIC_CONTEXT_RE.sub("", typed_locator_match.group("segment")).strip(" ,;:.")
+    segment = LEADING_SEMANTIC_CONTEXT_RE.sub(
+        "", typed_locator_match.group("segment")
+    ).strip(" ,;:.")
     if not segment:
         return None
     return f"{segment} {bracket_text}".strip()
@@ -193,7 +207,9 @@ def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
         identities: list[dict[str, Any]] = []
         for atomic_ref in expanded_refs:
             atomic_copy = dict(atomic_ref)
-            if atomic_copy.get("equation_reference") and isinstance(atomic_copy.get("target"), str):
+            if atomic_copy.get("equation_reference") and isinstance(
+                atomic_copy.get("target"), str
+            ):
                 atomic_copy["equation_labels"] = [atomic_copy["target"]]
             _annotate_programmatic_reference_identity(atomic_copy)
             identities.extend(_ref_programmatic_identities(atomic_copy))
@@ -202,10 +218,14 @@ def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
     citation_items = ref.get("citation_items")
     normalized_citation_items: list[str] = []
     if isinstance(citation_items, list):
-        normalized_citation_items = sorted({str(item).strip() for item in citation_items if str(item).strip()})
+        normalized_citation_items = sorted(
+            {str(item).strip() for item in citation_items if str(item).strip()}
+        )
 
     citation_type = normalize_type(ref.get("citation_statement_type"))
-    citation_locator = normalize_reference_label(ref.get("citation_statement_number") or ref.get("citation_locator"))
+    citation_locator = normalize_reference_label(
+        ref.get("citation_statement_number") or ref.get("citation_locator")
+    )
     if citation_type and citation_locator and normalized_citation_items:
         citation_joined = ",".join(normalized_citation_items)
         return [
@@ -280,7 +300,9 @@ def _extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str
         if not isinstance(text, str) or not text.strip():
             continue
 
-        extracted_refs = extract_references_from_text(text, reference_policy=PROGRAMMATIC_REFERENCE_POLICY)
+        extracted_refs = extract_references_from_text(
+            text, reference_policy=PROGRAMMATIC_REFERENCE_POLICY
+        )
         extracted_refs.extend(_extract_semantic_locator_references_from_text(text))
 
         for raw_ref in extracted_refs:
@@ -316,7 +338,9 @@ def _extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str
             dedupe_key = (
                 str(ref_copy.get("kind") or ""),
                 str(ref_copy.get("raw") or ""),
-                ref_copy.get("citation") if isinstance(ref_copy.get("citation"), str) else None,
+                ref_copy.get("citation")
+                if isinstance(ref_copy.get("citation"), str)
+                else None,
                 source_field,
             )
             if dedupe_key in seen:
@@ -360,7 +384,9 @@ def _comparison_entry(
     return entry
 
 
-def _expand_comparable_entries(refs: list[dict[str, Any]], *, origin: str) -> list[dict[str, Any]]:
+def _expand_comparable_entries(
+    refs: list[dict[str, Any]], *, origin: str
+) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for ref in refs:
         identities = (
@@ -371,7 +397,11 @@ def _expand_comparable_entries(refs: list[dict[str, Any]], *, origin: str) -> li
         if not isinstance(identities, list):
             continue
         for identity in identities:
-            if not isinstance(identity, dict) or "signature" not in identity or "category" not in identity:
+            if (
+                not isinstance(identity, dict)
+                or "signature" not in identity
+                or "category" not in identity
+            ):
                 continue
             entries.append(_comparison_entry(ref=ref, identity=identity, origin=origin))
     entries.sort(
@@ -398,19 +428,31 @@ def _mismatch_record(
 ) -> dict[str, Any]:
     record = {
         "issue_type": issue_type,
-        "structured_raw": structured_entry.get("raw") if structured_entry is not None else None,
-        "programmatic_raw": programmatic_entry.get("raw") if programmatic_entry is not None else None,
-        "structured_identity": structured_entry.get("signature") if structured_entry is not None else None,
-        "programmatic_identity": programmatic_entry.get("signature") if programmatic_entry is not None else None,
+        "structured_raw": structured_entry.get("raw")
+        if structured_entry is not None
+        else None,
+        "programmatic_raw": programmatic_entry.get("raw")
+        if programmatic_entry is not None
+        else None,
+        "structured_identity": structured_entry.get("signature")
+        if structured_entry is not None
+        else None,
+        "programmatic_identity": programmatic_entry.get("signature")
+        if programmatic_entry is not None
+        else None,
     }
     if match_confidence is not None:
         record["match_confidence"] = match_confidence
     if match_score is not None:
         record["match_score"] = match_score
     if structured_best_alternative_margin is not None:
-        record["structured_best_alternative_margin"] = round(structured_best_alternative_margin, 4)
+        record["structured_best_alternative_margin"] = round(
+            structured_best_alternative_margin, 4
+        )
     if programmatic_best_alternative_margin is not None:
-        record["programmatic_best_alternative_margin"] = round(programmatic_best_alternative_margin, 4)
+        record["programmatic_best_alternative_margin"] = round(
+            programmatic_best_alternative_margin, 4
+        )
     return record
 
 
@@ -432,11 +474,17 @@ def _trailing_numeric_delta(left: str | None, right: str | None) -> int | None:
     return None
 
 
-def _single_segment_numeric_typo(left_segments: list[str], right_segments: list[str]) -> tuple[bool, int | None, int | None]:
+def _single_segment_numeric_typo(
+    left_segments: list[str], right_segments: list[str]
+) -> tuple[bool, int | None, int | None]:
     if len(left_segments) != len(right_segments) or not left_segments:
         return False, None, None
     differing_positions = [
-        idx for idx, (left_segment, right_segment) in enumerate(zip(left_segments, right_segments)) if left_segment != right_segment
+        idx
+        for idx, (left_segment, right_segment) in enumerate(
+            zip(left_segments, right_segments)
+        )
+        if left_segment != right_segment
     ]
     if len(differing_positions) != 1:
         return False, None, None
@@ -445,7 +493,11 @@ def _single_segment_numeric_typo(left_segments: list[str], right_segments: list[
     right_segment = right_segments[position]
     if not (left_segment.isdigit() and right_segment.isdigit()):
         return False, position, None
-    return abs(int(left_segment) - int(right_segment)) == 1, position, abs(int(left_segment) - int(right_segment))
+    return (
+        abs(int(left_segment) - int(right_segment)) == 1,
+        position,
+        abs(int(left_segment) - int(right_segment)),
+    )
 
 
 def _locator_similarity(left: str | None, right: str | None) -> dict[str, Any]:
@@ -464,9 +516,11 @@ def _locator_similarity(left: str | None, right: str | None) -> dict[str, Any]:
     prefix_segment_ratio = (common_prefix / max_segment_count) * 100.0
     segment_count_match = len(left_segments) == len(right_segments)
     tail_numeric_delta = _trailing_numeric_delta(left_text, right_text)
-    single_segment_numeric_typo, differing_segment_position, differing_segment_delta = _single_segment_numeric_typo(
-        left_segments,
-        right_segments,
+    single_segment_numeric_typo, differing_segment_position, differing_segment_delta = (
+        _single_segment_numeric_typo(
+            left_segments,
+            right_segments,
+        )
     )
 
     composite = 0.45 * edit_ratio + 0.20 * partial_ratio + 0.35 * prefix_segment_ratio
@@ -508,12 +562,15 @@ def _compatible_partition_key(entry: dict[str, Any]) -> tuple[Any, ...] | None:
     return None
 
 
-def _is_wrong_type_candidate(structured_entry: dict[str, Any], programmatic_entry: dict[str, Any]) -> bool:
+def _is_wrong_type_candidate(
+    structured_entry: dict[str, Any], programmatic_entry: dict[str, Any]
+) -> bool:
     return (
         structured_entry.get("category") == "statement"
         and programmatic_entry.get("category") == "statement"
         and structured_entry.get("locator") == programmatic_entry.get("locator")
-        and structured_entry.get("statement_type") != programmatic_entry.get("statement_type")
+        and structured_entry.get("statement_type")
+        != programmatic_entry.get("statement_type")
     )
 
 
@@ -558,7 +615,9 @@ def _build_locator_edge(
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> dict[str, Any] | None:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    if _compatible_partition_key(structured_entry) != _compatible_partition_key(programmatic_entry):
+    if _compatible_partition_key(structured_entry) != _compatible_partition_key(
+        programmatic_entry
+    ):
         return None
     if structured_entry.get("signature") == programmatic_entry.get("signature"):
         return None
@@ -604,10 +663,14 @@ def _annotate_edge_confidence(
         structured_bucket = by_structured[edge["structured_index"]]
         programmatic_bucket = by_programmatic[edge["programmatic_index"]]
         structured_runner_up = (
-            structured_bucket[1]["score"]["composite"] if len(structured_bucket) > 1 else None
+            structured_bucket[1]["score"]["composite"]
+            if len(structured_bucket) > 1
+            else None
         )
         programmatic_runner_up = (
-            programmatic_bucket[1]["score"]["composite"] if len(programmatic_bucket) > 1 else None
+            programmatic_bucket[1]["score"]["composite"]
+            if len(programmatic_bucket) > 1
+            else None
         )
         structured_margin = (
             edge["score"]["composite"] - structured_runner_up
@@ -626,7 +689,9 @@ def _annotate_edge_confidence(
             len(_locator_segments(edge["programmatic_entry"].get("locator"))),
             1,
         )
-        same_parent_context = edge["score"]["common_prefix_segments"] >= max_segment_count - 1
+        same_parent_context = (
+            edge["score"]["common_prefix_segments"] >= max_segment_count - 1
+        )
         edge["high_confidence"] = (
             edge["score"]["composite"] >= fuzzy_config.high_min_composite
             and edge["score"]["effective_edit_ratio"] >= fuzzy_config.high_min_edit
@@ -644,7 +709,9 @@ def _run_ordered_match_dp(
     rows = len(structured_entries)
     cols = len(programmatic_entries)
     dp = [[0.0] * (cols + 1) for _ in range(rows + 1)]
-    choice: list[list[tuple[str, int, int] | None]] = [[None] * (cols + 1) for _ in range(rows + 1)]
+    choice: list[list[tuple[str, int, int] | None]] = [
+        [None] * (cols + 1) for _ in range(rows + 1)
+    ]
 
     for i in range(rows - 1, -1, -1):
         for j in range(cols - 1, -1, -1):
@@ -687,7 +754,9 @@ def _ambiguity_record(
     return {
         "issue_type": "ambiguous",
         "structured_identities": [entry["signature"] for entry in structured_entries],
-        "programmatic_identities": [entry["signature"] for entry in programmatic_entries],
+        "programmatic_identities": [
+            entry["signature"] for entry in programmatic_entries
+        ],
         "candidate_pairs": candidate_pairs,
     }
 
@@ -696,7 +765,12 @@ def _ordered_fuzzy_partition_match(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     edges: list[dict[str, Any]] = []
     for structured_index, structured_entry in enumerate(structured_entries):
@@ -720,7 +794,9 @@ def _ordered_fuzzy_partition_match(
         for edge in edges
         if edge["high_confidence"]
     }
-    matched_pairs = _run_ordered_match_dp(structured_entries, programmatic_entries, high_confidence_lookup)
+    matched_pairs = _run_ordered_match_dp(
+        structured_entries, programmatic_entries, high_confidence_lookup
+    )
 
     used_structured = {left for left, _ in matched_pairs}
     used_programmatic = {right for _, right in matched_pairs}
@@ -731,30 +807,53 @@ def _ordered_fuzzy_partition_match(
             programmatic_entry=programmatic_entries[right],
             match_confidence="high",
             match_score=high_confidence_lookup[(left, right)]["score"],
-            structured_best_alternative_margin=high_confidence_lookup[(left, right)]["structured_best_alternative_margin"],
-            programmatic_best_alternative_margin=high_confidence_lookup[(left, right)]["programmatic_best_alternative_margin"],
+            structured_best_alternative_margin=high_confidence_lookup[(left, right)][
+                "structured_best_alternative_margin"
+            ],
+            programmatic_best_alternative_margin=high_confidence_lookup[(left, right)][
+                "programmatic_best_alternative_margin"
+            ],
         )
         for left, right in sorted(matched_pairs)
     ]
 
-    leftover_structured = [entry for idx, entry in enumerate(structured_entries) if idx not in used_structured]
-    leftover_programmatic = [entry for idx, entry in enumerate(programmatic_entries) if idx not in used_programmatic]
+    leftover_structured = [
+        entry
+        for idx, entry in enumerate(structured_entries)
+        if idx not in used_structured
+    ]
+    leftover_programmatic = [
+        entry
+        for idx, entry in enumerate(programmatic_entries)
+        if idx not in used_programmatic
+    ]
 
     leftover_structured_map = {
-        idx: position for position, (idx, _) in enumerate(
-            (item for item in enumerate(structured_entries) if item[0] not in used_structured)
+        idx: position
+        for position, (idx, _) in enumerate(
+            (
+                item
+                for item in enumerate(structured_entries)
+                if item[0] not in used_structured
+            )
         )
     }
     leftover_programmatic_map = {
-        idx: position for position, (idx, _) in enumerate(
-            (item for item in enumerate(programmatic_entries) if item[0] not in used_programmatic)
+        idx: position
+        for position, (idx, _) in enumerate(
+            (
+                item
+                for item in enumerate(programmatic_entries)
+                if item[0] not in used_programmatic
+            )
         )
     }
 
     eligible_edges = [
         edge
         for edge in edges
-        if edge["structured_index"] not in used_structured and edge["programmatic_index"] not in used_programmatic
+        if edge["structured_index"] not in used_structured
+        and edge["programmatic_index"] not in used_programmatic
     ]
 
     if not eligible_edges:
@@ -782,10 +881,16 @@ def _ordered_fuzzy_partition_match(
                 continue
             visited.add(current)
             component_nodes.add(current)
-            stack.extend(neighbor for neighbor in graph[current] if neighbor not in visited)
+            stack.extend(
+                neighbor for neighbor in graph[current] if neighbor not in visited
+            )
 
-        structured_component_indices = sorted(idx for side, idx in component_nodes if side == "s")
-        programmatic_component_indices = sorted(idx for side, idx in component_nodes if side == "p")
+        structured_component_indices = sorted(
+            idx for side, idx in component_nodes if side == "s"
+        )
+        programmatic_component_indices = sorted(
+            idx for side, idx in component_nodes if side == "p"
+        )
         if not structured_component_indices or not programmatic_component_indices:
             continue
 
@@ -805,12 +910,20 @@ def _ordered_fuzzy_partition_match(
                     continue
                 candidate_pairs.append(
                     {
-                        "structured_identity": structured_entries[structured_index]["signature"],
-                        "programmatic_identity": programmatic_entries[programmatic_index]["signature"],
+                        "structured_identity": structured_entries[structured_index][
+                            "signature"
+                        ],
+                        "programmatic_identity": programmatic_entries[
+                            programmatic_index
+                        ]["signature"],
                         "score": edge["score"],
                         "high_confidence": edge["high_confidence"],
-                        "structured_best_alternative_margin": round(edge["structured_best_alternative_margin"], 4),
-                        "programmatic_best_alternative_margin": round(edge["programmatic_best_alternative_margin"], 4),
+                        "structured_best_alternative_margin": round(
+                            edge["structured_best_alternative_margin"], 4
+                        ),
+                        "programmatic_best_alternative_margin": round(
+                            edge["programmatic_best_alternative_margin"], 4
+                        ),
                     }
                 )
 
@@ -827,12 +940,22 @@ def _ordered_fuzzy_partition_match(
     final_structured = [
         entry
         for idx, entry in enumerate(leftover_structured)
-        if idx not in {leftover_structured_map[src_idx] for src_idx in ambiguous_structured_indices if src_idx in leftover_structured_map}
+        if idx
+        not in {
+            leftover_structured_map[src_idx]
+            for src_idx in ambiguous_structured_indices
+            if src_idx in leftover_structured_map
+        }
     ]
     final_programmatic = [
         entry
         for idx, entry in enumerate(leftover_programmatic)
-        if idx not in {leftover_programmatic_map[src_idx] for src_idx in ambiguous_programmatic_indices if src_idx in leftover_programmatic_map}
+        if idx
+        not in {
+            leftover_programmatic_map[src_idx]
+            for src_idx in ambiguous_programmatic_indices
+            if src_idx in leftover_programmatic_map
+        }
     ]
 
     return final_structured, final_programmatic, mismatches, ambiguity_records
@@ -842,10 +965,19 @@ def _ordered_fuzzy_match(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    partitioned_structured: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
-    partitioned_programmatic: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    partitioned_structured: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(
+        list
+    )
+    partitioned_programmatic: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(
+        list
+    )
     remaining_structured: list[dict[str, Any]] = []
     remaining_programmatic: list[dict[str, Any]] = []
 
@@ -865,7 +997,9 @@ def _ordered_fuzzy_match(
 
     mismatches: list[dict[str, Any]] = []
     ambiguity_records: list[dict[str, Any]] = []
-    all_partition_keys = sorted(set(partitioned_structured) | set(partitioned_programmatic))
+    all_partition_keys = sorted(
+        set(partitioned_structured) | set(partitioned_programmatic)
+    )
     for partition_key in all_partition_keys:
         partition_structured = partitioned_structured.get(partition_key, [])
         partition_programmatic = partitioned_programmatic.get(partition_key, [])
@@ -876,8 +1010,13 @@ def _ordered_fuzzy_match(
             remaining_structured.extend(partition_structured)
             continue
 
-        leftover_structured, leftover_programmatic, partition_mismatches, partition_ambiguities = (
-            _ordered_fuzzy_partition_match(partition_structured, partition_programmatic, fuzzy_config)
+        (
+            leftover_structured,
+            leftover_programmatic,
+            partition_mismatches,
+            partition_ambiguities,
+        ) = _ordered_fuzzy_partition_match(
+            partition_structured, partition_programmatic, fuzzy_config
         )
         remaining_structured.extend(leftover_structured)
         remaining_programmatic.extend(leftover_programmatic)
@@ -931,16 +1070,18 @@ def _pair_statement_mismatches(
             if programmatic_entry.get("category") != "statement":
                 continue
             if issue_type == "same_type_wrong_locator":
-                if (
-                    programmatic_entry.get("statement_type") == structured_entry.get("statement_type")
-                    and programmatic_entry.get("locator") != structured_entry.get("locator")
+                if programmatic_entry.get("statement_type") == structured_entry.get(
+                    "statement_type"
+                ) and programmatic_entry.get("locator") != structured_entry.get(
+                    "locator"
                 ):
                     match_index = idx
                     break
             elif issue_type == "same_locator_wrong_type":
-                if (
-                    programmatic_entry.get("locator") == structured_entry.get("locator")
-                    and programmatic_entry.get("statement_type") != structured_entry.get("statement_type")
+                if programmatic_entry.get("locator") == structured_entry.get(
+                    "locator"
+                ) and programmatic_entry.get("statement_type") != structured_entry.get(
+                    "statement_type"
                 ):
                     match_index = idx
                     break
@@ -968,21 +1109,31 @@ def audit_references_for_statement(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     programmatic_refs = _extract_programmatic_references(statement)
-    structured_entries = _expand_comparable_entries(structured_refs, origin="structured")
-    programmatic_entries = _expand_comparable_entries(programmatic_refs, origin="programmatic")
+    structured_entries = _expand_comparable_entries(
+        structured_refs, origin="structured"
+    )
+    programmatic_entries = _expand_comparable_entries(
+        programmatic_refs, origin="programmatic"
+    )
 
-    remaining_structured, remaining_programmatic, exact_matches = _consume_exact_matches(
-        structured_entries,
-        programmatic_entries,
+    remaining_structured, remaining_programmatic, exact_matches = (
+        _consume_exact_matches(
+            structured_entries,
+            programmatic_entries,
+        )
     )
-    remaining_structured, remaining_programmatic, wrong_type = _pair_same_locator_wrong_type(
-        remaining_structured,
-        remaining_programmatic,
+    remaining_structured, remaining_programmatic, wrong_type = (
+        _pair_same_locator_wrong_type(
+            remaining_structured,
+            remaining_programmatic,
+        )
     )
-    remaining_structured, remaining_programmatic, wrong_locator, ambiguities = _ordered_fuzzy_match(
-        remaining_structured,
-        remaining_programmatic,
-        fuzzy_config,
+    remaining_structured, remaining_programmatic, wrong_locator, ambiguities = (
+        _ordered_fuzzy_match(
+            remaining_structured,
+            remaining_programmatic,
+            fuzzy_config,
+        )
     )
 
     mismatches = wrong_type + wrong_locator + ambiguities

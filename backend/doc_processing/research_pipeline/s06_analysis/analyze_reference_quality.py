@@ -50,7 +50,11 @@ def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
                 ref_scope_counts[scope] += 1
 
                 raw = str(ref.get("raw") or "").strip()
-                if ref.get("kind") == "semantic" and raw.startswith("[") and raw.endswith("]"):
+                if (
+                    ref.get("kind") == "semantic"
+                    and raw.startswith("[")
+                    and raw.endswith("]")
+                ):
                     bracket_origin_count += 1
 
                 if status == "unlinked":
@@ -77,10 +81,21 @@ def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Analyze reference-link quality from statements.json outputs")
-    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT, help="Root data dir containing bucket folders")
-    parser.add_argument("--top-n", type=int, default=25, help="How many noisy raw patterns to show")
-    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
+    parser = argparse.ArgumentParser(
+        description="Analyze reference-link quality from statements.json outputs"
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DATA_ROOT,
+        help="Root data dir containing bucket folders",
+    )
+    parser.add_argument(
+        "--top-n", type=int, default=25, help="How many noisy raw patterns to show"
+    )
+    parser.add_argument(
+        "--format", choices=["text", "json"], default="text", help="Output format"
+    )
     args = parser.parse_args()
 
     if not args.data_dir.exists():
@@ -102,10 +117,15 @@ def main() -> int:
     for key, value in sorted(report["ref_scope_counts"].items()):
         print(f"  {key}: {value}")
     print("orphan_reasons_excluding_out_of_scope:")
-    for key, value in sorted(report["orphan_reasons_excluding_out_of_scope"].items(), key=lambda item: -item[1]):
+    for key, value in sorted(
+        report["orphan_reasons_excluding_out_of_scope"].items(),
+        key=lambda item: -item[1],
+    ):
         print(f"  {key}: {value}")
     print("unlinked_kind_reason_counts:")
-    for key, value in sorted(report["unlinked_kind_reason_counts"].items(), key=lambda item: -item[1]):
+    for key, value in sorted(
+        report["unlinked_kind_reason_counts"].items(), key=lambda item: -item[1]
+    ):
         print(f"  {key}: {value}")
     print(f"bracket_origin_reference_count: {report['bracket_origin_reference_count']}")
     print("top_noisy_raw_patterns:")

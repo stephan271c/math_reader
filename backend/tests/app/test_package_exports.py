@@ -57,7 +57,9 @@ def test_deleted_package_import_paths_are_absent() -> None:
                 continue
             text = path.read_text(encoding="utf-8")
             stale_imports = [prefix for prefix in deleted_prefixes if prefix in text]
-            assert stale_imports == [], f"{path} contains stale imports: {stale_imports}"
+            assert stale_imports == [], (
+                f"{path} contains stale imports: {stale_imports}"
+            )
 
 
 def test_domain_package_roots_do_not_reexport_symbols() -> None:

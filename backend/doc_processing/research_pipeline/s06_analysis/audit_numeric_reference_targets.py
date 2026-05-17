@@ -26,7 +26,9 @@ def normalize_optional_str(value: Any) -> str | None:
     return normalized or None
 
 
-def extract_numeric_reference(raw: Any, tracked_types: tuple[str, ...] = DEFAULT_TRACKED_TYPES) -> tuple[str, str] | None:
+def extract_numeric_reference(
+    raw: Any, tracked_types: tuple[str, ...] = DEFAULT_TRACKED_TYPES
+) -> tuple[str, str] | None:
     raw_text = normalize_optional_str(raw)
     if raw_text is None:
         return None
@@ -47,7 +49,9 @@ def iter_model_part_files(input_path: Path, model: str) -> list[Path]:
     return sorted(files)
 
 
-def _statement_identity_map(statements: list[dict[str, Any]], tracked_types: tuple[str, ...]) -> dict[tuple[str, str], list[int]]:
+def _statement_identity_map(
+    statements: list[dict[str, Any]], tracked_types: tuple[str, ...]
+) -> dict[tuple[str, str], list[int]]:
     index: dict[tuple[str, str], list[int]] = defaultdict(list)
     for statement_index, statement in enumerate(statements):
         statement_type = normalize_optional_str(statement.get("type"))
@@ -173,12 +177,19 @@ def repair_response(
             kind, label = parsed
             matches = identity_map.get((kind, label), [])
             if len(matches) == 1 and rewrite_resolvable_targets:
-                desired_target = normalize_optional_str(repaired[matches[0]].get("system_number")) or label
+                desired_target = (
+                    normalize_optional_str(repaired[matches[0]].get("system_number"))
+                    or label
+                )
                 if reference.get("target") != desired_target:
                     reference["target"] = desired_target
                     counts["reference_target_rewrites"] += 1
                 continue
-            if len(matches) == 0 and null_unresolvable_targets and reference.get("target") is not None:
+            if (
+                len(matches) == 0
+                and null_unresolvable_targets
+                and reference.get("target") is not None
+            ):
                 reference["target"] = None
                 counts["reference_target_nullings"] += 1
 
@@ -229,17 +240,32 @@ def analyze_path(
 
     candidate_references = counts["candidate_references"]
     counts["overall_not_obeyed"] = candidate_references - counts["overall_obeyed"]
-    counts["overall_obeyed_rate_pct"] = round(
-        (counts["overall_obeyed"] / candidate_references) * 100, 2
-    ) if candidate_references else 0.0
-    counts["resolvable_obeyed_rate_pct"] = round(
-        (counts["resolvable_target_matches_label"] / counts["resolvable_references"]) * 100,
-        2,
-    ) if counts["resolvable_references"] else 0.0
-    counts["unresolvable_obeyed_rate_pct"] = round(
-        (counts["unresolvable_target_null"] / counts["unresolvable_references"]) * 100,
-        2,
-    ) if counts["unresolvable_references"] else 0.0
+    counts["overall_obeyed_rate_pct"] = (
+        round((counts["overall_obeyed"] / candidate_references) * 100, 2)
+        if candidate_references
+        else 0.0
+    )
+    counts["resolvable_obeyed_rate_pct"] = (
+        round(
+            (
+                counts["resolvable_target_matches_label"]
+                / counts["resolvable_references"]
+            )
+            * 100,
+            2,
+        )
+        if counts["resolvable_references"]
+        else 0.0
+    )
+    counts["unresolvable_obeyed_rate_pct"] = (
+        round(
+            (counts["unresolvable_target_null"] / counts["unresolvable_references"])
+            * 100,
+            2,
+        )
+        if counts["unresolvable_references"]
+        else 0.0
+    )
 
     return {
         "input_path": str(input_path),
@@ -247,7 +273,9 @@ def analyze_path(
         "tracked_types": list(tracked_types),
         "counts": dict(counts),
         "examples": dict(sampled_examples),
-        "top_bad_files": sorted(file_counts.items(), key=lambda item: (-item[1], item[0]))[:sample_limit],
+        "top_bad_files": sorted(
+            file_counts.items(), key=lambda item: (-item[1], item[0])
+        )[:sample_limit],
     }
 
 
@@ -293,7 +321,9 @@ def repair_path(
                 else:
                     destination = output_dir / path.name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            destination.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
             counts["files_written"] += 1
 
     return dict(counts)
@@ -333,18 +363,34 @@ def render_text(report: dict[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Audit numeric theorem/example target fields in GLM part JSON files")
-    parser.add_argument("--input", type=Path, default=PROCESSED_OUTPUT_ROOT, help="Root input path or single file")
-    parser.add_argument("--model", default="GLM-5", help="Model directory under llm_output")
+    parser = argparse.ArgumentParser(
+        description="Audit numeric theorem/example target fields in GLM part JSON files"
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=PROCESSED_OUTPUT_ROOT,
+        help="Root input path or single file",
+    )
+    parser.add_argument(
+        "--model", default="GLM-5", help="Model directory under llm_output"
+    )
     parser.add_argument(
         "--types",
         nargs="+",
         default=list(DEFAULT_TRACKED_TYPES),
         help="Reference types to audit, for example: theorem example",
     )
-    parser.add_argument("--format", choices=("text", "json"), default="text", help="Audit report format")
+    parser.add_argument(
+        "--format", choices=("text", "json"), default="text", help="Audit report format"
+    )
     parser.add_argument("--output", type=Path, help="Optional report output path")
-    parser.add_argument("--sample-limit", type=int, default=10, help="How many examples to keep per category")
+    parser.add_argument(
+        "--sample-limit",
+        type=int,
+        default=10,
+        help="How many examples to keep per category",
+    )
     parser.add_argument(
         "--canonicalize-labeled-system-numbers",
         action="store_true",
@@ -360,7 +406,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="When repairing, clear non-null targets when no local matching statement exists.",
     )
-    parser.add_argument("--in-place", action="store_true", help="Write repaired payloads back to the input files.")
+    parser.add_argument(
+        "--in-place",
+        action="store_true",
+        help="Write repaired payloads back to the input files.",
+    )
     parser.add_argument(
         "--repair-output-dir",
         type=Path,
@@ -413,7 +463,9 @@ def main() -> int:
             in_place=args.in_place,
             output_dir=args.repair_output_dir,
         )
-        print(json.dumps({"repair_counts": repair_counts}, indent=2, ensure_ascii=False))
+        print(
+            json.dumps({"repair_counts": repair_counts}, indent=2, ensure_ascii=False)
+        )
 
     return 0
 

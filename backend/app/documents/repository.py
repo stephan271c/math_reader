@@ -88,7 +88,9 @@ class DocumentsRepository:
             await self.session.refresh(artifact)
         return artifact
 
-    async def update_status(self, document_id: UUID, status: DocumentStatus) -> Document:
+    async def update_status(
+        self, document_id: UUID, status: DocumentStatus
+    ) -> Document:
         document = await self.session.get(Document, document_id)
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
@@ -157,7 +159,9 @@ class DocumentsRepository:
     async def get(self, document_id: UUID) -> Document | None:
         result = await self.session.scalar(
             select(Document)
-            .options(selectinload(Document.project_links), selectinload(Document.artifact))
+            .options(
+                selectinload(Document.project_links), selectinload(Document.artifact)
+            )
             .where(Document.id == document_id)
         )
         return result
@@ -165,7 +169,9 @@ class DocumentsRepository:
     async def list(self) -> list[Document]:
         result = await self.session.scalars(
             select(Document)
-            .options(selectinload(Document.project_links), selectinload(Document.artifact))
+            .options(
+                selectinload(Document.project_links), selectinload(Document.artifact)
+            )
             .order_by(Document.created_at.desc())
         )
         return list(result.all())
@@ -180,6 +186,8 @@ class DocumentsRepository:
 
     async def list_project_ids(self, document_id: UUID) -> list[UUID]:
         result = await self.session.scalars(
-            select(ProjectDocument.project_id).where(ProjectDocument.document_id == document_id)
+            select(ProjectDocument.project_id).where(
+                ProjectDocument.document_id == document_id
+            )
         )
         return list(result.all())

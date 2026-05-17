@@ -9,7 +9,10 @@ from doc_processing.latex_utils.reference_semantics import (
 def _is_success_reference(ref_copy: dict[str, object]) -> bool:
     if isinstance(ref_copy.get("resolved_index"), int):
         return True
-    if isinstance(ref_copy.get("resolved_indices"), list) and ref_copy["resolved_indices"]:
+    if (
+        isinstance(ref_copy.get("resolved_indices"), list)
+        and ref_copy["resolved_indices"]
+    ):
         return True
     equation_link = ref_copy.get("equation_link")
     if isinstance(equation_link, dict):

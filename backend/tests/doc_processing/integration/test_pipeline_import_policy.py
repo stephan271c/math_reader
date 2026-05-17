@@ -32,7 +32,9 @@ def _relative_path(path: Path) -> str:
     return str(path.relative_to(PROJECT_ROOT))
 
 
-def _collect_forbidden_imports(paths: list[Path], forbidden_prefixes: set[str]) -> list[str]:
+def _collect_forbidden_imports(
+    paths: list[Path], forbidden_prefixes: set[str]
+) -> list[str]:
     violations: list[str] = []
 
     for path in paths:
@@ -44,11 +46,17 @@ def _collect_forbidden_imports(paths: list[Path], forbidden_prefixes: set[str]) 
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden_prefixes):
+                    if any(
+                        name == prefix or name.startswith(prefix + ".")
+                        for prefix in forbidden_prefixes
+                    ):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden_prefixes):
+                if any(
+                    module == prefix or module.startswith(prefix + ".")
+                    for prefix in forbidden_prefixes
+                ):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
     return violations
@@ -63,7 +71,9 @@ def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
         _iter_pipeline_python_files(),
         {"doc_processing.research_pipeline"},
     )
-    assert not violations, "Absolute pipeline imports are forbidden:\n" + "\n".join(violations)
+    assert not violations, "Absolute pipeline imports are forbidden:\n" + "\n".join(
+        violations
+    )
 
 
 def test_shared_doc_processing_packages_do_not_import_research_pipeline() -> None:
@@ -71,7 +81,10 @@ def test_shared_doc_processing_packages_do_not_import_research_pipeline() -> Non
         _iter_non_research_doc_processing_python_files(),
         {"doc_processing.research_pipeline"},
     )
-    assert not violations, "Shared doc_processing packages must not import research_pipeline:\n" + "\n".join(violations)
+    assert not violations, (
+        "Shared doc_processing packages must not import research_pipeline:\n"
+        + "\n".join(violations)
+    )
 
 
 def test_app_does_not_import_research_pipeline() -> None:
@@ -79,7 +92,9 @@ def test_app_does_not_import_research_pipeline() -> None:
         _iter_app_python_files(),
         {"doc_processing.research_pipeline"},
     )
-    assert not violations, "app packages must not import research_pipeline:\n" + "\n".join(violations)
+    assert not violations, (
+        "app packages must not import research_pipeline:\n" + "\n".join(violations)
+    )
 
 
 def test_pipeline_does_not_bootstrap_sys_path() -> None:
@@ -103,7 +118,9 @@ def test_pipeline_does_not_bootstrap_sys_path() -> None:
                 continue
             violations.append(f"{rel}:{node.lineno} sys.path.insert(...)")
 
-    assert not violations, "sys.path bootstrap is forbidden in pipeline modules:\n" + "\n".join(violations)
+    assert not violations, (
+        "sys.path bootstrap is forbidden in pipeline modules:\n" + "\n".join(violations)
+    )
 
 
 def test_pipeline_does_not_import_legacy_tex_parser_modules() -> None:
@@ -122,14 +139,22 @@ def test_pipeline_does_not_import_legacy_tex_parser_modules() -> None:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
+                    if any(
+                        name == prefix or name.startswith(prefix + ".")
+                        for prefix in forbidden
+                    ):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden):
+                if any(
+                    module == prefix or module.startswith(prefix + ".")
+                    for prefix in forbidden
+                ):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
-    assert not violations, "Legacy TeX parser imports are forbidden:\n" + "\n".join(violations)
+    assert not violations, "Legacy TeX parser imports are forbidden:\n" + "\n".join(
+        violations
+    )
 
 
 def test_latex_utils_does_not_depend_on_pipeline_modules() -> None:
@@ -144,11 +169,17 @@ def test_latex_utils_does_not_depend_on_pipeline_modules() -> None:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if name == "doc_processing.research_pipeline" or name.startswith("doc_processing.research_pipeline."):
+                    if name == "doc_processing.research_pipeline" or name.startswith(
+                        "doc_processing.research_pipeline."
+                    ):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if module == "doc_processing.research_pipeline" or module.startswith("doc_processing.research_pipeline."):
+                if module == "doc_processing.research_pipeline" or module.startswith(
+                    "doc_processing.research_pipeline."
+                ):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
-    assert not violations, "latex_utils must not depend on pipeline modules:\n" + "\n".join(violations)
+    assert not violations, (
+        "latex_utils must not depend on pipeline modules:\n" + "\n".join(violations)
+    )

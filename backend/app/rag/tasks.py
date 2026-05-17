@@ -19,13 +19,17 @@ async def process_document_rag(document_id: UUID | str) -> None:
     session_factory = get_session_factory()
     document_uuid = UUID(str(document_id))
     try:
-        await update_document_status(session_factory, document_uuid, DocumentStatus.indexing_pending)
+        await update_document_status(
+            session_factory, document_uuid, DocumentStatus.indexing_pending
+        )
         await RAGIndexingService(session_factory).run_rag_chunking(
             document_id=document_uuid,
             config=RAGChunkingConfig(),
         )
     except Exception:
-        await update_document_status(session_factory, document_uuid, DocumentStatus.indexing_failed)
+        await update_document_status(
+            session_factory, document_uuid, DocumentStatus.indexing_failed
+        )
         raise
 
 

@@ -48,7 +48,11 @@ def _collect_fence_intervals(text: str) -> list[Interval]:
         probe = normalize_fence_probe(line)
         if marker is not None:
             if is_closing_fence(probe, marker[0], marker[1]):
-                intervals.append(Interval(fence_start if fence_start is not None else start, end, "fence"))
+                intervals.append(
+                    Interval(
+                        fence_start if fence_start is not None else start, end, "fence"
+                    )
+                )
                 marker = None
                 fence_start = None
             continue
@@ -63,7 +67,9 @@ def _collect_fence_intervals(text: str) -> list[Interval]:
     return intervals
 
 
-def _interval_contains(intervals: list[Interval], starts: list[int], position: int) -> bool:
+def _interval_contains(
+    intervals: list[Interval], starts: list[int], position: int
+) -> bool:
     if not intervals:
         return False
 
@@ -92,7 +98,9 @@ def _merge_intervals(intervals: list[Interval]) -> list[Interval]:
             merged.append(interval)
             continue
         previous = merged[-1]
-        merged[-1] = Interval(previous.start, max(previous.end, interval.end), "protected")
+        merged[-1] = Interval(
+            previous.start, max(previous.end, interval.end), "protected"
+        )
     return merged
 
 
@@ -406,6 +414,7 @@ def _merge_adjacent_spans(
     merged.append(current)
     return merged
 
+
 def build_rag_chunks(
     text: str,
     resolved_payload: dict[str, Any],
@@ -427,7 +436,9 @@ def build_rag_chunks(
     statement_intervals = _statement_intervals(text, resolved_payload)
     fence_intervals = _collect_fence_intervals(text)
     math_intervals = _collect_math_intervals(text, excluded=fence_intervals)
-    protected = _merge_intervals([*statement_intervals, *fence_intervals, *math_intervals])
+    protected = _merge_intervals(
+        [*statement_intervals, *fence_intervals, *math_intervals]
+    )
     protected_starts = [interval.start for interval in protected]
     boundaries = _collect_boundary_positions(text)
 

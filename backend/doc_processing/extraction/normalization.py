@@ -34,9 +34,13 @@ def _is_optional_string(value: Any) -> bool:
     return value is None or isinstance(value, str)
 
 
-def _validate_reference_item(item: Any, *, statement_index: int, reference_index: int) -> None:
+def _validate_reference_item(
+    item: Any, *, statement_index: int, reference_index: int
+) -> None:
     if not isinstance(item, dict):
-        raise ValueError(f"Statement {statement_index} reference {reference_index} is not an object")
+        raise ValueError(
+            f"Statement {statement_index} reference {reference_index} is not an object"
+        )
 
     expected_keys = {"raw", "kind", "citation", "target"}
     actual_keys = set(item)
@@ -47,13 +51,21 @@ def _validate_reference_item(item: Any, *, statement_index: int, reference_index
         )
 
     if not isinstance(item.get("raw"), str):
-        raise ValueError(f"Statement {statement_index} reference {reference_index} raw is not a string")
+        raise ValueError(
+            f"Statement {statement_index} reference {reference_index} raw is not a string"
+        )
     if item.get("kind") not in REFERENCE_KINDS:
-        raise ValueError(f"Statement {statement_index} reference {reference_index} has invalid kind")
+        raise ValueError(
+            f"Statement {statement_index} reference {reference_index} has invalid kind"
+        )
     if not _is_optional_string(item.get("citation")):
-        raise ValueError(f"Statement {statement_index} reference {reference_index} citation is not string|null")
+        raise ValueError(
+            f"Statement {statement_index} reference {reference_index} citation is not string|null"
+        )
     if not _is_optional_string(item.get("target")):
-        raise ValueError(f"Statement {statement_index} reference {reference_index} target is not string|null")
+        raise ValueError(
+            f"Statement {statement_index} reference {reference_index} target is not string|null"
+        )
 
 
 def _validate_statement_item(item: Any, *, statement_index: int) -> None:
@@ -78,11 +90,15 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         )
 
     if item.get("type") not in STATEMENT_TYPES:
-        raise ValueError(f"Statement {statement_index} has invalid type: {item.get('type')!r}")
+        raise ValueError(
+            f"Statement {statement_index} has invalid type: {item.get('type')!r}"
+        )
     if not _is_optional_string(item.get("author_label")):
         raise ValueError(f"Statement {statement_index} author_label is not string|null")
     if not _is_optional_string(item.get("system_number")):
-        raise ValueError(f"Statement {statement_index} system_number is not string|null")
+        raise ValueError(
+            f"Statement {statement_index} system_number is not string|null"
+        )
     if not isinstance(item.get("inferred"), bool):
         raise ValueError(f"Statement {statement_index} inferred is not boolean")
     if not isinstance(item.get("statement"), str):
@@ -91,14 +107,18 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         raise ValueError(f"Statement {statement_index} proof is not string|null")
 
     equations = item.get("equations")
-    if not isinstance(equations, list) or not all(isinstance(equation, str) for equation in equations):
+    if not isinstance(equations, list) or not all(
+        isinstance(equation, str) for equation in equations
+    ):
         raise ValueError(f"Statement {statement_index} equations is not a string list")
 
     references = item.get("references")
     if not isinstance(references, list):
         raise ValueError(f"Statement {statement_index} references is not a list")
     for reference_index, reference in enumerate(references):
-        _validate_reference_item(reference, statement_index=statement_index, reference_index=reference_index)
+        _validate_reference_item(
+            reference, statement_index=statement_index, reference_index=reference_index
+        )
 
 
 def _normalize_statement_item(item: Any) -> Any:
@@ -131,10 +151,14 @@ def _normalize_response_data(response: Any) -> list[Any]:
             "Normalized extraction response object does not contain a statement list "
             f"under one of ['response', 'statements', 'results']; keys: {sorted(response)}"
         )
-    raise ValueError(f"Normalized extraction response is not a list: {type(response).__name__}")
+    raise ValueError(
+        f"Normalized extraction response is not a list: {type(response).__name__}"
+    )
 
 
-def normalize_extraction_completion(source_file: Path, completion: dict[str, Any]) -> dict[str, Any]:
+def normalize_extraction_completion(
+    source_file: Path, completion: dict[str, Any]
+) -> dict[str, Any]:
     normalized = normalize_llm_payload(
         {
             "source_file": str(source_file),

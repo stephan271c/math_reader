@@ -8,6 +8,7 @@ from .layout_region_config import (
     LINE_REGION_MARGIN_RATIO,
 )
 
+
 def _bbox_to_tuple(
     bbox: Any,
     *,
@@ -33,7 +34,13 @@ def _bbox_to_tuple(
         x1 *= page_width
         y0 *= page_height
         y1 *= page_height
-    elif ocr_1000_units and page_width and page_height and page_width > 1.0 and page_height > 1.0:
+    elif (
+        ocr_1000_units
+        and page_width
+        and page_height
+        and page_width > 1.0
+        and page_height > 1.0
+    ):
         x0 *= page_width / 1000.0
         x1 *= page_width / 1000.0
         y0 *= page_height / 1000.0
@@ -61,6 +68,7 @@ def _bbox_to_tuple(
     top, bottom = sorted((y0, y1))
     return left, top, right, bottom
 
+
 def _bbox_numeric_values(bbox: Any) -> tuple[float, float, float, float] | None:
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         return None
@@ -68,6 +76,7 @@ def _bbox_numeric_values(bbox: Any) -> tuple[float, float, float, float] | None:
         return tuple(float(value) for value in bbox)
     except (TypeError, ValueError):
         return None
+
 
 def _page_uses_ocr_1000_bboxes(
     bboxes: list[Any],
@@ -93,7 +102,10 @@ def _page_uses_ocr_1000_bboxes(
         and (max_x > page_width * 1.05 or max_y > page_height * 1.05)
     )
 
-def _page_meta_by_index(pdf_line_index: dict[str, Any] | None) -> dict[int, dict[str, float]]:
+
+def _page_meta_by_index(
+    pdf_line_index: dict[str, Any] | None,
+) -> dict[int, dict[str, float]]:
     if not pdf_line_index:
         return {}
     return {
@@ -107,6 +119,7 @@ def _page_meta_by_index(pdf_line_index: dict[str, Any] | None) -> dict[int, dict
         and page.get("width") is not None
         and page.get("height") is not None
     }
+
 
 def _bbox_index_with_pdf_page_bboxes(
     bbox_index: dict[str, Any] | None,
@@ -174,6 +187,7 @@ def _bbox_index_with_pdf_page_bboxes(
     normalized_index["blocks"] = normalized_blocks
     return normalized_index
 
+
 def _expand_rect(
     rect: tuple[float, float, float, float],
     *,
@@ -190,10 +204,20 @@ def _expand_rect(
         min(page_height, rect[3] + margin_y),
     )
 
-def _containment_tolerance(*, page_width: float, page_height: float) -> tuple[float, float]:
-    tol_x = max(LINE_REGION_CONTAINMENT_TOLERANCE_MIN, page_width * LINE_REGION_CONTAINMENT_TOLERANCE_RATIO)
-    tol_y = max(LINE_REGION_CONTAINMENT_TOLERANCE_MIN, page_height * LINE_REGION_CONTAINMENT_TOLERANCE_RATIO)
+
+def _containment_tolerance(
+    *, page_width: float, page_height: float
+) -> tuple[float, float]:
+    tol_x = max(
+        LINE_REGION_CONTAINMENT_TOLERANCE_MIN,
+        page_width * LINE_REGION_CONTAINMENT_TOLERANCE_RATIO,
+    )
+    tol_y = max(
+        LINE_REGION_CONTAINMENT_TOLERANCE_MIN,
+        page_height * LINE_REGION_CONTAINMENT_TOLERANCE_RATIO,
+    )
     return tol_x, tol_y
+
 
 def _rect_contains(
     container: tuple[float, float, float, float],
@@ -209,6 +233,7 @@ def _rect_contains(
         and rect[3] <= container[3] + tolerance_y
     )
 
+
 def _rect_intersection_area(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
@@ -221,6 +246,7 @@ def _rect_intersection_area(
         return 0.0
     return (ix1 - ix0) * (iy1 - iy0)
 
+
 def _center_inside(
     rect: tuple[float, float, float, float],
     container: tuple[float, float, float, float],
@@ -228,6 +254,7 @@ def _center_inside(
     cx = (rect[0] + rect[2]) / 2.0
     cy = (rect[1] + rect[3]) / 2.0
     return container[0] <= cx <= container[2] and container[1] <= cy <= container[3]
+
 
 def _line_spatial_score(
     line_bbox: tuple[float, float, float, float],

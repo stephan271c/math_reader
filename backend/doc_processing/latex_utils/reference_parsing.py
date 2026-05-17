@@ -49,7 +49,9 @@ TYPE_WITH_LABEL_RE = re.compile(
     r"(?P<label>[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?|[A-Za-z]\.\d+(?:\.\d+)*)",
     re.IGNORECASE,
 )
-LOCATOR_TOKEN_RE = re.compile(r"^[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?$", re.IGNORECASE)
+LOCATOR_TOKEN_RE = re.compile(
+    r"^[A-Za-z]?\d+(?:\.\d+)*(?:\([a-zivxlcdm]+\))?$", re.IGNORECASE
+)
 NormalizeTypeFn = Callable[[Any], str | None]
 NormalizeReferenceLabelFn = Callable[[Any], str | None]
 
@@ -138,7 +140,9 @@ def find_absolute_references(
     if mode == "off":
         return []
 
-    scan_text = raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
+    scan_text = (
+        raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
+    )
     matches: list[dict[str, str]] = []
     for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
         parsed_type = normalize_type_fn(match.group("type"))
@@ -152,13 +156,17 @@ def find_absolute_references(
 
         if mode == "guarded":
             has_decimal = "." in parsed_label
-            is_integer_like = bool(re.fullmatch(r"[A-Za-z]?\d+", parsed_label, re.IGNORECASE))
+            is_integer_like = bool(
+                re.fullmatch(r"[A-Za-z]?\d+", parsed_label, re.IGNORECASE)
+            )
             if not has_decimal and not is_integer_like:
                 continue
             if raw_match.endswith("]") and "[" not in raw_match:
                 continue
             boundary_end = match.end()
-            while boundary_end > match.start() and scan_text[boundary_end - 1].isspace():
+            while (
+                boundary_end > match.start() and scan_text[boundary_end - 1].isspace()
+            ):
                 boundary_end -= 1
             if not _has_clean_boundaries(scan_text, match.start(), boundary_end):
                 continue
@@ -220,7 +228,11 @@ def parse_equation_labels(
         return labels
     if re.search(rf"^\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*[)\]\.:,;]*\s*$", text):
         return labels
-    if re.search(rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*[a-zivxlcdm]+\s*\)", text, re.IGNORECASE):
+    if re.search(
+        rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*\(\s*[a-zivxlcdm]+\s*\)",
+        text,
+        re.IGNORECASE,
+    ):
         return labels
     if len(labels) == 1 and re.search(rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)", text):
         return labels

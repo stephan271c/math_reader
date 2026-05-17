@@ -12,7 +12,13 @@ def test_parse_citation_statement_details_extracts_named_locator() -> None:
     details = parse_citation_statement_details(
         raw_text=raw,
         citation_token="[Fixture11, 3.6]",
-        citation_groups=[{"payload": "Fixture11, 3.6", "citation_items": ["Fixture11"], "locator_text": "3.6"}],
+        citation_groups=[
+            {
+                "payload": "Fixture11, 3.6",
+                "citation_items": ["Fixture11"],
+                "locator_text": "3.6",
+            }
+        ],
     )
 
     assert details["citation_statement_type"] == "theorem"

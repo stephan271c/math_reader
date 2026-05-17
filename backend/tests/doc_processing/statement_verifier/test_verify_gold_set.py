@@ -7,39 +7,66 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
-from doc_processing.statement_verifier import ParseabilityError, ThresholdConfig, verify_paper
+from doc_processing.statement_verifier import (
+    ParseabilityError,
+    ThresholdConfig,
+    verify_paper,
+)
 from doc_processing.statement_verifier.io import load_candidates
 from doc_processing.statement_verifier.match import compare_paper
 from doc_processing.statement_verifier.normalize import normalize_statement_text
-from doc_processing.statement_verifier.policy_eval import LoadedPaper, Profile, evaluate_profile
-from doc_processing.statement_verifier.report import compute_verification_statuses, summarize_matches
-from doc_processing.statement_verifier.scoring import is_covered_match, is_full_match, score_candidate
-from doc_processing.statement_verifier.types import Candidate, GoldStatement, MatchResult, tokenize_norm
+from doc_processing.statement_verifier.policy_eval import (
+    LoadedPaper,
+    Profile,
+    evaluate_profile,
+)
+from doc_processing.statement_verifier.report import (
+    compute_verification_statuses,
+    summarize_matches,
+)
+from doc_processing.statement_verifier.scoring import (
+    is_covered_match,
+    is_full_match,
+    score_candidate,
+)
+from doc_processing.statement_verifier.types import (
+    Candidate,
+    GoldStatement,
+    MatchResult,
+    tokenize_norm,
+)
 
 
 class VerifyGoldSetTests(unittest.TestCase):
     def _paper_paths(self, root: Path, bucket: str, paper_id: str) -> tuple[Path, Path]:
         data_paper_dir = root / "data" / bucket / paper_id
-        llm_output_dir = (
-            root
-            / "processed_output"
-            / bucket
-            / paper_id
-            / "llm_output"
-        )
+        llm_output_dir = root / "processed_output" / bucket / paper_id / "llm_output"
         data_paper_dir.mkdir(parents=True, exist_ok=True)
         llm_output_dir.mkdir(parents=True, exist_ok=True)
         return data_paper_dir, llm_output_dir
 
-    def _write_statements(self, data_paper_dir: Path, paper_id: str, statements: list[dict]) -> Path:
+    def _write_statements(
+        self, data_paper_dir: Path, paper_id: str, statements: list[dict]
+    ) -> Path:
         path = data_paper_dir / "statements.json"
-        payload = {"paper_id": paper_id, "source_files": [f"{paper_id}.tex"], "statements": statements}
+        payload = {
+            "paper_id": paper_id,
+            "source_files": [f"{paper_id}.tex"],
+            "statements": statements,
+        }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return path
 
-    def _write_llm_part(self, llm_output_dir: Path, paper_id: str, part_num: int, response: object) -> None:
+    def _write_llm_part(
+        self, llm_output_dir: Path, paper_id: str, part_num: int, response: object
+    ) -> None:
         path = llm_output_dir / f"{paper_id}_part_{part_num:03d}.json"
-        payload = {"source_file": "dummy.md", "model": "dummy", "reasoning": [], "response": response}
+        payload = {
+            "source_file": "dummy.md",
+            "model": "dummy",
+            "reasoning": [],
+            "response": response,
+        }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def _mk_gold(self, idx: int, statement_type: str, text: str) -> GoldStatement:
@@ -142,8 +169,14 @@ class VerifyGoldSetTests(unittest.TestCase):
         self.assertEqual(summary.output_files, 2)
         self.assertEqual(summary.parse_errors, 1)
         self.assertEqual(summary.skipped_candidates, 3)
-        self.assertEqual(compute_verification_statuses(summary, accept_covered=False), ("fail", "pass"))
-        self.assertEqual(compute_verification_statuses(summary, accept_covered=True), ("pass", "pass"))
+        self.assertEqual(
+            compute_verification_statuses(summary, accept_covered=False),
+            ("fail", "pass"),
+        )
+        self.assertEqual(
+            compute_verification_statuses(summary, accept_covered=True),
+            ("pass", "pass"),
+        )
 
     def test_gold_statement_and_proof_schema_matches_on_statement_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -193,13 +226,25 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": long_stmt, "line_number": 3}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": long_stmt,
+                        "line_number": 3,
+                    }
+                ],
             )
             self._write_llm_part(
                 llm_output_dir,
                 paper_id,
                 1,
-                [{"type": "theorem", "statement": "For n we have alpha beta gamma delta epsilon zeta eta."}],
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "For n we have alpha beta gamma delta epsilon zeta eta.",
+                    }
+                ],
             )
 
             report = verify_paper(
@@ -221,7 +266,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "A full theorem statement.", "line_number": 5}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "A full theorem statement.",
+                        "line_number": 5,
+                    }
+                ],
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, [])
 
@@ -243,9 +295,23 @@ class VerifyGoldSetTests(unittest.TestCase):
             data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
             text = "For all n, this exact expression is true."
             statements_path = self._write_statements(
-                data_dir, paper_id, [{"type": "theorem", "label": None, "statement": text, "line_number": 1}]
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": text,
+                        "line_number": 1,
+                    }
+                ],
             )
-            self._write_llm_part(llm_output_dir, paper_id, 1, [{"type": "proposition", "statement": text}])
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [{"type": "proposition", "statement": text}],
+            )
 
             report = verify_paper(
                 paper_id=paper_id,
@@ -279,13 +345,23 @@ class VerifyGoldSetTests(unittest.TestCase):
                 llm_output_dir,
                 paper_id,
                 1,
-                [{"type": "theorem", "statement": "Unrelated theorem text in part one."}],
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Unrelated theorem text in part one.",
+                    }
+                ],
             )
             self._write_llm_part(
                 llm_output_dir,
                 paper_id,
                 2,
-                [{"type": "theorem", "statement": "This theorem appears in the later part file."}],
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "This theorem appears in the later part file.",
+                    }
+                ],
             )
 
             report = verify_paper(
@@ -328,7 +404,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "Needed theorem statement.", "line_number": 8}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "Needed theorem statement.",
+                        "line_number": 8,
+                    }
+                ],
             )
             # No llm_output files created.
 
@@ -351,7 +434,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "Exact theorem statement.", "line_number": 9}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "Exact theorem statement.",
+                        "line_number": 9,
+                    }
+                ],
             )
             self._write_llm_part(
                 llm_output_dir,
@@ -360,7 +450,10 @@ class VerifyGoldSetTests(unittest.TestCase):
                 [{"type": "theorem", "statement": "Exact theorem statement."}],
             )
 
-            for processed_dir in (root / "processed_output", root / "processed_output" / "1-100"):
+            for processed_dir in (
+                root / "processed_output",
+                root / "processed_output" / "1-100",
+            ):
                 report = verify_paper(
                     paper_id=paper_id,
                     statements_path=statements_path,
@@ -379,11 +472,22 @@ class VerifyGoldSetTests(unittest.TestCase):
             data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
             text = "A theorem that is still covered despite one bad output file."
             statements_path = self._write_statements(
-                data_dir, paper_id, [{"type": "theorem", "label": None, "statement": text, "line_number": 4}]
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": text,
+                        "line_number": 4,
+                    }
+                ],
             )
             bad_file = llm_output_dir / f"{paper_id}_part_001.json"
             bad_file.write_text("{invalid json", encoding="utf-8")
-            self._write_llm_part(llm_output_dir, paper_id, 2, [{"type": "theorem", "statement": text}])
+            self._write_llm_part(
+                llm_output_dir, paper_id, 2, [{"type": "theorem", "statement": text}]
+            )
 
             with self.assertRaises(ParseabilityError):
                 verify_paper(
@@ -403,7 +507,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "Exact theorem statement.", "line_number": 4}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "Exact theorem statement.",
+                        "line_number": 4,
+                    }
+                ],
             )
 
             model_dir = llm_output_dir / "model_a"
@@ -413,10 +524,14 @@ class VerifyGoldSetTests(unittest.TestCase):
                 "source_file": "dummy.md",
                 "model": "model_a",
                 "reasoning": [],
-                "response": [{"type": "theorem", "statement": "Exact theorem statement."}],
+                "response": [
+                    {"type": "theorem", "statement": "Exact theorem statement."}
+                ],
             }
             part_file.write_text(json.dumps(part_payload, indent=2), encoding="utf-8")
-            (model_dir / "resolved_statements.json").write_text("{not valid json", encoding="utf-8")
+            (model_dir / "resolved_statements.json").write_text(
+                "{not valid json", encoding="utf-8"
+            )
 
             report = verify_paper(
                 paper_id=paper_id,
@@ -475,12 +590,18 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["matched_total"], 1)
             self.assertEqual(report["summary"]["unmatched_total"], 0)
             self.assertEqual(report["matches"][0]["match_quality"], "covered")
-            self.assertEqual(report["matches"][0]["coverage_metrics"]["accepted_by"], "coverage_tier")
+            self.assertEqual(
+                report["matches"][0]["coverage_metrics"]["accepted_by"], "coverage_tier"
+            )
 
     def test_policy_eval_accept_covered_uses_shared_status_logic(self) -> None:
         paper = LoadedPaper(
             paper_id="9999.10050",
-            gold=[self._mk_gold(1, "definition", "alpha beta gamma delta epsilon zeta eta theta")],
+            gold=[
+                self._mk_gold(
+                    1, "definition", "alpha beta gamma delta epsilon zeta eta theta"
+                )
+            ],
             candidates=[
                 self._mk_candidate(
                     0,
@@ -520,13 +641,17 @@ class VerifyGoldSetTests(unittest.TestCase):
         self.assertEqual(failing["summary"]["pass"], 0)
         self.assertEqual(failing["summary"]["fail"], 1)
         self.assertEqual(failing["paper_summaries"][paper.paper_id]["status"], "fail")
-        self.assertEqual(failing["paper_summaries"][paper.paper_id]["matched_covered"], 1)
+        self.assertEqual(
+            failing["paper_summaries"][paper.paper_id]["matched_covered"], 1
+        )
         self.assertFalse(failing["config"]["accept_covered"])
 
         self.assertEqual(passing["summary"]["pass"], 1)
         self.assertEqual(passing["summary"]["fail"], 0)
         self.assertEqual(passing["paper_summaries"][paper.paper_id]["status"], "pass")
-        self.assertEqual(passing["paper_summaries"][paper.paper_id]["matched_covered"], 1)
+        self.assertEqual(
+            passing["paper_summaries"][paper.paper_id]["matched_covered"], 1
+        )
         self.assertTrue(passing["config"]["accept_covered"])
 
     def test_lenient_default_accepts_covered(self) -> None:
@@ -636,7 +761,12 @@ class VerifyGoldSetTests(unittest.TestCase):
                         "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 1,
                     },
-                    {"type": "theorem", "label": "T2", "statement": "omega psi chi phi", "line_number": 2},
+                    {
+                        "type": "theorem",
+                        "label": "T2",
+                        "statement": "omega psi chi phi",
+                        "line_number": 2,
+                    },
                 ],
             )
             self._write_llm_part(
@@ -649,7 +779,10 @@ class VerifyGoldSetTests(unittest.TestCase):
                         "statement": "theta eta zeta epsilon delta gamma beta alpha iota kappa lambda mu",
                     },
                     {"type": "theorem", "statement": "omega psi chi phi"},
-                    {"type": "theorem", "statement": "alpha beta gamma delta epsilon zeta eta theta"},
+                    {
+                        "type": "theorem",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
+                    },
                 ],
             )
 
@@ -669,7 +802,9 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["matched_covered"], 1)
             self.assertEqual(report["summary"]["missing"], 0)
             self.assertEqual(report["matches"][0]["result"], "covered")
-            self.assertEqual(report["matches"][0]["best_same_type_candidate"]["global_index"], 0)
+            self.assertEqual(
+                report["matches"][0]["best_same_type_candidate"]["global_index"], 0
+            )
 
     def test_strict_first_unchanged_when_accept_covered_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -686,7 +821,12 @@ class VerifyGoldSetTests(unittest.TestCase):
                         "statement": "alpha beta gamma delta epsilon zeta eta theta",
                         "line_number": 1,
                     },
-                    {"type": "theorem", "label": "T2", "statement": "omega psi chi phi", "line_number": 2},
+                    {
+                        "type": "theorem",
+                        "label": "T2",
+                        "statement": "omega psi chi phi",
+                        "line_number": 2,
+                    },
                 ],
             )
             self._write_llm_part(
@@ -699,7 +839,10 @@ class VerifyGoldSetTests(unittest.TestCase):
                         "statement": "theta eta zeta epsilon delta gamma beta alpha iota kappa lambda mu",
                     },
                     {"type": "theorem", "statement": "omega psi chi phi"},
-                    {"type": "theorem", "statement": "alpha beta gamma delta epsilon zeta eta theta"},
+                    {
+                        "type": "theorem",
+                        "statement": "alpha beta gamma delta epsilon zeta eta theta",
+                    },
                 ],
             )
 
@@ -719,7 +862,9 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["matched_covered"], 0)
             self.assertEqual(report["summary"]["missing"], 1)
             self.assertEqual(report["matches"][0]["result"], "matched")
-            self.assertEqual(report["matches"][0]["best_same_type_candidate"]["global_index"], 2)
+            self.assertEqual(
+                report["matches"][0]["best_same_type_candidate"]["global_index"], 2
+            )
 
     def test_normalization_strips_labels_citations_comments_and_refs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -817,7 +962,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "definition", "label": None, "statement": "alpha beta gamma", "line_number": 1}],
+                [
+                    {
+                        "type": "definition",
+                        "label": None,
+                        "statement": "alpha beta gamma",
+                        "line_number": 1,
+                    }
+                ],
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, "```json\\n[]\\n```")
 
@@ -847,9 +999,24 @@ class VerifyGoldSetTests(unittest.TestCase):
                         "statement": "Theorem base statement with alpha beta gamma.",
                         "line_number": 1,
                     },
-                    {"type": "proposition", "label": None, "statement": "Proposition A exact.", "line_number": 2},
-                    {"type": "proposition", "label": None, "statement": "Proposition B exact.", "line_number": 3},
-                    {"type": "proposition", "label": None, "statement": "Proposition C exact.", "line_number": 4},
+                    {
+                        "type": "proposition",
+                        "label": None,
+                        "statement": "Proposition A exact.",
+                        "line_number": 2,
+                    },
+                    {
+                        "type": "proposition",
+                        "label": None,
+                        "statement": "Proposition B exact.",
+                        "line_number": 3,
+                    },
+                    {
+                        "type": "proposition",
+                        "label": None,
+                        "statement": "Proposition C exact.",
+                        "line_number": 4,
+                    },
                 ],
             )
             self._write_llm_part(
@@ -857,7 +1024,10 @@ class VerifyGoldSetTests(unittest.TestCase):
                 paper_id,
                 1,
                 [
-                    {"type": "theorem", "statement": "Theorem base statement with alpha gamma."},
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem base statement with alpha gamma.",
+                    },
                     {"type": "proposition", "statement": "Proposition A exact."},
                     {"type": "proposition", "statement": "Proposition B exact."},
                     {"type": "proposition", "statement": "Proposition C exact."},
@@ -867,7 +1037,12 @@ class VerifyGoldSetTests(unittest.TestCase):
                 llm_output_dir,
                 paper_id,
                 2,
-                [{"type": "theorem", "statement": "Theorem base statement with alpha beta gamma."}],
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem base statement with alpha beta gamma.",
+                    }
+                ],
             )
 
             legacy_report = verify_paper(
@@ -903,8 +1078,18 @@ class VerifyGoldSetTests(unittest.TestCase):
                 data_dir,
                 paper_id,
                 [
-                    {"type": "theorem", "label": None, "statement": "alpha zephyr quokka lattice.", "line_number": 1},
-                    {"type": "theorem", "label": None, "statement": "beta nebula vortex prism.", "line_number": 2},
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "alpha zephyr quokka lattice.",
+                        "line_number": 1,
+                    },
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "beta nebula vortex prism.",
+                        "line_number": 2,
+                    },
                 ],
             )
             self._write_llm_part(
@@ -947,7 +1132,10 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(without_recovery["status"], "fail")
             self.assertEqual(with_recovery["status"], "pass")
             self.assertTrue(
-                any(match["reason"] == "matched_second_pass_reorder" for match in with_recovery["matches"])
+                any(
+                    match["reason"] == "matched_second_pass_reorder"
+                    for match in with_recovery["matches"]
+                )
             )
             self.assertTrue(with_recovery["config"]["reorder_recovery"])
 
@@ -959,9 +1147,21 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "Exact theorem.", "line_number": 1}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "Exact theorem.",
+                        "line_number": 1,
+                    }
+                ],
             )
-            self._write_llm_part(llm_output_dir, paper_id, 1, [{"type": "theorem", "statement": "Exact theorem."}])
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [{"type": "theorem", "statement": "Exact theorem."}],
+            )
 
             report = verify_paper(
                 paper_id=paper_id,
@@ -990,7 +1190,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "alpha beta", "line_number": 2}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "alpha beta",
+                        "line_number": 2,
+                    }
+                ],
             )
             self._write_llm_part(
                 llm_output_dir,
@@ -1025,13 +1232,21 @@ class VerifyGoldSetTests(unittest.TestCase):
 
             payload_1 = {"response": [{"type": "theorem", "statement": "zeta"}]}
             payload_2 = {"response": [{"type": "theorem", "statement": "alpha"}]}
-            (llm_output_dir / "paper_part_002.json").write_text(json.dumps(payload_1), encoding="utf-8")
-            (llm_output_dir / "paper_part_001.json").write_text(json.dumps(payload_2), encoding="utf-8")
+            (llm_output_dir / "paper_part_002.json").write_text(
+                json.dumps(payload_1), encoding="utf-8"
+            )
+            (llm_output_dir / "paper_part_001.json").write_text(
+                json.dumps(payload_2), encoding="utf-8"
+            )
 
-            candidates, parse_errors, _, parse_warnings = load_candidates([llm_output_dir])
+            candidates, parse_errors, _, parse_warnings = load_candidates(
+                [llm_output_dir]
+            )
             self.assertEqual(parse_errors, [])
             self.assertEqual(parse_warnings, [])
-            self.assertEqual([candidate.global_index for candidate in candidates], [0, 1])
+            self.assertEqual(
+                [candidate.global_index for candidate in candidates], [0, 1]
+            )
             self.assertEqual(candidates[0].statement_raw, "alpha")
             with self.assertRaises(FrozenInstanceError):
                 candidates[0].global_index = 99
@@ -1044,7 +1259,14 @@ class VerifyGoldSetTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "label": None, "statement": "alpha beta gamma", "line_number": 1}],
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "alpha beta gamma",
+                        "line_number": 1,
+                    }
+                ],
             )
             self._write_llm_part(
                 llm_output_dir,
@@ -1066,15 +1288,25 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertIsNone(report["matches"][0]["best_cross_type_candidate"])
 
     def test_scoring_call_count_is_lower_than_legacy_scan(self) -> None:
-        gold = self._mk_gold(1, "theorem", "Theorem base statement with alpha beta gamma.")
+        gold = self._mk_gold(
+            1, "theorem", "Theorem base statement with alpha beta gamma."
+        )
         candidates = [
-            self._mk_candidate(0, "theorem", "Theorem base statement with alpha beta gamma."),
+            self._mk_candidate(
+                0, "theorem", "Theorem base statement with alpha beta gamma."
+            ),
         ]
         for idx in range(1, 80):
             if idx % 2 == 0:
-                candidates.append(self._mk_candidate(idx, "theorem", f"unrelated theorem {idx}"))
+                candidates.append(
+                    self._mk_candidate(idx, "theorem", f"unrelated theorem {idx}")
+                )
             else:
-                candidates.append(self._mk_candidate(idx, "proposition", f"cross type statement {idx}"))
+                candidates.append(
+                    self._mk_candidate(
+                        idx, "proposition", f"cross type statement {idx}"
+                    )
+                )
 
         cfg = ThresholdConfig.from_preset("balanced")
         lookahead = 120
@@ -1085,7 +1317,9 @@ class VerifyGoldSetTests(unittest.TestCase):
 
         legacy_calls = 0
 
-        def legacy_select(indices: range, same_type: bool, mode: str) -> tuple[object, object, object]:
+        def legacy_select(
+            indices: range, same_type: bool, mode: str
+        ) -> tuple[object, object, object]:
             nonlocal legacy_calls
             best_any = None
             best_strict = None
@@ -1108,17 +1342,24 @@ class VerifyGoldSetTests(unittest.TestCase):
                 if is_full_match(scores, cfg):
                     if mode == "earliest":
                         return best_any, scored, best_covered
-                    if best_strict is None or scores.composite > best_strict[1].composite:
+                    if (
+                        best_strict is None
+                        or scores.composite > best_strict[1].composite
+                    ):
                         best_strict = scored
 
                 if is_covered_match(scores, cfg):
-                    if best_covered is None or (mode == "best" and scores.composite > best_covered[1].composite):
+                    if best_covered is None or (
+                        mode == "best" and scores.composite > best_covered[1].composite
+                    ):
                         best_covered = scored
 
             return best_any, best_strict, best_covered
 
         mode = "earliest" if selection == "earliest_acceptable" else "best"
-        _, strict_window, covered_window = legacy_select(range(cursor, window_end), True, mode)
+        _, strict_window, covered_window = legacy_select(
+            range(cursor, window_end), True, mode
+        )
         matched = strict_window or covered_window
         if matched is None:
             legacy_select(range(window_end, total), True, "best")
@@ -1133,7 +1374,10 @@ class VerifyGoldSetTests(unittest.TestCase):
             new_calls += 1
             return original_score_candidate(gold_stmt, cand)
 
-        with patch("doc_processing.statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
+        with patch(
+            "doc_processing.statement_verifier.match.score_candidate",
+            side_effect=counted_score_candidate,
+        ):
             compare_paper(
                 [gold],
                 candidates,
@@ -1167,11 +1411,15 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--processed-dir", result.stderr)
 
-    def test_compare_paper_skips_full_scoring_for_hopeless_long_candidates_after_exact_match(self) -> None:
+    def test_compare_paper_skips_full_scoring_for_hopeless_long_candidates_after_exact_match(
+        self,
+    ) -> None:
         gold = self._mk_gold(1, "definition", "alpha beta gamma delta epsilon")
         exact = self._mk_candidate(0, "definition", "alpha beta gamma delta epsilon")
         unrelated_text = " ".join(f"token{i}" for i in range(1500))
-        long_candidates = [self._mk_candidate(i + 1, "definition", unrelated_text) for i in range(12)]
+        long_candidates = [
+            self._mk_candidate(i + 1, "definition", unrelated_text) for i in range(12)
+        ]
         candidates = [exact, *long_candidates]
 
         full_calls = 0
@@ -1182,7 +1430,10 @@ class VerifyGoldSetTests(unittest.TestCase):
             full_calls += 1
             return original_score_candidate(gold_stmt, cand)
 
-        with patch("doc_processing.statement_verifier.match.score_candidate", side_effect=counted_score_candidate):
+        with patch(
+            "doc_processing.statement_verifier.match.score_candidate",
+            side_effect=counted_score_candidate,
+        ):
             compare_paper(
                 [gold],
                 candidates,

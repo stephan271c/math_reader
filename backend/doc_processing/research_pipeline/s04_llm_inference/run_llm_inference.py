@@ -13,6 +13,7 @@ Usage:
     python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/1-100 --prompt prompts/extract_statements.md --dry-run
     python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_inference ../processed_data/401-500 --prompt prompts/extract_statements.md --concurrency 18
 """
+
 import argparse
 import asyncio
 import json
@@ -20,7 +21,7 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Iterator, Optional
 
 from doc_processing.extraction.normalization import normalize_extraction_completion
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
@@ -48,14 +49,14 @@ FileJob = tuple[int, Path, Path]
 
 def find_split_files(input_path: Path) -> Iterator[Path]:
     """Find all split markdown files under the given path.
-    
+
     Searches for files matching pattern: **/split/*_part_*.md
     """
     if input_path.is_file():
         if "_part_" in input_path.name and input_path.suffix == ".md":
             yield input_path
         return
-    
+
     # Search for split files in directory structure
     for split_file in sorted(input_path.rglob("split/*_part_*.md")):
         yield split_file
@@ -105,8 +106,7 @@ async def _process_single_file_body(
     # Save normalized completion payload directly.
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
-        json.dumps(normalized_output, indent=2, ensure_ascii=False),
-        encoding="utf-8"
+        json.dumps(normalized_output, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     elapsed = time.monotonic() - start_time
 
@@ -137,39 +137,41 @@ async def process_files_async(
     base_url: str | None = None,
 ) -> tuple[int, int, int]:
     """Process all split markdown files with concurrency.
-    
+
     Returns (processed_count, skipped_count, error_count).
     """
     system_prompt = load_prompt_file(prompt_file)
-    
+
     logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
-    
+
     # Find all files to process across provided paths
     split_files = collect_split_files(input_paths)
     if not split_files:
         joined_paths = ", ".join(str(p) for p in input_paths)
         logger.error("No split markdown files found under: %s", joined_paths)
         return 0, 0, 0
-    
+
     logger.info("Found %d split files to check", len(split_files))
-    
+
     # Filter to files that need processing
     files_to_process: list[tuple[int, Path, Path]] = []
     skipped = 0
-    
+
     for idx, split_file in enumerate(split_files, 1):
         output_path = llm_output_path_for_split(split_file, model)
-        
+
         if skip_existing and output_path.exists():
             logger.debug("Skipping (output exists): %s", split_file)
             skipped += 1
         else:
             files_to_process.append((idx, split_file, output_path))
-    
-    logger.info("Files to process: %d (skipping %d existing)", len(files_to_process), skipped)
-    
+
+    logger.info(
+        "Files to process: %d (skipping %d existing)", len(files_to_process), skipped
+    )
+
     if dry_run:
-        print(f"\n=== DRY RUN ===")
+        print("\n=== DRY RUN ===")
         print(f"Total files found: {len(split_files)}")
         print(f"Already processed: {skipped}")
         print(f"Would process: {len(files_to_process)}")
@@ -180,20 +182,22 @@ async def process_files_async(
         if len(files_to_process) > 20:
             print(f"  ... and {len(files_to_process) - 20} more")
         return len(files_to_process), skipped, 0
-    
+
     if not files_to_process:
         logger.info("All files already processed!")
         return 0, skipped, 0
-    
+
     # Initialize client
     client = get_client(api_key=api_key, base_url=base_url)
-    
+
     # Process files with controlled concurrency
     processed = 0
     errors = 0
     total = len(split_files)
 
-    async def run_file_job(job: FileJob, _position: int, _scheduled_total: int) -> tuple[bool, Optional[str]]:
+    async def run_file_job(
+        job: FileJob, _position: int, _scheduled_total: int
+    ) -> tuple[bool, Optional[str]]:
         idx, split_file, output_path = job
         return await _process_single_file_body(
             client,
@@ -232,7 +236,7 @@ async def process_files_async(
         if result.error != "Shutdown requested":
             errors += 1
             logger.error("Task failed with exception: %s", result.error)
-    
+
     return processed, skipped, errors
 
 
@@ -271,24 +275,28 @@ Examples:
         help="One or more paths to split file(s), paper directory(ies), or processed_data root(s)",
     )
     parser.add_argument(
-        "--prompt", "-p",
+        "--prompt",
+        "-p",
         type=Path,
         default=DEFAULT_PROMPT_FILE,
         help=f"Path to system prompt file (default: {DEFAULT_PROMPT_FILE})",
     )
     parser.add_argument(
-        "--model", "-m",
+        "--model",
+        "-m",
         default=DEFAULT_MODEL,
         help=f"Model to use via LiteLLM (default: {DEFAULT_MODEL})",
     )
     parser.add_argument(
-        "--concurrency", "-c",
+        "--concurrency",
+        "-c",
         type=int,
         default=DEFAULT_CONCURRENCY,
         help=f"Number of concurrent requests (default: {DEFAULT_CONCURRENCY})",
     )
     parser.add_argument(
-        "--delay", "-d",
+        "--delay",
+        "-d",
         type=float,
         default=DEFAULT_DELAY_SECONDS,
         help=f"Delay between starting requests in seconds (default: {DEFAULT_DELAY_SECONDS})",
@@ -305,12 +313,14 @@ Examples:
         help="Show what would be processed without making API calls",
     )
     parser.add_argument(
-        "--force", "-f",
+        "--force",
+        "-f",
         action="store_true",
         help="Reprocess files even if output already exists",
     )
     parser.add_argument(
-        "-v", "--verbose",
+        "-v",
+        "--verbose",
         action="store_true",
         help="Enable verbose logging",
     )
@@ -326,26 +336,26 @@ Examples:
         default=None,
         help="Optional LiteLLM base URL override",
     )
-    
+
     args = parser.parse_args()
-    
+
     # Configure logging
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s: %(message)s",
     )
-    
+
     # Validate input paths
     missing_paths = [p for p in args.input_paths if not p.exists()]
     if missing_paths:
         for missing_path in missing_paths:
             logger.error("Input path does not exist: %s", missing_path)
         return 1
-    
+
     # Setup signal handlers for graceful shutdown
     reset_shutdown_requested()
     setup_signal_handlers(logger)
-    
+
     try:
         processed, skipped, errors = asyncio.run(
             process_files_async(
@@ -360,15 +370,15 @@ Examples:
                 base_url=args.base_url,
             )
         )
-        
+
         if not args.dry_run:
-            print(f"\n=== Complete ===")
+            print("\n=== Complete ===")
             print(f"Processed: {processed}")
             print(f"Skipped:   {skipped}")
             print(f"Errors:    {errors}")
-        
+
         return 1 if errors > 0 else 0
-        
+
     except FileNotFoundError as e:
         logger.error(str(e))
         return 1

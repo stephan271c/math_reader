@@ -24,7 +24,9 @@ SUMMARY_KEYS = (
 )
 
 
-def _discover_resolved_reports(processed_dir: Path, model: str, report_name: str) -> list[Path]:
+def _discover_resolved_reports(
+    processed_dir: Path, model: str, report_name: str
+) -> list[Path]:
     reports: list[Path] = []
     for path in processed_dir.rglob(report_name):
         if path.parent.name != model:
@@ -41,7 +43,9 @@ def _identity_category(signature: Any) -> str | None:
     return signature.split(":", 1)[0]
 
 
-def analyze(processed_dir: Path, *, model: str, report_name: str, top_n: int) -> dict[str, Any]:
+def analyze(
+    processed_dir: Path, *, model: str, report_name: str, top_n: int
+) -> dict[str, Any]:
     reports = _discover_resolved_reports(processed_dir, model, report_name)
 
     totals: Counter[str] = Counter()
@@ -70,12 +74,20 @@ def analyze(processed_dir: Path, *, model: str, report_name: str, top_n: int) ->
                     continue
                 issue_counts[issue] += 1
 
-                structured_category = _identity_category(mismatch.get("structured_identity"))
+                structured_category = _identity_category(
+                    mismatch.get("structured_identity")
+                )
                 if structured_category:
-                    issue_category_counts[f"{issue}:structured:{structured_category}"] += 1
-                programmatic_category = _identity_category(mismatch.get("programmatic_identity"))
+                    issue_category_counts[
+                        f"{issue}:structured:{structured_category}"
+                    ] += 1
+                programmatic_category = _identity_category(
+                    mismatch.get("programmatic_identity")
+                )
                 if programmatic_category:
-                    issue_category_counts[f"{issue}:programmatic:{programmatic_category}"] += 1
+                    issue_category_counts[
+                        f"{issue}:programmatic:{programmatic_category}"
+                    ] += 1
 
                 if issue == "structured_only":
                     raw = str(mismatch.get("structured_raw") or "").strip()
@@ -126,7 +138,9 @@ def render_markdown(report: dict[str, Any], *, top_n: int) -> str:
     totals = report["totals"]
     comparable_total = int(report["comparable_total"])
     exact_total = int(totals.get("exact_match_total", 0))
-    exact_share = round((exact_total / comparable_total) * 100, 2) if comparable_total else 0.0
+    exact_share = (
+        round((exact_total / comparable_total) * 100, 2) if comparable_total else 0.0
+    )
 
     lines = [
         f"# {report['model']} Resolved Reference Mismatch Analysis",
@@ -176,20 +190,26 @@ def render_markdown(report: dict[str, Any], *, top_n: int) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Analyze mismatch patterns from resolved_statements.json files")
+    parser = argparse.ArgumentParser(
+        description="Analyze mismatch patterns from resolved_statements.json files"
+    )
     parser.add_argument(
         "--processed-dir",
         type=Path,
         default=PROCESSED_OUTPUT_ROOT,
         help="Root processed output directory",
     )
-    parser.add_argument("--model", default="GLM-5", help="Model directory under llm_output")
+    parser.add_argument(
+        "--model", default="GLM-5", help="Model directory under llm_output"
+    )
     parser.add_argument(
         "--report-name",
         default="resolved_statements.json",
         help="Resolved report filename inside each model directory",
     )
-    parser.add_argument("--top-n", type=int, default=20, help="How many top patterns to include")
+    parser.add_argument(
+        "--top-n", type=int, default=20, help="How many top patterns to include"
+    )
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown")
     parser.add_argument("--output", type=Path, help="Optional output path")
     return parser

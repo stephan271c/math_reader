@@ -27,19 +27,33 @@ def test_expand_grouped_reference_expands_same_type_lists_and_ranges() -> None:
 
     expanded = expand_grouped_reference(ref)
 
-    assert [item["_parsed_type"] for item in expanded] == ["theorem", "theorem", "theorem"]
+    assert [item["_parsed_type"] for item in expanded] == [
+        "theorem",
+        "theorem",
+        "theorem",
+    ]
     assert [item["_parsed_label"] for item in expanded] == ["3.1", "3.2", "3.3"]
     assert all(item["raw"] == "Theorems 3.1-3.3" for item in expanded)
 
 
 def test_expand_grouped_reference_expands_mixed_type_units() -> None:
-    ref = {"raw": "Lemma 2, Proposition 3, and Theorem 4", "kind": "absolute", "target": None}
+    ref = {
+        "raw": "Lemma 2, Proposition 3, and Theorem 4",
+        "kind": "absolute",
+        "target": None,
+    }
 
     expanded = expand_grouped_reference(ref)
 
-    assert [item["_parsed_type"] for item in expanded] == ["lemma", "proposition", "theorem"]
+    assert [item["_parsed_type"] for item in expanded] == [
+        "lemma",
+        "proposition",
+        "theorem",
+    ]
     assert [item["_parsed_label"] for item in expanded] == ["2", "3", "4"]
-    assert all(item["raw"] == "Lemma 2, Proposition 3, and Theorem 4" for item in expanded)
+    assert all(
+        item["raw"] == "Lemma 2, Proposition 3, and Theorem 4" for item in expanded
+    )
 
 
 def test_expand_grouped_reference_expands_assumption_ranges_with_zero_padding() -> None:

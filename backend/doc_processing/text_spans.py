@@ -31,4 +31,3 @@ def trim_text_span(text: str, start: int, end: int) -> tuple[TextSpan, str] | No
 
 def spans_overlap(left: TextSpan, right: TextSpan) -> bool:
     return left.start < right.end and left.end > right.start
-

@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from doc_processing.llm_io.model_paths import llm_output_path_for_split
-from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import process_files_async
+from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import (
+    process_files_async,
+)
 
 
 class OpenRouterInferenceTests(unittest.TestCase):
@@ -59,7 +61,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -106,7 +112,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             completion = {
                 "model": "openrouter/owl-alpha",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -150,7 +160,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             completion = {
                 "model": "openrouter/owl-alpha",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -193,7 +207,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             completion = {
                 "model": "openrouter/owl-alpha",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -238,7 +256,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             completion = {
                 "model": "openrouter/owl-alpha",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -292,7 +314,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",

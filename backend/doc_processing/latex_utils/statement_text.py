@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 
-from .grammar import ALL_ENV_NAMES, END_COMMAND_TO_ENV, PROOF_MARKERS, STATEMENT_DELIMITER_RE
+from .grammar import END_COMMAND_TO_ENV, PROOF_MARKERS, STATEMENT_DELIMITER_RE
 from .tex_normalization import is_position_commented
 
 
@@ -34,7 +34,9 @@ def normalize_shorthand_env_endings(tex_content: str) -> str:
     return normalized
 
 
-def find_first_proof_marker(text: str, start: int = 0, end: int | None = None) -> int | None:
+def find_first_proof_marker(
+    text: str, start: int = 0, end: int | None = None
+) -> int | None:
     end_pos = len(text) if end is None else end
     first_pos: int | None = None
     for marker in PROOF_MARKERS:
@@ -59,7 +61,9 @@ def split_statement_and_proof(text: str) -> tuple[str, str | None]:
     return statement, proof
 
 
-def split_statement_and_proof_with_offset(text: str) -> tuple[str, str | None, int | None]:
+def split_statement_and_proof_with_offset(
+    text: str,
+) -> tuple[str, str | None, int | None]:
     cut = find_first_proof_marker(text)
     if cut is None:
         return text.strip(), None, None

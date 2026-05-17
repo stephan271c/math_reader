@@ -7,11 +7,20 @@ from pathlib import Path
 from typing import Any
 
 from doc_processing.latex_utils.core import LABEL_RE
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_canonical
-from doc_processing.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_canonical,
+)
+from doc_processing.latex_utils.statement_text import (
+    extract_line_context,
+    is_position_commented,
+    line_number_from_pos,
+    line_positions,
+)
 
 
-def build_global_label_index(tex_contents: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+def build_global_label_index(
+    tex_contents: dict[str, str],
+) -> dict[str, list[dict[str, Any]]]:
     """Index all \\label definitions across source files by canonical key."""
     index: dict[str, list[dict[str, Any]]] = defaultdict(list)
     seen: set[tuple[str, str, int]] = set()

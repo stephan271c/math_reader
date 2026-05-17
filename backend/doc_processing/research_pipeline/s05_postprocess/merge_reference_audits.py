@@ -10,14 +10,23 @@ from pathlib import Path
 from typing import Any
 
 from doc_processing.latex_utils.core import build_reference_policy
-from doc_processing.latex_utils.reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_canonical, normalize_type
+from doc_processing.latex_utils.reference_mentions import (
+    TEXTUAL_LABEL_TOKEN,
+    extract_references_from_text,
+)
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_canonical,
+    normalize_type,
+)
 from doc_processing.latex_utils.reference_parsing import (
     extract_citation_items,
     parse_absolute_reference,
     parse_equation_labels,
 )
-from doc_processing.llm_io.model_paths import llm_output_path_for_reference_audit, sanitize_model_name
+from doc_processing.llm_io.model_paths import (
+    llm_output_path_for_reference_audit,
+    sanitize_model_name,
+)
 from ..s04_llm_inference.run_llm_reference_audit import collect_source_part_files
 
 
@@ -79,7 +88,9 @@ class InternalRefMatch:
         return "|".join(self.labels)
 
 
-def _classify_internal_ref(ref: dict[str, Any], *, order_index: int, source_index: int) -> InternalRefMatch | None:
+def _classify_internal_ref(
+    ref: dict[str, Any], *, order_index: int, source_index: int
+) -> InternalRefMatch | None:
     citation = ref.get("citation")
     if isinstance(citation, str) and citation.strip():
         return None
@@ -101,7 +112,9 @@ def _classify_internal_ref(ref: dict[str, Any], *, order_index: int, source_inde
         )
 
     equation_labels = tuple(
-        parse_equation_labels(raw, normalize_reference_label_fn=normalize_reference_label_canonical)
+        parse_equation_labels(
+            raw, normalize_reference_label_fn=normalize_reference_label_canonical
+        )
     )
     if equation_labels:
         return InternalRefMatch(
@@ -132,7 +145,9 @@ def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
         if ref.get("_textual_grouped") and isinstance(ref.get("_parsed_type"), str):
             parsed_type = normalize_type(ref.get("_parsed_type"))
             if parsed_type:
-                for raw_label in re.findall(TEXTUAL_LABEL_TOKEN, str(ref.get("raw") or "")):
+                for raw_label in re.findall(
+                    TEXTUAL_LABEL_TOKEN, str(ref.get("raw") or "")
+                ):
                     normalized_label = normalize_reference_label_canonical(raw_label)
                     if not normalized_label:
                         continue
@@ -153,7 +168,9 @@ def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
     return matches
 
 
-def _exact_surface_supported(candidate: InternalRefMatch, surface_refs: list[InternalRefMatch]) -> bool:
+def _exact_surface_supported(
+    candidate: InternalRefMatch, surface_refs: list[InternalRefMatch]
+) -> bool:
     if candidate.category == "statement":
         return any(
             item.category == "statement"
@@ -161,7 +178,10 @@ def _exact_surface_supported(candidate: InternalRefMatch, surface_refs: list[Int
             and item.labels == candidate.labels
             for item in surface_refs
         )
-    return any(item.category == "equation" and item.labels == candidate.labels for item in surface_refs)
+    return any(
+        item.category == "equation" and item.labels == candidate.labels
+        for item in surface_refs
+    )
 
 
 def _tokenize_label(label_text: str) -> list[str]:
@@ -188,7 +208,9 @@ def _shared_char_prefix_len(left: str, right: str) -> int:
     return shared
 
 
-def _candidate_score(failed_ref: InternalRefMatch, candidate: InternalRefMatch) -> tuple[int, int, int, int]:
+def _candidate_score(
+    failed_ref: InternalRefMatch, candidate: InternalRefMatch
+) -> tuple[int, int, int, int]:
     failed_label = failed_ref.label_text
     candidate_label = candidate.label_text
     return (
@@ -232,7 +254,11 @@ def merge_statement_references_glm_validate_internal(
     audit_status: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     original_refs = statement.get("references")
-    merged_refs = [dict(ref) for ref in original_refs if isinstance(ref, dict)] if isinstance(original_refs, list) else []
+    merged_refs = (
+        [dict(ref) for ref in original_refs if isinstance(ref, dict)]
+        if isinstance(original_refs, list)
+        else []
+    )
     surface_refs = _surface_internal_refs(statement)
     prompt2_available = isinstance(audited_references, list)
 
@@ -241,7 +267,9 @@ def merge_statement_references_glm_validate_internal(
         for idx, ref in enumerate(audited_references or []):
             if not isinstance(ref, dict):
                 continue
-            match = _classify_internal_ref(ref, order_index=len(prompt2_internal_refs), source_index=idx)
+            match = _classify_internal_ref(
+                ref, order_index=len(prompt2_internal_refs), source_index=idx
+            )
             if match is None:
                 continue
             if _exact_surface_supported(match, surface_refs):
@@ -255,7 +283,9 @@ def merge_statement_references_glm_validate_internal(
     glm_internal_order = 0
 
     for idx, ref in enumerate(merged_refs):
-        match = _classify_internal_ref(ref, order_index=glm_internal_order, source_index=idx)
+        match = _classify_internal_ref(
+            ref, order_index=glm_internal_order, source_index=idx
+        )
         if match is None:
             continue
         glm_internal_order += 1
@@ -332,7 +362,9 @@ def _is_citation_extra_candidate(ref: dict[str, Any]) -> bool:
     return isinstance(citation, str) and bool(citation.strip())
 
 
-def _citation_extra_is_text_supported(ref: dict[str, Any], statement: dict[str, Any]) -> bool:
+def _citation_extra_is_text_supported(
+    ref: dict[str, Any], statement: dict[str, Any]
+) -> bool:
     text = _text_for_statement(statement)
     if not text:
         return False
@@ -462,7 +494,10 @@ def merge_part_file(
     part_payload = json.loads(source_part_file.read_text(encoding="utf-8"))
     statements = part_payload.get("response")
     if not isinstance(statements, list):
-        output_part_file.write_text(json.dumps(part_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        output_part_file.write_text(
+            json.dumps(part_payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
         return stats
 
     audit_by_index: dict[int, dict[str, Any]] = {}
@@ -484,8 +519,14 @@ def merge_part_file(
         stats["statements_total"] += 1
         statement_copy = dict(item)
         audit_item = audit_by_index.get(idx)
-        audited_refs = audit_item.get("audited_references") if isinstance(audit_item, dict) else None
-        audit_status = "applied" if isinstance(audited_refs, list) else "missing_or_invalid"
+        audited_refs = (
+            audit_item.get("audited_references")
+            if isinstance(audit_item, dict)
+            else None
+        )
+        audit_status = (
+            "applied" if isinstance(audited_refs, list) else "missing_or_invalid"
+        )
         if merge_policy == "audit_authoritative" and not isinstance(audited_refs, list):
             stats["statements_without_audit"] += 1
             if annotate_merge:
@@ -516,16 +557,20 @@ def merge_part_file(
                     "audit_status": audit_status,
                     "audit_model": audit_model,
                     "merge_policy": merge_policy,
-                    "audit_reference_count": len(audited_refs) if isinstance(audited_refs, list) else 0,
+                    "audit_reference_count": len(audited_refs)
+                    if isinstance(audited_refs, list)
+                    else 0,
                     "citation_extra_count": len(citation_extras),
                     "citation_extras": citation_extras,
                 }
         elif merge_policy == "glm_validate_internal":
-            merged_refs, merge_metadata = merge_statement_references_glm_validate_internal(
-                statement_copy,
-                audited_refs if isinstance(audited_refs, list) else None,
-                audit_model=audit_model,
-                audit_status=audit_status,
+            merged_refs, merge_metadata = (
+                merge_statement_references_glm_validate_internal(
+                    statement_copy,
+                    audited_refs if isinstance(audited_refs, list) else None,
+                    audit_model=audit_model,
+                    audit_status=audit_status,
+                )
             )
         else:
             raise ValueError(f"Unsupported merge policy: {merge_policy}")
@@ -539,7 +584,9 @@ def merge_part_file(
         merged_response.append(statement_copy)
 
     part_payload["response"] = merged_response
-    output_part_file.write_text(json.dumps(part_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output_part_file.write_text(
+        json.dumps(part_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     return stats
 
 
@@ -550,8 +597,17 @@ def parse_args() -> argparse.Namespace:
             "Audited references replace the original references, with optional citation-bearing extras appended."
         )
     )
-    parser.add_argument("input_paths", nargs="+", type=Path, help="Processed-output roots, model dirs, or part JSON files.")
-    parser.add_argument("--source-model", default="GLM-5", help="Source LLM model directory to read from.")
+    parser.add_argument(
+        "input_paths",
+        nargs="+",
+        type=Path,
+        help="Processed-output roots, model dirs, or part JSON files.",
+    )
+    parser.add_argument(
+        "--source-model",
+        default="GLM-5",
+        help="Source LLM model directory to read from.",
+    )
     parser.add_argument(
         "--audit-model",
         default="reference-audit-GLM-5",
@@ -587,7 +643,9 @@ def main() -> int:
     stats = MergeStats(parts_found=len(source_files))
 
     for source_part_file in source_files:
-        audit_path = llm_output_path_for_reference_audit(source_part_file, args.audit_model)
+        audit_path = llm_output_path_for_reference_audit(
+            source_part_file, args.audit_model
+        )
         if not audit_path.exists():
             stats.parts_missing_audit += 1
             continue

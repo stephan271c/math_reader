@@ -84,7 +84,9 @@ async def _seed_ready_document(
             "This theorem statement is stored for retrieval."
         )
         artifact.ocr_blocks_json = {
-            "pages": [[{"index": 3, "bbox_2d": [0, 0, 50, 10], "content": "Selected text"}]]
+            "pages": [
+                [{"index": 3, "bbox_2d": [0, 0, 50, 10], "content": "Selected text"}]
+            ]
         }
         session.add(
             DocumentChunk(
@@ -93,7 +95,9 @@ async def _seed_ready_document(
                 text="This theorem statement is stored for retrieval.",
                 source_offsets={"start": 0, "end": 41},
                 metadata_json={"page": 0},
-                embedding=embed_query("This theorem statement is stored for retrieval."),
+                embedding=embed_query(
+                    "This theorem statement is stored for retrieval."
+                ),
             )
         )
         await session.commit()
@@ -123,7 +127,9 @@ def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
             current_pdf_name="Active Paper.pdf",
             selection={
                 "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
-                "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
+                "pages": [
+                    {"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
+                ],
                 "text": "Selected theorem text",
             },
         )
@@ -221,7 +227,7 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
             llm_api_key="key",
             llm_provider="openai",
             llm_base_url="http://litellm.local/v1",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -250,7 +256,7 @@ def test_create_chat_model_uses_explicit_frontend_provider() -> None:
             llm_api_key="fallback",
             llm_provider="openai",
             llm_base_url="http://fallback.local/v1",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -308,7 +314,7 @@ def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
             llm_api_key="fallback",
             llm_provider="openai",
             llm_base_url="http://fallback.local/v1",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -330,7 +336,7 @@ def test_create_chat_model_routes_explicit_openrouter_reasoning_settings() -> No
         settings=Settings(
             llm_model="fallback",
             llm_api_key="fallback",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -351,7 +357,7 @@ def test_create_chat_model_routes_prefixed_openrouter_model_with_base_url() -> N
             llm_api_key="fallback",
             llm_provider="openai",
             llm_base_url="http://fallback.local/v1",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -373,7 +379,7 @@ def test_create_chat_model_preserves_native_openrouter_model_ids() -> None:
             llm_api_key="fallback",
             llm_provider="openai",
             llm_base_url="http://fallback.local/v1",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -395,7 +401,7 @@ def test_create_chat_model_omits_openrouter_reasoning_by_default() -> None:
             llm_api_key="fallback",
             llm_provider="openai",
             llm_base_url="http://fallback.local/v1",
-        )
+        ),
     )
 
     assert isinstance(model, ChatLiteLLM)
@@ -465,14 +471,14 @@ def test_create_chat_model_rejects_unknown_reasoning_values() -> None:
         )
 
 
-async def test_scope_helpers_validate_document_membership(client, session_factory, pdf_bytes: bytes) -> None:
+async def test_scope_helpers_validate_document_membership(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "LangGraph"})).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-    ).json()
+    await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
 
     with pytest.raises(ValueError, match="Documents are not linked"):
         await list_scope_documents_impl(
@@ -493,7 +499,9 @@ async def test_read_file_reads_default_window(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Markdown Read"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Markdown Read"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -535,7 +543,9 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Markdown Slice"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Markdown Slice"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -581,7 +591,9 @@ async def test_read_file_reports_line_limit_truncation(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Markdown Line Limit"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Markdown Line Limit"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -620,7 +632,9 @@ async def test_read_file_reports_total_char_truncation(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Markdown Char Limit"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Markdown Char Limit"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -706,7 +720,9 @@ async def test_read_file_clamps_limit(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Markdown Clamp"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Markdown Clamp"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -742,8 +758,12 @@ async def test_read_file_rejects_out_of_scope_document(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    first_project = (await client.post("/api/v1/projects", json={"name": "First"})).json()
-    second_project = (await client.post("/api/v1/projects", json={"name": "Second"})).json()
+    first_project = (
+        await client.post("/api/v1/projects", json={"name": "First"})
+    ).json()
+    second_project = (
+        await client.post("/api/v1/projects", json={"name": "Second"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{first_project['id']}/documents/upload",
@@ -800,7 +820,9 @@ async def test_read_file_rejects_offset_beyond_document(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Offset Beyond"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Offset Beyond"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -828,7 +850,9 @@ async def test_read_file_rejects_offset_beyond_document(
 async def test_graph_uses_retrieval_tool_for_one_turn(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -850,7 +874,9 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
                     }
                 ],
             ),
-            AIMessage(content="The theorem statement is stored in the retrieved chunk."),
+            AIMessage(
+                content="The theorem statement is stored in the retrieved chunk."
+            ),
         ]
     )
     agent = create_pdf_chat_agent(
@@ -881,14 +907,18 @@ async def test_graph_can_read_file_before_answering(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
         )
     ).json()
-    await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta\nGamma")
+    await _seed_ready_document(
+        session_factory, document["id"], markdown="Alpha\nBeta\nGamma"
+    )
 
     fake_model = ScriptedToolChatModel(
         responses=[
@@ -897,7 +927,11 @@ async def test_graph_can_read_file_before_answering(
                 tool_calls=[
                     {
                         "name": "read_file",
-                        "args": {"document_id": document["id"], "offset": 2, "limit": 1},
+                        "args": {
+                            "document_id": document["id"],
+                            "offset": 2,
+                            "limit": 1,
+                        },
                         "id": "call-read-markdown",
                         "type": "tool_call",
                     }
@@ -915,10 +949,14 @@ async def test_graph_can_read_file_before_answering(
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Read line 2")]},
         config={"configurable": {"thread_id": "thread-read-markdown"}},
-        context=_pdf_chat_context(project_id=project["id"], document_ids=[document["id"]]),
+        context=_pdf_chat_context(
+            project_id=project["id"], document_ids=[document["id"]]
+        ),
     )
 
-    tool_messages = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
     assert tool_messages
     assert "00002 | Beta" in tool_messages[-1].content
     assert "beta" in result["messages"][-1].content.lower()
@@ -929,7 +967,9 @@ async def test_graph_read_file_defaults_to_current_pdf_document(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Current"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Current"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -970,7 +1010,9 @@ async def test_graph_read_file_defaults_to_current_pdf_document(
         ),
     )
 
-    tool_messages = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
     assert tool_messages
     assert "00002 | Beta" in tool_messages[-1].content
 
@@ -978,7 +1020,9 @@ async def test_graph_read_file_defaults_to_current_pdf_document(
 async def test_graph_can_make_multiple_tool_calls_before_answering(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -1015,7 +1059,9 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
                     }
                 ],
             ),
-            AIMessage(content="The theorem statement is confirmed by the detailed chunk context."),
+            AIMessage(
+                content="The theorem statement is confirmed by the detailed chunk context."
+            ),
         ]
     )
     agent = create_pdf_chat_agent(
@@ -1031,7 +1077,9 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
         context=context,
     )
 
-    tool_messages = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
     assert len(tool_messages) >= 2
     assert isinstance(result["messages"][-1], AIMessage)
     assert "detailed chunk context" in result["messages"][-1].content.lower()
@@ -1040,7 +1088,9 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
 async def test_graph_uses_selection_prompt_context_and_persists_messages(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
     document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -1062,8 +1112,12 @@ async def test_graph_uses_selection_prompt_context_and_persists_messages(
                     }
                 ],
             ),
-            AIMessage(content="The theorem statement is stored in the retrieved chunk."),
-            AIMessage(content="The selected snippet resolves to the OCR block containing Selected text."),
+            AIMessage(
+                content="The theorem statement is stored in the retrieved chunk."
+            ),
+            AIMessage(
+                content="The selected snippet resolves to the OCR block containing Selected text."
+            ),
         ]
     )
     agent = create_pdf_chat_agent(
@@ -1111,15 +1165,23 @@ async def test_graph_uses_selection_prompt_context_and_persists_messages(
     assert len(all_messages) >= 6
 
 
-async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(monkeypatch) -> None:
-    first_model = ScriptedToolChatModel(responses=[AIMessage(content="Answered by first model.")])
-    second_model = ScriptedToolChatModel(responses=[AIMessage(content="Answered by second model.")])
+async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
+    monkeypatch,
+) -> None:
+    first_model = ScriptedToolChatModel(
+        responses=[AIMessage(content="Answered by first model.")]
+    )
+    second_model = ScriptedToolChatModel(
+        responses=[AIMessage(content="Answered by second model.")]
+    )
 
     def create_model_from_context(*, context, **kwargs):
         del kwargs
         return first_model if context["agentModel"] == "first" else second_model
 
-    monkeypatch.setattr("app.chat.graph.pdf_chat.create_chat_model", create_model_from_context)
+    monkeypatch.setattr(
+        "app.chat.graph.pdf_chat.create_chat_model", create_model_from_context
+    )
     agent = create_pdf_chat_agent(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": "thread-model-switch"}}
 

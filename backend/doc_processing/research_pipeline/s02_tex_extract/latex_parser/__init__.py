@@ -44,7 +44,11 @@ def __getattr__(name: str):
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-    module = import_module(module_name, __name__) if module_name.startswith(".") else import_module(module_name)
+    module = (
+        import_module(module_name, __name__)
+        if module_name.startswith(".")
+        else import_module(module_name)
+    )
     value = getattr(module, name)
     globals()[name] = value
     return value

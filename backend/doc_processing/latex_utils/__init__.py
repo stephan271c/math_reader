@@ -94,6 +94,7 @@ __all__ = [
     "TYPE_ALIASES",
     "build_reference_policy",
     "discover_statement_environments",
+    "enrich_reference_classification",
     "extract_bibliography_registry",
     "extract_citation_items",
     "extract_citation_token",

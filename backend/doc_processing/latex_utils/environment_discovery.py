@@ -44,7 +44,9 @@ def _register_discovered_env(
     seen.add(normalized_env)
 
 
-def discover_statement_environments(tex_contents: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+def discover_statement_environments(
+    tex_contents: dict[str, str],
+) -> tuple[list[str], dict[str, str]]:
     env_names = list(ALL_ENV_NAMES)
     env_to_type = dict(ENV_TO_TYPE)
     seen = set(env_names)

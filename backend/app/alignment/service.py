@@ -43,7 +43,11 @@ class AlignmentIndexService:
         session: AsyncSession,
     ) -> dict[str, Any] | None:
         artifact = document.artifact
-        if artifact is None or artifact.ocr_markdown is None or artifact.ocr_blocks_json is None:
+        if (
+            artifact is None
+            or artifact.ocr_markdown is None
+            or artifact.ocr_blocks_json is None
+        ):
             return None
 
         alignment = artifact.selection_alignment_json

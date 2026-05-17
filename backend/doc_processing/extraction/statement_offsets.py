@@ -75,6 +75,8 @@ def find_statement_span_near(
     return find_statement_span(markdown_text, statement)
 
 
-def find_statement_start_offset(markdown_text: str, statement: str, *, start_at: int = 0) -> int | None:
+def find_statement_start_offset(
+    markdown_text: str, statement: str, *, start_at: int = 0
+) -> int | None:
     span = find_statement_span(markdown_text, statement, start_at=start_at)
     return span[0] if span is not None else None

@@ -6,15 +6,30 @@ import re
 
 from .reference_normalization import normalize_reference_label_canonical, normalize_type
 
-FIGURE_CONTEXT_RE = re.compile(r"\\begin\{figure\*?\}|\\caption\{|\\includegraphics", re.IGNORECASE)
+FIGURE_CONTEXT_RE = re.compile(
+    r"\\begin\{figure\*?\}|\\caption\{|\\includegraphics", re.IGNORECASE
+)
 TABLE_CONTEXT_RE = re.compile(r"\\begin\{table\*?\}", re.IGNORECASE)
-SECTION_CONTEXT_RE = re.compile(r"\\(?:sub)*section\*?\{|\\chapter\*?\{|\\part\*?\{|\\paragraph\*?\{", re.IGNORECASE)
-ITEM_CONTEXT_RE = re.compile(r"\\item\b|\\begin\{(?:itemize|enumerate|description)\}", re.IGNORECASE)
+SECTION_CONTEXT_RE = re.compile(
+    r"\\(?:sub)*section\*?\{|\\chapter\*?\{|\\part\*?\{|\\paragraph\*?\{", re.IGNORECASE
+)
+ITEM_CONTEXT_RE = re.compile(
+    r"\\item\b|\\begin\{(?:itemize|enumerate|description)\}", re.IGNORECASE
+)
 
 NON_MATH_LABEL_PREFIXES: dict[str, tuple[str, ...]] = {
     "figure": ("fig", "figure", "img", "image", "plot"),
     "table": ("tab", "table", "tbl"),
-    "section": ("sec", "section", "subsec", "subsection", "chap", "chapter", "app", "appendix"),
+    "section": (
+        "sec",
+        "section",
+        "subsec",
+        "subsection",
+        "chap",
+        "chapter",
+        "app",
+        "appendix",
+    ),
     "item": ("item", "itm", "enum"),
 }
 

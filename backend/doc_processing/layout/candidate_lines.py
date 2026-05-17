@@ -13,6 +13,7 @@ from .geometry import (
 from .layout_region_config import LINE_REGION_MIN_OVERLAP
 from .layout_region_types import CandidateLine
 
+
 def _best_geometry_relation(
     line_bbox: tuple[float, float, float, float],
     region_boxes: list[tuple[float, float, float, float]],
@@ -23,12 +24,16 @@ def _best_geometry_relation(
 ) -> tuple[str | None, float]:
     best_spatial = 0.0
     for expanded_region_bbox in expanded_region_boxes:
-        best_spatial = max(best_spatial, _line_spatial_score(line_bbox, expanded_region_bbox))
+        best_spatial = max(
+            best_spatial, _line_spatial_score(line_bbox, expanded_region_bbox)
+        )
 
     if best_spatial < LINE_REGION_MIN_OVERLAP:
         return None, 0.0
 
-    tol_x, tol_y = _containment_tolerance(page_width=page_width, page_height=page_height)
+    tol_x, tol_y = _containment_tolerance(
+        page_width=page_width, page_height=page_height
+    )
     if any(
         _rect_contains(region_bbox, line_bbox, tolerance_x=tol_x, tolerance_y=tol_y)
         for region_bbox in region_boxes
@@ -37,6 +42,7 @@ def _best_geometry_relation(
 
     return "overlap", best_spatial
 
+
 def _candidate_line_groups(
     pdf_line_index: dict[str, Any] | None,
     bbox_regions: list[dict[str, Any]],
@@ -44,13 +50,14 @@ def _candidate_line_groups(
     if not pdf_line_index or not bbox_regions:
         return []
 
-
     lines: list[dict[str, Any]] = pdf_line_index.get("lines", [])
     page_to_lines: dict[int, list[int]] = pdf_line_index.get("page_to_lines", {})
     page_meta = _page_meta_by_index(pdf_line_index)
 
     region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
-    expanded_region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    expanded_region_boxes_by_page: dict[
+        int, list[tuple[float, float, float, float]]
+    ] = {}
     for region in bbox_regions:
         page_index = region.get("page_index")
         if not isinstance(page_index, int):
@@ -107,7 +114,11 @@ def _candidate_line_groups(
                 previous_line_id = None
                 continue
 
-            if previous_line_id is not None and line_id != previous_line_id + 1 and current_group:
+            if (
+                previous_line_id is not None
+                and line_id != previous_line_id + 1
+                and current_group
+            ):
                 accepted_groups.append(current_group)
                 current_group = []
             current_group.append(

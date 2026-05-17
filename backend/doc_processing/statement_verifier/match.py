@@ -34,7 +34,9 @@ class SameTypeScan:
     covered_far: ScoredCandidate | None = None
 
 
-def _best_by_composite(current: ScoredCandidate | None, candidate: ScoredCandidate) -> ScoredCandidate:
+def _best_by_composite(
+    current: ScoredCandidate | None, candidate: ScoredCandidate
+) -> ScoredCandidate:
     if current is None or candidate.scores.composite > current.scores.composite:
         return candidate
     return current
@@ -114,7 +116,9 @@ def _scan_same_type_forward(
                     if scan.covered_window is None:
                         scan.covered_window = scored
                 else:
-                    scan.covered_window = _best_by_composite(scan.covered_window, scored)
+                    scan.covered_window = _best_by_composite(
+                        scan.covered_window, scored
+                    )
             continue
 
         if is_full_match(scores, cfg):
@@ -194,7 +198,11 @@ def _match_one_statement(
         quality = "covered"
     else:
         matched = same_scan.strict_window or same_scan.covered_window
-        quality = "exact" if same_scan.strict_window else ("covered" if same_scan.covered_window else "none")
+        quality = (
+            "exact"
+            if same_scan.strict_window
+            else ("covered" if same_scan.covered_window else "none")
+        )
     recovered = False
 
     if matched is None:
@@ -206,7 +214,9 @@ def _match_one_statement(
     best_cross_forward: ScoredCandidate | None = None
     cross_strict_forward: ScoredCandidate | None = None
     if include_diagnostics:
-        best_cross_forward, cross_strict_forward = _scan_cross_type_forward(gold, candidates, cursor, cfg)
+        best_cross_forward, cross_strict_forward = _scan_cross_type_forward(
+            gold, candidates, cursor, cfg
+        )
 
     if matched is not None:
         new_cursor = matched.index + 1
@@ -239,7 +249,9 @@ def _match_one_statement(
         coverage_metrics=build_coverage_metrics(best_for_report, cfg),
         recovered_out_of_window=recovered,
         best_same_type_candidate=scored_to_candidate_report(best_for_report),
-        best_cross_type_candidate=scored_to_candidate_report(best_cross_forward) if include_diagnostics else None,
+        best_cross_type_candidate=scored_to_candidate_report(best_cross_forward)
+        if include_diagnostics
+        else None,
     )
 
     return entry, new_cursor
@@ -276,7 +288,10 @@ def compare_paper(
             accept_covered,
             include_diagnostics,
         )
-        if entry.result in ("matched", "covered") and entry.best_same_type_candidate is not None:
+        if (
+            entry.result in ("matched", "covered")
+            and entry.best_same_type_candidate is not None
+        ):
             used.add(entry.best_same_type_candidate.global_index)
             cursor = new_cursor
         results.append(entry)

@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, ReferencePolicy, REF_COMMAND_RE
-from .grammar import EQUATION_LABEL_GROUP, EQUATION_MENTION_RE
+from .grammar import EQUATION_MENTION_RE
 from .reference_normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
@@ -17,6 +17,7 @@ from .reference_parsing import (
     parse_citation_groups,
     parse_equation_labels,
 )
+
 TEXTUAL_LABEL_TOKEN = (
     r"(?:"
     r"[A-Za-z]?\d+(?:\.(?:\d+|[A-Za-z]|\([A-Za-z]\)))*(?:[A-Za-z])?"
@@ -77,7 +78,9 @@ def _mask_textual_commands(text: str) -> str:
     return "".join(chars)
 
 
-def _find_grouped_textual_absolute_references(text: str, *, mode: str) -> list[dict[str, Any]]:
+def _find_grouped_textual_absolute_references(
+    text: str, *, mode: str
+) -> list[dict[str, Any]]:
     if mode == "off":
         return []
 
@@ -144,7 +147,9 @@ def _drop_truncated_group_members(refs: list[dict[str, Any]]) -> list[dict[str, 
     return kept
 
 
-def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy) -> list[dict[str, Any]]:
+def extract_references_from_text(
+    text: str, *, reference_policy: ReferencePolicy
+) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
 
     for match in REF_COMMAND_RE.finditer(text):
@@ -174,7 +179,9 @@ def extract_references_from_text(text: str, *, reference_policy: ReferencePolicy
         normalize_type_fn=normalize_type,
         normalize_reference_label_fn=normalize_reference_label_verbatim,
     ):
-        confidence_tier = _textual_confidence_tier(parsed["raw"], parsed["parsed_label"])
+        confidence_tier = _textual_confidence_tier(
+            parsed["raw"], parsed["parsed_label"]
+        )
         refs.append(
             {
                 "raw": parsed["raw"],

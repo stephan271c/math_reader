@@ -29,7 +29,9 @@ settings = get_settings()
     time_limit=settings.ocr_task_time_limit_seconds,
     lazy=False,
 )
-def process_document_ocr_task(document_id: str, extraction_config: dict[str, Any] | None = None) -> None:
+def process_document_ocr_task(
+    document_id: str, extraction_config: dict[str, Any] | None = None
+) -> None:
     document_uuid = UUID(document_id)
     service = DocumentOcrService(
         get_session_factory(),
@@ -52,20 +54,28 @@ def process_document_ocr_task(document_id: str, extraction_config: dict[str, Any
         raise
 
 
-def enqueue_document_ocr(document_id: UUID | str, extraction_config: dict[str, Any] | None = None) -> None:
+def enqueue_document_ocr(
+    document_id: UUID | str, extraction_config: dict[str, Any] | None = None
+) -> None:
     process_document_ocr_task.apply_async(
         args=[str(document_id), extraction_config],
         queue=settings.worker_queue_name,
     )
 
 
-def _normalize_extraction_config(config: dict[str, Any] | None) -> ExtractionPipelineConfig:
+def _normalize_extraction_config(
+    config: dict[str, Any] | None,
+) -> ExtractionPipelineConfig:
     payload = config or {}
     return ExtractionPipelineConfig.model_validate(payload)
 
 
-def _build_statement_pipeline_config(config: ExtractionPipelineConfig) -> StatementPipelineContractConfig:
-    statement_config = StatementPipelineContractConfig(extraction_chunk_limit=config.chunk_limit)
+def _build_statement_pipeline_config(
+    config: ExtractionPipelineConfig,
+) -> StatementPipelineContractConfig:
+    statement_config = StatementPipelineContractConfig(
+        extraction_chunk_limit=config.chunk_limit
+    )
     statement_config.extraction = ExtractionConfig(
         api_key=config.api_key,
         base_url=config.base_url,
@@ -84,19 +94,25 @@ async def process_document_statements(
     session_factory = get_session_factory()
     document_uuid = UUID(str(document_id))
     try:
-        await update_document_status(session_factory, document_uuid, DocumentStatus.statements_pending)
+        await update_document_status(
+            session_factory, document_uuid, DocumentStatus.statements_pending
+        )
         parsed_config = _normalize_extraction_config(extraction_config)
         await StatementExtractionService(session_factory).run_statement_extraction(
             document_id=document_uuid,
             config=_build_statement_pipeline_config(parsed_config),
         )
     except Exception:
-        await update_document_status(session_factory, document_uuid, DocumentStatus.statement_failed)
+        await update_document_status(
+            session_factory, document_uuid, DocumentStatus.statement_failed
+        )
         raise
     try:
         enqueue_document_rag(document_uuid)
     except Exception:
-        await update_document_status(session_factory, document_uuid, DocumentStatus.indexing_failed)
+        await update_document_status(
+            session_factory, document_uuid, DocumentStatus.indexing_failed
+        )
         raise
 
 
@@ -106,11 +122,15 @@ async def process_document_statements(
     time_limit=settings.statement_task_time_limit_seconds,
     lazy=False,
 )
-def process_document_statements_task(document_id: str, extraction_config: dict[str, Any] | None = None) -> None:
+def process_document_statements_task(
+    document_id: str, extraction_config: dict[str, Any] | None = None
+) -> None:
     asyncio.run(process_document_statements(document_id, extraction_config))
 
 
-def enqueue_document_statements(document_id: UUID | str, extraction_config: dict[str, Any] | None) -> None:
+def enqueue_document_statements(
+    document_id: UUID | str, extraction_config: dict[str, Any] | None
+) -> None:
     process_document_statements_task.apply_async(
         args=[str(document_id), extraction_config],
         queue=settings.worker_queue_name,

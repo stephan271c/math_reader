@@ -20,6 +20,7 @@ Usage
         --all \
         --processed-dir ../processed_data/1-100
 """
+
 from __future__ import annotations
 
 import argparse
@@ -130,7 +131,10 @@ def compare_llms_for_paper(
     # Find which LLM 2 candidates were matched (used)
     used_llm2_indices: set[int] = set()
     for m in matches:
-        if m.result in ("matched", "covered") and m.best_same_type_candidate is not None:
+        if (
+            m.result in ("matched", "covered")
+            and m.best_same_type_candidate is not None
+        ):
             used_llm2_indices.add(m.best_same_type_candidate.global_index)
 
     extra_in_llm2 = len(llm2_candidates) - len(used_llm2_indices)
@@ -157,10 +161,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Compare extracted statements between two LLMs"
     )
-    parser.add_argument("--llm1", required=True, help="Name of reference LLM (directory name)")
-    parser.add_argument("--llm2", required=True, help="Name of comparison LLM (directory name)")
+    parser.add_argument(
+        "--llm1", required=True, help="Name of reference LLM (directory name)"
+    )
+    parser.add_argument(
+        "--llm2", required=True, help="Name of comparison LLM (directory name)"
+    )
     parser.add_argument("--paper-id", help="Compare a specific paper ID")
-    parser.add_argument("--all", action="store_true", help="Compare all papers in processed-dir")
+    parser.add_argument(
+        "--all", action="store_true", help="Compare all papers in processed-dir"
+    )
     parser.add_argument(
         "--processed-dir",
         type=Path,
@@ -201,7 +211,10 @@ def main() -> int:
     args = build_parser().parse_args()
 
     if not args.processed_dir.exists():
-        print(f"Error: processed directory not found: {args.processed_dir}", file=sys.stderr)
+        print(
+            f"Error: processed directory not found: {args.processed_dir}",
+            file=sys.stderr,
+        )
         return 1
 
     if not args.paper_id and not args.all:
@@ -251,7 +264,9 @@ def main() -> int:
         total_captured = sum(r.captured for r in results)
         total_missed = sum(r.missed for r in results)
         total_extra = sum(r.extra_in_llm2 for r in results)
-        captured_pct = f"{total_captured / total_llm1 * 100:.1f}%" if total_llm1 else "N/A"
+        captured_pct = (
+            f"{total_captured / total_llm1 * 100:.1f}%" if total_llm1 else "N/A"
+        )
 
         print("-" * 72)
         print(f"TOTALS ({len(results)} papers):")

@@ -56,7 +56,9 @@ class ChatRunService:
         await validate_document_scope(self.session, project_id, document_ids)
 
         if payload.document_ids is not None:
-            thread.document_ids_json = [str(document_id) for document_id in document_ids]
+            thread.document_ids_json = [
+                str(document_id) for document_id in document_ids
+            ]
         if thread.title is None:
             thread.title = default_thread_title(payload.message)
 
@@ -66,7 +68,9 @@ class ChatRunService:
             role=ChatMessageRole.human,
             content=payload.message,
             message_id=human_message_id,
-            metadata_json={"selection": payload.selection} if payload.selection else None,
+            metadata_json={"selection": payload.selection}
+            if payload.selection
+            else None,
         )
         await self.session.commit()
         await self.session.close()
@@ -97,7 +101,9 @@ class ChatRunService:
     ) -> PreparedChatRun:
         thread = await require_thread(self.repository, thread_id)
         messages = await self.repository.list_messages(thread_id)
-        assistant_message = _require_latest_assistant_message(messages, assistant_message_id)
+        assistant_message = _require_latest_assistant_message(
+            messages, assistant_message_id
+        )
         human_message = _human_before_message(messages, assistant_message)
         if human_message is None:
             raise HTTPException(
@@ -113,7 +119,9 @@ class ChatRunService:
         )
         await validate_document_scope(self.session, project_id, document_ids)
         if payload.document_ids is not None:
-            thread.document_ids_json = [str(document_id) for document_id in document_ids]
+            thread.document_ids_json = [
+                str(document_id) for document_id in document_ids
+            ]
 
         await self.repository.delete_messages([assistant_message])
         await self.session.commit()
@@ -133,7 +141,9 @@ class ChatRunService:
             context=_context_from_payload(
                 project_id=project_id,
                 document_ids=document_ids,
-                selection=_payload_selection_or_message_selection(payload, human_message),
+                selection=_payload_selection_or_message_selection(
+                    payload, human_message
+                ),
                 payload=payload,
             ),
         )
@@ -157,7 +167,9 @@ class ChatRunService:
         )
         await validate_document_scope(self.session, project_id, document_ids)
         if payload.document_ids is not None:
-            thread.document_ids_json = [str(document_id) for document_id in document_ids]
+            thread.document_ids_json = [
+                str(document_id) for document_id in document_ids
+            ]
         if thread.title is None:
             thread.title = default_thread_title(payload.message)
 
@@ -333,7 +345,11 @@ def _require_latest_human_message(
             detail="The target message is not a user message.",
         )
     latest_human = next(
-        (message for message in reversed(messages) if message.role == ChatMessageRole.human),
+        (
+            message
+            for message in reversed(messages)
+            if message.role == ChatMessageRole.human
+        ),
         None,
     )
     if latest_human is None or UUID(str(latest_human.id)) != message_id:

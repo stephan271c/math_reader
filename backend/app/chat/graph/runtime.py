@@ -38,5 +38,7 @@ async def close_pdf_chat_graph(app: FastAPI) -> None:
 async def get_pdf_chat_graph(request: Request) -> PdfChatGraph:
     graph = getattr(request.app.state, "pdf_chat_graph", None)
     if graph is None:
-        raise RuntimeError("PDF chat graph is not initialized. Did FastAPI lifespan run?")
+        raise RuntimeError(
+            "PDF chat graph is not initialized. Did FastAPI lifespan run?"
+        )
     return cast(PdfChatGraph, graph)

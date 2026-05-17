@@ -46,10 +46,14 @@ STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
 
 SelectionMode = Literal["earliest_acceptable", "best_composite"]
 ScanMode = Literal["earliest", "best"]
-MatchResultType = Literal["matched", "covered", "missing", "truncated_like", "type_mismatch"]
+MatchResultType = Literal[
+    "matched", "covered", "missing", "truncated_like", "type_mismatch"
+]
 MatchQuality = Literal["exact", "covered", "none"]
 ReferenceAnalysisStatus = Literal["ok", "unavailable"]
-ReferenceSignatureCategory = Literal["target_statement", "target_equation", "raw_presence"]
+ReferenceSignatureCategory = Literal[
+    "target_statement", "target_equation", "raw_presence"
+]
 
 
 def canonicalize_type(raw: Any) -> str:
@@ -125,7 +129,10 @@ class MatchScores:
     token_precision: float
 
     def as_dict(self, precision: int = 4) -> dict[str, float]:
-        return {field.name: round(getattr(self, field.name), precision) for field in fields(self)}
+        return {
+            field.name: round(getattr(self, field.name), precision)
+            for field in fields(self)
+        }
 
     @staticmethod
     def perfect() -> "MatchScores":
@@ -149,7 +156,6 @@ class GoldStatement:
 class GoldPaper:
     statements: tuple[GoldStatement, ...]
     ref_objects: tuple[dict[str, Any], ...] = field(default_factory=tuple)
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,7 +304,11 @@ class ReferenceSummary:
 
     def to_dict(self) -> dict[str, int | float]:
         recall = (self.found_total / self.gold_total) if self.gold_total else 1.0
-        link_recall = (self.correct_link_total / self.gold_link_total) if self.gold_link_total else 1.0
+        link_recall = (
+            (self.correct_link_total / self.gold_link_total)
+            if self.gold_link_total
+            else 1.0
+        )
         return {
             "statements_total": self.statements_total,
             "statements_with_gold_refs": self.statements_with_gold_refs,
@@ -363,7 +373,9 @@ class MatchResult:
             "result": self.result,
             "reason": self.reason,
             "match_quality": self.match_quality,
-            "coverage_metrics": self.coverage_metrics.to_dict() if self.coverage_metrics else None,
+            "coverage_metrics": self.coverage_metrics.to_dict()
+            if self.coverage_metrics
+            else None,
             "recovered_out_of_window": self.recovered_out_of_window,
             "best_same_type_candidate": self.best_same_type_candidate.to_dict()
             if self.best_same_type_candidate
@@ -371,7 +383,9 @@ class MatchResult:
             "best_cross_type_candidate": self.best_cross_type_candidate.to_dict()
             if self.best_cross_type_candidate
             else None,
-            "reference_comparison": self.reference_comparison.to_dict() if self.reference_comparison else None,
+            "reference_comparison": self.reference_comparison.to_dict()
+            if self.reference_comparison
+            else None,
         }
 
 
@@ -457,7 +471,9 @@ class VerificationReport:
             "parse_warnings": self.parse_warnings,
             "matches": [match.to_dict() for match in self.matches],
             "report_path": self.report_path,
-            "reference_analysis": self.reference_analysis.to_dict() if self.reference_analysis else None,
+            "reference_analysis": self.reference_analysis.to_dict()
+            if self.reference_analysis
+            else None,
         }
 
 

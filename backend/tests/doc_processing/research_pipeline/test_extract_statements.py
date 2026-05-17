@@ -16,7 +16,10 @@ from doc_processing.research_pipeline.s02_tex_extract.extract_statements_from_te
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from doc_processing.latex_utils.statement_text import line_number_from_pos, line_positions
+from doc_processing.latex_utils.statement_text import (
+    line_number_from_pos,
+    line_positions,
+)
 
 
 class ExtractStatementsTests(unittest.TestCase):
@@ -112,7 +115,10 @@ class ExtractStatementsTests(unittest.TestCase):
         )
         statements = parse_statements(tex, Path("paper.tex"))
         self.assertEqual(len(statements), 3)
-        self.assertEqual([item["type"] for item in statements], ["notation", "algorithm", "observation"])
+        self.assertEqual(
+            [item["type"] for item in statements],
+            ["notation", "algorithm", "observation"],
+        )
         self.assertEqual([item["statement"] for item in statements], ["N.", "A.", "O."])
 
     def test_shorthand_theorem_end_does_not_swallow_following_env(self) -> None:
@@ -123,8 +129,13 @@ class ExtractStatementsTests(unittest.TestCase):
         )
         statements = parse_statements(tex, Path("paper.tex"))
         self.assertEqual(len(statements), 3)
-        self.assertEqual([item["type"] for item in statements], ["theorem", "definition", "theorem"])
-        self.assertEqual([item["statement"] for item in statements], ["A theorem.", "A definition.", "Another theorem."])
+        self.assertEqual(
+            [item["type"] for item in statements], ["theorem", "definition", "theorem"]
+        )
+        self.assertEqual(
+            [item["statement"] for item in statements],
+            ["A theorem.", "A definition.", "Another theorem."],
+        )
 
     def test_bracket_header_not_used_as_label(self) -> None:
         tex = r"\begin{theorem}[Fixture Attribution]\label{thm:g}Text.\end{theorem}"
@@ -178,7 +189,9 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(statements[0]["label"], "t:1")
 
     def test_custom_newmdtheoremenv_env_is_parsed(self) -> None:
-        tex = "\\newmdtheoremenv{teor}{Theorem}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        tex = (
+            "\\newmdtheoremenv{teor}{Theorem}\\begin{teor}\\label{t:1}Body.\\end{teor}"
+        )
         env_names, env_to_type = discover_statement_environments({"paper.tex": tex})
         statements = parse_statements(
             tex,
@@ -192,7 +205,9 @@ class ExtractStatementsTests(unittest.TestCase):
 
     def test_statement_emits_source_file_rel(self) -> None:
         tex = r"\begin{theorem}\label{thm:x}Body.\end{theorem}"
-        statements = parse_statements(tex, Path("subdir/paper.tex"), source_file_rel="subdir/paper.tex")
+        statements = parse_statements(
+            tex, Path("subdir/paper.tex"), source_file_rel="subdir/paper.tex"
+        )
         self.assertEqual(statements[0]["source_file"], "paper.tex")
         self.assertEqual(statements[0]["source_file_rel"], "subdir/paper.tex")
 
@@ -406,13 +421,17 @@ class ReferenceLinkingTests(unittest.TestCase):
         tex = "\\begin{remark}By \\\\cite{stacks-project}.\\end{remark}\n"
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)
-            (source_dir / "main.bbl").write_text(r"\\entry{fixture-biblatex-entry}{misc}{}{}", encoding="utf-8")
+            (source_dir / "main.bbl").write_text(
+                r"\\entry{fixture-biblatex-entry}{misc}{}{}", encoding="utf-8"
+            )
             registry = extract_bibliography_registry(
                 source_dir,
                 tex_contents={"main.tex": ""},
                 aux_bib_key_to_marker={},
             )
-        statements, ref_objects = self._link(tex, bibliography_registry=registry, aux_bib_key_to_marker={})
+        statements, ref_objects = self._link(
+            tex, bibliography_registry=registry, aux_bib_key_to_marker={}
+        )
         ref = statements[0]["references"][0]
         self.assertEqual(ref["target_collection"], "ref_objects")
         self.assertEqual(ref["target_index"], 0)
@@ -420,7 +439,9 @@ class ReferenceLinkingTests(unittest.TestCase):
         self.assertEqual(ref_objects[0]["bib_key"], "fixture-biblatex-entry")
         self.assertEqual(ref_objects[0]["provenance"], "source_registry")
 
-    def test_citation_semantic_links_to_aux_bibliography_object_when_registry_missing(self) -> None:
+    def test_citation_semantic_links_to_aux_bibliography_object_when_registry_missing(
+        self,
+    ) -> None:
         tex = "\\begin{remark}By \\\\cite{stacks-project}.\\end{remark}\n"
         statements, ref_objects = self._link(
             tex,
@@ -436,9 +457,13 @@ class ReferenceLinkingTests(unittest.TestCase):
         self.assertEqual(ref_objects[0]["source_file_rel"], "_aux")
         self.assertEqual(ref_objects[0]["provenance"], "aux_bibcite")
 
-    def test_eqref_command_links_to_aux_equation_object_when_missing_in_source(self) -> None:
+    def test_eqref_command_links_to_aux_equation_object_when_missing_in_source(
+        self,
+    ) -> None:
         tex = "\\begin{remark}By \\\\eqref{eq:aux}.\\end{remark}\n"
-        statements, ref_objects = self._link(tex, aux_label_to_number={"eq:aux": "3.14"})
+        statements, ref_objects = self._link(
+            tex, aux_label_to_number={"eq:aux": "3.14"}
+        )
         ref = statements[0]["references"][0]
         self.assertEqual(ref["target_collection"], "ref_objects")
         self.assertEqual(ref["target_index"], 0)
@@ -470,7 +495,9 @@ class ReferenceLinkingTests(unittest.TestCase):
 
     def test_gold_profile_disables_generic_bracket_citations(self) -> None:
         text = "Intervals like [a,b], [0,T], [-1,0], [T] should not become citations."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         semantic = [ref for ref in refs if ref["kind"] == "semantic"]
         self.assertEqual(semantic, [])
 
@@ -478,52 +505,70 @@ class ReferenceLinkingTests(unittest.TestCase):
         text = "See [12] and [smith24]."
         refs = extract_references_from_text(
             text,
-            reference_policy=ReferencePolicy(profile="legacy", enable_bracket_citations=True, textual_absolute_mode="legacy"),
+            reference_policy=ReferencePolicy(
+                profile="legacy",
+                enable_bracket_citations=True,
+                textual_absolute_mode="legacy",
+            ),
         )
         semantic_raw = sorted(ref["raw"] for ref in refs if ref["kind"] == "semantic")
         self.assertEqual(semantic_raw, ["[12]", "[smith24]"])
 
     def test_cite_command_still_parsed_in_gold_profile(self) -> None:
         text = r"By \cite{smith24}."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         semantic_raw = [ref["raw"] for ref in refs if ref["kind"] == "semantic"]
         self.assertEqual(semantic_raw, [r"\cite{smith24}"])
 
     def test_guarded_textual_mode_masks_cite_optional_argument(self) -> None:
         text = r"\cite[Theorem 3.1]{foo} and Theorem 4.2."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertIn("Theorem 4.2", absolute_raw)
         self.assertNotIn("Theorem 3.1", absolute_raw)
 
     def test_guarded_textual_mode_rejects_low_confidence_label(self) -> None:
         text = "By Theorem 1], we conclude."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertEqual(absolute_raw, [])
 
     def test_guarded_textual_mode_does_not_truncate_hyphenated_ref_args(self) -> None:
         text = r"See \ref{defn:3-parameter-labelings}."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertEqual(absolute_raw, [r"\ref{defn:3-parameter-labelings}"])
 
     def test_guarded_textual_mode_accepts_integer_label(self) -> None:
         text = "By Theorem 12 we conclude."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertIn("Theorem 12", absolute_raw)
 
     def test_guarded_textual_mode_keeps_grouped_assumption_range_raw(self) -> None:
         text = "Under Assumptions 1-3 we conclude."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertIn("Assumptions 1-3", absolute_raw)
         self.assertNotIn("Assumptions 1", absolute_raw)
 
     def test_guarded_textual_mode_keeps_grouped_decimal_range_raw(self) -> None:
         text = "Assumptions 1.1-1.4 and Theorems 2.1 and 2.2 are in force."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertIn("Assumptions 1.1-1.4", absolute_raw)
         self.assertIn("Theorems 2.1 and 2.2", absolute_raw)
@@ -531,11 +576,15 @@ class ReferenceLinkingTests(unittest.TestCase):
 
     def test_guarded_textual_mode_extracts_algorithm_surface_reference(self) -> None:
         text = "By Algorithm 1 we conclude."
-        refs = extract_references_from_text(text, reference_policy=ReferencePolicy(profile="gold"))
+        refs = extract_references_from_text(
+            text, reference_policy=ReferencePolicy(profile="gold")
+        )
         absolute_raw = [ref["raw"] for ref in refs if ref["kind"] == "absolute"]
         self.assertIn("Algorithm 1", absolute_raw)
 
-    def test_equation_surface_extractor_supports_system_and_appendix_labels(self) -> None:
+    def test_equation_surface_extractor_supports_system_and_appendix_labels(
+        self,
+    ) -> None:
         refs = extract_references_from_text(
             "System (2.1) follows from (A.1) and (B.6).",
             reference_policy=ReferencePolicy(profile="gold"),

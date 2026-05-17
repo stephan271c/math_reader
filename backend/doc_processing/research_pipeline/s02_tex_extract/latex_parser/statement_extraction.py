@@ -9,7 +9,9 @@ from typing import Any
 
 from doc_processing.latex_utils.core import LABEL_RE
 from doc_processing.latex_utils.environment_discovery import ALL_ENV_NAMES, ENV_TO_TYPE
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_verbatim
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_verbatim,
+)
 from doc_processing.latex_utils.statement_text import (
     extract_trailing_proof_with_offset,
     is_position_commented,
@@ -31,10 +33,18 @@ def parse_statements(
 ) -> list[dict]:
     """Parse all mathematical statements from LaTeX content."""
     statements: list[dict[str, Any]] = []
-    normalized = normalized_content if normalized_content is not None else normalize_shorthand_env_endings(tex_content)
+    normalized = (
+        normalized_content
+        if normalized_content is not None
+        else normalize_shorthand_env_endings(tex_content)
+    )
 
-    active_env_names = statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
-    active_env_to_type = statement_env_to_type if statement_env_to_type is not None else ENV_TO_TYPE
+    active_env_names = (
+        statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
+    )
+    active_env_to_type = (
+        statement_env_to_type if statement_env_to_type is not None else ENV_TO_TYPE
+    )
     env_pattern = "|".join(re.escape(name) for name in active_env_names)
     pattern = re.compile(
         r"\\begin\{(" + env_pattern + r")(\*?)\}"
@@ -75,7 +85,9 @@ def parse_statements(
         line_num = get_line_number(match.start())
         line_end = get_line_number(match.end())
 
-        statement_text, proof_text, inline_proof_offset = split_statement_and_proof_with_offset(content)
+        statement_text, proof_text, inline_proof_offset = (
+            split_statement_and_proof_with_offset(content)
+        )
         statement_labels = [
             label
             for raw_label in LABEL_RE.findall(statement_text)
@@ -91,13 +103,20 @@ def parse_statements(
 
         trailing_proof_span: tuple[int, int] | None = None
         if proof_text is None:
-            next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized)
+            next_start = (
+                matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized)
+            )
             trailing_segment = normalized[match.end() : next_start]
-            trailing_proof, trailing_cut = extract_trailing_proof_with_offset(trailing_segment)
+            trailing_proof, trailing_cut = extract_trailing_proof_with_offset(
+                trailing_segment
+            )
             if trailing_proof is not None and trailing_cut is not None:
                 proof_text = trailing_proof
                 proof_abs_start = match.end() + trailing_cut
-                trailing_proof_span = (proof_abs_start, proof_abs_start + len(trailing_proof))
+                trailing_proof_span = (
+                    proof_abs_start,
+                    proof_abs_start + len(trailing_proof),
+                )
 
         proof_span: tuple[int, int] | None = None
         if inline_proof_offset is not None and proof_text is not None:
@@ -127,10 +146,16 @@ def parse_statements(
     return statements
 
 
-def _collect_blocked_spans(statements: list[dict[str, Any]]) -> dict[str, list[tuple[int, int]]]:
+def _collect_blocked_spans(
+    statements: list[dict[str, Any]],
+) -> dict[str, list[tuple[int, int]]]:
     blocked: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for stmt in statements:
-        source_file = stmt.get("_source_file_rel") or stmt.get("source_file_rel") or stmt.get("source_file")
+        source_file = (
+            stmt.get("_source_file_rel")
+            or stmt.get("source_file_rel")
+            or stmt.get("source_file")
+        )
         if not isinstance(source_file, str):
             continue
         span = stmt.get("_statement_span")

@@ -1,7 +1,16 @@
 from doc_processing.extraction.contracts import ExtractionConfig
-from project_paths import DATA_ROOT, PROJECT_ROOT, PROMPTS_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT, WORKSPACE_ROOT
+from project_paths import (
+    DATA_ROOT,
+    PROJECT_ROOT,
+    PROMPTS_ROOT,
+    PROCESSED_OUTPUT_ROOT,
+    REPORTS_ROOT,
+    WORKSPACE_ROOT,
+)
 from doc_processing.statement_verifier.cli import build_parser as build_verifier_parser
-from doc_processing.statement_verifier.policy_eval import build_parser as build_policy_eval_parser
+from doc_processing.statement_verifier.policy_eval import (
+    build_parser as build_policy_eval_parser,
+)
 
 
 def test_project_roots_are_stable() -> None:
@@ -23,5 +32,11 @@ def test_cli_defaults_point_to_workspace_roots() -> None:
 
     policy_eval_parser = build_policy_eval_parser()
     assert policy_eval_parser.get_default("data_dir") == DATA_ROOT / "1-100"
-    assert policy_eval_parser.get_default("processed_dir") == PROCESSED_OUTPUT_ROOT / "1-100"
-    assert policy_eval_parser.get_default("output_json") == REPORTS_ROOT / "statement_verifier" / "1-100" / "policy_evaluation.json"
+    assert (
+        policy_eval_parser.get_default("processed_dir")
+        == PROCESSED_OUTPUT_ROOT / "1-100"
+    )
+    assert (
+        policy_eval_parser.get_default("output_json")
+        == REPORTS_ROOT / "statement_verifier" / "1-100" / "policy_evaluation.json"
+    )

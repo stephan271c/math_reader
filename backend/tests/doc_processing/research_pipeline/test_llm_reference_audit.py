@@ -20,19 +20,13 @@ from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit 
 class OpenRouterReferenceAuditTests(unittest.TestCase):
     def _setup_part_tree(self, root: Path) -> tuple[Path, Path, Path]:
         model_dir = (
-            root
-            / "processed_output"
-            / "1-100"
-            / "1234.56789"
-            / "llm_output"
-            / "GLM-5"
+            root / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "GLM-5"
         )
         model_dir.mkdir(parents=True, exist_ok=True)
         part_file = model_dir / "1234.56789_part_001.json"
         part_file.write_text("{}", encoding="utf-8")
         prompt_file = root / "prompt.md"
         prompt_file.write_text("system prompt", encoding="utf-8")
-        llm_output_dir = model_dir.parent
         return model_dir, part_file, prompt_file
 
     def test_collect_source_part_files_discovers_supported_inputs(self) -> None:
@@ -43,7 +37,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             paper_dir = llm_output_dir.parent
 
             collected_from_root = collect_source_part_files([root], "GLM-5")
-            collected_from_llm_output = collect_source_part_files([llm_output_dir], "GLM-5")
+            collected_from_llm_output = collect_source_part_files(
+                [llm_output_dir], "GLM-5"
+            )
             collected_from_model_dir = collect_source_part_files([model_dir], "GLM-5")
             collected_from_file = collect_source_part_files([part_file], "GLM-5")
             collected_from_paper = collect_source_part_files([paper_dir], "GLM-5")
@@ -59,11 +55,15 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             model_dir, part_file, _ = self._setup_part_tree(root)
-            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
             audit_path.parent.mkdir(parents=True, exist_ok=True)
             audit_path.write_text("{}", encoding="utf-8")
 
-            self.assertEqual(audit_path.name, "1234.56789_part_001.reference_audit.json")
+            self.assertEqual(
+                audit_path.name, "1234.56789_part_001.reference_audit.json"
+            )
             discovered = list(iter_llm_part_json_files(model_dir.parent))
             self.assertEqual(discovered, [part_file])
 
@@ -74,11 +74,20 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             "system_number": "3.2",
             "statement": "A statement.",
             "proof": None,
-            "references": [{"raw": "Assumption 3.1", "kind": "absolute", "citation": None, "target": "3.1"}],
+            "references": [
+                {
+                    "raw": "Assumption 3.1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "3.1",
+                }
+            ],
         }
 
         name = build_statement_name(statement, "paper_part_001.json", 4)
-        payload = build_statement_request_payload(Path("paper_part_001.json"), statement, 4)
+        payload = build_statement_request_payload(
+            Path("paper_part_001.json"), statement, 4
+        )
 
         self.assertEqual(name, "Remark 3.2")
         self.assertEqual(payload["statement_name"], "Remark 3.2")
@@ -87,7 +96,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         self.assertIsNone(payload["proof"])
         self.assertEqual(payload["references"][0]["target"], "3.1")
 
-    def test_process_files_async_writes_aggregate_and_preserves_parse_failures(self) -> None:
+    def test_process_files_async_writes_aggregate_and_preserves_parse_failures(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _, part_file, prompt_file = self._setup_part_tree(root)
@@ -100,7 +111,14 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         "system_number": "3.2",
                         "statement": "First statement.",
                         "proof": None,
-                        "references": [{"raw": "Assumption 3.1", "kind": "absolute", "citation": None, "target": "3.1"}],
+                        "references": [
+                            {
+                                "raw": "Assumption 3.1",
+                                "kind": "absolute",
+                                "citation": None,
+                                "target": "3.1",
+                            }
+                        ],
                     },
                     "invalid",
                     {
@@ -117,7 +135,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             success_completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -131,7 +153,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             }
             parse_failure_completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},
+                "usage": {
+                    "prompt_tokens": 7,
+                    "completion_tokens": 5,
+                    "total_tokens": 12,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -147,7 +173,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 ),
                 patch(
                     "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
-                    new=AsyncMock(side_effect=[success_completion, parse_failure_completion]),
+                    new=AsyncMock(
+                        side_effect=[success_completion, parse_failure_completion]
+                    ),
                 ),
             ):
                 stats = asyncio.run(
@@ -173,14 +201,18 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(stats.statements_failed, 1)
             self.assertEqual(stats.invalid_source_entries, 1)
 
-            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
             written = json.loads(audit_path.read_text(encoding="utf-8"))
             self.assertEqual(written["total_statements"], 3)
             self.assertEqual(written["attempted_statements"], 2)
             self.assertEqual(written["success_count"], 1)
             self.assertEqual(written["error_count"], 1)
             self.assertEqual(written["invalid_source_entries"], 1)
-            self.assertEqual([item["statement_index"] for item in written["results"]], [0, 2])
+            self.assertEqual(
+                [item["statement_index"] for item in written["results"]], [0, 2]
+            )
             self.assertEqual(written["results"][0]["response"][0]["target"], "3.1")
             self.assertIsNone(written["results"][1]["request"]["statement"])
             self.assertEqual(written["results"][1]["request"]["proof"], "By Theorem 2.")
@@ -209,7 +241,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             }
             part_file.write_text(json.dumps(payload), encoding="utf-8")
 
-            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
             audit_path.parent.mkdir(parents=True, exist_ok=True)
             audit_path.write_text("{}", encoding="utf-8")
 
@@ -232,7 +266,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
                 "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
             }
             with (
@@ -263,7 +301,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(forced_stats.parts_processed, 1)
             self.assertEqual(forced_stats.parts_skipped, 0)
 
-    def test_process_files_async_batches_multiple_statements_by_character_limit(self) -> None:
+    def test_process_files_async_batches_multiple_statements_by_character_limit(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _, part_file, prompt_file = self._setup_part_tree(root)
@@ -300,7 +340,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             first_batch_completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21},
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 9,
+                    "total_tokens": 21,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -309,11 +353,23 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                                 [
                                     {
                                         "statement_index": 0,
-                                        "references": [{"raw": "Assumption 1.0", "kind": "absolute", "target": "1.0"}],
+                                        "references": [
+                                            {
+                                                "raw": "Assumption 1.0",
+                                                "kind": "absolute",
+                                                "target": "1.0",
+                                            }
+                                        ],
                                     },
                                     {
                                         "statement_index": 1,
-                                        "references": [{"raw": "Lemma 0.9", "kind": "absolute", "target": "0.9"}],
+                                        "references": [
+                                            {
+                                                "raw": "Lemma 0.9",
+                                                "kind": "absolute",
+                                                "target": "0.9",
+                                            }
+                                        ],
                                     },
                                 ]
                             )
@@ -323,7 +379,11 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             }
             second_batch_completion = {
                 "model": "GLM-5",
-                "usage": {"prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10},
+                "usage": {
+                    "prompt_tokens": 6,
+                    "completion_tokens": 4,
+                    "total_tokens": 10,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -332,7 +392,13 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                                 [
                                     {
                                         "statement_index": 2,
-                                        "references": [{"raw": "Theorem 0.8", "kind": "absolute", "target": "0.8"}],
+                                        "references": [
+                                            {
+                                                "raw": "Theorem 0.8",
+                                                "kind": "absolute",
+                                                "target": "0.8",
+                                            }
+                                        ],
                                     }
                                 ]
                             )
@@ -341,7 +407,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 ],
             }
 
-            send_mock = AsyncMock(side_effect=[first_batch_completion, second_batch_completion])
+            send_mock = AsyncMock(
+                side_effect=[first_batch_completion, second_batch_completion]
+            )
             with (
                 patch(
                     "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
@@ -377,18 +445,33 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             first_request = json.loads(send_mock.await_args_list[0].args[1])
             second_request = json.loads(send_mock.await_args_list[1].args[1])
-            self.assertEqual([item["statement_index"] for item in first_request["statements"]], [0, 1])
-            self.assertEqual([item["statement_index"] for item in second_request["statements"]], [2])
+            self.assertEqual(
+                [item["statement_index"] for item in first_request["statements"]],
+                [0, 1],
+            )
+            self.assertEqual(
+                [item["statement_index"] for item in second_request["statements"]], [2]
+            )
 
             first_prompt = send_mock.await_args_list[0].args[2]
             self.assertIn('JSON object with a "statements" array', first_prompt)
 
-            audit_path = llm_output_path_for_reference_audit(part_file, "reference-audit-GLM-5")
+            audit_path = llm_output_path_for_reference_audit(
+                part_file, "reference-audit-GLM-5"
+            )
             written = json.loads(audit_path.read_text(encoding="utf-8"))
-            self.assertEqual([item["statement_index"] for item in written["results"]], [0, 1, 2])
-            self.assertEqual(written["results"][0]["audited_references"][0]["target"], "1.0")
-            self.assertEqual(written["results"][1]["audited_references"][0]["target"], "0.9")
-            self.assertEqual(written["results"][2]["audited_references"][0]["target"], "0.8")
+            self.assertEqual(
+                [item["statement_index"] for item in written["results"]], [0, 1, 2]
+            )
+            self.assertEqual(
+                written["results"][0]["audited_references"][0]["target"], "1.0"
+            )
+            self.assertEqual(
+                written["results"][1]["audited_references"][0]["target"], "0.9"
+            )
+            self.assertEqual(
+                written["results"][2]["audited_references"][0]["target"], "0.8"
+            )
 
 
 if __name__ == "__main__":

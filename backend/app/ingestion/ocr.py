@@ -35,7 +35,9 @@ class DocumentOcrService:
         try:
             source_pdf = await self._load_source_pdf(document_id)
             await self.runtime_manager.ensure_runtime_async()
-            markdown, blocks = await asyncio.to_thread(self._run_ocr_with_tempfile, source_pdf)
+            markdown, blocks = await asyncio.to_thread(
+                self._run_ocr_with_tempfile, source_pdf
+            )
             await self._store_success(document_id, markdown, blocks, source_pdf)
         except Exception:
             await self._mark_failed(document_id)
@@ -48,7 +50,9 @@ class DocumentOcrService:
             if document is None:
                 raise ValueError(f"Document {document_id} was not found.")
             if document.artifact is None or document.artifact.source_pdf is None:
-                raise ValueError(f"Document {document_id} does not have source PDF bytes.")
+                raise ValueError(
+                    f"Document {document_id} does not have source PDF bytes."
+                )
             return document.artifact.source_pdf
 
     def _run_ocr_with_tempfile(self, source_pdf: bytes) -> tuple[str, dict | list]:

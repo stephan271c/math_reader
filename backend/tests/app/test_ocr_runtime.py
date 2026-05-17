@@ -9,7 +9,9 @@ from app.ingestion.runtime import OcrRuntimeManager
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, payload: dict | None = None, text: str = "") -> None:
+    def __init__(
+        self, status_code: int, payload: dict | None = None, text: str = ""
+    ) -> None:
         self.status_code = status_code
         self._payload = payload or {}
         self.text = text
@@ -34,16 +36,23 @@ def test_ocr_runtime_manager_builds_runs_and_waits(monkeypatch) -> None:
         if command[:2] == ["docker", "version"]:
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="missing image")
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="missing image"
+            )
         if command[0] == "bash":
             return subprocess.CompletedProcess(command, 0, stdout="built", stderr="")
         if command[:3] == ["docker", "container", "inspect"]:
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="missing container")
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="missing container"
+            )
         if command[:2] == ["docker", "run"]:
-            return subprocess.CompletedProcess(command, 0, stdout="container-id", stderr="")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="container-id", stderr=""
+            )
         raise AssertionError(f"Unexpected command: {command}")
 
     get_calls: list[str] = []
+
     def fake_get(url: str, timeout: int):
         get_calls.append(url)
         if len(get_calls) == 1:
@@ -72,7 +81,9 @@ def test_ocr_runtime_manager_builds_runs_and_waits(monkeypatch) -> None:
     manager.ensure_runtime()
 
     assert ["docker", "version"] in commands
-    run_command = next(command for command in commands if command[:2] == ["docker", "run"])
+    run_command = next(
+        command for command in commands if command[:2] == ["docker", "run"]
+    )
     assert "--gpus" in run_command
     assert run_command[run_command.index("--gpus") + 1] == "all"
     assert get_calls == [
@@ -132,7 +143,9 @@ def test_ocr_runtime_manager_starts_existing_stopped_container(monkeypatch) -> N
     assert any(command[:2] == ["docker", "start"] for command in commands)
 
 
-def test_ocr_runtime_manager_recreates_existing_container_without_gpu(monkeypatch) -> None:
+def test_ocr_runtime_manager_recreates_existing_container_without_gpu(
+    monkeypatch,
+) -> None:
     commands: list[list[str]] = []
     get_calls = 0
 
@@ -152,7 +165,9 @@ def test_ocr_runtime_manager_recreates_existing_container_without_gpu(monkeypatc
         if command[:3] == ["docker", "rm", "-f"]:
             return subprocess.CompletedProcess(command, 0, stdout="removed", stderr="")
         if command[:2] == ["docker", "run"]:
-            return subprocess.CompletedProcess(command, 0, stdout="container-id", stderr="")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="container-id", stderr=""
+            )
         raise AssertionError(f"Unexpected command: {command}")
 
     def raise_once_then_ready():
@@ -182,11 +197,15 @@ def test_ocr_runtime_manager_recreates_existing_container_without_gpu(monkeypatc
     manager.ensure_runtime()
 
     assert any(command[:3] == ["docker", "rm", "-f"] for command in commands)
-    run_command = next(command for command in commands if command[:2] == ["docker", "run"])
+    run_command = next(
+        command for command in commands if command[:2] == ["docker", "run"]
+    )
     assert run_command[run_command.index("--gpus") + 1] == "all"
 
 
-def test_ocr_runtime_manager_reuses_ready_runtime_before_managing_container(monkeypatch) -> None:
+def test_ocr_runtime_manager_reuses_ready_runtime_before_managing_container(
+    monkeypatch,
+) -> None:
     commands: list[list[str]] = []
 
     def fake_run(command, capture_output=True, text=True, check=False):
@@ -214,7 +233,9 @@ def test_ocr_runtime_manager_reuses_ready_runtime_before_managing_container(monk
     assert commands == []
 
 
-def test_ocr_runtime_manager_can_skip_generation_probe_for_app_startup(monkeypatch) -> None:
+def test_ocr_runtime_manager_can_skip_generation_probe_for_app_startup(
+    monkeypatch,
+) -> None:
     commands: list[list[str]] = []
 
     def fake_run(command, capture_output=True, text=True, check=False):

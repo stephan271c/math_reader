@@ -13,12 +13,7 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
     def _paper_paths(self, root: Path, bucket: str, paper_id: str) -> tuple[Path, Path]:
         data_paper_dir = root / "data" / bucket / paper_id
         model_dir = (
-            root
-            / "processed_output"
-            / bucket
-            / paper_id
-            / "llm_output"
-            / "GLM-5"
+            root / "processed_output" / bucket / paper_id / "llm_output" / "GLM-5"
         )
         data_paper_dir.mkdir(parents=True, exist_ok=True)
         model_dir.mkdir(parents=True, exist_ok=True)
@@ -44,7 +39,12 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
 
     def _write_part(self, model_dir: Path, paper_id: str, response: list[dict]) -> Path:
         part_file = model_dir / f"{paper_id}_part_001.json"
-        payload = {"source_file": "dummy.md", "model": "GLM-5", "reasoning": [], "response": response}
+        payload = {
+            "source_file": "dummy.md",
+            "model": "GLM-5",
+            "reasoning": [],
+            "response": response,
+        }
         part_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return part_file
 
@@ -66,7 +66,9 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             reference_analysis=True,
         )
 
-    def test_reference_analysis_counts_statement_mention_and_link_separately(self) -> None:
+    def test_reference_analysis_counts_statement_mention_and_link_separately(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paper_id = "9999.10001"
@@ -75,14 +77,26 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 data_dir,
                 paper_id,
                 [
-                    {"type": "lemma", "label": "L1", "statement": "Lemma target statement.", "line_number": 1, "references": []},
+                    {
+                        "type": "lemma",
+                        "label": "L1",
+                        "statement": "Lemma target statement.",
+                        "line_number": 1,
+                        "references": [],
+                    },
                     {
                         "type": "theorem",
                         "label": "T1",
                         "statement": "Theorem referencing lemma target.",
                         "line_number": 2,
                         "references": [
-                            {"raw": "\\ref{lem:L1}", "kind": "absolute", "target": "1", "target_collection": "statements", "target_index": 0}
+                            {
+                                "raw": "\\ref{lem:L1}",
+                                "kind": "absolute",
+                                "target": "1",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
                         ],
                     },
                 ],
@@ -92,23 +106,35 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 paper_id,
                 [
                     {"type": "lemma", "statement": "Lemma target statement."},
-                    {"type": "theorem", "statement": "Theorem referencing lemma target."},
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem referencing lemma target.",
+                    },
                 ],
             )
             self._write_resolved(
                 model_dir,
                 [
-                    {"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []},
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [],
+                    },
                     {
                         "index": 1,
                         "part_file": part_file.name,
                         "part_statement_index": 1,
-                        "references": [{"raw": "Lemma 1", "kind": "absolute", "resolved_index": 0}],
+                        "references": [
+                            {"raw": "Lemma 1", "kind": "absolute", "resolved_index": 0}
+                        ],
                     },
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(report["reference_analysis"]["status"], "ok")
             self.assertEqual(ref_summary["gold_total"], 1)
@@ -118,7 +144,9 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self.assertEqual(ref_summary["missing_total"], 0)
             self.assertEqual(ref_summary["missing_link_total"], 0)
 
-    def test_reference_analysis_detects_correct_mention_but_wrong_statement_link(self) -> None:
+    def test_reference_analysis_detects_correct_mention_but_wrong_statement_link(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paper_id = "9999.10002"
@@ -127,16 +155,32 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 data_dir,
                 paper_id,
                 [
-                    {"type": "lemma", "statement": "Lemma A.", "line_number": 1, "references": []},
+                    {
+                        "type": "lemma",
+                        "statement": "Lemma A.",
+                        "line_number": 1,
+                        "references": [],
+                    },
                     {
                         "type": "theorem",
                         "statement": "Theorem with reference.",
                         "line_number": 2,
                         "references": [
-                            {"raw": "Lemma A", "kind": "absolute", "target": "1", "target_collection": "statements", "target_index": 0}
+                            {
+                                "raw": "Lemma A",
+                                "kind": "absolute",
+                                "target": "1",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
                         ],
                     },
-                    {"type": "lemma", "statement": "Lemma B.", "line_number": 3, "references": []},
+                    {
+                        "type": "lemma",
+                        "statement": "Lemma B.",
+                        "line_number": 3,
+                        "references": [],
+                    },
                 ],
             )
             part_file = self._write_part(
@@ -151,18 +195,32 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self._write_resolved(
                 model_dir,
                 [
-                    {"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []},
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [],
+                    },
                     {
                         "index": 1,
                         "part_file": part_file.name,
                         "part_statement_index": 1,
-                        "references": [{"raw": "Lemma 1", "kind": "absolute", "resolved_index": 2}],
+                        "references": [
+                            {"raw": "Lemma 1", "kind": "absolute", "resolved_index": 2}
+                        ],
                     },
-                    {"index": 2, "part_file": part_file.name, "part_statement_index": 2, "references": []},
+                    {
+                        "index": 2,
+                        "part_file": part_file.name,
+                        "part_statement_index": 2,
+                        "references": [],
+                    },
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["found_total"], 1)
             self.assertEqual(ref_summary["missing_total"], 0)
@@ -183,11 +241,22 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "type": "remark",
                         "statement": "Remark with citation.",
                         "line_number": 1,
-                        "references": [{"raw": "[AB12]", "kind": "semantic", "target_collection": None, "target_index": None}],
+                        "references": [
+                            {
+                                "raw": "[AB12]",
+                                "kind": "semantic",
+                                "target_collection": None,
+                                "target_index": None,
+                            }
+                        ],
                     }
                 ],
             )
-            part_file = self._write_part(model_dir, paper_id, [{"type": "remark", "statement": "Remark with citation."}])
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "remark", "statement": "Remark with citation."}],
+            )
             self._write_resolved(
                 model_dir,
                 [
@@ -200,7 +269,9 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["gold_total"], 1)
             self.assertEqual(ref_summary["found_total"], 1)
@@ -221,11 +292,22 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "type": "remark",
                         "statement": "Remark with citation.",
                         "line_number": 1,
-                        "references": [{"raw": "[haka11]", "kind": "semantic", "target_collection": None, "target_index": None}],
+                        "references": [
+                            {
+                                "raw": "[haka11]",
+                                "kind": "semantic",
+                                "target_collection": None,
+                                "target_index": None,
+                            }
+                        ],
                     }
                 ],
             )
-            part_file = self._write_part(model_dir, paper_id, [{"type": "remark", "statement": "Remark with citation."}])
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "remark", "statement": "Remark with citation."}],
+            )
             self._write_resolved(
                 model_dir,
                 [
@@ -245,7 +327,9 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["found_total"], 1)
             self.assertEqual(ref_summary["missing_total"], 0)
@@ -264,11 +348,22 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "type": "remark",
                         "statement": "Remark with citation locator.",
                         "line_number": 1,
-                        "references": [{"raw": "[AB16, Thm. 1.6]", "kind": "semantic", "target_collection": None, "target_index": None}],
+                        "references": [
+                            {
+                                "raw": "[AB16, Thm. 1.6]",
+                                "kind": "semantic",
+                                "target_collection": None,
+                                "target_index": None,
+                            }
+                        ],
                     }
                 ],
             )
-            part_file = self._write_part(model_dir, paper_id, [{"type": "remark", "statement": "Remark with citation locator."}])
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "remark", "statement": "Remark with citation locator."}],
+            )
             self._write_resolved(
                 model_dir,
                 [
@@ -288,7 +383,9 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["found_total"], 1)
             self.assertEqual(ref_summary["missing_total"], 0)
@@ -302,21 +399,44 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 data_dir,
                 paper_id,
                 [
-                    {"type": "lemma", "statement": "Target lemma.", "line_number": 1, "references": []},
+                    {
+                        "type": "lemma",
+                        "statement": "Target lemma.",
+                        "line_number": 1,
+                        "references": [],
+                    },
                     {
                         "type": "theorem",
                         "statement": "Unmatched theorem statement.",
                         "line_number": 2,
                         "references": [
-                            {"raw": "Lemma 1", "kind": "absolute", "target": "1", "target_collection": "statements", "target_index": 0}
+                            {
+                                "raw": "Lemma 1",
+                                "kind": "absolute",
+                                "target": "1",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
                         ],
                     },
                 ],
             )
             part_file = self._write_part(model_dir, paper_id, [])
-            self._write_resolved(model_dir, [{"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []}])
+            self._write_resolved(
+                model_dir,
+                [
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [],
+                    }
+                ],
+            )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             theorem_diff = report["matches"][1]["reference_comparison"]
             self.assertEqual(theorem_diff["reason"], "source_statement_unmatched")
             self.assertEqual(theorem_diff["missing_total"], 1)
@@ -330,13 +450,30 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             statements_path = self._write_statements(
                 data_dir,
                 paper_id,
-                [{"type": "theorem", "statement": "Simple theorem.", "line_number": 1, "references": []}],
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Simple theorem.",
+                        "line_number": 1,
+                        "references": [],
+                    }
+                ],
             )
-            self._write_part(model_dir, paper_id, [{"type": "theorem", "statement": "Simple theorem."}])
+            self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "theorem", "statement": "Simple theorem."}],
+            )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             self.assertEqual(report["reference_analysis"]["status"], "unavailable")
-            self.assertTrue(report["reference_analysis"]["reason"].startswith("missing_resolved_report:"))
+            self.assertTrue(
+                report["reference_analysis"]["reason"].startswith(
+                    "missing_resolved_report:"
+                )
+            )
 
     def test_reference_analysis_marks_missing_resolved_statement_tuple(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -347,13 +484,24 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 data_dir,
                 paper_id,
                 [
-                    {"type": "lemma", "statement": "Target lemma.", "line_number": 1, "references": []},
+                    {
+                        "type": "lemma",
+                        "statement": "Target lemma.",
+                        "line_number": 1,
+                        "references": [],
+                    },
                     {
                         "type": "theorem",
                         "statement": "Theorem referencing target.",
                         "line_number": 2,
                         "references": [
-                            {"raw": "Lemma 1", "kind": "absolute", "target": "1", "target_collection": "statements", "target_index": 0}
+                            {
+                                "raw": "Lemma 1",
+                                "kind": "absolute",
+                                "target": "1",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
                         ],
                     },
                 ],
@@ -361,22 +509,34 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             part_file = self._write_part(
                 model_dir,
                 paper_id,
-                [{"type": "lemma", "statement": "Target lemma."}, {"type": "theorem", "statement": "Theorem referencing target."}],
+                [
+                    {"type": "lemma", "statement": "Target lemma."},
+                    {"type": "theorem", "statement": "Theorem referencing target."},
+                ],
             )
             self._write_resolved(
                 model_dir,
                 [
-                    {"index": 0, "part_file": part_file.name, "part_statement_index": 0, "references": []},
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [],
+                    },
                     {
                         "index": 1,
                         "part_file": part_file.name,
                         "part_statement_index": 99,
-                        "references": [{"raw": "Lemma 1", "kind": "absolute", "resolved_index": 0}],
+                        "references": [
+                            {"raw": "Lemma 1", "kind": "absolute", "resolved_index": 0}
+                        ],
                     },
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             theorem_diff = report["matches"][1]["reference_comparison"]
             self.assertEqual(theorem_diff["reason"], "resolved_statement_missing")
             self.assertEqual(theorem_diff["missing_total"], 1)
@@ -395,12 +555,30 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "type": "theorem",
                         "statement": "Theorem with equation reference.",
                         "line_number": 1,
-                        "references": [{"raw": "(2.1)", "kind": "absolute", "target_collection": "ref_objects", "target_index": 0}],
+                        "references": [
+                            {
+                                "raw": "(2.1)",
+                                "kind": "absolute",
+                                "target_collection": "ref_objects",
+                                "target_index": 0,
+                            }
+                        ],
                     }
                 ],
-                ref_objects=[{"index": 0, "object_type": "equation", "display_number": "2.1", "latex_label": "eq:main"}],
+                ref_objects=[
+                    {
+                        "index": 0,
+                        "object_type": "equation",
+                        "display_number": "2.1",
+                        "latex_label": "eq:main",
+                    }
+                ],
             )
-            part_file = self._write_part(model_dir, paper_id, [{"type": "theorem", "statement": "Theorem with equation reference."}])
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "theorem", "statement": "Theorem with equation reference."}],
+            )
             self._write_resolved(
                 model_dir,
                 [
@@ -412,14 +590,20 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                             {
                                 "raw": "(2.1)",
                                 "kind": "absolute",
-                                "equation_link": {"status": "linked_statement", "equation_labels": ["2.1"], "linked_statement_indices": [0]},
+                                "equation_link": {
+                                    "status": "linked_statement",
+                                    "equation_labels": ["2.1"],
+                                    "linked_statement_indices": [0],
+                                },
                             }
                         ],
                     }
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["found_total"], 1)
             self.assertEqual(ref_summary["gold_link_total"], 1)
@@ -438,12 +622,30 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "type": "theorem",
                         "statement": "Theorem with equation reference.",
                         "line_number": 1,
-                        "references": [{"raw": "(2.1)", "kind": "absolute", "target_collection": "ref_objects", "target_index": 0}],
+                        "references": [
+                            {
+                                "raw": "(2.1)",
+                                "kind": "absolute",
+                                "target_collection": "ref_objects",
+                                "target_index": 0,
+                            }
+                        ],
                     }
                 ],
-                ref_objects=[{"index": 0, "object_type": "equation", "display_number": "2.1", "latex_label": "eq:main"}],
+                ref_objects=[
+                    {
+                        "index": 0,
+                        "object_type": "equation",
+                        "display_number": "2.1",
+                        "latex_label": "eq:main",
+                    }
+                ],
             )
-            part_file = self._write_part(model_dir, paper_id, [{"type": "theorem", "statement": "Theorem with equation reference."}])
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "theorem", "statement": "Theorem with equation reference."}],
+            )
             self._write_resolved(
                 model_dir,
                 [
@@ -452,19 +654,30 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "part_file": part_file.name,
                         "part_statement_index": 0,
                         "references": [
-                            {"raw": "(2.1)", "kind": "absolute", "equation_link": {"status": "unresolved", "equation_labels": ["2.1"]}}
+                            {
+                                "raw": "(2.1)",
+                                "kind": "absolute",
+                                "equation_link": {
+                                    "status": "unresolved",
+                                    "equation_labels": ["2.1"],
+                                },
+                            }
                         ],
                     }
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["found_total"], 1)
             self.assertEqual(ref_summary["correct_link_total"], 0)
             self.assertEqual(ref_summary["missing_link_total"], 1)
 
-    def test_reference_analysis_counts_raw_equation_labels_as_mention_only(self) -> None:
+    def test_reference_analysis_counts_raw_equation_labels_as_mention_only(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paper_id = "9999.10012"
@@ -477,11 +690,22 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         "type": "theorem",
                         "statement": "Theorem with raw equation label.",
                         "line_number": 1,
-                        "references": [{"raw": "\\eqref{eq:foo}", "kind": "absolute", "target_collection": "statements", "target_index": 0}],
+                        "references": [
+                            {
+                                "raw": "\\eqref{eq:foo}",
+                                "kind": "absolute",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
+                        ],
                     }
                 ],
             )
-            part_file = self._write_part(model_dir, paper_id, [{"type": "theorem", "statement": "Theorem with raw equation label."}])
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [{"type": "theorem", "statement": "Theorem with raw equation label."}],
+            )
             self._write_resolved(
                 model_dir,
                 [
@@ -494,7 +718,9 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 ],
             )
 
-            report = self._verify(root=root, paper_id=paper_id, statements_path=statements_path)
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
             ref_summary = report["reference_analysis"]["summary"]
             self.assertEqual(ref_summary["gold_total"], 1)
             self.assertEqual(ref_summary["found_total"], 1)

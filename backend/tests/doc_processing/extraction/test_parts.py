@@ -56,12 +56,17 @@ def test_flatten_statement_payloads_assigns_indices_and_part_metadata() -> None:
     ]
 
 
-def test_flatten_statement_payloads_skips_payloads_with_missing_or_non_list_response() -> None:
+def test_flatten_statement_payloads_skips_payloads_with_missing_or_non_list_response() -> (
+    None
+):
     flattened = flatten_statement_payloads(
         [
             ("missing_response.json", {"source_file": "missing.md"}),
             ("object_response.json", {"source_file": "object.md", "response": {}}),
-            ("valid.json", {"source_file": "valid.md", "response": [{"statement": "A"}]}),
+            (
+                "valid.json",
+                {"source_file": "valid.md", "response": [{"statement": "A"}]},
+            ),
         ]
     )
 

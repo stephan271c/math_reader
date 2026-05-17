@@ -35,7 +35,11 @@ class PayloadNormalizationTests(unittest.TestCase):
             "source_file": "dummy.md",
             "raw_completion": {
                 "model": "openrouter/model-x",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
                 "choices": [
                     {
                         "finish_reason": "stop",
@@ -53,7 +57,9 @@ class PayloadNormalizationTests(unittest.TestCase):
         self.assertEqual(normalized["usage"]["total_tokens"], 30)
         self.assertEqual(normalized["finish_reason"], "stop")
         self.assertEqual(normalized["response"][0]["type"], "Lemma")
-        self.assertEqual(normalized["response"][0]["statement"], "If f is smooth, then f extends.")
+        self.assertEqual(
+            normalized["response"][0]["statement"], "If f is smooth, then f extends."
+        )
         self.assertTrue(normalized["reasoning"])
 
     def test_normalize_nvidia_output_shape(self) -> None:
@@ -92,8 +98,12 @@ class PayloadNormalizationTests(unittest.TestCase):
         self.assertEqual(entries[0]["type"], "Theorem")
 
     def test_parse_response_entries_accepts_string_and_list(self) -> None:
-        from_string = parse_response_entries('[{"type":"Lemma","statement":"A lemma."}]')
-        from_list = parse_response_entries([{"type": "Remark", "statement": "A remark."}])
+        from_string = parse_response_entries(
+            '[{"type":"Lemma","statement":"A lemma."}]'
+        )
+        from_list = parse_response_entries(
+            [{"type": "Remark", "statement": "A remark."}]
+        )
         self.assertEqual(from_string[0]["type"], "Lemma")
         self.assertEqual(from_list[0]["type"], "Remark")
 

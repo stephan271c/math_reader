@@ -3,8 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from doc_processing.latex_utils.core import ReferencePolicy
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking import link_references
-from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import parse_statements
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking import (
+    link_references,
+)
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import (
+    parse_statements,
+)
 
 
 def test_s02_statement_label_preserves_case() -> None:

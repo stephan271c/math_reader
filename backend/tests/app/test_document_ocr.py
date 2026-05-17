@@ -59,13 +59,17 @@ async def _seed_document(session_factory, document_id: UUID) -> None:
             checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_pending,
         )
-        artifact = DocumentArtifact(document_id=document_id, source_pdf=b"%PDF-1.4 fake")
+        artifact = DocumentArtifact(
+            document_id=document_id, source_pdf=b"%PDF-1.4 fake"
+        )
         session.add(document)
         session.add(artifact)
         await session.commit()
 
 
-async def test_document_ocr_service_persists_results(session_factory, monkeypatch) -> None:
+async def test_document_ocr_service_persists_results(
+    session_factory, monkeypatch
+) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id)
 
@@ -84,7 +88,9 @@ async def test_document_ocr_service_persists_results(session_factory, monkeypatc
         assert artifact is not None
         assert document.status == DocumentStatus.ocr_ready
         assert artifact.ocr_markdown == "# Parsed OCR"
-        assert artifact.ocr_blocks_json == {"pages": [[{"index": 1, "content": "Parsed OCR"}]]}
+        assert artifact.ocr_blocks_json == {
+            "pages": [[{"index": 1, "content": "Parsed OCR"}]]
+        }
 
     assert runtime_manager.calls == 1
 

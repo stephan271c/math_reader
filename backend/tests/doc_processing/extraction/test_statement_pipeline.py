@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from doc_processing.extraction.contracts import StatementPipelineConfig
-from doc_processing.extraction.statement_pipeline import _build_markdown_chunks, run_statement_pipeline_async
+from doc_processing.extraction.statement_pipeline import (
+    _build_markdown_chunks,
+    run_statement_pipeline_async,
+)
 
 
 def test_build_markdown_chunks_carries_absolute_offsets() -> None:
@@ -41,7 +44,9 @@ def test_build_markdown_chunks_does_not_repeat_section_heading_in_source_text() 
     assert chunks[1].metadata["section_heading"] == "REFERENCES"
 
 
-async def test_statement_pipeline_attaches_used_by_links_from_resolved_references() -> None:
+async def test_statement_pipeline_attaches_used_by_links_from_resolved_references() -> (
+    None
+):
     markdown = "\n\n".join(
         [
             "# Section",
@@ -65,7 +70,9 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
                     "author_label": "2",
                     "system_number": "2",
                     "statement": "Theorem 2. By Lemma 1, the claim follows.",
-                    "references": [{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+                    "references": [
+                        {"raw": "Lemma 1", "kind": "absolute", "target": "1"}
+                    ],
                     "equations": [],
                 },
             ]

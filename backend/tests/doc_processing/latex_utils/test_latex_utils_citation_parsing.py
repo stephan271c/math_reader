@@ -62,7 +62,9 @@ def test_should_skip_semantic_citation_parse_for_numeric_citation_index_only() -
     assert not should_skip_semantic_citation_parse("Glim's theorem [28]", "[28]", "29")
 
 
-def test_extract_locator_from_citation_group_handles_typed_and_numeric_locators() -> None:
+def test_extract_locator_from_citation_group_handles_typed_and_numeric_locators() -> (
+    None
+):
     assert extract_locator_from_citation_group({"locator_text": "Thm. 1.6"}) == "1.6"
     assert extract_locator_from_citation_group({"locator_text": "3.6"}) == "3.6"
     assert extract_locator_from_citation_group({"locator_text": "appendix"}) is None
@@ -73,4 +75,7 @@ def test_parse_citation_command_items_supports_latex_cite_forms() -> None:
 
 
 def test_extract_citation_items_combines_bracket_and_command_sources() -> None:
-    assert extract_citation_items(r"See \cite{AB12}", r"\cite{AB12, CD34}") == ["AB12", "CD34"]
+    assert extract_citation_items(r"See \cite{AB12}", r"\cite{AB12, CD34}") == [
+        "AB12",
+        "CD34",
+    ]

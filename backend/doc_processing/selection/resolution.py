@@ -138,12 +138,16 @@ def _preserve_raw_selection_edges(
     if prefix or suffix:
         return _join_selection_parts([prefix, result_text, suffix]), True, False
 
-    if prefix_match is None and suffix_match is None and (
-        text_match_score < _LOW_CONFIDENCE_RAW_FALLBACK_SCORE
-        or not _selection_text_is_related(
-            raw_text=raw_text,
-            result_text=result_text,
-            text_match_score=text_match_score,
+    if (
+        prefix_match is None
+        and suffix_match is None
+        and (
+            text_match_score < _LOW_CONFIDENCE_RAW_FALLBACK_SCORE
+            or not _selection_text_is_related(
+                raw_text=raw_text,
+                result_text=result_text,
+                text_match_score=text_match_score,
+            )
         )
     ):
         return raw_text, False, True
@@ -151,7 +155,9 @@ def _preserve_raw_selection_edges(
     return result_text, False, False
 
 
-def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+def _rect_overlap(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
     ax0, ay0, ax1, ay1 = a
     bx0, by0, bx1, by1 = b
     ix0 = max(ax0, bx0)
@@ -195,7 +201,9 @@ def _field(value: Any, name: str) -> Any:
     return getattr(value, name)
 
 
-def _selection_rects_by_page(pages: list[Any]) -> dict[int, list[tuple[float, float, float, float]]]:
+def _selection_rects_by_page(
+    pages: list[Any],
+) -> dict[int, list[tuple[float, float, float, float]]]:
     page_rects: dict[int, list[tuple[float, float, float, float]]] = {}
     for page in pages:
         rects: list[tuple[float, float, float, float]] = []
@@ -349,7 +357,11 @@ def resolve_from_alignment_index(
             if first_mapped_index <= line_index <= last_mapped_index
             for fragment in fragments
         ]
-        offsets = [offset for fragment in bounded_fragments if (offset := fragment_offsets(fragment))]
+        offsets = [
+            offset
+            for fragment in bounded_fragments
+            if (offset := fragment_offsets(fragment))
+        ]
         if not offsets or len(offsets) != len(bounded_fragments):
             return None
 
@@ -387,7 +399,9 @@ def resolve_from_alignment_index(
             "global_line_index": line.get("global_line_index"),
             "bbox_2d": line.get("bbox_2d"),
             "polygon": line.get("polygon"),
-            "text_excerpt": str(line.get("text") or line.get("text_excerpt") or "")[:220],
+            "text_excerpt": str(line.get("text") or line.get("text_excerpt") or "")[
+                :220
+            ],
         }
         match_modes = line.get("match_modes")
         if isinstance(match_modes, list) and match_modes:
@@ -404,7 +418,10 @@ def resolve_from_alignment_index(
             sentence_ids = fragment.get("sentence_indices", [])
             if isinstance(sentence_ids, list):
                 for sentence_id in sentence_ids:
-                    if isinstance(sentence_id, int) and sentence_id not in matched_sentence_seen:
+                    if (
+                        isinstance(sentence_id, int)
+                        and sentence_id not in matched_sentence_seen
+                    ):
                         matched_sentence_seen.add(sentence_id)
                         matched_sentence_indices.append(sentence_id)
 
@@ -414,7 +431,9 @@ def resolve_from_alignment_index(
 
         group_span = markdown_span_for_group(group)
         if group_span is not None and markdown_text is not None:
-            start, end, first_mapped_index, last_mapped_index, bounded_fragments = group_span
+            start, end, first_mapped_index, last_mapped_index, bounded_fragments = (
+                group_span
+            )
             for line in group[:first_mapped_index]:
                 text = line.get("text", "")
                 if text.strip():
@@ -438,7 +457,10 @@ def resolve_from_alignment_index(
             if fragments:
                 mapped_line_count += 1
                 result_parts.append(
-                    " ".join(str(fragment.get("text") or "").strip() for fragment in fragments).strip()
+                    " ".join(
+                        str(fragment.get("text") or "").strip()
+                        for fragment in fragments
+                    ).strip()
                 )
                 add_fragment_metadata(fragments)
             else:

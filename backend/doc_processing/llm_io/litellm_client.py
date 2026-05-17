@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import signal
 import sys
 from dataclasses import dataclass
@@ -70,7 +69,9 @@ def get_client(
     custom_llm_provider: str | None = None,
 ) -> LiteLLMClientConfig:
     if not api_key:
-        raise ValueError("An API key must be dynamically provided from the frontend configuration.")
+        raise ValueError(
+            "An API key must be dynamically provided from the frontend configuration."
+        )
 
     resolved_base_url = base_url
     resolved_custom_provider = custom_llm_provider or "openai"
@@ -112,7 +113,9 @@ async def send_llm_request(
         except RateLimitError as exc:
             retry_after = None
             if hasattr(exc, "response") and hasattr(exc.response, "headers"):
-                retry_after = exc.response.headers.get("retry-after") or exc.response.headers.get("Retry-After")
+                retry_after = exc.response.headers.get(
+                    "retry-after"
+                ) or exc.response.headers.get("Retry-After")
             if attempt < MAX_RETRIES - 1:
                 retry_info = f" (Retry-After: {retry_after})" if retry_after else ""
                 logger.warning(

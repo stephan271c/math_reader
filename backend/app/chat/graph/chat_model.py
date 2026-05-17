@@ -67,7 +67,9 @@ def create_chat_model(
     frontend_api_key = context.get("agentApiKey")
     frontend_provider = context.get("agentProvider")
     frontend_base_url = context.get("agentBaseUrl")
-    reasoning_effort = context.get("agentReasoningEffort") or settings.llm_reasoning_effort
+    reasoning_effort = (
+        context.get("agentReasoningEffort") or settings.llm_reasoning_effort
+    )
 
     model_name, base_url, custom_llm_provider = _resolve_llm_route(
         frontend_model=frontend_model,
@@ -89,7 +91,6 @@ def create_chat_model(
         max_retries=3,
         streaming=True,
         custom_llm_provider=custom_llm_provider,
-
         model_kwargs=_model_kwargs(
             reasoning_effort=reasoning_effort,
             thinking_enabled=settings.llm_thinking_enabled,
@@ -161,7 +162,9 @@ def _resolve_llm_route(
         model_name, base_url, provider = context_values
         source = "frontend agent settings"
     else:
-        model_name = _blank_to_none(explicit_model) or _blank_to_none(settings.llm_model)
+        model_name = _blank_to_none(explicit_model) or _blank_to_none(
+            settings.llm_model
+        )
         base_url = _blank_to_none(settings.llm_base_url)
         provider = _blank_to_none(settings.llm_provider)
         source = "backend LLM settings"

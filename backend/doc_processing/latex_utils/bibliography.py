@@ -9,11 +9,15 @@ from .core import BIBITEM_RE
 
 BIB_ENTRY_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
 BIBLIOGRAPHY_CMD_RE = re.compile(r"\\bibliography\{([^}]*)\}", re.IGNORECASE)
-ADDBIBRESOURCE_CMD_RE = re.compile(r"\\addbibresource(?:\[[^\]]*\])?\{([^}]*)\}", re.IGNORECASE)
+ADDBIBRESOURCE_CMD_RE = re.compile(
+    r"\\addbibresource(?:\[[^\]]*\])?\{([^}]*)\}", re.IGNORECASE
+)
 BBL_ENTRY_RE = re.compile(r"\\entry\{([^}]*)\}", re.IGNORECASE)
 
 
-def _parse_bibitems_from_text(text: str, source_file: str, source_file_rel: str) -> list[dict[str, str]]:
+def _parse_bibitems_from_text(
+    text: str, source_file: str, source_file_rel: str
+) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     matches = list(BIBITEM_RE.finditer(text))
     for idx, match in enumerate(matches):
@@ -34,7 +38,9 @@ def _parse_bibitems_from_text(text: str, source_file: str, source_file_rel: str)
     return items
 
 
-def _parse_biblatex_entries_from_text(text: str, source_file: str, source_file_rel: str) -> list[dict[str, str]]:
+def _parse_biblatex_entries_from_text(
+    text: str, source_file: str, source_file_rel: str
+) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for match in BBL_ENTRY_RE.finditer(text):
         key = match.group(1).strip()
@@ -51,13 +57,19 @@ def _parse_biblatex_entries_from_text(text: str, source_file: str, source_file_r
     return items
 
 
-def _citation_marker_for_key(key: str, aux_bib_key_to_marker: dict[str, str]) -> str | None:
+def _citation_marker_for_key(
+    key: str, aux_bib_key_to_marker: dict[str, str]
+) -> str | None:
     direct = aux_bib_key_to_marker.get(key)
     if direct:
         return direct
 
     needle = key.casefold()
-    candidates = [marker for raw_key, marker in aux_bib_key_to_marker.items() if raw_key.casefold() == needle]
+    candidates = [
+        marker
+        for raw_key, marker in aux_bib_key_to_marker.items()
+        if raw_key.casefold() == needle
+    ]
     if len(candidates) == 1:
         return candidates[0]
     return None
@@ -79,7 +91,9 @@ def _register_entry(
     registry[key] = entry
 
 
-def _extract_referenced_bib_paths(source_dir: Path, tex_contents: dict[str, str]) -> list[Path]:
+def _extract_referenced_bib_paths(
+    source_dir: Path, tex_contents: dict[str, str]
+) -> list[Path]:
     candidates: list[Path] = []
     seen: set[Path] = set()
 
@@ -116,7 +130,9 @@ def _extract_referenced_bib_paths(source_dir: Path, tex_contents: dict[str, str]
     return candidates
 
 
-def _iter_fallback_bib_files(source_dir: Path, tex_contents: dict[str, str]) -> list[Path]:
+def _iter_fallback_bib_files(
+    source_dir: Path, tex_contents: dict[str, str]
+) -> list[Path]:
     explicit = _extract_referenced_bib_paths(source_dir, tex_contents)
     all_bib = sorted(source_dir.rglob("*.bib"))
     if not explicit:
@@ -164,7 +180,9 @@ def extract_bibliography_registry(
 
         for item in _parse_bibitems_from_text(text, bbl_file.name, source_file_rel):
             _register_entry(registry, item, aux_bib_key_to_marker)
-        for item in _parse_biblatex_entries_from_text(text, bbl_file.name, source_file_rel):
+        for item in _parse_biblatex_entries_from_text(
+            text, bbl_file.name, source_file_rel
+        ):
             _register_entry(registry, item, aux_bib_key_to_marker)
 
     for bib_file in _iter_fallback_bib_files(source_dir, tex_contents):

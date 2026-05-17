@@ -23,7 +23,9 @@ class ReferenceResolutionClassificationTests(unittest.TestCase):
         self.assertEqual(ref["citation_locator"], "3.6")
         self.assertEqual(ref["citation_statement_name"], "Glim counting theorem")
 
-    def test_expand_reference_variants_splits_multi_citation_only_reference(self) -> None:
+    def test_expand_reference_variants_splits_multi_citation_only_reference(
+        self,
+    ) -> None:
         ref = {
             "raw": "[ABC01], [XYZ02]",
             "kind": "semantic",
@@ -32,10 +34,16 @@ class ReferenceResolutionClassificationTests(unittest.TestCase):
         expanded = expand_reference_variants(ref)
 
         self.assertEqual(len(expanded), 2)
-        self.assertEqual([item["citation"] for item in expanded], ["[ABC01]", "[XYZ02]"])
-        self.assertEqual([item["citation_items"] for item in expanded], [["ABC01"], ["XYZ02"]])
+        self.assertEqual(
+            [item["citation"] for item in expanded], ["[ABC01]", "[XYZ02]"]
+        )
+        self.assertEqual(
+            [item["citation_items"] for item in expanded], [["ABC01"], ["XYZ02"]]
+        )
 
-    def test_assign_analysis_status_distinguishes_success_citation_failure(self) -> None:
+    def test_assign_analysis_status_distinguishes_success_citation_failure(
+        self,
+    ) -> None:
         success_ref = {"resolved_index": 2}
         citation_ref = {"citation_items": ["ABC01"]}
         failure_ref = {"raw": "Lemma 2"}

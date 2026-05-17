@@ -1,4 +1,5 @@
 """Tests for the LLM-vs-LLM comparison utilities."""
+
 from __future__ import annotations
 
 import json
@@ -13,13 +14,17 @@ from doc_processing.statement_verifier.io import (
 )
 from doc_processing.statement_verifier.types import ThresholdConfig
 
-from doc_processing.research_pipeline.s06_analysis.compare_llm_outputs import compare_llms_for_paper
+from doc_processing.research_pipeline.s06_analysis.compare_llm_outputs import (
+    compare_llms_for_paper,
+)
 
 
 class TestCandidatesToGoldStatements(unittest.TestCase):
     """Test the Candidate → GoldStatement conversion helper."""
 
-    def _write_llm_json(self, directory: Path, filename: str, response: list[dict]) -> None:
+    def _write_llm_json(
+        self, directory: Path, filename: str, response: list[dict]
+    ) -> None:
         payload = {"response": response}
         (directory / filename).write_text(json.dumps(payload), encoding="utf-8")
 
@@ -28,10 +33,17 @@ class TestCandidatesToGoldStatements(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             llm_dir = Path(tmpdir) / "llm_output"
             llm_dir.mkdir()
-            self._write_llm_json(llm_dir, "paper_part_001.json", [
-                {"type": "theorem", "statement": "All groups of order p are cyclic."},
-                {"type": "lemma", "statement": "A subgroup of index 2 is normal."},
-            ])
+            self._write_llm_json(
+                llm_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "All groups of order p are cyclic.",
+                    },
+                    {"type": "lemma", "statement": "A subgroup of index 2 is normal."},
+                ],
+            )
 
             candidates, errors, _, _ = load_candidates([llm_dir])
             self.assertEqual(len(errors), 0)
@@ -73,7 +85,9 @@ class TestFindLlmModelDir(unittest.TestCase):
 class TestCompareLlmsForPaper(unittest.TestCase):
     """End-to-end test of the per-paper comparison function."""
 
-    def _setup_paper(self, tmpdir: str, paper_id: str, llm_name: str, statements: list[dict]) -> None:
+    def _setup_paper(
+        self, tmpdir: str, paper_id: str, llm_name: str, statements: list[dict]
+    ) -> None:
         llm_dir = Path(tmpdir) / "1-100" / paper_id / "llm_output" / llm_name
         llm_dir.mkdir(parents=True, exist_ok=True)
         payload = {"response": statements}
@@ -84,7 +98,10 @@ class TestCompareLlmsForPaper(unittest.TestCase):
     def test_identical_outputs(self):
         """When both LLMs produce identical statements, all are captured and none are extra."""
         statements = [
-            {"type": "theorem", "statement": "Every finite group has a composition series."},
+            {
+                "type": "theorem",
+                "statement": "Every finite group has a composition series.",
+            },
             {"type": "lemma", "statement": "The center of a p-group is non-trivial."},
         ]
 
@@ -109,13 +126,32 @@ class TestCompareLlmsForPaper(unittest.TestCase):
     def test_llm2_misses_one(self):
         """LLM 2 is missing one statement that LLM 1 found."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            self._setup_paper(tmpdir, "0002.00002", "LLM_A", [
-                {"type": "theorem", "statement": "Every finite group has a composition series."},
-                {"type": "lemma", "statement": "The center of a p-group is non-trivial."},
-            ])
-            self._setup_paper(tmpdir, "0002.00002", "LLM_B", [
-                {"type": "theorem", "statement": "Every finite group has a composition series."},
-            ])
+            self._setup_paper(
+                tmpdir,
+                "0002.00002",
+                "LLM_A",
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Every finite group has a composition series.",
+                    },
+                    {
+                        "type": "lemma",
+                        "statement": "The center of a p-group is non-trivial.",
+                    },
+                ],
+            )
+            self._setup_paper(
+                tmpdir,
+                "0002.00002",
+                "LLM_B",
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Every finite group has a composition series.",
+                    },
+                ],
+            )
 
             result = compare_llms_for_paper(
                 paper_id="0002.00002",
@@ -132,13 +168,32 @@ class TestCompareLlmsForPaper(unittest.TestCase):
     def test_llm2_has_extra(self):
         """LLM 2 has an extra statement not in LLM 1."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            self._setup_paper(tmpdir, "0003.00003", "LLM_A", [
-                {"type": "theorem", "statement": "Every finite group has a composition series."},
-            ])
-            self._setup_paper(tmpdir, "0003.00003", "LLM_B", [
-                {"type": "theorem", "statement": "Every finite group has a composition series."},
-                {"type": "definition", "statement": "A group is abelian if its operation is commutative."},
-            ])
+            self._setup_paper(
+                tmpdir,
+                "0003.00003",
+                "LLM_A",
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Every finite group has a composition series.",
+                    },
+                ],
+            )
+            self._setup_paper(
+                tmpdir,
+                "0003.00003",
+                "LLM_B",
+                [
+                    {
+                        "type": "theorem",
+                        "statement": "Every finite group has a composition series.",
+                    },
+                    {
+                        "type": "definition",
+                        "statement": "A group is abelian if its operation is commutative.",
+                    },
+                ],
+            )
 
             result = compare_llms_for_paper(
                 paper_id="0003.00003",
@@ -155,9 +210,14 @@ class TestCompareLlmsForPaper(unittest.TestCase):
     def test_missing_llm_dir_raises(self):
         """FileNotFoundError is raised when an LLM directory doesn't exist."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            self._setup_paper(tmpdir, "0004.00004", "LLM_A", [
-                {"type": "theorem", "statement": "Test."},
-            ])
+            self._setup_paper(
+                tmpdir,
+                "0004.00004",
+                "LLM_A",
+                [
+                    {"type": "theorem", "statement": "Test."},
+                ],
+            )
 
             with self.assertRaises(FileNotFoundError):
                 compare_llms_for_paper(
@@ -172,7 +232,10 @@ class TestCompareLlmsForPaper(unittest.TestCase):
         """ComparisonResult.to_dict() produces a JSON-serializable dict."""
         with tempfile.TemporaryDirectory() as tmpdir:
             statements = [
-                {"type": "theorem", "statement": "Every finite group has a composition series."},
+                {
+                    "type": "theorem",
+                    "statement": "Every finite group has a composition series.",
+                },
             ]
             self._setup_paper(tmpdir, "0005.00005", "LLM_A", statements)
             self._setup_paper(tmpdir, "0005.00005", "LLM_B", statements)

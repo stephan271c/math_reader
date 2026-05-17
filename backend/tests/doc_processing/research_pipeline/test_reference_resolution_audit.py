@@ -9,7 +9,9 @@ from doc_processing.references.audit import (
 )
 
 
-def make_statement_entry(statement_type: str, locator: str, raw: str | None = None) -> dict:
+def make_statement_entry(
+    statement_type: str, locator: str, raw: str | None = None
+) -> dict:
     raw_value = raw or f"{statement_type.title()} {locator}"
     return {
         "category": "statement",
@@ -25,7 +27,9 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
         structured = [make_statement_entry("theorem", "2.1")]
         programmatic = [make_statement_entry("theorem", "2.1")]
 
-        remaining_structured, remaining_programmatic, exact_matches = _consume_exact_matches(structured, programmatic)
+        remaining_structured, remaining_programmatic, exact_matches = (
+            _consume_exact_matches(structured, programmatic)
+        )
 
         self.assertEqual(exact_matches, 1)
         self.assertEqual(remaining_structured, [])
@@ -35,9 +39,11 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
         structured = [make_statement_entry("theorem", "2.1")]
         programmatic = [make_statement_entry("lemma", "2.1")]
 
-        remaining_structured, remaining_programmatic, mismatches = _pair_same_locator_wrong_type(
-            structured,
-            programmatic,
+        remaining_structured, remaining_programmatic, mismatches = (
+            _pair_same_locator_wrong_type(
+                structured,
+                programmatic,
+            )
         )
 
         self.assertEqual(remaining_structured, [])
@@ -48,9 +54,11 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
         structured = [make_statement_entry("theorem", "2.10.1")]
         programmatic = [make_statement_entry("theorem", "2.10.2")]
 
-        remaining_structured, remaining_programmatic, mismatches, ambiguities = _ordered_fuzzy_match(
-            structured,
-            programmatic,
+        remaining_structured, remaining_programmatic, mismatches, ambiguities = (
+            _ordered_fuzzy_match(
+                structured,
+                programmatic,
+            )
         )
 
         self.assertEqual(remaining_structured, [])
@@ -69,10 +77,12 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
             high_min_edit=99.0,
             margin_min=8.0,
         )
-        remaining_structured, remaining_programmatic, mismatches, ambiguities = _ordered_fuzzy_match(
-            structured,
-            programmatic,
-            strict_config,
+        remaining_structured, remaining_programmatic, mismatches, ambiguities = (
+            _ordered_fuzzy_match(
+                structured,
+                programmatic,
+                strict_config,
+            )
         )
 
         self.assertEqual(mismatches, [])
@@ -80,13 +90,17 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
         self.assertEqual(remaining_structured, structured)
         self.assertEqual(remaining_programmatic, programmatic)
 
-    def test_ordered_fuzzy_match_reports_ambiguity_when_multiple_candidates_compete(self) -> None:
+    def test_ordered_fuzzy_match_reports_ambiguity_when_multiple_candidates_compete(
+        self,
+    ) -> None:
         structured = [make_statement_entry("theorem", "2.1")]
         programmatic = [make_statement_entry("theorem", "2.2")]
 
-        remaining_structured, remaining_programmatic, mismatches, ambiguities = _ordered_fuzzy_match(
-            structured,
-            programmatic,
+        remaining_structured, remaining_programmatic, mismatches, ambiguities = (
+            _ordered_fuzzy_match(
+                structured,
+                programmatic,
+            )
         )
 
         self.assertEqual(remaining_structured, [])

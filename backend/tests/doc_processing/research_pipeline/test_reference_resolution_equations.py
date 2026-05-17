@@ -47,7 +47,9 @@ def make_bbox_index() -> dict:
 
 class ReferenceResolutionEquationsTests(unittest.TestCase):
     def test_build_anchor_candidates_finds_statement_span(self) -> None:
-        candidates = _build_anchor_candidates("Theorem 1. Let x = y.", make_bbox_index(), topk=2)
+        candidates = _build_anchor_candidates(
+            "Theorem 1. Let x = y.", make_bbox_index(), topk=2
+        )
 
         self.assertTrue(candidates)
         self.assertEqual(candidates[0]["anchor_global_block_index"], 0)

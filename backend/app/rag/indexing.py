@@ -28,11 +28,17 @@ class RAGIndexingService:
             if document is None:
                 raise ValueError(f"Document {document_id} was not found.")
             if document.artifact is None or not document.artifact.ocr_markdown:
-                raise ValueError(f"Document {document_id} does not have OCR markdown available.")
+                raise ValueError(
+                    f"Document {document_id} does not have OCR markdown available."
+                )
             if document.artifact.resolved_statements_json is None:
-                raise ValueError(f"Document {document_id} does not have resolved statements available.")
+                raise ValueError(
+                    f"Document {document_id} does not have resolved statements available."
+                )
             if document.artifact.ocr_blocks_json is None:
-                raise ValueError(f"Document {document_id} does not have OCR blocks available.")
+                raise ValueError(
+                    f"Document {document_id} does not have OCR blocks available."
+                )
 
             result = run_rag_chunking(
                 document_id=str(document_id),

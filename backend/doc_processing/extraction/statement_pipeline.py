@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,12 @@ from doc_processing.references.resolver import (
     resolve_references,
 )
 
-from .contracts import _DEFAULT_CHUNK_LIMIT, EnrichmentConfig, ExtractionConfig, StatementPipelineConfig
+from .contracts import (
+    _DEFAULT_CHUNK_LIMIT,
+    EnrichmentConfig,
+    ExtractionConfig,
+    StatementPipelineConfig,
+)
 from doc_processing.layout.document_layout import (
     DocumentLayoutContext,
     build_document_layout_context,
@@ -49,7 +55,9 @@ class ExtractionPart:
     payload: dict[str, Any]
 
 
-def _build_markdown_chunks(markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LIMIT) -> list[MarkdownChunk]:
+def _build_markdown_chunks(
+    markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LIMIT
+) -> list[MarkdownChunk]:
     if not markdown_text.strip():
         raise ValueError("OCR markdown output is empty.")
 
@@ -57,8 +65,13 @@ def _build_markdown_chunks(markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LI
     split_chunks = split_sections_to_chunks(sections, limit=limit)
     chunks: list[MarkdownChunk] = []
     for idx, split_chunk in enumerate(split_chunks, start=1):
-        if markdown_text[split_chunk.source_start : split_chunk.source_end] != split_chunk.source_text:
-            raise ValueError(f"Extraction chunk {idx} source offsets do not match the source markdown.")
+        if (
+            markdown_text[split_chunk.source_start : split_chunk.source_end]
+            != split_chunk.source_text
+        ):
+            raise ValueError(
+                f"Extraction chunk {idx} source offsets do not match the source markdown."
+            )
         chunk_id = f"chunk_{idx:03d}"
         chunks.append(
             MarkdownChunk(
@@ -150,7 +163,9 @@ async def _run_extraction_async(
 ) -> tuple[dict[str, Any], list[ExtractionPart]]:
     if extraction_payloads is not None:
         if len(extraction_payloads) != len(chunks):
-            raise ValueError("Fixture extraction payload count must match markdown chunk count.")
+            raise ValueError(
+                "Fixture extraction payload count must match markdown chunk count."
+            )
         return (
             {
                 "provider": "fixture",
@@ -191,8 +206,12 @@ async def _run_extraction_async(
     )
 
 
-def _flatten_extraction_parts(parts: list[ExtractionPart]) -> tuple[list[dict[str, Any]], dict[str, ExtractionPart], int]:
-    flattened = flatten_statement_payloads((part.part_name, part.payload) for part in parts)
+def _flatten_extraction_parts(
+    parts: list[ExtractionPart],
+) -> tuple[list[dict[str, Any]], dict[str, ExtractionPart], int]:
+    flattened = flatten_statement_payloads(
+        (part.part_name, part.payload) for part in parts
+    )
     parts_by_name = {part.part_name: part for part in parts}
     part_sources = {
         part_name: parts_by_name[part_name]
@@ -214,11 +233,21 @@ def _attach_statement_regions(
 
     for statement in statements:
         part_file = statement.get("part_file")
-        extraction_part = part_sources.get(part_file) if isinstance(part_file, str) else None
+        extraction_part = (
+            part_sources.get(part_file) if isinstance(part_file, str) else None
+        )
         chunk_text = extraction_part.source_text if extraction_part is not None else ""
-        statement_text = statement.get("statement", "") if isinstance(statement.get("statement"), str) else ""
+        statement_text = (
+            statement.get("statement", "")
+            if isinstance(statement.get("statement"), str)
+            else ""
+        )
 
-        source_span = find_statement_span(chunk_text, statement_text) if chunk_text and statement_text else None
+        source_span = (
+            find_statement_span(chunk_text, statement_text)
+            if chunk_text and statement_text
+            else None
+        )
         start = source_span[0] if source_span is not None else None
         end = source_span[1] if source_span is not None else None
         document_start = None
@@ -242,7 +271,9 @@ def _attach_statement_regions(
 
         source_offsets = {"start": start, "end": end}
         document_offsets = {"start": document_start, "end": document_end}
-        statement["source_chunk"] = part_file.removesuffix(".json") if isinstance(part_file, str) else None
+        statement["source_chunk"] = (
+            part_file.removesuffix(".json") if isinstance(part_file, str) else None
+        )
         statement["source_offsets"] = source_offsets
         statement["document_offsets"] = document_offsets
         statement["highlight_regions"] = highlight_regions
@@ -266,30 +297,48 @@ def _build_resolution_summary(
     absolute_total = stats["absolute_references_total"]
     references_total = stats["references_total"]
     resolution_rate = (
-        round(stats["absolute_references_resolved"] / absolute_total, 6) if absolute_total else 0.0
+        round(stats["absolute_references_resolved"] / absolute_total, 6)
+        if absolute_total
+        else 0.0
     )
     analysis_success_rate = (
-        round(stats["analysis_success_total"] / references_total, 6) if references_total else 0.0
+        round(stats["analysis_success_total"] / references_total, 6)
+        if references_total
+        else 0.0
     )
     analysis_citation_rate = (
-        round(stats["analysis_citation_total"] / references_total, 6) if references_total else 0.0
+        round(stats["analysis_citation_total"] / references_total, 6)
+        if references_total
+        else 0.0
     )
     analysis_failure_rate = (
-        round(stats["analysis_failure_total"] / references_total, 6) if references_total else 0.0
+        round(stats["analysis_failure_total"] / references_total, 6)
+        if references_total
+        else 0.0
     )
     analysis_by_kind_summary: dict[str, dict[str, float | int]] = {}
     raw_analysis_by_kind = stats.get("analysis_by_kind", {})
     for kind in ("absolute", "semantic", "relative"):
-        kind_counts = raw_analysis_by_kind.get(kind, {"success": 0, "citation": 0, "failure": 0})
-        kind_total = kind_counts["success"] + kind_counts["citation"] + kind_counts["failure"]
+        kind_counts = raw_analysis_by_kind.get(
+            kind, {"success": 0, "citation": 0, "failure": 0}
+        )
+        kind_total = (
+            kind_counts["success"] + kind_counts["citation"] + kind_counts["failure"]
+        )
         analysis_by_kind_summary[kind] = {
             "total": kind_total,
             "success": kind_counts["success"],
             "citation": kind_counts["citation"],
             "failure": kind_counts["failure"],
-            "success_rate": round(kind_counts["success"] / kind_total, 6) if kind_total else 0.0,
-            "citation_rate": round(kind_counts["citation"] / kind_total, 6) if kind_total else 0.0,
-            "failure_rate": round(kind_counts["failure"] / kind_total, 6) if kind_total else 0.0,
+            "success_rate": round(kind_counts["success"] / kind_total, 6)
+            if kind_total
+            else 0.0,
+            "citation_rate": round(kind_counts["citation"] / kind_total, 6)
+            if kind_total
+            else 0.0,
+            "failure_rate": round(kind_counts["failure"] / kind_total, 6)
+            if kind_total
+            else 0.0,
         }
 
     return {
@@ -310,24 +359,38 @@ def _build_resolution_summary(
         "analysis_failure_rate": analysis_failure_rate,
         "analysis_by_kind": analysis_by_kind_summary,
         "equation_references_total": stats["equation_references_total"],
-        "equation_references_linked_statement": stats["equation_references_linked_statement"],
-        "equation_references_linked_bbox_only": stats["equation_references_linked_bbox_only"],
+        "equation_references_linked_statement": stats[
+            "equation_references_linked_statement"
+        ],
+        "equation_references_linked_bbox_only": stats[
+            "equation_references_linked_bbox_only"
+        ],
         "equation_references_unresolved": stats["equation_references_unresolved"],
         "equation_labels_total": stats["equation_labels_total"],
         "equation_labels_matched_near_bbox": stats["equation_labels_matched_near_bbox"],
-        "equation_labels_matched_global_bbox": stats["equation_labels_matched_global_bbox"],
-        "equation_labels_matched_statement_fallback": stats["equation_labels_matched_statement_fallback"],
+        "equation_labels_matched_global_bbox": stats[
+            "equation_labels_matched_global_bbox"
+        ],
+        "equation_labels_matched_statement_fallback": stats[
+            "equation_labels_matched_statement_fallback"
+        ],
         "equation_labels_unmatched": stats["equation_labels_unmatched"],
         "programmatic_reference_total": stats["programmatic_reference_total"],
-        "structured_comparable_reference_total": stats["structured_comparable_reference_total"],
+        "structured_comparable_reference_total": stats[
+            "structured_comparable_reference_total"
+        ],
         "exact_match_total": stats["exact_match_total"],
         "same_type_wrong_locator_total": stats["same_type_wrong_locator_total"],
         "same_locator_wrong_type_total": stats["same_locator_wrong_type_total"],
         "ambiguous_total": stats["ambiguous_total"],
         "structured_only_total": stats["structured_only_total"],
         "programmatic_only_total": stats["programmatic_only_total"],
-        "resolution_method_counts": dict(sorted(stats["resolution_method_counts"].items())),
-        "unresolved_resolution_method_counts": dict(sorted(stats["unresolved_resolution_method_counts"].items())),
+        "resolution_method_counts": dict(
+            sorted(stats["resolution_method_counts"].items())
+        ),
+        "unresolved_resolution_method_counts": dict(
+            sorted(stats["unresolved_resolution_method_counts"].items())
+        ),
         "bbox_index_loaded": bool(bbox_index),
     }
 

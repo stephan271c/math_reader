@@ -27,9 +27,13 @@ class StatementExtractionService:
             if document is None:
                 raise ValueError(f"Document {document_id} was not found.")
             if document.artifact is None or not document.artifact.ocr_markdown:
-                raise ValueError(f"Document {document_id} does not have OCR markdown available.")
+                raise ValueError(
+                    f"Document {document_id} does not have OCR markdown available."
+                )
             if document.artifact.ocr_blocks_json is None:
-                raise ValueError(f"Document {document_id} does not have OCR blocks available.")
+                raise ValueError(
+                    f"Document {document_id} does not have OCR blocks available."
+                )
 
             result = await run_statement_pipeline_async(
                 document_id=str(document_id),

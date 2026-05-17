@@ -51,8 +51,12 @@ class Settings(BaseSettings):
     ocr_startup_poll_interval_seconds: float = 2.0
     ocr_enable_layout: bool = True
     ocr_layout_device: str = "cpu"
-    ocr_hf_cache_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "huggingface")
-    ocr_vllm_cache_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "vllm")
+    ocr_hf_cache_dir: Path = Field(
+        default_factory=lambda: Path.home() / ".cache" / "huggingface"
+    )
+    ocr_vllm_cache_dir: Path = Field(
+        default_factory=lambda: Path.home() / ".cache" / "vllm"
+    )
     ocr_hf_token: str | None = None
     ocr_docker_gpus: str | None = "all"
 
@@ -66,17 +70,15 @@ class Settings(BaseSettings):
     def alembic_database_url(self) -> str:
         if self.sync_database_url:
             return self.sync_database_url
-        return (
-            self.database_url.replace("postgresql+asyncpg://", "postgresql+psycopg://")
-            .replace("sqlite+aiosqlite://", "sqlite://")
-        )
+        return self.database_url.replace(
+            "postgresql+asyncpg://", "postgresql+psycopg://"
+        ).replace("sqlite+aiosqlite://", "sqlite://")
 
     @property
     def langgraph_checkpointer_url(self) -> str:
-        return (
-            self.database_url.replace("postgresql+asyncpg://", "postgresql://")
-            .replace("postgresql+psycopg://", "postgresql://")
-        )
+        return self.database_url.replace(
+            "postgresql+asyncpg://", "postgresql://"
+        ).replace("postgresql+psycopg://", "postgresql://")
 
     @property
     def resolved_celery_broker_url(self) -> str:

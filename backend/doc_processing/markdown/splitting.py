@@ -2,10 +2,11 @@
 
 Limitations:
 - Link reference definitions may be separated from their references when split
-- Footnotes may be separated from their definitions when split  
+- Footnotes may be separated from their definitions when split
 - Does not handle HTML blocks, tables, or complex list structures
 - Setext headings after list items may be misidentified (rare edge case)
 """
+
 import argparse
 from dataclasses import dataclass
 import logging
@@ -17,20 +18,34 @@ from typing import Any, List, NamedTuple, Optional, Tuple, Union
 from doc_processing.markdown.parsing import (
     FenceTracker,
     iter_source_lines,
-    is_closing_fence,
     normalize_fence_probe,
     opening_fence,
 )
 
 
 PROTECTED_BLOCK_KEYWORDS: Tuple[str, ...] = (
-    "Definition", "Notation", "Algorithm", "Example", "Remark", "Assumption",
-    "Observation", "Lemma", "Proposition", "Theorem", "Corollary", "Conjecture",
-    "Claim", "Problem", "Exercise", "Proof", "Case",
+    "Definition",
+    "Notation",
+    "Algorithm",
+    "Example",
+    "Remark",
+    "Assumption",
+    "Observation",
+    "Lemma",
+    "Proposition",
+    "Theorem",
+    "Corollary",
+    "Conjecture",
+    "Claim",
+    "Problem",
+    "Exercise",
+    "Proof",
+    "Case",
 )
 # Derive from PROTECTED_BLOCK_KEYWORDS for consistent casing
 THEOREM_LIKE_KEYWORDS = frozenset(
-    k.lower() for k in ("Lemma", "Proposition", "Theorem", "Corollary", "Conjecture", "Claim")
+    k.lower()
+    for k in ("Lemma", "Proposition", "Theorem", "Corollary", "Conjecture", "Claim")
 )
 # Keywords that can continue a proof block (e.g., "Case 1:", "Case 2:")
 PROOF_CONTINUATION_KEYWORDS = frozenset({"case"})
@@ -46,8 +61,12 @@ PROTECTED_BLOCK_KEYWORD_RE = re.compile(
     rf"^\s*(?:[-*+]\s+)?(?:>\s*)*(?:\*\*|__)?(?:\d+(?:\.\d+)*\.?\s+)?(?P<keyword>{_keyword_pattern})\b",
     re.IGNORECASE,
 )
-PROOF_END_RE = re.compile(r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)\s*$", re.IGNORECASE)
-THEMATIC_BREAK_RE = re.compile(r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$")
+PROOF_END_RE = re.compile(
+    r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)\s*$", re.IGNORECASE
+)
+THEMATIC_BREAK_RE = re.compile(
+    r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +103,7 @@ class _TextSpan:
 
 class ParagraphInfo(NamedTuple):
     """Pre-computed analysis of a paragraph's first line."""
+
     keyword: Optional[str]  # Protected block keyword if any
     is_header: bool
     is_fenced: bool
@@ -98,10 +118,10 @@ def _analyze_paragraph(paragraph: str) -> ParagraphInfo:
     """Analyze a paragraph's first line for all relevant properties at once."""
     first_line = _first_non_empty_line(paragraph)
     probe = normalize_fence_probe(first_line)
-    
+
     keyword_match = PROTECTED_BLOCK_KEYWORD_RE.match(first_line)
     keyword = keyword_match.group("keyword").lower() if keyword_match else None
-    
+
     return ParagraphInfo(
         keyword=keyword,
         is_header=_ATX_HEADING_RE.match(first_line) is not None,
@@ -111,7 +131,9 @@ def _analyze_paragraph(paragraph: str) -> ParagraphInfo:
 
 
 def _ends_proof(paragraph: str) -> bool:
-    last_line = next((line for line in reversed(paragraph.splitlines()) if line.strip()), "")
+    last_line = next(
+        (line for line in reversed(paragraph.splitlines()) if line.strip()), ""
+    )
     return bool(PROOF_END_RE.search(last_line))
 
 
@@ -187,7 +209,11 @@ def parse_markdown_text(text: str) -> List[Section]:
         # Check for setext headings
         if index + 1 < len(lines) and line.strip():
             next_line = lines[index + 1].text
-            setext_level = 1 if SETEXT_H1_RE.match(next_line) else (2 if SETEXT_H2_RE.match(next_line) else 0)
+            setext_level = (
+                1
+                if SETEXT_H1_RE.match(next_line)
+                else (2 if SETEXT_H2_RE.match(next_line) else 0)
+            )
             if setext_level:
                 flush_section(line_start)
                 current_level = setext_level
@@ -221,7 +247,9 @@ def _split_paragraph_spans(text: str) -> list[_TextSpan]:
     def flush_current() -> None:
         nonlocal current_start, current_end
         if current_start is not None and current_end > current_start:
-            paragraphs.append(_TextSpan(text[current_start:current_end], current_start, current_end))
+            paragraphs.append(
+                _TextSpan(text[current_start:current_end], current_start, current_end)
+            )
         current_start = None
         current_end = 0
 
@@ -298,7 +326,10 @@ def _build_logical_block_spans(text: str, limit: int) -> list[_TextSpan]:
             if projected_len <= size_limit:
                 return False
         else:
-            if projected_len <= size_limit and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS:
+            if (
+                projected_len <= size_limit
+                and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS
+            ):
                 return False
 
         logger.warning(
@@ -320,16 +351,24 @@ def _build_logical_block_spans(text: str, limit: int) -> list[_TextSpan]:
 
         if info.is_fenced:
             flush_protected()
-            blocks.append(_TextSpan(paragraph.text, paragraph.start, paragraph.end, True))
+            blocks.append(
+                _TextSpan(paragraph.text, paragraph.start, paragraph.end, True)
+            )
             continue
 
         if info.keyword:
             can_continue = False
             if protected_buffer:
                 if protected_start_keyword in THEOREM_LIKE_KEYWORDS:
-                    if info.keyword == "proof" or info.keyword in PROOF_CONTINUATION_KEYWORDS:
+                    if (
+                        info.keyword == "proof"
+                        or info.keyword in PROOF_CONTINUATION_KEYWORDS
+                    ):
                         can_continue = True
-                if protected_start_keyword == "proof" and info.keyword in PROOF_CONTINUATION_KEYWORDS:
+                if (
+                    protected_start_keyword == "proof"
+                    and info.keyword in PROOF_CONTINUATION_KEYWORDS
+                ):
                     can_continue = True
 
             if can_continue and not check_limits_and_flush(paragraph):
@@ -362,7 +401,9 @@ def _build_logical_block_spans(text: str, limit: int) -> list[_TextSpan]:
     return blocks
 
 
-def _split_text_with_protected_block_spans(text: str, limit: int, *, base_offset: int = 0) -> list[_TextSpan]:
+def _split_text_with_protected_block_spans(
+    text: str, limit: int, *, base_offset: int = 0
+) -> list[_TextSpan]:
     if not text.strip():
         return []
 
@@ -396,7 +437,7 @@ def _split_text_with_protected_block_spans(text: str, limit: int, *, base_offset
             flush_current()
             chunks.append(
                 _TextSpan(
-                    text[block.start:block.end],
+                    text[block.start : block.end],
                     base_offset + block.start,
                     base_offset + block.end,
                     block.is_protected,
@@ -454,7 +495,9 @@ def _section_metadata(section: Section, *, split_from_section: bool) -> dict[str
     return metadata
 
 
-def _merge_chunk_metadata(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+def _merge_chunk_metadata(
+    left: dict[str, Any], right: dict[str, Any]
+) -> dict[str, Any]:
     def section_entry(metadata: dict[str, Any]) -> dict[str, Any] | None:
         heading = metadata.get("section_heading")
         level = metadata.get("section_level")
@@ -478,7 +521,9 @@ def _merge_chunk_metadata(left: dict[str, Any], right: dict[str, Any]) -> dict[s
             sections.append(entry)
 
     merged: dict[str, Any] = {
-        "split_from_section": bool(left.get("split_from_section") or right.get("split_from_section")),
+        "split_from_section": bool(
+            left.get("split_from_section") or right.get("split_from_section")
+        ),
     }
     if sections:
         merged["sections"] = sections
@@ -487,7 +532,9 @@ def _merge_chunk_metadata(left: dict[str, Any], right: dict[str, Any]) -> dict[s
     return merged
 
 
-def split_sections_to_chunks(sections: List[Section], limit: int = DEFAULT_CHUNK_LIMIT) -> List[SplitChunk]:
+def split_sections_to_chunks(
+    sections: List[Section], limit: int = DEFAULT_CHUNK_LIMIT
+) -> List[SplitChunk]:
     if limit <= 0:
         raise ValueError("limit must be positive")
 
@@ -531,7 +578,7 @@ def split_sections_to_chunks(sections: List[Section], limit: int = DEFAULT_CHUNK
                 source_end,
             )
             source_end = source_start + len(source_text)
-        
+
         # Section fits in limit - try to combine with current chunk
         if len(source_text) <= limit:
             add_to_current(
@@ -570,9 +617,11 @@ def split_sections_to_chunks(sections: List[Section], limit: int = DEFAULT_CHUNK
             len(source_text),
             limit,
         )
-        
+
         body_text = source_text[body_start - source_start : body_end - source_start]
-        body_chunks = _split_text_with_protected_block_spans(body_text, limit, base_offset=body_start)
+        body_chunks = _split_text_with_protected_block_spans(
+            body_text, limit, base_offset=body_start
+        )
         if not body_chunks:
             flush_current()
             final_chunks.append(
@@ -599,7 +648,9 @@ def split_sections_to_chunks(sections: List[Section], limit: int = DEFAULT_CHUNK
     return final_chunks
 
 
-def write_markdown_chunks(chunks: List[SplitChunk], output_dir: Union[str, Path], stem: str) -> List[Path]:
+def write_markdown_chunks(
+    chunks: List[SplitChunk], output_dir: Union[str, Path], stem: str
+) -> List[Path]:
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     written: List[Path] = []
@@ -642,8 +693,14 @@ def _process_single_file(
             for idx, chunk in enumerate(chunks, start=1):
                 path = target_dir / f"{input_path.stem}_part_{idx:03d}.md"
                 chunk_text = chunk.source_text
-                written_len = len(chunk_text) if chunk_text.endswith("\n") else len(chunk_text) + 1
-                print(f"  {path} ({len(chunk_text)} chars raw, {written_len} chars written)")
+                written_len = (
+                    len(chunk_text)
+                    if chunk_text.endswith("\n")
+                    else len(chunk_text) + 1
+                )
+                print(
+                    f"  {path} ({len(chunk_text)} chars raw, {written_len} chars written)"
+                )
             return len(chunks), 0
 
         written_files = write_markdown_chunks(chunks, target_dir, input_path.stem)
@@ -664,21 +721,30 @@ def main() -> int:
     )
     parser.add_argument("input_path", help="Path to input .md file or directory")
     parser.add_argument(
-        "--limit", type=int, default=DEFAULT_CHUNK_LIMIT,
+        "--limit",
+        type=int,
+        default=DEFAULT_CHUNK_LIMIT,
         help=f"Maximum characters per output file (default: {DEFAULT_CHUNK_LIMIT})",
     )
     parser.add_argument(
-        "--output-dir", default=None,
+        "--output-dir",
+        default=None,
         help="Directory for output chunks (default: 'split' subdirectory next to each input file)",
     )
     parser.add_argument(
-        "--recursive", "-r", action="store_true",
+        "--recursive",
+        "-r",
+        action="store_true",
         help="Recursively process all .md files in directory",
     )
-    parser.add_argument("--dry-run", action="store_true", help="Show planned chunks without writing")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Show planned chunks without writing"
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="Enable verbose logging"
+    )
     args = parser.parse_args()
-    
+
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",
@@ -686,11 +752,13 @@ def main() -> int:
 
     input_path = Path(args.input_path)
     output_dir = Path(args.output_dir) if args.output_dir else None
-    
+
     # Collect files to process
     if input_path.is_dir():
         if not args.recursive:
-            logger.error("Input is a directory. Use --recursive to process all .md files.")
+            logger.error(
+                "Input is a directory. Use --recursive to process all .md files."
+            )
             return 1
         md_files = sorted(input_path.rglob("*.md"))
         if not md_files:
@@ -705,17 +773,19 @@ def main() -> int:
 
     total_written = 0
     total_errors = 0
-    
+
     for md_file in md_files:
         # For recursive mode, output to split/ next to each file unless --output-dir specified
         file_output_dir = output_dir if output_dir else None
-        written, errors = _process_single_file(md_file, file_output_dir, args.limit, args.dry_run)
+        written, errors = _process_single_file(
+            md_file, file_output_dir, args.limit, args.dry_run
+        )
         total_written += written
         total_errors += errors
 
     if len(md_files) > 1:
         print(f"\nTotal: {total_written} files written, {total_errors} errors.")
-    
+
     return 1 if total_errors > 0 else 0
 
 

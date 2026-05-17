@@ -2,14 +2,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.research_pipeline.s02_tex_extract.verify_extracted_statements import count_environments_in_tex, find_paper_directory, iter_paper_directories
+from doc_processing.research_pipeline.s02_tex_extract.verify_extracted_statements import (
+    count_environments_in_tex,
+    find_paper_directory,
+    iter_paper_directories,
+)
 
 
 class VerifyStatementsDiscoveryTests(unittest.TestCase):
     def _create_paper_dir(self, parent: Path, paper_id: str) -> Path:
         paper_dir = parent / paper_id
         paper_dir.mkdir(parents=True)
-        (paper_dir / "statements.json").write_text('{"statements": []}', encoding="utf-8")
+        (paper_dir / "statements.json").write_text(
+            '{"statements": []}', encoding="utf-8"
+        )
         return paper_dir
 
     def test_iter_paper_directories_with_direct_layout(self) -> None:

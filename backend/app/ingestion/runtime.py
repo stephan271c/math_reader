@@ -4,7 +4,6 @@ import asyncio
 import json
 import subprocess
 import time
-from pathlib import Path
 from typing import Any
 
 import requests
@@ -21,7 +20,9 @@ class OcrRuntimeManager:
         self.settings = settings or get_settings()
 
     async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
-        await asyncio.to_thread(self.ensure_runtime, verify_generation=verify_generation)
+        await asyncio.to_thread(
+            self.ensure_runtime, verify_generation=verify_generation
+        )
 
     def ensure_runtime(self, *, verify_generation: bool = True) -> None:
         if not self.settings.ocr_enabled:
@@ -87,11 +88,17 @@ class OcrRuntimeManager:
         try:
             health_response = requests.get(health_url, timeout=request_timeout)
             if health_response.status_code != 200:
-                return False, f"{health_url} returned HTTP {health_response.status_code}"
+                return (
+                    False,
+                    f"{health_url} returned HTTP {health_response.status_code}",
+                )
 
             models_response = requests.get(models_url, timeout=request_timeout)
             if models_response.status_code != 200:
-                return False, f"{models_url} returned HTTP {models_response.status_code}"
+                return (
+                    False,
+                    f"{models_url} returned HTTP {models_response.status_code}",
+                )
 
             model_name = self._extract_model_name(models_response.json())
             if not model_name:
@@ -113,7 +120,9 @@ class OcrRuntimeManager:
             return False, f"{models_url} returned invalid JSON: {exc}"
 
     @staticmethod
-    def _probe_generation_ready(chat_url: str, *, model_name: str, request_timeout: int) -> tuple[bool, str]:
+    def _probe_generation_ready(
+        chat_url: str, *, model_name: str, request_timeout: int
+    ) -> tuple[bool, str]:
         payload = {
             "model": model_name,
             "messages": [
@@ -129,7 +138,10 @@ class OcrRuntimeManager:
             response = requests.post(chat_url, json=payload, timeout=request_timeout)
             if response.status_code == 200:
                 return True, "OCR model generation is ready."
-            return False, f"{chat_url} returned HTTP {response.status_code}: {response.text[:200]}"
+            return (
+                False,
+                f"{chat_url} returned HTTP {response.status_code}: {response.text[:200]}",
+            )
         except requests.RequestException as exc:
             return False, str(exc)
 
@@ -138,7 +150,10 @@ class OcrRuntimeManager:
         return f"http://{self.settings.ocr_api_host}:{self.settings.ocr_api_port}"
 
     def _ensure_docker_available(self) -> None:
-        self._run_command(["docker", "version"], error_prefix="Docker is required for OCR runtime management")
+        self._run_command(
+            ["docker", "version"],
+            error_prefix="Docker is required for OCR runtime management",
+        )
 
     def _ensure_image_available(self) -> None:
         image_name = self.settings.ocr_image_name

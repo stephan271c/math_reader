@@ -44,7 +44,9 @@ def find_all_statements_files(data_dir: Path) -> list[Path]:
     return sorted(path for path in data_dir.rglob("statements.json") if path.is_file())
 
 
-def _normalized_statement_fields(raw_statement: str, raw_type: Any) -> tuple[str, str, frozenset[str], int]:
+def _normalized_statement_fields(
+    raw_statement: str, raw_type: Any
+) -> tuple[str, str, frozenset[str], int]:
     statement_type = canonicalize_type(raw_type)
     statement_norm = normalize_statement_text(raw_statement)
     tokens = tokenize_norm(statement_norm)
@@ -67,11 +69,15 @@ def load_gold_paper(path: Path) -> GoldPaper:
                 ]
             )
         raw = statement_text
-        statement_type, norm, tokens, norm_len = _normalized_statement_fields(raw, item.get("type", ""))
+        statement_type, norm, tokens, norm_len = _normalized_statement_fields(
+            raw, item.get("type", "")
+        )
         raw_references = item.get("references")
         references: tuple[dict[str, Any], ...] = ()
         if isinstance(raw_references, list):
-            references = tuple(dict(ref) for ref in raw_references if isinstance(ref, dict))
+            references = tuple(
+                dict(ref) for ref in raw_references if isinstance(ref, dict)
+            )
         statements.append(
             GoldStatement(
                 index=idx,
@@ -89,15 +95,17 @@ def load_gold_paper(path: Path) -> GoldPaper:
     ref_objects: tuple[dict[str, Any], ...] = ()
     raw_ref_objects = data.get("ref_objects")
     if isinstance(raw_ref_objects, list):
-        ref_objects = tuple(dict(ref_object) for ref_object in raw_ref_objects if isinstance(ref_object, dict))
+        ref_objects = tuple(
+            dict(ref_object)
+            for ref_object in raw_ref_objects
+            if isinstance(ref_object, dict)
+        )
 
     return GoldPaper(statements=tuple(statements), ref_objects=ref_objects)
 
 
 def load_gold_statements(path: Path) -> list[GoldStatement]:
     return list(load_gold_paper(path).statements)
-
-
 
 
 def _warning_for_item(item: object) -> tuple[str, bool]:
@@ -136,12 +144,16 @@ def load_candidates(
             try:
                 payload = json.loads(json_path.read_text(encoding="utf-8"))
             except Exception as exc:  # noqa: BLE001
-                parse_errors.append(ParseIssue(file=str(json_path), error=f"invalid_json: {exc}"))
+                parse_errors.append(
+                    ParseIssue(file=str(json_path), error=f"invalid_json: {exc}")
+                )
                 continue
 
             response = payload.get("response")
             if not isinstance(response, list):
-                parse_errors.append(ParseIssue(file=str(json_path), error="response_not_list"))
+                parse_errors.append(
+                    ParseIssue(file=str(json_path), error="response_not_list")
+                )
                 continue
 
             part_number = get_part_number(json_path)
@@ -159,7 +171,9 @@ def load_candidates(
 
                 statement = item["statement"]
                 statement_type = item["type"]
-                canonical_type, norm, tokens, norm_len = _normalized_statement_fields(statement, statement_type)
+                canonical_type, norm, tokens, norm_len = _normalized_statement_fields(
+                    statement, statement_type
+                )
                 candidates.append(
                     Candidate(
                         global_index=0,
@@ -174,8 +188,13 @@ def load_candidates(
                     )
                 )
 
-    sorted_candidates = sorted(candidates, key=lambda c: (c.part_number, c.part_file, c.index_in_part))
-    candidates_with_index = [replace(candidate, global_index=idx) for idx, candidate in enumerate(sorted_candidates)]
+    sorted_candidates = sorted(
+        candidates, key=lambda c: (c.part_number, c.part_file, c.index_in_part)
+    )
+    candidates_with_index = [
+        replace(candidate, global_index=idx)
+        for idx, candidate in enumerate(sorted_candidates)
+    ]
 
     return candidates_with_index, parse_errors, file_count, parse_warnings
 
@@ -229,7 +248,8 @@ def load_resolved_reference_data(
         return None, "invalid_resolved_report_schema:statements_not_list"
 
     tuple_to_candidate_global: dict[tuple[str, int], int] = {
-        (candidate.part_file, candidate.index_in_part): candidate.global_index for candidate in candidates
+        (candidate.part_file, candidate.index_in_part): candidate.global_index
+        for candidate in candidates
     }
 
     candidate_global_to_statement: dict[int, dict[str, Any]] = {}
@@ -248,7 +268,10 @@ def load_resolved_reference_data(
         part_tuple_to_statement[part_key] = statement
 
         candidate_global = tuple_to_candidate_global.get(part_key)
-        if candidate_global is not None and candidate_global not in candidate_global_to_statement:
+        if (
+            candidate_global is not None
+            and candidate_global not in candidate_global_to_statement
+        ):
             candidate_global_to_statement[candidate_global] = statement
 
         resolved_index = statement.get("index")

@@ -21,14 +21,12 @@ from .latex_parser import (
     discover_statement_environments,
     extract_bibliography_registry,
     extract_equation_candidates,
-    extract_references_from_text,
     link_references,
     normalize_shorthand_env_endings,
     parse_statements,
 )
 from .source_archive_utils import (
     compile_aux_mappings,
-    detect_file_type,
     extract_source,
     find_tex_files,
     get_paper_directory,
@@ -41,26 +39,43 @@ def _statement_dedupe_key(stmt: dict[str, Any]) -> tuple[Any, ...]:
     label = stmt.get("label")
 
     span = stmt.get("_statement_span")
-    span_key = (int(span[0]), int(span[1])) if isinstance(span, tuple) and len(span) == 2 else None
+    span_key = (
+        (int(span[0]), int(span[1]))
+        if isinstance(span, tuple) and len(span) == 2
+        else None
+    )
 
     line_span = stmt.get("_statement_line_span")
     line_span_key = (
-        (int(line_span[0]), int(line_span[1])) if isinstance(line_span, tuple) and len(line_span) == 2 else None
+        (int(line_span[0]), int(line_span[1]))
+        if isinstance(line_span, tuple) and len(line_span) == 2
+        else None
     )
 
     proof_span = stmt.get("_proof_span")
     proof_span_key = (
-        (int(proof_span[0]), int(proof_span[1])) if isinstance(proof_span, tuple) and len(proof_span) == 2 else None
+        (int(proof_span[0]), int(proof_span[1]))
+        if isinstance(proof_span, tuple) and len(proof_span) == 2
+        else None
     )
 
     if span_key is not None or line_span_key is not None or isinstance(label, str):
-        return (statement_type, source_file_rel, label or "", span_key, line_span_key, proof_span_key)
+        return (
+            statement_type,
+            source_file_rel,
+            label or "",
+            span_key,
+            line_span_key,
+            proof_span_key,
+        )
 
     # Fallback for non-standard rows that lack extraction metadata.
     return (statement_type, source_file_rel, str(stmt.get("statement") or ""))
 
 
-def _dedupe_statement_rows(statements: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+def _dedupe_statement_rows(
+    statements: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
     seen: set[tuple[Any, ...]] = set()
     unique: list[dict[str, Any]] = []
     duplicate_rows = 0
@@ -122,7 +137,9 @@ def process_paper(
         except Exception as exc:
             print(f"    Error reading {tex_file}: {exc}")
 
-    statement_env_names, statement_env_to_type = discover_statement_environments(tex_contents)
+    statement_env_names, statement_env_to_type = discover_statement_environments(
+        tex_contents
+    )
 
     for tex_file in tex_files:
         raw_content = raw_tex_contents.get(tex_file)
@@ -159,9 +176,12 @@ def process_paper(
         "had_errors": False,
     }
     if compile_aux:
-        aux_label_to_number, aux_bib_key_to_marker, aux_compile_available, aux_compile_info = compile_aux_mappings(
-            source_dir, tex_files
-        )
+        (
+            aux_label_to_number,
+            aux_bib_key_to_marker,
+            aux_compile_available,
+            aux_compile_info,
+        ) = compile_aux_mappings(source_dir, tex_files)
 
     blocked_spans = _collect_blocked_spans(all_statements)
     equation_candidates: list[dict[str, Any]] = []
@@ -176,7 +196,9 @@ def process_paper(
             )
         )
 
-    bibliography_registry = extract_bibliography_registry(source_dir, tex_contents, aux_bib_key_to_marker)
+    bibliography_registry = extract_bibliography_registry(
+        source_dir, tex_contents, aux_bib_key_to_marker
+    )
     non_math_label_scopes = collect_non_math_label_scopes(tex_contents)
     non_math_label_objects = collect_non_math_label_objects(tex_contents)
     global_label_index = build_global_label_index(tex_contents)
@@ -239,7 +261,9 @@ def process_all_papers(
             return []
         dirs_to_process = [bucket_dir]
     else:
-        dirs_to_process = sorted([d for d in data_dir.iterdir() if d.is_dir() and not d.name.startswith(".")])
+        dirs_to_process = sorted(
+            [d for d in data_dir.iterdir() if d.is_dir() and not d.name.startswith(".")]
+        )
 
     for bucket_dir in dirs_to_process:
         print(f"Processing directory: {bucket_dir.name}")
@@ -265,9 +289,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Extract mathematical statements and link references from arXiv LaTeX source files"
     )
-    parser.add_argument("--paper-id", help="Process a specific paper ID (e.g., 2012.40007)")
-    parser.add_argument("--all", action="store_true", help="Process all papers in the data directory")
-    parser.add_argument("--subdir", help="Process a specific subdirectory (e.g., '101-200')")
+    parser.add_argument(
+        "--paper-id", help="Process a specific paper ID (e.g., 2012.40007)"
+    )
+    parser.add_argument(
+        "--all", action="store_true", help="Process all papers in the data directory"
+    )
+    parser.add_argument(
+        "--subdir", help="Process a specific subdirectory (e.g., '101-200')"
+    )
     parser.add_argument(
         "--data-dir",
         type=Path,
@@ -348,7 +378,9 @@ def main() -> int:
             reference_policy=reference_policy,
         )
         total_statements = sum(len(r["statements"]) for r in results)
-        print(f"\nProcessed {len(results)} papers, extracted {total_statements} statements")
+        print(
+            f"\nProcessed {len(results)} papers, extracted {total_statements} statements"
+        )
         return 0
 
     if args.all:
@@ -359,7 +391,9 @@ def main() -> int:
             reference_policy=reference_policy,
         )
         total_statements = sum(len(r["statements"]) for r in results)
-        print(f"\nProcessed {len(results)} papers, extracted {total_statements} statements")
+        print(
+            f"\nProcessed {len(results)} papers, extracted {total_statements} statements"
+        )
         return 0
 
     parser.print_help()

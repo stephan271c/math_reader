@@ -26,8 +26,12 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
-    original_filename: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
-    content_type: Mapped[str | None] = mapped_column(NulStrippingString(255), nullable=True)
+    original_filename: Mapped[str] = mapped_column(
+        NulStrippingString(255), nullable=False
+    )
+    content_type: Mapped[str | None] = mapped_column(
+        NulStrippingString(255), nullable=True
+    )
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
     status: Mapped[DocumentStatus] = mapped_column(
@@ -45,7 +49,9 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="document",
         cascade="all, delete-orphan",
     )
-    project_links: Mapped[list["ProjectDocument"]] = relationship(back_populates="document")
+    project_links: Mapped[list["ProjectDocument"]] = relationship(
+        back_populates="document"
+    )
 
 
 class DocumentArtifact(TimestampMixin, Base):
@@ -80,4 +86,3 @@ class DocumentArtifact(TimestampMixin, Base):
     artifact_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")
-

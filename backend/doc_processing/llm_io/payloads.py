@@ -107,7 +107,9 @@ def extract_json_from_text(text: str) -> str | None:
     try:
         fixed_text = fix_invalid_escapes(text)
         if fixed_text != text:
-            matches = re.findall(json_block_pattern, fixed_text, re.DOTALL | re.IGNORECASE)
+            matches = re.findall(
+                json_block_pattern, fixed_text, re.DOTALL | re.IGNORECASE
+            )
             for match in matches:
                 candidate = match.strip()
                 try:
@@ -283,13 +285,21 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
         choices = completion.get("choices")
         first_choice: dict[str, Any] = (
-            choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+            choices[0]
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+            else {}
         )
-        message = first_choice.get("message") if isinstance(first_choice.get("message"), dict) else {}
+        message = (
+            first_choice.get("message")
+            if isinstance(first_choice.get("message"), dict)
+            else {}
+        )
 
         extracted_text = _message_content_to_text(message.get("content"))
         if not isinstance(extracted_text, str):
-            raise ValueError("Could not extract valid JSON from completion message content")
+            raise ValueError(
+                "Could not extract valid JSON from completion message content"
+            )
         raw_response_text = extracted_text
         response_data = _parse_response_json(extracted_text)
 

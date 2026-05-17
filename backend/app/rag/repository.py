@@ -56,7 +56,9 @@ class RAGRepository:
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
 
-        artifact = await DocumentsRepository(self.session).get_or_create_artifact(document_id)
+        artifact = await DocumentsRepository(self.session).get_or_create_artifact(
+            document_id
+        )
         artifact.rag_manifest_json = rag_manifest_json
         artifact.artifact_version += 1
         await self.replace_document_chunks(

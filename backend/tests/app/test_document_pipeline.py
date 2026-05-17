@@ -46,7 +46,9 @@ async def _seed_document(
         await session.commit()
 
 
-async def test_document_pipeline_service_stores_statement_outputs(session_factory, monkeypatch) -> None:
+async def test_document_pipeline_service_stores_statement_outputs(
+    session_factory, monkeypatch
+) -> None:
     document_id = uuid4()
     await _seed_document(
         session_factory,
@@ -62,7 +64,10 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},
             "enrichment": {"statements_total": 1},
-            "resolved_statements": {"statements": [{"index": 0, "statement": "Statement text."}], "summary": {}},
+            "resolved_statements": {
+                "statements": [{"index": 0, "statement": "Statement text."}],
+                "summary": {},
+            },
         }
 
     monkeypatch.setattr(
@@ -76,7 +81,9 @@ async def test_document_pipeline_service_stores_statement_outputs(session_factor
         config=StatementPipelineConfig(),
     )
 
-    assert result["resolved_statements"]["statements"][0]["statement"] == "Statement text."
+    assert (
+        result["resolved_statements"]["statements"][0]["statement"] == "Statement text."
+    )
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -134,7 +141,9 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert stored["summary"]["note"] == "badchar"
 
 
-async def test_document_pipeline_service_stores_rag_chunks(session_factory, monkeypatch) -> None:
+async def test_document_pipeline_service_stores_rag_chunks(
+    session_factory, monkeypatch
+) -> None:
     document_id = uuid4()
     statement = "Theorem 1. For every epsilon there exists delta."
     document = pymupdf.open()
@@ -173,7 +182,17 @@ async def test_document_pipeline_service_stores_rag_chunks(session_factory, monk
         session_factory,
         document_id=document_id,
         markdown=markdown,
-        blocks={"pages": [[{"index": 2, "content": statement, "bbox_2d": statement_line["bbox_2d"]}]]},
+        blocks={
+            "pages": [
+                [
+                    {
+                        "index": 2,
+                        "content": statement,
+                        "bbox_2d": statement_line["bbox_2d"],
+                    }
+                ]
+            ]
+        },
         resolved_statements=resolved,
         source_pdf=source_pdf,
     )
@@ -199,7 +218,9 @@ async def test_document_pipeline_service_stores_rag_chunks(session_factory, monk
         chunk_rows = list(
             (
                 await session.scalars(
-                    select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+                    select(DocumentChunk).where(
+                        DocumentChunk.document_id == document_id
+                    )
                 )
             ).all()
         )

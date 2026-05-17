@@ -4,7 +4,11 @@ from collections.abc import Callable
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessageChunk, SystemMessage, message_chunk_to_message
+from langchain_core.messages import (
+    BaseMessageChunk,
+    SystemMessage,
+    message_chunk_to_message,
+)
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -34,7 +38,9 @@ def create_pdf_chat_agent(
     *,
     model: str | BaseChatModel | None = None,
     checkpointer: Any | None = None,
-    session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
+    session_factory_provider: Callable[
+        [], async_sessionmaker[AsyncSession]
+    ] = get_session_factory,
 ) -> PdfChatGraph:
     tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
     explicit_model = _resolve_explicit_model(model)
@@ -59,7 +65,9 @@ def create_pdf_chat_agent(
     builder.add_node("agent", call_model)
     builder.add_node("tools", ToolNode(tools))
     builder.add_edge(START, "agent")
-    builder.add_conditional_edges("agent", tools_condition, {"tools": "tools", END: END})
+    builder.add_conditional_edges(
+        "agent", tools_condition, {"tools": "tools", END: END}
+    )
     builder.add_edge("tools", "agent")
     return builder.compile(checkpointer=checkpointer)
 
@@ -70,7 +78,9 @@ def get_pdf_chat_agent() -> PdfChatGraph:
 
 def build_pdf_chat_system_prompt(context: PdfChatContext | None) -> str:
     current_pdf_name = (context or {}).get("currentPdfName")
-    current_pdf_line = current_pdf_name.strip() if isinstance(current_pdf_name, str) else ""
+    current_pdf_line = (
+        current_pdf_name.strip() if isinstance(current_pdf_name, str) else ""
+    )
     lines = [
         PDF_CHAT_SYSTEM_PROMPT,
         "",

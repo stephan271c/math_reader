@@ -12,7 +12,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_canonical
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_canonical,
+)
 
 NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}")
 BIBCITE_RE = re.compile(r"\\bibcite\{([^}]*)\}\{([^}]*)\}")
@@ -32,13 +34,18 @@ def detect_file_type(file_path: Path) -> str:
                 inner_header = gz.read(512)
                 if len(inner_header) >= 262 and inner_header[257:262] == b"ustar":
                     return "tar.gz"
-                if b"\\document" in inner_header or b"\\begin" in inner_header or b"\\section" in inner_header:
+                if (
+                    b"\\document" in inner_header
+                    or b"\\begin" in inner_header
+                    or b"\\section" in inner_header
+                ):
                     return "gzipped_tex"
                 return "gzipped_file"
         except Exception:
             return "unknown"
 
     return "unknown"
+
 
 def get_paper_directory(paper_id: str, data_dir: Path) -> Path | None:
     for bucket_dir in data_dir.iterdir():
@@ -178,7 +185,13 @@ def compile_aux_mappings(
                 compile_info["attempts"] = int(compile_info["attempts"]) + 1
                 try:
                     run = subprocess.run(
-                        [engine, "-interaction=nonstopmode", "-file-line-error", "-draftmode", str(target_in_tmp.name)],
+                        [
+                            engine,
+                            "-interaction=nonstopmode",
+                            "-file-line-error",
+                            "-draftmode",
+                            str(target_in_tmp.name),
+                        ],
                         cwd=target_in_tmp.parent,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,

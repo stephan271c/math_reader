@@ -12,9 +12,13 @@ from .types import ParseabilityError, ThresholdConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Verify statements.json against llm_output JSON statements")
+    parser = argparse.ArgumentParser(
+        description="Verify statements.json against llm_output JSON statements"
+    )
     parser.add_argument("--paper-id", help="Verify a specific paper ID")
-    parser.add_argument("--all", action="store_true", help="Verify all papers in data dir")
+    parser.add_argument(
+        "--all", action="store_true", help="Verify all papers in data dir"
+    )
     parser.add_argument("--data-dir", type=Path, default=DATA_ROOT)
     parser.add_argument(
         "--processed-dir",
@@ -22,7 +26,11 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Path to processed tree containing <bucket>/<paper>/llm_output/*.json",
     )
-    parser.add_argument("--model", type=str, help="Specific model subdirectory in llm_output to verify (e.g., GLM-5).")
+    parser.add_argument(
+        "--model",
+        type=str,
+        help="Specific model subdirectory in llm_output to verify (e.g., GLM-5).",
+    )
     parser.add_argument("--report-name", default="verification_report.json")
     parser.add_argument("--lookahead", type=int, default=120)
     parser.add_argument(
@@ -35,9 +43,15 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["balanced", "strict", "lenient"],
         default="balanced",
     )
-    parser.add_argument("--accept-covered", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--reorder-recovery", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--include-diagnostics", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--accept-covered", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument(
+        "--reorder-recovery", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument(
+        "--include-diagnostics", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument(
         "--reference-analysis",
         action=argparse.BooleanOptionalAction,
@@ -61,7 +75,9 @@ def collect_paper_ids(args: argparse.Namespace) -> list[tuple[str, Path]]:
     if args.paper_id:
         statements_path = find_statements_file(args.paper_id, args.data_dir)
         if statements_path is None:
-            raise SystemExit(f"Error: statements.json not found for paper {args.paper_id}")
+            raise SystemExit(
+                f"Error: statements.json not found for paper {args.paper_id}"
+            )
         pairs.append((args.paper_id, statements_path))
 
     if args.all:
@@ -74,7 +90,10 @@ def collect_paper_ids(args: argparse.Namespace) -> list[tuple[str, Path]]:
 def main() -> int:
     args = build_parser().parse_args()
 
-    for directory, label in ((args.data_dir, "data"), (args.processed_dir, "processed")):
+    for directory, label in (
+        (args.data_dir, "data"),
+        (args.processed_dir, "processed"),
+    ):
         if not directory.exists():
             print(f"Error: {label} directory not found: {directory}")
             return 1
@@ -134,5 +153,7 @@ def main() -> int:
             return 1
 
     passed = sum(report["status"] == "pass" for report in reports)
-    print(f"\nSummary: {passed} pass, {len(reports) - passed} fail, {len(reports)} total")
+    print(
+        f"\nSummary: {passed} pass, {len(reports) - passed} fail, {len(reports)} total"
+    )
     return 0 if passed == len(reports) else 1

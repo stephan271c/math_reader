@@ -7,9 +7,19 @@ from pathlib import Path
 from typing import Any
 
 from doc_processing.latex_utils.core import LABEL_RE
-from doc_processing.latex_utils.label_classification import NON_MATH_REASON_PRIORITY, infer_non_math_label_reason
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_canonical
-from doc_processing.latex_utils.statement_text import extract_line_context, is_position_commented, line_number_from_pos, line_positions
+from doc_processing.latex_utils.label_classification import (
+    NON_MATH_REASON_PRIORITY,
+    infer_non_math_label_reason,
+)
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_canonical,
+)
+from doc_processing.latex_utils.statement_text import (
+    extract_line_context,
+    is_position_commented,
+    line_number_from_pos,
+    line_positions,
+)
 
 
 def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str]:
@@ -39,7 +49,9 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
     return scopes
 
 
-def collect_non_math_label_objects(tex_contents: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+def collect_non_math_label_objects(
+    tex_contents: dict[str, str],
+) -> dict[str, list[dict[str, Any]]]:
     objects: dict[str, list[dict[str, Any]]] = defaultdict(list)
     seen: set[tuple[str, str, int, str]] = set()
 

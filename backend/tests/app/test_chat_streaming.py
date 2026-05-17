@@ -29,7 +29,9 @@ def _ui_chunks(body: str) -> list[dict | str]:
 
 
 def _chunk_types(body: str) -> list[str]:
-    return [chunk if isinstance(chunk, str) else chunk["type"] for chunk in _ui_chunks(body)]
+    return [
+        chunk if isinstance(chunk, str) else chunk["type"] for chunk in _ui_chunks(body)
+    ]
 
 
 async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
@@ -58,7 +60,9 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
     ]
     assert "Echo: Hello graph" in first.text
 
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["role"] for message in messages] == ["human", "ai"]
     assert messages[0]["content"] == "Hello graph"
     assert messages[1]["content"] == "Echo: Hello graph"
@@ -70,7 +74,9 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
     assert second.status_code == 200
     assert "Echo: Second turn" in second.text
 
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["content"] for message in messages] == [
         "Hello graph",
         "Echo: Hello graph",
@@ -121,7 +127,9 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
         )
     ).json()
 
-    threads = (await client.get(f"/api/v1/projects/{project['id']}/chat/threads")).json()
+    threads = (
+        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
+    ).json()
 
     assert len(threads) == 1
     assert threads[0]["id"] == created["id"]
@@ -219,7 +227,9 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     ]
     assert "bad llm configuration" in response.text
 
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["role"] for message in messages] == ["human"]
     assert messages[0]["content"] == "This should fail"
 
@@ -259,7 +269,9 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
             raise RuntimeError("tool node failed")
 
     app.state.pdf_chat_graph = FailingAfterToolStartGraph()
-    project = (await client.post("/api/v1/projects", json={"name": "Step errors"})).json()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Step errors"})
+    ).json()
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
@@ -284,7 +296,9 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
     ]
     assert "tool node failed" in response.text
 
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["role"] for message in messages] == ["human"]
 
 
@@ -330,11 +344,15 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
         "finish",
         "[DONE]",
     ]
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert messages[-1]["content"] == "Hello stream"
 
 
-async def test_chat_streams_reasoning_without_persisting_reasoning_text(client, app) -> None:
+async def test_chat_streams_reasoning_without_persisting_reasoning_text(
+    client, app
+) -> None:
     class ReasoningGraph:
         async def astream(
             self,
@@ -386,7 +404,9 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(client, 
         "finish",
         "[DONE]",
     ]
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert messages[-1]["content"] == "Public answer"
     assert "private thought" not in messages[-1]["content"]
 
@@ -442,7 +462,9 @@ async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
         if isinstance(chunk, dict) and chunk["type"] == "text-delta"
     )
     assert text_delta["delta"] == "x = 1"
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert messages[-1]["content"] == "x = 1"
 
 
@@ -529,7 +551,9 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
         if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
     )
     assert tool_input["toolName"] == "list_scoped_documents"
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert messages[-1]["metadata_json"]["ui_parts"][1]["state"] == "output-available"
 
 
@@ -631,7 +655,9 @@ async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> No
         "finish",
         "[DONE]",
     ]
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert messages[-1]["content"] == "Hello compiled stream"
 
 
@@ -653,7 +679,9 @@ async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
         json={"message": "Explain reruns", "document_ids": []},
     )
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["content"] for message in messages] == [
         "Explain reruns",
         "Answer 1: Explain reruns",
@@ -666,7 +694,9 @@ async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
 
     assert response.status_code == 200
     assert "Answer 2: Explain reruns" in response.text
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["content"] for message in messages] == [
         "Explain reruns",
         "Answer 2: Explain reruns",
@@ -701,7 +731,9 @@ async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
         json={"message": "Original text", "document_ids": []},
     )
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/edit/stream",
@@ -710,7 +742,9 @@ async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
 
     assert response.status_code == 200
     assert "Answer 2: Edited text" in response.text
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["content"] for message in messages] == [
         "Edited text",
         "Answer 2: Edited text",
@@ -752,7 +786,9 @@ async def test_edit_latest_user_message_uses_client_provided_run_message_id(
             "document_ids": [],
         },
     )
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert messages[0]["id"] == str(client_message_id)
 
     response = await client.post(
@@ -762,7 +798,9 @@ async def test_edit_latest_user_message_uses_client_provided_run_message_id(
 
     assert response.status_code == 200
     assert "Answer 2: Edited client-id text" in response.text
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
     assert [message["content"] for message in messages] == [
         "Edited client-id text",
         "Answer 2: Edited client-id text",
@@ -785,7 +823,9 @@ async def test_rerun_and_edit_reject_non_latest_or_wrong_role(client) -> None:
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
         json={"message": "Second", "document_ids": []},
     )
-    messages = (await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")).json()
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
 
     rerun_response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[1]['id']}/rerun/stream",
@@ -825,7 +865,9 @@ class _StreamingChatModel(BaseChatModel):
     ) -> ChatResult:
         del messages, stop, run_manager, kwargs
         return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content="".join(self._chunks)))]
+            generations=[
+                ChatGeneration(message=AIMessage(content="".join(self._chunks)))
+            ]
         )
 
     async def _astream(
@@ -870,7 +912,11 @@ class _CountingStreamingChatModel(_StreamingChatModel):
     ) -> ChatResult:
         del stop, run_manager, kwargs
         self._calls += 1
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self._answer(messages)))])
+        return ChatResult(
+            generations=[
+                ChatGeneration(message=AIMessage(content=self._answer(messages)))
+            ]
+        )
 
     async def _astream(
         self,

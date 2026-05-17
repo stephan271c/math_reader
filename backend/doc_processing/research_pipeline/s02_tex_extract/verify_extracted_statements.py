@@ -26,7 +26,7 @@ def count_environments_in_tex(tex_content: str, tex_file: Path) -> dict[str, int
     for statement in parse_statements(tex_content, tex_file):
         env_name = statement["type"]
         counts[env_name] = counts.get(env_name, 0) + 1
-    
+
     return counts
 
 
@@ -35,7 +35,7 @@ def load_statements_json(paper_dir: Path) -> dict | None:
     json_file = paper_dir / "statements.json"
     if not json_file.exists():
         return None
-    
+
     with open(json_file, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -112,17 +112,17 @@ def verify_paper(
         "extracted_counts": {},
         "discrepancies": [],
     }
-    
+
     # Find paper directory
     if paper_dir is None:
         paper_dir = find_paper_directory(paper_id, data_dir)
-    
+
     if not paper_dir:
         result["status"] = "paper_not_found"
         if verbose:
             print(f"{paper_id}: Paper directory not found")
         return result
-    
+
     # Load extracted statements
     statements_data = load_statements_json(paper_dir)
     if not statements_data:
@@ -130,7 +130,7 @@ def verify_paper(
         if verbose:
             print(f"{paper_id}: No statements.json found")
         return result
-    
+
     # Find source directory
     source_dir = paper_dir / f"{paper_id}_source"
     if not source_dir.exists():
@@ -138,7 +138,7 @@ def verify_paper(
         if verbose:
             print(f"{paper_id}: Source not extracted")
         return result
-    
+
     # Count parser-extractable environments in raw TeX files
     tex_files = list(source_dir.rglob("*.tex"))
     raw_counts = {}
@@ -151,42 +151,46 @@ def verify_paper(
         except Exception as e:
             if verbose:
                 print(f"  Warning: Error reading {tex_file}: {e}")
-    
+
     result["raw_counts"] = raw_counts
-    
+
     # Get extracted counts
     extracted_counts = count_extracted_statements(statements_data)
     result["extracted_counts"] = extracted_counts
-    
+
     # Compare counts
     all_types = set(raw_counts.keys()) | set(extracted_counts.keys())
     discrepancies = []
-    
+
     for stmt_type in sorted(all_types):
         raw = raw_counts.get(stmt_type, 0)
         extracted = extracted_counts.get(stmt_type, 0)
         if raw != extracted:
-            discrepancies.append({
-                "type": stmt_type,
-                "in_tex": raw,
-                "extracted": extracted,
-                "diff": raw - extracted,
-            })
-    
+            discrepancies.append(
+                {
+                    "type": stmt_type,
+                    "in_tex": raw,
+                    "extracted": extracted,
+                    "diff": raw - extracted,
+                }
+            )
+
     result["discrepancies"] = discrepancies
-    
+
     if discrepancies:
         result["status"] = "discrepancies_found"
         if verbose:
             print(f"{paper_id}: DISCREPANCIES FOUND")
             for d in discrepancies:
-                print(f"  {d['type']}: TeX has {d['in_tex']}, extracted {d['extracted']} (diff: {d['diff']})")
+                print(
+                    f"  {d['type']}: TeX has {d['in_tex']}, extracted {d['extracted']} (diff: {d['diff']})"
+                )
     else:
         result["status"] = "ok"
         total = sum(extracted_counts.values())
         if verbose:
             print(f"{paper_id}: OK ({total} statements verified)")
-    
+
     return result
 
 
@@ -197,9 +201,7 @@ def verify_all_papers(data_dir: Path) -> list[dict]:
     for paper_dir in iter_paper_directories(data_dir):
         # Only check papers that have statements.json
         if (paper_dir / "statements.json").exists():
-            result = verify_paper(
-                paper_dir.name, data_dir, paper_dir=paper_dir
-            )
+            result = verify_paper(paper_dir.name, data_dir, paper_dir=paper_dir)
             results.append(result)
 
     return results
@@ -209,49 +211,43 @@ def main():
     parser = argparse.ArgumentParser(
         description="Verify extracted statements against raw TeX source"
     )
+    parser.add_argument("--paper-id", help="Verify a specific paper ID")
     parser.add_argument(
-        "--paper-id",
-        help="Verify a specific paper ID"
+        "--all", action="store_true", help="Verify all papers with statements.json"
     )
     parser.add_argument(
-        "--all",
-        action="store_true",
-        help="Verify all papers with statements.json"
+        "--data-dir", type=Path, default=DATA_ROOT, help="Path to the data directory"
     )
-    parser.add_argument(
-        "--data-dir",
-        type=Path,
-        default=DATA_ROOT,
-        help="Path to the data directory"
-    )
-    
+
     args = parser.parse_args()
-    
+
     if not args.data_dir.exists():
         print(f"Error: Data directory not found: {args.data_dir}")
         return 1
-    
+
     if args.paper_id:
         result = verify_paper(args.paper_id, args.data_dir)
         return 0 if result["status"] == "ok" else 1
-    
+
     elif args.all:
         results = verify_all_papers(args.data_dir)
-        
+
         # Summary
         print("\n" + "=" * 50)
         ok = sum(1 for r in results if r["status"] == "ok")
         discrepant = sum(1 for r in results if r["status"] == "discrepancies_found")
-        print(f"Summary: {ok} OK, {discrepant} with discrepancies, {len(results)} total")
-        
+        print(
+            f"Summary: {ok} OK, {discrepant} with discrepancies, {len(results)} total"
+        )
+
         if discrepant > 0:
             print("\nPapers with discrepancies:")
             for r in results:
                 if r["status"] == "discrepancies_found":
                     print(f"  {r['paper_id']}")
-        
+
         return 0
-    
+
     else:
         parser.print_help()
         return 1

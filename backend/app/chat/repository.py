@@ -59,7 +59,9 @@ class ChatRepository:
         if title is not None:
             thread.title = title
         if document_ids is not None:
-            thread.document_ids_json = [str(document_id) for document_id in document_ids]
+            thread.document_ids_json = [
+                str(document_id) for document_id in document_ids
+            ]
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
@@ -72,7 +74,9 @@ class ChatRepository:
         )
         return list(result.all())
 
-    async def get_message(self, thread_id: UUID, message_id: UUID) -> ChatMessage | None:
+    async def get_message(
+        self, thread_id: UUID, message_id: UUID
+    ) -> ChatMessage | None:
         return await self.session.scalar(
             select(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)

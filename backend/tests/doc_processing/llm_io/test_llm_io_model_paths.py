@@ -28,7 +28,9 @@ class LlmIoModelPathsTests(unittest.TestCase):
     def test_extract_paper_id_from_part_path(self) -> None:
         part_path = Path("/tmp/2012.40009_part_001.md")
         self.assertEqual(extract_paper_id_from_part(part_path), "2012.40009")
-        self.assertEqual(extract_paper_id_from_part("2012.40009_part_001"), "2012.40009")
+        self.assertEqual(
+            extract_paper_id_from_part("2012.40009_part_001"), "2012.40009"
+        )
 
     def test_llm_output_path_for_split_uses_flat_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -62,35 +64,67 @@ class LlmIoModelPathsTests(unittest.TestCase):
             llm_output_dir = paper_dir / "llm_output"
             model_dir = llm_output_dir / "GLM-5"
 
-            self.assertEqual(find_llm_output_dir(processed_root, "2012.40009"), llm_output_dir)
-            self.assertEqual(find_llm_output_dir(bucket_dir, "2012.40009"), llm_output_dir)
-            self.assertEqual(find_llm_model_dir(processed_root, "2012.40009", "GLM-5"), model_dir)
-            self.assertEqual(find_llm_model_dir(bucket_dir, "2012.40009", "GLM-5"), model_dir)
+            self.assertEqual(
+                find_llm_output_dir(processed_root, "2012.40009"), llm_output_dir
+            )
+            self.assertEqual(
+                find_llm_output_dir(bucket_dir, "2012.40009"), llm_output_dir
+            )
+            self.assertEqual(
+                find_llm_model_dir(processed_root, "2012.40009", "GLM-5"), model_dir
+            )
+            self.assertEqual(
+                find_llm_model_dir(bucket_dir, "2012.40009", "GLM-5"), model_dir
+            )
 
     def test_build_report_paths_support_processed_root_and_bucket_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             processed_root, paper_dir, _ = self._setup_tree(root)
             bucket_dir = paper_dir.parent
-            statements_path = root / "data" / "201-300" / "2012.40009" / "statements.json"
+            statements_path = (
+                root / "data" / "201-300" / "2012.40009" / "statements.json"
+            )
             statements_path.parent.mkdir(parents=True, exist_ok=True)
             statements_path.write_text('{"statements": []}', encoding="utf-8")
 
             expected = paper_dir / "llm_output" / "verification_report.json"
             self.assertEqual(
-                default_report_path(processed_root, "2012.40009", "verification_report.json", bucket="201-300"),
+                default_report_path(
+                    processed_root,
+                    "2012.40009",
+                    "verification_report.json",
+                    bucket="201-300",
+                ),
                 expected,
             )
             self.assertEqual(
-                default_report_path(bucket_dir, "2012.40009", "verification_report.json", bucket="201-300"),
+                default_report_path(
+                    bucket_dir,
+                    "2012.40009",
+                    "verification_report.json",
+                    bucket="201-300",
+                ),
                 expected,
             )
             self.assertEqual(
-                resolve_report_path("2012.40009", statements_path, processed_root, [], "verification_report.json"),
+                resolve_report_path(
+                    "2012.40009",
+                    statements_path,
+                    processed_root,
+                    [],
+                    "verification_report.json",
+                ),
                 expected,
             )
             self.assertEqual(
-                resolve_report_path("2012.40009", statements_path, bucket_dir, [], "verification_report.json"),
+                resolve_report_path(
+                    "2012.40009",
+                    statements_path,
+                    bucket_dir,
+                    [],
+                    "verification_report.json",
+                ),
                 expected,
             )
 
@@ -100,8 +134,17 @@ class LlmIoModelPathsTests(unittest.TestCase):
             processed_root.mkdir(parents=True, exist_ok=True)
 
             self.assertEqual(
-                default_report_path(processed_root, "2012.40009", "verification_report.json", bucket="201-300"),
-                processed_root / "201-300" / "2012.40009" / "llm_output" / "verification_report.json",
+                default_report_path(
+                    processed_root,
+                    "2012.40009",
+                    "verification_report.json",
+                    bucket="201-300",
+                ),
+                processed_root
+                / "201-300"
+                / "2012.40009"
+                / "llm_output"
+                / "verification_report.json",
             )
 
 

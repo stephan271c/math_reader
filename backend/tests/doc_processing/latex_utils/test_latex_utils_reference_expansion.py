@@ -16,7 +16,11 @@ def test_expand_grouped_reference_expands_same_type_lists_and_ranges() -> None:
 
     expanded = expand_grouped_reference(ref)
 
-    assert [item["_parsed_type"] for item in expanded] == ["theorem", "theorem", "theorem"]
+    assert [item["_parsed_type"] for item in expanded] == [
+        "theorem",
+        "theorem",
+        "theorem",
+    ]
     assert [item["_parsed_label"] for item in expanded] == ["3.1", "3.2", "3.3"]
 
 

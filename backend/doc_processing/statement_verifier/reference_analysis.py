@@ -6,7 +6,10 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from doc_processing.latex_utils.core import REF_COMMAND_RE
-from doc_processing.latex_utils.reference_normalization import normalize_reference_label_canonical, normalize_type
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_reference_label_canonical,
+    normalize_type,
+)
 from doc_processing.latex_utils.reference_parsing import (
     extract_citation_items,
     extract_locator_from_citation_group,
@@ -67,11 +70,15 @@ def _citation_signature_key(ref: dict[str, Any]) -> str | None:
     else:
         citation_items = extract_citation_items(ref.get("raw"), ref.get("citation"))
 
-    normalized_items = sorted({_normalize_reference_raw(item) for item in citation_items if item})
+    normalized_items = sorted(
+        {_normalize_reference_raw(item) for item in citation_items if item}
+    )
     if not normalized_items:
         return None
 
-    locator = normalize_reference_label_canonical(ref.get("citation_locator") or ref.get("citation_statement_number"))
+    locator = normalize_reference_label_canonical(
+        ref.get("citation_locator") or ref.get("citation_statement_number")
+    )
     if not locator:
         groups = parse_citation_groups(ref.get("raw"))
         if groups:
@@ -125,7 +132,10 @@ def _equation_display_labels(ref: dict[str, Any]) -> list[str]:
                     labels.append(normalized)
 
     if not labels:
-        for item in parse_equation_labels(str(ref.get("raw") or ""), normalize_reference_label_fn=normalize_reference_label_canonical):
+        for item in parse_equation_labels(
+            str(ref.get("raw") or ""),
+            normalize_reference_label_fn=normalize_reference_label_canonical,
+        ):
             if item and item not in seen:
                 seen.add(item)
                 labels.append(item)
@@ -133,7 +143,9 @@ def _equation_display_labels(ref: dict[str, Any]) -> list[str]:
     return labels
 
 
-def _statement_surface_signature(ref: dict[str, Any], kind: str) -> ReferenceSignature | None:
+def _statement_surface_signature(
+    ref: dict[str, Any], kind: str
+) -> ReferenceSignature | None:
     parsed_type, parsed_label = parse_absolute_reference(
         ref.get("raw"),
         normalize_type_fn=normalize_type,
@@ -142,24 +154,44 @@ def _statement_surface_signature(ref: dict[str, Any], kind: str) -> ReferenceSig
     locator = normalize_reference_label_canonical(ref.get("target")) or parsed_label
     if not parsed_type or not locator:
         return None
-    return ReferenceSignature(category="target_statement", key=f"{parsed_type}|{locator}", kind=kind)
+    return ReferenceSignature(
+        category="target_statement", key=f"{parsed_type}|{locator}", kind=kind
+    )
 
 
-def _equation_signatures_from_display_labels(labels: list[str], kind: str) -> list[ReferenceSignature]:
-    return [ReferenceSignature(category="target_equation", key=f"display:{label}", kind=kind) for label in labels]
+def _equation_signatures_from_display_labels(
+    labels: list[str], kind: str
+) -> list[ReferenceSignature]:
+    return [
+        ReferenceSignature(
+            category="target_equation", key=f"display:{label}", kind=kind
+        )
+        for label in labels
+    ]
 
 
-def _equation_signatures_from_command_labels(labels: list[str], kind: str) -> list[ReferenceSignature]:
-    return [ReferenceSignature(category="target_equation", key=f"label:{label}", kind=kind) for label in labels]
+def _equation_signatures_from_command_labels(
+    labels: list[str], kind: str
+) -> list[ReferenceSignature]:
+    return [
+        ReferenceSignature(category="target_equation", key=f"label:{label}", kind=kind)
+        for label in labels
+    ]
 
 
-def _equation_object(gold_paper: GoldPaper, ref: dict[str, Any]) -> dict[str, Any] | None:
+def _equation_object(
+    gold_paper: GoldPaper, ref: dict[str, Any]
+) -> dict[str, Any] | None:
     target_collection = str(ref.get("target_collection") or "").strip().lower()
     if target_collection != "ref_objects":
         return None
 
     target_index = ref.get("target_index")
-    if not isinstance(target_index, int) or target_index < 0 or target_index >= len(gold_paper.ref_objects):
+    if (
+        not isinstance(target_index, int)
+        or target_index < 0
+        or target_index >= len(gold_paper.ref_objects)
+    ):
         return None
 
     ref_object = gold_paper.ref_objects[target_index]
@@ -216,24 +248,38 @@ def _gold_reference_payload(
         link_entries: list[tuple[str, str]] = []
 
         if equation_object is not None:
-            display_number = normalize_reference_label_canonical(equation_object.get("display_number"))
-            latex_label = normalize_reference_label_canonical(equation_object.get("latex_label"))
+            display_number = normalize_reference_label_canonical(
+                equation_object.get("display_number")
+            )
+            latex_label = normalize_reference_label_canonical(
+                equation_object.get("latex_label")
+            )
             if display_number:
-                mention_signatures = _equation_signatures_from_display_labels([display_number], kind)
-                link_entries = [(_link_signature_id("equation", f"display:{display_number}"), kind)]
+                mention_signatures = _equation_signatures_from_display_labels(
+                    [display_number], kind
+                )
+                link_entries = [
+                    (_link_signature_id("equation", f"display:{display_number}"), kind)
+                ]
                 return mention_signatures, link_entries, 0, 0
             if latex_label:
-                mention_signatures = _equation_signatures_from_command_labels([latex_label], kind)
+                mention_signatures = _equation_signatures_from_command_labels(
+                    [latex_label], kind
+                )
                 return mention_signatures, [], 0, len(mention_signatures)
 
         display_labels = _equation_display_labels(ref)
         if display_labels:
-            mention_signatures = _equation_signatures_from_display_labels(display_labels, kind)
+            mention_signatures = _equation_signatures_from_display_labels(
+                display_labels, kind
+            )
             return mention_signatures, [], 0, len(mention_signatures)
 
         command_labels = _equation_command_labels(ref.get("raw"))
         if command_labels:
-            mention_signatures = _equation_signatures_from_command_labels(command_labels, kind)
+            mention_signatures = _equation_signatures_from_command_labels(
+                command_labels, kind
+            )
             return mention_signatures, [], 0, len(mention_signatures)
 
         return [], [], 1, 1
@@ -241,7 +287,9 @@ def _gold_reference_payload(
     if target_collection == "statements" and isinstance(ref.get("target_index"), int):
         statement_sig = None
         target_index = ref.get("target_index")
-        if isinstance(target_index, int) and 0 <= target_index < len(gold_paper.statements):
+        if isinstance(target_index, int) and 0 <= target_index < len(
+            gold_paper.statements
+        ):
             locator = normalize_reference_label_canonical(ref.get("target"))
             target_type = gold_paper.statements[target_index].statement_type
             if locator and target_type:
@@ -287,15 +335,25 @@ def _predicted_reference_payload(
     if _is_predicted_equation_ref(ref):
         display_labels = _equation_display_labels(ref)
         if display_labels:
-            mention_signatures = _equation_signatures_from_display_labels(display_labels, kind)
+            mention_signatures = _equation_signatures_from_display_labels(
+                display_labels, kind
+            )
         else:
             command_labels = _equation_command_labels(ref.get("raw"))
-            mention_signatures = _equation_signatures_from_command_labels(command_labels, kind)
+            mention_signatures = _equation_signatures_from_command_labels(
+                command_labels, kind
+            )
 
         equation_link = ref.get("equation_link")
-        has_link = isinstance(equation_link, dict) and equation_link.get("status") != "unresolved"
+        has_link = (
+            isinstance(equation_link, dict)
+            and equation_link.get("status") != "unresolved"
+        )
         link_entries = (
-            [(_link_signature_id("equation", signature.key), kind) for signature in mention_signatures]
+            [
+                (_link_signature_id("equation", signature.key), kind)
+                for signature in mention_signatures
+            ]
             if has_link
             else []
         )
@@ -311,13 +369,17 @@ def _predicted_reference_payload(
             gold_target = llm_candidate_to_gold_target.get(candidate_global)
             if gold_target is None:
                 continue
-            link_entries.append((_link_signature_id("statement", str(gold_target)), kind))
+            link_entries.append(
+                (_link_signature_id("statement", str(gold_target)), kind)
+            )
         return [statement_signature], link_entries
 
     return [_raw_presence_signature(ref, kind)], []
 
 
-def _counter_from_signatures(signatures: list[ReferenceSignature]) -> tuple[Counter[str], dict[str, ReferenceSignature]]:
+def _counter_from_signatures(
+    signatures: list[ReferenceSignature],
+) -> tuple[Counter[str], dict[str, ReferenceSignature]]:
     counter: Counter[str] = Counter()
     signature_by_id: dict[str, ReferenceSignature] = {}
     for signature in signatures:
@@ -327,7 +389,9 @@ def _counter_from_signatures(signatures: list[ReferenceSignature]) -> tuple[Coun
     return counter, signature_by_id
 
 
-def _counter_from_link_entries(entries: list[tuple[str, str]]) -> tuple[Counter[str], dict[str, str]]:
+def _counter_from_link_entries(
+    entries: list[tuple[str, str]],
+) -> tuple[Counter[str], dict[str, str]]:
     counter: Counter[str] = Counter()
     kind_by_id: dict[str, str] = {}
     for sig_id, kind in entries:
@@ -346,7 +410,9 @@ def _signature_counts(
     ]
 
 
-def _increment_metric(kind_metrics: dict[str, dict[str, int]], kind: str, field_name: str, value: int) -> None:
+def _increment_metric(
+    kind_metrics: dict[str, dict[str, int]], kind: str, field_name: str, value: int
+) -> None:
     kind_metrics.setdefault(kind, _empty_metrics())
     kind_metrics[kind][field_name] += value
 
@@ -371,7 +437,9 @@ def _update_link_kind_metrics(
     field_name: str,
 ) -> None:
     for sig_id, value in counter.items():
-        _increment_metric(kind_metrics, kind_by_id.get(sig_id, "unknown"), field_name, value)
+        _increment_metric(
+            kind_metrics, kind_by_id.get(sig_id, "unknown"), field_name, value
+        )
 
 
 def _build_statement_diff(
@@ -385,16 +453,24 @@ def _build_statement_diff(
     reason: str | None,
     include_diagnostics: bool,
 ) -> ReferenceStatementDiff:
-    gold_counter, gold_signature_by_id = _counter_from_signatures(gold_mention_signatures)
-    predicted_counter, predicted_signature_by_id = _counter_from_signatures(predicted_mention_signatures)
+    gold_counter, gold_signature_by_id = _counter_from_signatures(
+        gold_mention_signatures
+    )
+    predicted_counter, predicted_signature_by_id = _counter_from_signatures(
+        predicted_mention_signatures
+    )
     signature_by_id = {**gold_signature_by_id, **predicted_signature_by_id}
 
     found_counter = gold_counter & predicted_counter
     missing_counter = gold_counter - predicted_counter
     extra_counter = predicted_counter - gold_counter
 
-    gold_link_counter, gold_link_kind_by_id = _counter_from_link_entries(gold_link_entries)
-    predicted_link_counter, predicted_link_kind_by_id = _counter_from_link_entries(predicted_link_entries)
+    gold_link_counter, gold_link_kind_by_id = _counter_from_link_entries(
+        gold_link_entries
+    )
+    predicted_link_counter, predicted_link_kind_by_id = _counter_from_link_entries(
+        predicted_link_entries
+    )
     link_kind_by_id = {**gold_link_kind_by_id, **predicted_link_kind_by_id}
 
     correct_link_counter = gold_link_counter & predicted_link_counter
@@ -404,12 +480,22 @@ def _build_statement_diff(
     by_kind: dict[str, dict[str, int]] = {}
     _update_mention_kind_metrics(by_kind, gold_counter, signature_by_id, "gold_total")
     _update_mention_kind_metrics(by_kind, found_counter, signature_by_id, "found_total")
-    _update_mention_kind_metrics(by_kind, missing_counter, signature_by_id, "missing_total")
+    _update_mention_kind_metrics(
+        by_kind, missing_counter, signature_by_id, "missing_total"
+    )
     _update_mention_kind_metrics(by_kind, extra_counter, signature_by_id, "extra_total")
-    _update_link_kind_metrics(by_kind, gold_link_counter, link_kind_by_id, "gold_link_total")
-    _update_link_kind_metrics(by_kind, correct_link_counter, link_kind_by_id, "correct_link_total")
-    _update_link_kind_metrics(by_kind, missing_link_counter, link_kind_by_id, "missing_link_total")
-    _update_link_kind_metrics(by_kind, extra_link_counter, link_kind_by_id, "extra_pred_link_total")
+    _update_link_kind_metrics(
+        by_kind, gold_link_counter, link_kind_by_id, "gold_link_total"
+    )
+    _update_link_kind_metrics(
+        by_kind, correct_link_counter, link_kind_by_id, "correct_link_total"
+    )
+    _update_link_kind_metrics(
+        by_kind, missing_link_counter, link_kind_by_id, "missing_link_total"
+    )
+    _update_link_kind_metrics(
+        by_kind, extra_link_counter, link_kind_by_id, "extra_pred_link_total"
+    )
     for kind, value in gold_mention_unavailable.items():
         _increment_metric(by_kind, kind, "gold_mention_unavailable_total", value)
     for kind, value in gold_link_unavailable.items():
@@ -429,8 +515,12 @@ def _build_statement_diff(
         gold_mention_unavailable_total=sum(gold_mention_unavailable.values()),
         gold_link_unavailable_total=sum(gold_link_unavailable.values()),
         by_kind=by_kind,
-        missing_signatures=_signature_counts(missing_counter, signature_by_id) if include_diagnostics else None,
-        extra_signatures=_signature_counts(extra_counter, signature_by_id) if include_diagnostics else None,
+        missing_signatures=_signature_counts(missing_counter, signature_by_id)
+        if include_diagnostics
+        else None,
+        extra_signatures=_signature_counts(extra_counter, signature_by_id)
+        if include_diagnostics
+        else None,
     )
 
 
@@ -453,7 +543,9 @@ def analyze_references(
         return report, {}
 
     candidate_global_to_statement = resolved_data["candidate_global_to_statement"]
-    resolved_index_to_candidate_global = resolved_data["resolved_index_to_candidate_global"]
+    resolved_index_to_candidate_global = resolved_data[
+        "resolved_index_to_candidate_global"
+    ]
 
     gold_to_llm_candidate: dict[int, int] = {}
     llm_candidate_to_gold_target: dict[int, int] = {}
@@ -470,7 +562,9 @@ def analyze_references(
     summary = ReferenceSummary(statements_total=len(matches))
 
     for match in matches:
-        if match.gold_index - 1 < 0 or match.gold_index - 1 >= len(gold_paper.statements):
+        if match.gold_index - 1 < 0 or match.gold_index - 1 >= len(
+            gold_paper.statements
+        ):
             continue
 
         gold_statement = gold_paper.statements[match.gold_index - 1]
@@ -480,7 +574,9 @@ def analyze_references(
         gold_link_unavailable: Counter[str] = Counter()
 
         for ref in gold_statement.references:
-            mention_signatures, link_entries, mention_unavailable, link_unavailable = _gold_reference_payload(gold_paper, ref)
+            mention_signatures, link_entries, mention_unavailable, link_unavailable = (
+                _gold_reference_payload(gold_paper, ref)
+            )
             gold_mention_signatures.extend(mention_signatures)
             gold_link_entries.extend(link_entries)
             kind = _normalize_kind(ref.get("kind"))
@@ -550,7 +646,12 @@ def analyze_references(
         status="ok",
         reason=None,
         summary=summary,
-        by_kind={kind: dict(metrics) for kind, metrics in sorted(by_kind_total.items())},
-        by_result_bucket={bucket: dict(metrics) for bucket, metrics in sorted(by_result_bucket.items())},
+        by_kind={
+            kind: dict(metrics) for kind, metrics in sorted(by_kind_total.items())
+        },
+        by_result_bucket={
+            bucket: dict(metrics)
+            for bucket, metrics in sorted(by_result_bucket.items())
+        },
     )
     return report, per_statement

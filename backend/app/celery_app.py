@@ -16,9 +16,15 @@ celery_app = Celery(
 celery_app.conf.update(
     task_default_queue=settings.worker_queue_name,
     task_routes={
-        "app.ingestion.tasks.process_document_ocr_task": {"queue": settings.worker_queue_name},
-        "app.ingestion.tasks.process_document_statements_task": {"queue": settings.worker_queue_name},
-        "app.rag.tasks.process_document_rag_task": {"queue": settings.worker_queue_name},
+        "app.ingestion.tasks.process_document_ocr_task": {
+            "queue": settings.worker_queue_name
+        },
+        "app.ingestion.tasks.process_document_statements_task": {
+            "queue": settings.worker_queue_name
+        },
+        "app.rag.tasks.process_document_rag_task": {
+            "queue": settings.worker_queue_name
+        },
     },
     task_serializer="json",
     accept_content=["json"],

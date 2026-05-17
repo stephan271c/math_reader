@@ -13,8 +13,7 @@ import json
 import logging
 from pathlib import Path
 
-from doc_processing.references.audit import _locator_similarity
-from doc_processing.references.resolver import resolve_directory, resolve_references
+from doc_processing.references.resolver import resolve_directory
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +80,9 @@ def main() -> int:
         logger.error("Input directory not found or not a directory: %s", input_dir)
         return 1
 
-    output_path = args.output.resolve() if args.output else input_dir / "resolved_statements.json"
+    output_path = (
+        args.output.resolve() if args.output else input_dir / "resolved_statements.json"
+    )
 
     try:
         result = resolve_directory(
@@ -100,7 +101,9 @@ def main() -> int:
         return 1
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    output_path.write_text(
+        json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
     summary = result["summary"]
     print(f"Wrote: {output_path}")

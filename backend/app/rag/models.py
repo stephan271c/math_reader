@@ -24,7 +24,9 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_document_chunks_document_id", "document_id"),
     )
 
-    document_id: Mapped[object] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    document_id: Mapped[object] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
     chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     source_offsets: Mapped[dict[str, Any] | None] = mapped_column(
@@ -35,6 +37,8 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
-    embedding: Mapped[object | None] = mapped_column(embedding_vector_type(), nullable=True)
+    embedding: Mapped[object | None] = mapped_column(
+        embedding_vector_type(), nullable=True
+    )
 
     document: Mapped["Document"] = relationship(back_populates="chunks")

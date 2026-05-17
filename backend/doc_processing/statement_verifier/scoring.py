@@ -20,7 +20,9 @@ def score_statements(
 
     token_set_ratio = float(fuzz.token_set_ratio(gold_norm, pred_norm))
     token_ratio = float(fuzz.token_ratio(gold_norm, pred_norm))
-    partial_ratio = float(fuzz.partial_ratio(gold_norm, pred_norm)) if include_partial else 0.0
+    partial_ratio = (
+        float(fuzz.partial_ratio(gold_norm, pred_norm)) if include_partial else 0.0
+    )
 
     if gold_len is None:
         gold_len = len(gold_norm)
@@ -92,4 +94,7 @@ def is_covered_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:
 
 
 def is_truncated_like(scores: MatchScores, cfg: ThresholdConfig) -> bool:
-    return scores.partial_ratio >= max(88.0, cfg.min_partial) and scores.len_ratio < cfg.min_len_ratio
+    return (
+        scores.partial_ratio >= max(88.0, cfg.min_partial)
+        and scores.len_ratio < cfg.min_len_ratio
+    )

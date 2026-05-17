@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from doc_processing.latex_utils.grammar import TAG_RE
-from doc_processing.latex_utils.reference_normalization import normalize_label_canonical as normalize_label
+from doc_processing.latex_utils.reference_normalization import (
+    normalize_label_canonical as normalize_label,
+)
 from doc_processing.statement_verifier.normalize import normalize_statement_text
 from doc_processing.statement_verifier.scoring import score_statements
 
@@ -71,7 +73,9 @@ def _is_equation_like_bbox_block(raw_block: dict[str, Any], content: str) -> boo
     return bool(MATHY_CONTENT_RE.search(content))
 
 
-def build_bbox_index(document_id: str, payload: dict[str, Any] | list[Any]) -> dict[str, Any] | None:
+def build_bbox_index(
+    document_id: str, payload: dict[str, Any] | list[Any]
+) -> dict[str, Any] | None:
     if isinstance(payload, dict):
         raw_pages = payload.get("pages")
     else:
@@ -113,7 +117,9 @@ def build_bbox_index(document_id: str, payload: dict[str, Any] | list[Any]) -> d
             }
             blocks.append(block)
             page_to_blocks[page_index].append(global_block_index)
-            block_position_in_page[global_block_index] = len(page_to_blocks[page_index]) - 1
+            block_position_in_page[global_block_index] = (
+                len(page_to_blocks[page_index]) - 1
+            )
 
             for match in TAG_RE.finditer(content):
                 tag_label = normalize_label(match.group(1))
@@ -237,17 +243,19 @@ def _build_anchor_candidates(
                     best_fallback = candidate
                 else:
                     current = best_fallback["match_score"]
-                    if (
-                        candidate["match_score"]["composite"] > current["composite"]
-                        or (
-                            candidate["match_score"]["composite"] == current["composite"]
-                            and candidate["match_score"]["token_set_ratio"] > current["token_set_ratio"]
-                        )
+                    if candidate["match_score"]["composite"] > current["composite"] or (
+                        candidate["match_score"]["composite"] == current["composite"]
+                        and candidate["match_score"]["token_set_ratio"]
+                        > current["token_set_ratio"]
                     ):
                         best_fallback = candidate
 
     candidates = accepted
-    if not candidates and best_fallback and best_fallback["match_score"]["composite"] >= ANCHOR_FALLBACK_COMPOSITE_MIN:
+    if (
+        not candidates
+        and best_fallback
+        and best_fallback["match_score"]["composite"] >= ANCHOR_FALLBACK_COMPOSITE_MIN
+    ):
         candidates = [best_fallback]
 
     candidates.sort(
@@ -286,7 +294,11 @@ def _match_equation_label_to_bboxes(
         source = "unmatched"
 
         if anchor_global_index is not None:
-            near_positions = [pos for pos in usable_positions if abs(pos - anchor_global_index) <= near_window]
+            near_positions = [
+                pos
+                for pos in usable_positions
+                if abs(pos - anchor_global_index) <= near_window
+            ]
             if near_positions:
                 selected_positions = near_positions
                 source = near_source
@@ -317,7 +329,9 @@ def _match_equation_label_to_bboxes(
 
     selected_positions.sort(
         key=lambda pos: (
-            abs(pos - anchor_global_index) if anchor_global_index is not None else 10**9,
+            abs(pos - anchor_global_index)
+            if anchor_global_index is not None
+            else 10**9,
             blocks[pos]["page_index"],
             blocks[pos]["global_block_index"],
         )
@@ -326,7 +340,9 @@ def _match_equation_label_to_bboxes(
     snapshots: list[dict[str, Any]] = []
     for pos in selected_positions:
         block = blocks[pos]
-        distance = abs(pos - anchor_global_index) if anchor_global_index is not None else None
+        distance = (
+            abs(pos - anchor_global_index) if anchor_global_index is not None else None
+        )
         snapshots.append(
             _bbox_snapshot(
                 block,
@@ -471,7 +487,12 @@ def _link_equation_reference(
     if context.bbox_index and anchors:
         max_index = len(context.bbox_index["blocks"]) - 1
         for anchor in anchors:
-            start = int(anchor.get("start_global_block_index", anchor.get("anchor_global_block_index", -1)))
+            start = int(
+                anchor.get(
+                    "start_global_block_index",
+                    anchor.get("anchor_global_block_index", -1),
+                )
+            )
             end = int(anchor.get("end_global_block_index", start))
             if start < 0:
                 continue
@@ -481,11 +502,15 @@ def _link_equation_reference(
                     excluded_positions.add(pos)
             if start - 1 >= 0:
                 prev_block = context.bbox_index["blocks"][start - 1]
-                if not _is_equation_like_bbox_block(prev_block, prev_block.get("content", "")):
+                if not _is_equation_like_bbox_block(
+                    prev_block, prev_block.get("content", "")
+                ):
                     excluded_positions.add(start - 1)
             if end + 1 <= max_index:
                 next_block = context.bbox_index["blocks"][end + 1]
-                if not _is_equation_like_bbox_block(next_block, next_block.get("content", "")):
+                if not _is_equation_like_bbox_block(
+                    next_block, next_block.get("content", "")
+                ):
                     excluded_positions.add(end + 1)
 
     linked_statement_indices: set[int] = set()

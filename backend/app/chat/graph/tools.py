@@ -36,7 +36,9 @@ def context_to_scope(context: PdfChatContext | None) -> ChatScope:
     )
 
 
-async def load_scope_documents(*, session: AsyncSession, scope: ChatScope) -> list[Document]:
+async def load_scope_documents(
+    *, session: AsyncSession, scope: ChatScope
+) -> list[Document]:
     projects = ProjectsRepository(session)
     project = await projects.get(scope.project_id)
     if project is None:
@@ -47,9 +49,15 @@ async def load_scope_documents(*, session: AsyncSession, scope: ChatScope) -> li
         return documents
 
     allowed_ids = {document.id for document in documents}
-    missing = [str(document_id) for document_id in scope.document_ids if document_id not in allowed_ids]
+    missing = [
+        str(document_id)
+        for document_id in scope.document_ids
+        if document_id not in allowed_ids
+    ]
     if missing:
-        raise ValueError(f"Documents are not linked to the configured project: {', '.join(missing)}")
+        raise ValueError(
+            f"Documents are not linked to the configured project: {', '.join(missing)}"
+        )
 
     selected_ids = set(scope.document_ids)
     return [document for document in documents if document.id in selected_ids]
@@ -114,9 +122,13 @@ async def get_document_context_impl(
             raise ValueError("Requested document does not exist.")
 
     if chunk_id:
-        chunk = next((item for item in document.chunks if item.chunk_id == chunk_id), None)
+        chunk = next(
+            (item for item in document.chunks if item.chunk_id == chunk_id), None
+        )
         if chunk is None:
-            raise ValueError(f"Chunk '{chunk_id}' was not found for the requested document.")
+            raise ValueError(
+                f"Chunk '{chunk_id}' was not found for the requested document."
+            )
         return {
             "document_id": str(document.id),
             "title": document.title,
@@ -247,7 +259,9 @@ async def read_file_impl(
 
 def build_pdf_chat_tools(
     *,
-    session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]] = get_session_factory,
+    session_factory_provider: Callable[
+        [], async_sessionmaker[AsyncSession]
+    ] = get_session_factory,
 ) -> list[Any]:
     @tool
     async def list_scoped_documents(
@@ -355,7 +369,7 @@ def _format_file_read_lines(line_number: int, line: str) -> list[str]:
             else f"{line_number:05d}.{chunk_index}"
         )
         rendered_lines.append(
-            f"{marker} | {line[start:start + MAX_READ_FILE_LINE_CHARS]}"
+            f"{marker} | {line[start : start + MAX_READ_FILE_LINE_CHARS]}"
         )
     return rendered_lines
 

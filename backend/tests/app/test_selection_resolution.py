@@ -108,7 +108,10 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     )
 
     assert result is not None
-    assert result["text"] == "Unmapped Line 0 This is the clean mapped line. Unmapped Line 2"
+    assert (
+        result["text"]
+        == "Unmapped Line 0 This is the clean mapped line. Unmapped Line 2"
+    )
     assert result["sentence_indices"] == [0]
     assert result["matched_page_indices"] == [0]
     assert result["source_offsets"] == {"start": 10, "end": 40}
@@ -299,7 +302,10 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
                 "markdown_fragments": [
                     {
                         "text": "Thus,",
-                        "markdown_offsets": {"start": thus_start, "end": thus_start + len("Thus,")},
+                        "markdown_offsets": {
+                            "start": thus_start,
+                            "end": thus_start + len("Thus,"),
+                        },
                         "sentence_indices": [1],
                     }
                 ],
@@ -314,7 +320,10 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
                 "markdown_fragments": [
                     {
                         "text": "question is understanding the nature of the selection rule -",
-                        "markdown_offsets": {"start": question_start, "end": properties_start - 1},
+                        "markdown_offsets": {
+                            "start": question_start,
+                            "end": properties_start - 1,
+                        },
                         "sentence_indices": [1],
                     }
                 ],
@@ -339,9 +348,16 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
     )
 
     assert result is not None
-    assert result["text"].startswith("display stable behavior on unseen trays. Thus,")
-    assert "question is understanding the nature of the selection rule" in result["text"]
-    assert result["source_offsets"] == {"start": thus_start, "end": properties_start - 1}
+    assert result["text"].startswith(
+        "display stable behavior on unseen trays. Thus,"
+    )
+    assert (
+        "question is understanding the nature of the selection rule" in result["text"]
+    )
+    assert result["source_offsets"] == {
+        "start": thus_start,
+        "end": properties_start - 1,
+    }
     assert result["resolution_method"] == "selection_alignment_mixed"
 
 
@@ -665,7 +681,10 @@ def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
                 "markdown_fragments": [
                     {
                         "text": "Mapped B.",
-                        "markdown_offsets": {"start": second_start, "end": len(markdown)},
+                        "markdown_offsets": {
+                            "start": second_start,
+                            "end": len(markdown),
+                        },
                         "sentence_indices": [2],
                     }
                 ],

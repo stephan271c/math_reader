@@ -35,7 +35,9 @@ def test_find_token_sequence_matches_respects_search_bounds() -> None:
     haystack = ["a", "b", "a", "b", "a"]
 
     assert find_token_sequence_matches(haystack, ["a", "b"]) == [(0, 2), (2, 4)]
-    assert find_token_sequence_matches(haystack, ["a", "b"], start_token=1, end_token=4) == [(2, 4)]
+    assert find_token_sequence_matches(
+        haystack, ["a", "b"], start_token=1, end_token=4
+    ) == [(2, 4)]
     assert find_token_sequence_matches(haystack, []) == []
 
 
@@ -59,4 +61,3 @@ def test_prefix_suffix_token_variants_deduplicates_short_sequences() -> None:
     assert prefix_suffix_token_variants(["x", "y", "z"]) == [
         ("full", ["x", "y", "z"], 3)
     ]
-

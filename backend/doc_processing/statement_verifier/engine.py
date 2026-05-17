@@ -62,13 +62,22 @@ class Verifier:
         if model:
             model_dir = find_llm_model_dir(processed_dir, paper_id, model)
             if model_dir is None:
-                raise ParseabilityError([{"file": str(processed_dir), "error": f"Model directory {model} not found for {paper_id}"}])
+                raise ParseabilityError(
+                    [
+                        {
+                            "file": str(processed_dir),
+                            "error": f"Model directory {model} not found for {paper_id}",
+                        }
+                    ]
+                )
             llm_output_dirs = [model_dir]
         else:
             llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
             llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
 
-        candidates, parse_errors, file_count, parse_warnings = load_candidates(llm_output_dirs)
+        candidates, parse_errors, file_count, parse_warnings = load_candidates(
+            llm_output_dirs
+        )
 
         if parse_errors:
             raise ParseabilityError([issue.to_dict() for issue in parse_errors])
@@ -89,7 +98,9 @@ class Verifier:
                 include_diagnostics=self.config.include_diagnostics,
             )
             for match in matches:
-                match.reference_comparison = per_statement_ref_diff.get(match.gold_index)
+                match.reference_comparison = per_statement_ref_diff.get(
+                    match.gold_index
+                )
         else:
             reference_analysis = ReferenceAnalysisReport(
                 enabled=False,
@@ -112,7 +123,9 @@ class Verifier:
             accept_covered=self.config.accept_covered,
         )
 
-        report_path = resolve_report_path(paper_id, statements_path, processed_dir, llm_output_dirs, report_name)
+        report_path = resolve_report_path(
+            paper_id, statements_path, processed_dir, llm_output_dirs, report_name
+        )
         report = VerificationReport(
             paper_id=paper_id,
             status=status_strict,
@@ -138,7 +151,9 @@ class Verifier:
             reference_analysis=reference_analysis,
         )
 
-        report_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        report_path.write_text(
+            json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
 
         logger.debug("Verification report written to %s", report_path)
         if status_strict == "pass":
@@ -173,7 +188,9 @@ def verify_paper(
     resolved_report_name: str = "resolved_statements.json",
 ) -> dict[str, Any]:
     accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
-    do_reorder = (strictness == "lenient") if reorder_recovery is None else reorder_recovery
+    do_reorder = (
+        (strictness == "lenient") if reorder_recovery is None else reorder_recovery
+    )
 
     verifier = Verifier(
         VerifierConfig(

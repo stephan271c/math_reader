@@ -18,10 +18,12 @@ from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
 )
-from doc_processing.layout.pdf_line_index import build_pdf_line_index, normalize_geometry_match_text
+from doc_processing.layout.pdf_line_index import (
+    build_pdf_line_index,
+    normalize_geometry_match_text,
+)
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 from doc_processing.selection.alignment import (
-    MarkdownSentenceSpan,
     SELECTION_ALIGNMENT_VERSION,
     build_selection_alignment_index,
     selection_alignment_is_current,
@@ -141,7 +143,9 @@ def _build_index_for_fragment_lines(
     )
 
 
-def test_build_pdf_line_index_preserves_whitespace_spans(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_pdf_line_index_preserves_whitespace_spans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class FakeRect:
         width = 360.0
         height = 400.0
@@ -460,7 +464,7 @@ class TestBuildSelectionAlignmentIndex:
                     "index": 1,
                     "content": "Unmatched page-bottom OCR block.",
                     "bbox_2d": [850, 850, 950, 900],
-                }
+                },
             ]
         ]
 
@@ -474,7 +478,9 @@ class TestBuildSelectionAlignmentIndex:
         assert index["lines"][0]["markdown_fragments"][0]["text"] == md
         assert index["lines"][1]["markdown_fragments"] == []
 
-    def test_multiline_fragment_is_split_into_per_line_markdown(self, monkeypatch) -> None:
+    def test_multiline_fragment_is_split_into_per_line_markdown(
+        self, monkeypatch
+    ) -> None:
         md = "Alpha $x + y$\nBeta $z$ conclusion."
         index = _build_index_for_fragment_lines(
             monkeypatch,
@@ -488,7 +494,9 @@ class TestBuildSelectionAlignmentIndex:
         assert second_fragment["text"] == "Beta $z$ conclusion."
         first_offsets = first_fragment["markdown_offsets"]
         second_offsets = second_fragment["markdown_offsets"]
-        assert md[first_offsets["start"] : first_offsets["end"]] == first_fragment["text"]
+        assert (
+            md[first_offsets["start"] : first_offsets["end"]] == first_fragment["text"]
+        )
         assert (
             md[second_offsets["start"] : second_offsets["end"]]
             == second_fragment["text"]
@@ -546,13 +554,17 @@ class TestBuildSelectionAlignmentIndex:
             start_token=0,
             end_token=len(block_tokens),
         )
-        compact = next(candidate for candidate in candidates if candidate.mode == "compact_full")
+        compact = next(
+            candidate for candidate in candidates if candidate.mode == "compact_full"
+        )
 
         assert md[compact.raw_start : compact.raw_end].startswith(
             "every violet glim should make sure it reaches the zero shimmer error. While more"
         )
 
-    def test_compact_math_line_does_not_absorb_following_line(self, monkeypatch) -> None:
+    def test_compact_math_line_does_not_absorb_following_line(
+        self, monkeypatch
+    ) -> None:
         md = "$a+b+c+d$\nNext line after math."
         index = _build_index_for_fragment_lines(
             monkeypatch,

@@ -67,7 +67,9 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertIn("fixture-biblatex-entry", registry)
             self.assertEqual(registry["fixture-biblatex-entry"]["source_file"], "paper.bbl")
             self.assertEqual(registry["fixture-biblatex-entry"]["source_file_rel"], "paper.bbl")
-            self.assertIn("\\entry{fixture-biblatex-entry}", registry["fixture-biblatex-entry"]["entry_text"])
+            self.assertIn(
+                "\\entry{fixture-biblatex-entry}", registry["fixture-biblatex-entry"]["entry_text"]
+            )
 
     def test_bibliography_path_resolves_relative_to_tex_file_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -86,9 +88,13 @@ class BibliographyRegistryTests(unittest.TestCase):
             )
 
             self.assertIn("smith24", registry)
-            self.assertEqual(registry["smith24"]["source_file_rel"], "chapter1/refs.bib")
+            self.assertEqual(
+                registry["smith24"]["source_file_rel"], "chapter1/refs.bib"
+            )
 
-    def test_explicit_bibliography_does_not_suppress_other_bib_fallback_files(self) -> None:
+    def test_explicit_bibliography_does_not_suppress_other_bib_fallback_files(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = Path(tmpdir)
             (source_dir / "refs.bib").write_text(

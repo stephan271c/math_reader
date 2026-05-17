@@ -15,7 +15,12 @@ class AuditNumericReferenceTargetsTests(unittest.TestCase):
 
     def test_audit_counts_resolvable_and_unresolvable_cases(self) -> None:
         response = [
-            {"type": "Theorem", "author_label": "4.4", "system_number": "Theorem.4.4", "references": []},
+            {
+                "type": "Theorem",
+                "author_label": "4.4",
+                "system_number": "Theorem.4.4",
+                "references": [],
+            },
             {
                 "type": "Example",
                 "author_label": "5",
@@ -39,7 +44,12 @@ class AuditNumericReferenceTargetsTests(unittest.TestCase):
 
     def test_repair_can_canonicalize_and_rewrite_targets(self) -> None:
         response = [
-            {"type": "Theorem", "author_label": "4.4", "system_number": "Theorem.4.4", "references": []},
+            {
+                "type": "Theorem",
+                "author_label": "4.4",
+                "system_number": "Theorem.4.4",
+                "references": [],
+            },
             {
                 "type": "Example",
                 "author_label": "5",
@@ -65,14 +75,23 @@ class AuditNumericReferenceTargetsTests(unittest.TestCase):
         self.assertEqual(repaired[1]["references"][0]["target"], "4.4")
         self.assertIsNone(repaired[1]["references"][1]["target"])
 
-    def test_repair_prefers_current_system_number_without_canonicalization(self) -> None:
+    def test_repair_prefers_current_system_number_without_canonicalization(
+        self,
+    ) -> None:
         response = [
-            {"type": "Example", "author_label": "3.5", "system_number": "12", "references": []},
+            {
+                "type": "Example",
+                "author_label": "3.5",
+                "system_number": "12",
+                "references": [],
+            },
             {
                 "type": "Theorem",
                 "author_label": "8",
                 "system_number": "8",
-                "references": [{"raw": "Example 3.5", "kind": "absolute", "target": None}],
+                "references": [
+                    {"raw": "Example 3.5", "kind": "absolute", "target": None}
+                ],
             },
         ]
 

@@ -38,7 +38,9 @@ class CandidateLine:
             line = PdfLine.from_mapping(line)
             object.__setattr__(self, "line", line)
 
-        line_norm = self.line_norm or str(line.norm or normalize_geometry_match_text(line.text))
+        line_norm = self.line_norm or str(
+            line.norm or normalize_geometry_match_text(line.text)
+        )
         if line_norm != self.line_norm:
             object.__setattr__(self, "line_norm", line_norm)
         if not self.line_tokens:
@@ -121,7 +123,9 @@ def line_to_region(
     return region
 
 
-def merge_regions(region_groups: Iterable[Iterable[dict[str, Any]]]) -> list[dict[str, Any]]:
+def merge_regions(
+    region_groups: Iterable[Iterable[dict[str, Any]]],
+) -> list[dict[str, Any]]:
     seen: set[tuple[Any, ...]] = set()
     merged: list[dict[str, Any]] = []
 

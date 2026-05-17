@@ -9,7 +9,9 @@ from .model_paths import extract_paper_id_from_part
 PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 
 
-def iter_llm_part_json_files(input_path: Path, include_reports: bool = False) -> Iterator[Path]:
+def iter_llm_part_json_files(
+    input_path: Path, include_reports: bool = False
+) -> Iterator[Path]:
     """Iterate LLM part JSON files.
 
     Rules:
@@ -23,9 +25,14 @@ def iter_llm_part_json_files(input_path: Path, include_reports: bool = False) ->
         return
 
     if include_reports:
-        candidates = sorted(path for path in input_path.rglob("*.json") if path.is_file())
+        candidates = sorted(
+            path for path in input_path.rglob("*.json") if path.is_file()
+        )
         for path in candidates:
-            if PART_FILE_RE.fullmatch(path.name) or path.name == "verification_report.json":
+            if (
+                PART_FILE_RE.fullmatch(path.name)
+                or path.name == "verification_report.json"
+            ):
                 yield path
         return
 

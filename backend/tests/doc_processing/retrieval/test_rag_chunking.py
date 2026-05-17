@@ -108,8 +108,12 @@ class RagChunkingTests(unittest.TestCase):
 
         self.assertGreater(len(chunks), 1)
         self._assert_atomic(chunks, start, start + len(statement))
-        self.assertEqual(sum(1 for chunk in chunks if 7 in chunk["statement_indices"]), 1)
-        statement_chunk = next(chunk for chunk in chunks if 7 in chunk["statement_indices"])
+        self.assertEqual(
+            sum(1 for chunk in chunks if 7 in chunk["statement_indices"]), 1
+        )
+        statement_chunk = next(
+            chunk for chunk in chunks if 7 in chunk["statement_indices"]
+        )
         self.assertEqual(
             statement_chunk["bbox_regions"],
             [
@@ -139,8 +143,14 @@ class RagChunkingTests(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(statement_chunk["metadata_json"]["bbox_regions"], statement_chunk["bbox_regions"])
-        self.assertEqual(statement_chunk["metadata_json"]["line_regions"], statement_chunk["line_regions"])
+        self.assertEqual(
+            statement_chunk["metadata_json"]["bbox_regions"],
+            statement_chunk["bbox_regions"],
+        )
+        self.assertEqual(
+            statement_chunk["metadata_json"]["line_regions"],
+            statement_chunk["line_regions"],
+        )
 
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
         inline_math = "$a_1 + a_2 + a_3 = b$"
@@ -162,7 +172,9 @@ class RagChunkingTests(unittest.TestCase):
             ]
         )
 
-        chunks = build_rag_chunks(markdown, {"statements": []}, max_chars=110, min_chunk_chars=30)
+        chunks = build_rag_chunks(
+            markdown, {"statements": []}, max_chars=110, min_chunk_chars=30
+        )
 
         self.assertGreater(len(chunks), 1)
         self._assert_atomic(
@@ -176,7 +188,9 @@ class RagChunkingTests(unittest.TestCase):
             markdown.index(display_math) + len(display_math),
         )
 
-    def test_build_rag_chunks_prefers_heading_boundaries_before_lower_level_splits(self) -> None:
+    def test_build_rag_chunks_prefers_heading_boundaries_before_lower_level_splits(
+        self,
+    ) -> None:
         markdown = "\n".join(
             [
                 "# First",
@@ -194,7 +208,9 @@ class RagChunkingTests(unittest.TestCase):
             ]
         )
 
-        chunks = build_rag_chunks(markdown, {"statements": []}, max_chars=105, min_chunk_chars=0)
+        chunks = build_rag_chunks(
+            markdown, {"statements": []}, max_chars=105, min_chunk_chars=0
+        )
 
         self.assertGreaterEqual(len(chunks), 2)
         self.assertTrue(any(chunk["text"].startswith("## Second") for chunk in chunks))

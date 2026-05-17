@@ -94,7 +94,9 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         assert chunk.metadata_json == {"meta": ["badvalue"]}
 
 
-async def test_project_and_chat_models_strip_nul_chars_on_persist(session_factory) -> None:
+async def test_project_and_chat_models_strip_nul_chars_on_persist(
+    session_factory,
+) -> None:
     project_id = uuid4()
     thread_id = uuid4()
     message_id = uuid4()

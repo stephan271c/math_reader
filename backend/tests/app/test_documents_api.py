@@ -10,13 +10,17 @@ from app.documents.enums import DocumentStatus
 from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
 
 
-async def test_upload_persists_document_and_artifact(client, session_factory, pdf_bytes: bytes) -> None:
+async def test_upload_persists_document_and_artifact(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
     enqueued: list[tuple[str, dict | None]] = []
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append((str(document_id), extraction_config))
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
     )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -51,7 +55,9 @@ async def test_upload_persists_document_and_artifact(client, session_factory, pd
 
         async with session_factory() as session:
             artifact = await session.scalar(
-                select(DocumentArtifact).where(DocumentArtifact.document_id == UUID(document["id"]))
+                select(DocumentArtifact).where(
+                    DocumentArtifact.document_id == UUID(document["id"])
+                )
             )
             assert artifact is not None
             assert artifact.source_pdf == pdf_bytes
@@ -59,13 +65,17 @@ async def test_upload_persists_document_and_artifact(client, session_factory, pd
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
 
-async def test_upload_without_extraction_settings_enqueues_ocr_only(client, pdf_bytes: bytes) -> None:
+async def test_upload_without_extraction_settings_enqueues_ocr_only(
+    client, pdf_bytes: bytes
+) -> None:
     enqueued: list[tuple[str, dict | None]] = []
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append((str(document_id), extraction_config))
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
     )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -88,13 +98,17 @@ async def test_upload_without_extraction_settings_enqueues_ocr_only(client, pdf_
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
 
-async def test_upload_with_partial_extraction_settings_returns_422(client, pdf_bytes: bytes) -> None:
+async def test_upload_with_partial_extraction_settings_returns_422(
+    client, pdf_bytes: bytes
+) -> None:
     enqueued: list[tuple[str, dict | None]] = []
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
     document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append((str(document_id), extraction_config))
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
     )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -148,7 +162,9 @@ async def test_upload_reports_enqueue_failure_after_saving_document(
             assert document is not None
             assert document.status == DocumentStatus.failed
             artifact = await session.scalar(
-                select(DocumentArtifact).where(DocumentArtifact.document_id == document.id)
+                select(DocumentArtifact).where(
+                    DocumentArtifact.document_id == document.id
+                )
             )
             assert artifact is not None
             assert artifact.source_pdf == pdf_bytes
@@ -164,7 +180,9 @@ async def test_retry_document_ocr_reports_enqueue_failure(
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
     try:
@@ -202,7 +220,9 @@ async def test_retry_document_ocr_requeues_failed_document(
     original_enqueue = document_ingest_module.enqueue_document_ocr
     enqueued: list[tuple[str, dict | None]] = []
     document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append((str(document_id), extraction_config))
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
     )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -248,7 +268,9 @@ async def test_retry_document_ocr_with_partial_extraction_settings_returns_422(
     original_enqueue = document_ingest_module.enqueue_document_ocr
     enqueued: list[tuple[str, dict | None]] = []
     document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append((str(document_id), extraction_config))
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
     )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -321,7 +343,9 @@ async def test_retry_document_ocr_enqueues_off_event_loop_thread(
         assert response.json()["status"] == "ocr_pending"
         assert enqueued == [document["id"]]
         assert enqueue_thread_ids
-        assert all(thread_id != event_loop_thread_id for thread_id in enqueue_thread_ids)
+        assert all(
+            thread_id != event_loop_thread_id for thread_id in enqueue_thread_ids
+        )
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
@@ -349,11 +373,15 @@ async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
     assert response.json()["detail"] == "Document PDF not found."
 
 
-async def test_link_existing_document_into_new_project(client, pdf_bytes: bytes) -> None:
+async def test_link_existing_document_into_new_project(
+    client, pdf_bytes: bytes
+) -> None:
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
     first_project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
     second_project = (await client.post("/api/v1/projects", json={"name": "P2"})).json()
 
@@ -371,18 +399,24 @@ async def test_link_existing_document_into_new_project(client, pdf_bytes: bytes)
         assert link_response.status_code == 200
         assert link_response.json()[0]["id"] == document["id"]
 
-        second_project_docs = await client.get(f"/api/v1/projects/{second_project['id']}/documents")
+        second_project_docs = await client.get(
+            f"/api/v1/projects/{second_project['id']}/documents"
+        )
         assert second_project_docs.status_code == 200
         assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
 
-async def test_remove_project_document_unlinks_only_from_target_project(client, pdf_bytes: bytes) -> None:
+async def test_remove_project_document_unlinks_only_from_target_project(
+    client, pdf_bytes: bytes
+) -> None:
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
     first_project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
     second_project = (await client.post("/api/v1/projects", json={"name": "P2"})).json()
 
@@ -404,11 +438,15 @@ async def test_remove_project_document_unlinks_only_from_target_project(client, 
         )
         assert remove_response.status_code == 204
 
-        first_project_docs = await client.get(f"/api/v1/projects/{first_project['id']}/documents")
+        first_project_docs = await client.get(
+            f"/api/v1/projects/{first_project['id']}/documents"
+        )
         assert first_project_docs.status_code == 200
         assert first_project_docs.json() == []
 
-        second_project_docs = await client.get(f"/api/v1/projects/{second_project['id']}/documents")
+        second_project_docs = await client.get(
+            f"/api/v1/projects/{second_project['id']}/documents"
+        )
         assert second_project_docs.status_code == 200
         assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
     finally:
@@ -419,7 +457,9 @@ async def test_get_document_pdf_returns_source_bytes(client, pdf_bytes: bytes) -
     import app.ingestion.ingest as document_ingest_module
 
     original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = lambda document_id, extraction_config=None: None
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
     try:
@@ -543,4 +583,6 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.selection_alignment_json is not None
-        assert artifact.selection_alignment_json["version"] == SELECTION_ALIGNMENT_VERSION
+        assert (
+            artifact.selection_alignment_json["version"] == SELECTION_ALIGNMENT_VERSION
+        )

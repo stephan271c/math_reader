@@ -39,12 +39,19 @@ class Profile:
     min_partial: float | None = None
 
     def thresholds(self) -> ThresholdConfig:
-        return ThresholdConfig.from_preset(self.strictness, min_partial=self.min_partial)
+        return ThresholdConfig.from_preset(
+            self.strictness, min_partial=self.min_partial
+        )
 
-def _to_sorted_counts(counter: Counter[str], limit: int = 20) -> list[dict[str, int | str]]:
+
+def _to_sorted_counts(
+    counter: Counter[str], limit: int = 20
+) -> list[dict[str, int | str]]:
     return [
         {"paper_id": paper_id, "count": count}
-        for paper_id, count in sorted(counter.items(), key=lambda item: (-item[1], item[0]))[:limit]
+        for paper_id, count in sorted(
+            counter.items(), key=lambda item: (-item[1], item[0])
+        )[:limit]
     ]
 
 
@@ -57,7 +64,9 @@ def load_papers(data_dir: Path, processed_dir: Path) -> list[LoadedPaper]:
         gold = load_gold_statements(statements_path)
         llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
         llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
-        candidates, parse_errors, output_files, parse_warnings = load_candidates(llm_output_dirs)
+        candidates, parse_errors, output_files, parse_warnings = load_candidates(
+            llm_output_dirs
+        )
 
         if parse_errors:
             all_parse_errors.extend(issue.to_dict() for issue in parse_errors)
@@ -116,7 +125,9 @@ def evaluate_profile(
             skipped_candidates=paper.skipped_candidates,
         )
 
-        status, _ = compute_verification_statuses(summary, accept_covered=profile.accept_covered)
+        status, _ = compute_verification_statuses(
+            summary, accept_covered=profile.accept_covered
+        )
         if status == "pass":
             pass_count += 1
         else:
@@ -148,7 +159,9 @@ def evaluate_profile(
         "true_low_similarity_misses": {
             "total": residual_totals["true_low_similarity_misses"],
             "paper_count": len(residual_by_paper["true_low_similarity_misses"]),
-            "top_papers": _to_sorted_counts(residual_by_paper["true_low_similarity_misses"]),
+            "top_papers": _to_sorted_counts(
+                residual_by_paper["true_low_similarity_misses"]
+            ),
             "breakdown": dict(missing_breakdown),
         },
         "truncated_outputs": {
@@ -159,7 +172,9 @@ def evaluate_profile(
         "remaining_type_mismatches": {
             "total": residual_totals["remaining_type_mismatches"],
             "paper_count": len(residual_by_paper["remaining_type_mismatches"]),
-            "top_papers": _to_sorted_counts(residual_by_paper["remaining_type_mismatches"]),
+            "top_papers": _to_sorted_counts(
+                residual_by_paper["remaining_type_mismatches"]
+            ),
         },
     }
 
@@ -186,7 +201,9 @@ def evaluate_profile(
     }
 
 
-def compare_profiles(baseline: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
+def compare_profiles(
+    baseline: dict[str, Any], target: dict[str, Any]
+) -> dict[str, Any]:
     baseline_failed = set(baseline["fail_papers"])
     target_failed = set(target["fail_papers"])
     rescued = sorted(baseline_failed - target_failed)
@@ -200,13 +217,20 @@ def compare_profiles(baseline: dict[str, Any], target: dict[str, Any]) -> dict[s
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Evaluate statement_verifier policy on a dataset split.")
+    parser = argparse.ArgumentParser(
+        description="Evaluate statement_verifier policy on a dataset split."
+    )
     parser.add_argument("--data-dir", type=Path, default=DATA_ROOT / "1-100")
-    parser.add_argument("--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100")
+    parser.add_argument(
+        "--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100"
+    )
     parser.add_argument(
         "--output-json",
         type=Path,
-        default=REPORTS_ROOT / "statement_verifier" / "1-100" / "policy_evaluation.json",
+        default=REPORTS_ROOT
+        / "statement_verifier"
+        / "1-100"
+        / "policy_evaluation.json",
     )
     parser.add_argument("--lookahead", type=int, default=120)
     parser.add_argument(
@@ -214,7 +238,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["earliest_acceptable", "best_composite"],
         default="earliest_acceptable",
     )
-    parser.add_argument("--include-diagnostics", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--include-diagnostics", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument(
         "--skip-partial80-experiment",
         action="store_true",
@@ -225,7 +251,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
-    for directory, label in ((args.data_dir, "data"), (args.processed_dir, "processed")):
+    for directory, label in (
+        (args.data_dir, "data"),
+        (args.processed_dir, "processed"),
+    ):
         if not directory.exists():
             print(f"Error: {label} directory not found: {directory}")
             return 1
@@ -279,7 +308,9 @@ def main() -> int:
         },
         "evaluations": evaluations,
         "comparisons": {
-            f"{baseline_key}_to_{policy_key}": compare_profiles(evaluations[baseline_key], evaluations[policy_key]),
+            f"{baseline_key}_to_{policy_key}": compare_profiles(
+                evaluations[baseline_key], evaluations[policy_key]
+            ),
         },
     }
     experiment_key = "experiment_balanced_accept_covered_reorder_min_partial_80"

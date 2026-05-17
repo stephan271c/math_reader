@@ -63,7 +63,9 @@ def reorder_recovery(
     by_type: dict[str, list[int]],
 ) -> None:
     """Second pass: bipartite matching for remaining missing statements."""
-    missing_positions = [idx for idx, result in enumerate(results) if result.result == "missing"]
+    missing_positions = [
+        idx for idx, result in enumerate(results) if result.result == "missing"
+    ]
     if not missing_positions:
         return
 
@@ -72,7 +74,10 @@ def reorder_recovery(
     if not available_candidates:
         return
 
-    local_of = {candidate_idx: local_idx for local_idx, candidate_idx in enumerate(available_candidates)}
+    local_of = {
+        candidate_idx: local_idx
+        for local_idx, candidate_idx in enumerate(available_candidates)
+    }
     adjacency: list[list[int]] = []
     edge_data: list[dict[int, ScoredCandidate]] = []
 

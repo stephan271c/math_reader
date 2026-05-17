@@ -18,7 +18,7 @@ from collections import Counter
 # Input file path
 INPUT_FILE = "/home/omni/.cache/kagglehub/datasets/Cornell-University/arxiv/versions/270/arxiv-metadata-oai-snapshot.json"
 
-# Output file path 
+# Output file path
 OUTPUT_CSV = "math_papers_open_license.csv"
 
 # Target licenses (URL patterns used by arXiv)
@@ -53,15 +53,16 @@ def main():
     math_license_counts = Counter()  # All licenses found in math papers
     exported_count = 0
 
-    with open(INPUT_FILE, 'r', encoding='utf-8') as infile, \
-         open(OUTPUT_CSV, 'w', newline='', encoding='utf-8') as outfile:
-        
-        writer = csv.DictWriter(outfile, fieldnames=['id', 'title', 'doi', 'license'])
+    with (
+        open(INPUT_FILE, "r", encoding="utf-8") as infile,
+        open(OUTPUT_CSV, "w", newline="", encoding="utf-8") as outfile,
+    ):
+        writer = csv.DictWriter(outfile, fieldnames=["id", "title", "doi", "license"])
         writer.writeheader()
 
         for line_num, line in enumerate(infile, 1):
             total_papers += 1
-            
+
             # Progress indicator every 100k lines
             if total_papers % 100000 == 0:
                 print(f"  Processed {total_papers:,} papers...")
@@ -73,7 +74,7 @@ def main():
                 continue
 
             categories = paper.get("categories", "")
-            
+
             if not is_math_paper(categories):
                 continue
 
@@ -84,12 +85,14 @@ def main():
             # Check if this is a target license
             if license_url in TARGET_LICENSES:
                 exported_count += 1
-                writer.writerow({
-                    'id': paper.get('id', ''),
-                    'title': paper.get('title', '').replace('\n', ' ').strip(),
-                    'doi': paper.get('doi', ''),
-                    'license': license_url,
-                })
+                writer.writerow(
+                    {
+                        "id": paper.get("id", ""),
+                        "title": paper.get("title", "").replace("\n", " ").strip(),
+                        "doi": paper.get("doi", ""),
+                        "license": license_url,
+                    }
+                )
 
     # Print statistics
     print("\n" + "=" * 60)
@@ -98,7 +101,7 @@ def main():
     print(f"\nTotal papers scanned: {total_papers:,}")
     print(f"Total math papers: {math_papers:,}")
     print(f"Math papers with target licenses (exported): {exported_count:,}")
-    
+
     print("\n--- License Distribution (Math Papers) ---")
     for license_url, count in math_license_counts.most_common():
         # Add friendly name if it's a target license

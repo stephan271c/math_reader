@@ -18,6 +18,7 @@ from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
+    LineSpanCandidate,
 )
 from doc_processing.layout.fragment_alignment import (
     line_region_from_candidate,
@@ -77,7 +78,9 @@ def _build_source_hashes(
 # ---------------------------------------------------------------------------
 
 
-def _trimmed_markdown_slice(markdown_text: str, start: int, end: int) -> tuple[int, int, str] | None:
+def _trimmed_markdown_slice(
+    markdown_text: str, start: int, end: int
+) -> tuple[int, int, str] | None:
     trimmed = trim_text_span(markdown_text, start, end)
     if trimmed is None:
         return None
@@ -206,6 +209,7 @@ def _line_span_candidates_for_selection(
         if not candidate.mode.startswith("fuzzy_")
         or candidate.token_end - candidate.token_start >= min_fuzzy_tokens
     ]
+
 
 def _markdown_slice_for_token_span(
     *,
@@ -358,7 +362,9 @@ def _split_markdown_fragment_by_lines(
     if not ordered_regions:
         return []
 
-    block_tokens = normalize_tokens_with_spans(fragment_text, normalize_geometry_match_text)
+    block_tokens = normalize_tokens_with_spans(
+        fragment_text, normalize_geometry_match_text
+    )
     block_values = token_values(block_tokens)
     if not block_tokens:
         return []
@@ -410,9 +416,7 @@ def _split_markdown_fragment_by_lines(
             selected=selected,
         )
     )
-    slices.sort(
-        key=lambda item: (item[1], item[2], _line_region_sort_key(item[0]))
-    )
+    slices.sort(key=lambda item: (item[1], item[2], _line_region_sort_key(item[0])))
 
     return slices
 
@@ -486,7 +490,12 @@ def build_selection_alignment_index(
             line_regions=line_regions,
             pdf_lines_by_index=line_records_by_index,
         )
-        for lr, line_fragment_start, line_fragment_end, line_fragment_text in split_fragments:
+        for (
+            lr,
+            line_fragment_start,
+            line_fragment_end,
+            line_fragment_text,
+        ) in split_fragments:
             global_line_index = _line_key_from_region(lr)
             if global_line_index is None:
                 continue
@@ -518,7 +527,10 @@ def build_selection_alignment_index(
                 continue
             seen.add(dedupe_key)
 
-            if isinstance(match_mode, str) and match_mode not in line_record["match_modes"]:
+            if (
+                isinstance(match_mode, str)
+                and match_mode not in line_record["match_modes"]
+            ):
                 line_record["match_modes"].append(match_mode)
 
             line_record["markdown_fragments"].append(
@@ -539,7 +551,9 @@ def build_selection_alignment_index(
                     "global_line_index": global_line_index,
                     "match_mode": match_mode,
                     "geometry_relation": lr.get("geometry_relation"),
-                    "block_region": frag.block_region if isinstance(frag.block_region, dict) else {},
+                    "block_region": frag.block_region
+                    if isinstance(frag.block_region, dict)
+                    else {},
                 }
             )
 

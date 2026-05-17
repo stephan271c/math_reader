@@ -54,7 +54,9 @@ def parse_citation_statement_details(
     if (
         cited_type
         and cited_number
-        and not should_skip_semantic_citation_parse(raw_text, citation_token, cited_number)
+        and not should_skip_semantic_citation_parse(
+            raw_text, citation_token, cited_number
+        )
     ):
         details["citation_statement_type"] = cited_type
         details["citation_statement_number"] = cited_number
@@ -64,9 +66,10 @@ def parse_citation_statement_details(
         if first_type and citation_groups:
             locator = extract_locator_from_citation_group(citation_groups[0])
             if locator:
-                details["citation_statement_type"] = normalize_type(first_type.group("type")) or first_type.group(
-                    "type"
-                ).lower()
+                details["citation_statement_type"] = (
+                    normalize_type(first_type.group("type"))
+                    or first_type.group("type").lower()
+                )
                 details["citation_statement_number"] = locator
                 details["citation_locator"] = locator
     else:
@@ -121,14 +124,21 @@ def enrich_reference_classification(ref_copy: dict[str, Any]) -> None:
 
     citation_groups = parse_citation_groups(raw_text)
     existing_items: list[str] = []
-    if isinstance(ref_copy.get("derived_citation_item"), str) and ref_copy["derived_citation_item"].strip():
+    if (
+        isinstance(ref_copy.get("derived_citation_item"), str)
+        and ref_copy["derived_citation_item"].strip()
+    ):
         existing_items.append(ref_copy["derived_citation_item"].strip())
     elif isinstance(ref_copy.get("citation_items"), list):
-        existing_items = [str(item) for item in ref_copy["citation_items"] if str(item).strip()]
+        existing_items = [
+            str(item) for item in ref_copy["citation_items"] if str(item).strip()
+        ]
     else:
         existing_items = extract_citation_items(raw_text)
 
-    citation_items = merge_citation_items(existing_items, citation_groups, raw_text, ref_copy.get("citation"))
+    citation_items = merge_citation_items(
+        existing_items, citation_groups, raw_text, ref_copy.get("citation")
+    )
     if citation_items:
         ref_copy["citation_reference"] = True
         ref_copy["citation_items"] = citation_items
@@ -136,7 +146,9 @@ def enrich_reference_classification(ref_copy: dict[str, Any]) -> None:
     citation_token = extract_citation_token(raw_text, ref_copy.get("citation"))
     if citation_token and "citation" not in ref_copy:
         ref_copy["citation"] = citation_token
-    details = parse_citation_statement_details(raw_text, citation_token, citation_groups)
+    details = parse_citation_statement_details(
+        raw_text, citation_token, citation_groups
+    )
     for key, value in details.items():
         ref_copy[key] = value
 
@@ -161,7 +173,9 @@ def expand_reference_variants(ref: dict[str, Any]) -> list[dict[str, Any]]:
     groups = parse_citation_groups(raw_text)
     expanded: list[dict[str, Any]] = []
     for group in groups:
-        citation_items = [item for item in group.get("citation_items", []) if str(item).strip()]
+        citation_items = [
+            item for item in group.get("citation_items", []) if str(item).strip()
+        ]
         if not citation_items:
             continue
         derived = dict(ref)

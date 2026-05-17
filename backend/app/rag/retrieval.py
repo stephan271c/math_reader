@@ -49,7 +49,9 @@ class RetrievalService:
         document_ids: list[UUID],
         limit: int,
     ) -> list[RetrievalResult]:
-        distance_col = DocumentChunk.embedding.cosine_distance(query_vec).label("distance")
+        distance_col = DocumentChunk.embedding.cosine_distance(query_vec).label(
+            "distance"
+        )
         stmt = (
             select(DocumentChunk, distance_col)
             .where(
@@ -77,8 +79,7 @@ class RetrievalService:
         limit: int,
     ) -> list[RetrievalResult]:
         rows = await self.session.scalars(
-            select(DocumentChunk)
-            .where(
+            select(DocumentChunk).where(
                 DocumentChunk.document_id.in_(document_ids),
                 DocumentChunk.embedding.is_not(None),
             )

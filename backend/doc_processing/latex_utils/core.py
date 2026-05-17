@@ -79,7 +79,9 @@ def build_reference_policy(
 
     if textual_absolute_mode is not None:
         if textual_absolute_mode not in {"guarded", "legacy", "off"}:
-            raise ValueError(f"Unsupported textual absolute mode: {textual_absolute_mode}")
+            raise ValueError(
+                f"Unsupported textual absolute mode: {textual_absolute_mode}"
+            )
         effective_textual_mode = textual_absolute_mode
 
     effective_reference_scope: Literal["math", "all"] = "math"

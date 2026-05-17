@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from doc_processing.latex_utils.label_classification import infer_non_math_label_reason, parse_typed_label_suffix
+from doc_processing.latex_utils.label_classification import (
+    infer_non_math_label_reason,
+    parse_typed_label_suffix,
+)
 from doc_processing.latex_utils.reference_normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
@@ -8,8 +11,17 @@ from doc_processing.latex_utils.reference_normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from doc_processing.latex_utils.core import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
-from doc_processing.latex_utils.tex_normalization import is_position_commented, normalize_latex_text, strip_latex_comments
+from doc_processing.latex_utils.core import (
+    BIBITEM_RE,
+    CITE_COMMAND_RE,
+    LABEL_RE,
+    REF_COMMAND_RE,
+)
+from doc_processing.latex_utils.tex_normalization import (
+    is_position_commented,
+    normalize_latex_text,
+    strip_latex_comments,
+)
 
 
 def test_normalize_type_aliases_and_plural() -> None:
@@ -34,7 +46,10 @@ def test_parse_typed_label_suffix_normalizes_prefix_and_suffix() -> None:
 
 
 def test_infer_non_math_label_reason_prefers_context_then_prefix_boundaries() -> None:
-    assert infer_non_math_label_reason("fig:main", r"\begin{figure}\label{fig:main}") == "figure"
+    assert (
+        infer_non_math_label_reason("fig:main", r"\begin{figure}\label{fig:main}")
+        == "figure"
+    )
     assert infer_non_math_label_reason("sec2", r"\label{sec2}") == "section"
     assert infer_non_math_label_reason("fight:main", r"\label{fight:main}") is None
 
@@ -57,5 +72,8 @@ def test_is_position_commented_detects_unescaped_percent_only() -> None:
 def test_shared_latex_command_patterns_match_optional_spacing() -> None:
     assert LABEL_RE.search(r"\label {thm:1}").group(1) == "thm:1"
     assert REF_COMMAND_RE.search(r"\eqref {eq:main}").group("labels") == "eq:main"
-    assert CITE_COMMAND_RE.search(r"\cite [p. 1] {AB12, CD34}").group("keys") == "AB12, CD34"
+    assert (
+        CITE_COMMAND_RE.search(r"\cite [p. 1] {AB12, CD34}").group("keys")
+        == "AB12, CD34"
+    )
     assert BIBITEM_RE.search(r"\bibitem [X] {ref:key}").group(1) == "ref:key"

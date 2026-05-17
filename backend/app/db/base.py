@@ -25,4 +25,3 @@ class TimestampMixin:
 
 class UUIDPrimaryKeyMixin:
     id: Mapped[object] = mapped_column(Uuid, primary_key=True, default=uuid4)
-

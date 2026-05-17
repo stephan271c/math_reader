@@ -20,7 +20,9 @@ from app.ingestion.tasks import (
 )
 
 
-async def _seed_document(session_factory, document_id: UUID, *, status: DocumentStatus) -> None:
+async def _seed_document(
+    session_factory, document_id: UUID, *, status: DocumentStatus
+) -> None:
     async with session_factory() as session:
         document = Document(
             id=document_id,
@@ -50,10 +52,16 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
         captured["args"] = args
         captured["queue"] = queue
 
-    monkeypatch.setattr(process_document_statements_task, "apply_async", fake_apply_async)
+    monkeypatch.setattr(
+        process_document_statements_task, "apply_async", fake_apply_async
+    )
 
     document_id = uuid4()
-    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    extraction_config = {
+        "api_key": "test-key",
+        "model": "test-model",
+        "base_url": "https://example.test",
+    }
     enqueue_document_statements(document_id, extraction_config)
 
     assert captured["args"] == [str(document_id), extraction_config]
@@ -79,9 +87,18 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
 def test_pipeline_tasks_use_dedicated_time_limits() -> None:
     settings = get_settings()
 
-    assert process_document_statements_task.soft_time_limit == settings.statement_task_soft_time_limit_seconds
-    assert process_document_statements_task.time_limit == settings.statement_task_time_limit_seconds
-    assert process_document_rag_task.soft_time_limit == settings.rag_task_soft_time_limit_seconds
+    assert (
+        process_document_statements_task.soft_time_limit
+        == settings.statement_task_soft_time_limit_seconds
+    )
+    assert (
+        process_document_statements_task.time_limit
+        == settings.statement_task_time_limit_seconds
+    )
+    assert (
+        process_document_rag_task.soft_time_limit
+        == settings.rag_task_soft_time_limit_seconds
+    )
     assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
 
 
@@ -97,22 +114,30 @@ async def test_process_document_statements_task_uses_frontend_config_and_enqueue
         def __init__(self, session_factory_arg) -> None:
             self.session_factory = session_factory_arg
 
-        async def run_statement_extraction(self, *, document_id: UUID, config, extraction_payloads=None):
+        async def run_statement_extraction(
+            self, *, document_id: UUID, config, extraction_payloads=None
+        ):
             captured["document_id"] = document_id
             captured["chunk_limit"] = config.extraction_chunk_limit
             captured["api_key"] = config.extraction.api_key
             captured["model"] = config.extraction.model
             captured["base_url"] = config.extraction.base_url
             async with self.session_factory() as session:
-                await DocumentsRepository(session).update_status(document_id, DocumentStatus.statements_ready)
+                await DocumentsRepository(session).update_status(
+                    document_id, DocumentStatus.statements_ready
+                )
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
-    monkeypatch.setattr("app.ingestion.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
     monkeypatch.setattr(
         "app.ingestion.tasks.enqueue_document_rag",
-        lambda queued_document_id: captured.update({"queued_document_id": queued_document_id}),
+        lambda queued_document_id: captured.update(
+            {"queued_document_id": queued_document_id}
+        ),
     )
 
     extraction_config = {
@@ -142,7 +167,9 @@ async def test_process_document_statements_task_marks_failed_on_invalid_config(
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
-    monkeypatch.setattr("app.ingestion.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
 
     try:
         await process_document_statements(
@@ -166,7 +193,9 @@ async def test_process_document_statements_task_marks_failed_on_missing_base_url
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
-    monkeypatch.setattr("app.ingestion.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
 
     try:
         await process_document_statements(
@@ -195,16 +224,22 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         def __init__(self, session_factory_arg) -> None:
             self.session_factory = session_factory_arg
 
-        async def run_statement_extraction(self, *, document_id: UUID, config, extraction_payloads=None):
+        async def run_statement_extraction(
+            self, *, document_id: UUID, config, extraction_payloads=None
+        ):
             async with self.session_factory() as session:
-                await DocumentsRepository(session).update_status(document_id, DocumentStatus.statements_ready)
+                await DocumentsRepository(session).update_status(
+                    document_id, DocumentStatus.statements_ready
+                )
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
     def fail_enqueue(document_id) -> None:
         raise ConnectionError("Redis is unavailable.")
 
-    monkeypatch.setattr("app.ingestion.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
     monkeypatch.setattr("app.ingestion.tasks.enqueue_document_rag", fail_enqueue)
 
@@ -227,9 +262,13 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         assert document.status == DocumentStatus.indexing_failed
 
 
-async def test_process_document_rag_task_marks_indexed_on_success(session_factory, monkeypatch) -> None:
+async def test_process_document_rag_task_marks_indexed_on_success(
+    session_factory, monkeypatch
+) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.statements_ready)
+    await _seed_document(
+        session_factory, document_id, status=DocumentStatus.statements_ready
+    )
 
     class _FakeService:
         def __init__(self, session_factory_arg) -> None:
@@ -237,7 +276,9 @@ async def test_process_document_rag_task_marks_indexed_on_success(session_factor
 
         async def run_rag_chunking(self, *, document_id: UUID, config):
             async with self.session_factory() as session:
-                await DocumentsRepository(session).update_status(document_id, DocumentStatus.indexed)
+                await DocumentsRepository(session).update_status(
+                    document_id, DocumentStatus.indexed
+                )
                 await session.commit()
             return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
 
@@ -252,9 +293,13 @@ async def test_process_document_rag_task_marks_indexed_on_success(session_factor
         assert document.status == DocumentStatus.indexed
 
 
-async def test_process_document_rag_task_marks_failed_on_exception(session_factory, monkeypatch) -> None:
+async def test_process_document_rag_task_marks_failed_on_exception(
+    session_factory, monkeypatch
+) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.statements_ready)
+    await _seed_document(
+        session_factory, document_id, status=DocumentStatus.statements_ready
+    )
 
     class _FailingService:
         def __init__(self, session_factory_arg) -> None:

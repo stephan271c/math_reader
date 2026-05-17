@@ -14,12 +14,24 @@ from typing import Any, Iterable
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from doc_processing.llm_io.model_paths import sanitize_model_name
-from doc_processing.statement_verifier.io import find_all_statements_files, load_candidates, load_gold_statements
+from doc_processing.statement_verifier.io import (
+    find_all_statements_files,
+    load_candidates,
+    load_gold_statements,
+)
 from doc_processing.statement_verifier.policy_eval import LoadedPaper
-from doc_processing.statement_verifier.report import compute_verification_statuses, summarize_matches
+from doc_processing.statement_verifier.report import (
+    compute_verification_statuses,
+    summarize_matches,
+)
 from doc_processing.statement_verifier.scoring import score_candidate
 from doc_processing.statement_verifier.match import compare_paper
-from doc_processing.statement_verifier.types import CandidateReport, MatchResult, ParseabilityError, ThresholdConfig
+from doc_processing.statement_verifier.types import (
+    CandidateReport,
+    MatchResult,
+    ParseabilityError,
+    ThresholdConfig,
+)
 
 DEFAULT_MIN_COMPOSITE_VALUES = (72.0, 75.0, 78.0, 81.0, 84.0)
 DEFAULT_MIN_TOKEN_SET_VALUES = (64.0, 68.0, 72.0, 76.0, 80.0)
@@ -221,7 +233,9 @@ def build_case_id(paper_id: str, gold_index: int, candidate_global_index: int) -
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def baseline_profile(*, lookahead: int = 120, selection: str = "earliest_acceptable") -> SweepProfile:
+def baseline_profile(
+    *, lookahead: int = 120, selection: str = "earliest_acceptable"
+) -> SweepProfile:
     return SweepProfile(
         min_composite=BASELINE_MIN_COMPOSITE,
         min_token_set=BASELINE_MIN_TOKEN_SET,
@@ -232,7 +246,9 @@ def baseline_profile(*, lookahead: int = 120, selection: str = "earliest_accepta
     )
 
 
-def find_llm_output_dirs(processed_dir: Path, paper_id: str, model: str | None) -> list[Path]:
+def find_llm_output_dirs(
+    processed_dir: Path, paper_id: str, model: str | None
+) -> list[Path]:
     model_dir_name = sanitize_model_name(model) if model else None
     direct_candidates = [
         processed_dir / paper_id / "llm_output",
@@ -250,11 +266,17 @@ def find_llm_output_dirs(processed_dir: Path, paper_id: str, model: str | None) 
     if model_dir_name is None:
         return llm_output_dirs[:1]
 
-    model_dirs = [path / model_dir_name for path in llm_output_dirs if (path / model_dir_name).is_dir()]
+    model_dirs = [
+        path / model_dir_name
+        for path in llm_output_dirs
+        if (path / model_dir_name).is_dir()
+    ]
     return model_dirs[:1]
 
 
-def load_sweep_papers(data_dir: Path, processed_dir: Path, model: str | None) -> list[LoadedPaper]:
+def load_sweep_papers(
+    data_dir: Path, processed_dir: Path, model: str | None
+) -> list[LoadedPaper]:
     papers: list[LoadedPaper] = []
     all_parse_errors: list[dict[str, str]] = []
 
@@ -262,7 +284,9 @@ def load_sweep_papers(data_dir: Path, processed_dir: Path, model: str | None) ->
         paper_id = statements_path.parent.name
         gold = load_gold_statements(statements_path)
         llm_output_dirs = find_llm_output_dirs(processed_dir, paper_id, model)
-        candidates, parse_errors, output_files, parse_warnings = load_candidates(llm_output_dirs)
+        candidates, parse_errors, output_files, parse_warnings = load_candidates(
+            llm_output_dirs
+        )
 
         if parse_errors:
             all_parse_errors.extend(issue.to_dict() for issue in parse_errors)
@@ -342,7 +366,9 @@ def _candidate_metric_fields(candidate: CandidateReport) -> dict[str, Any]:
     }
 
 
-def _baseline_lookup(matches_by_paper: dict[str, list[MatchResult]]) -> dict[tuple[str, int], dict[str, Any]]:
+def _baseline_lookup(
+    matches_by_paper: dict[str, list[MatchResult]],
+) -> dict[tuple[str, int], dict[str, Any]]:
     lookup: dict[tuple[str, int], dict[str, Any]] = {}
     for paper_id, matches in matches_by_paper.items():
         for match in matches:
@@ -350,16 +376,24 @@ def _baseline_lookup(matches_by_paper: dict[str, list[MatchResult]]) -> dict[tup
             accepted = match.result in ACCEPTED_RESULTS and candidate is not None
             lookup[(paper_id, match.gold_index)] = {
                 "result": match.result,
-                "candidate_global_index": candidate.global_index if accepted and candidate else None,
-                "case_id": build_case_id(paper_id, match.gold_index, candidate.global_index)
+                "candidate_global_index": candidate.global_index
+                if accepted and candidate
+                else None,
+                "case_id": build_case_id(
+                    paper_id, match.gold_index, candidate.global_index
+                )
                 if accepted and candidate
                 else None,
             }
     return lookup
 
 
-def _nearby_conflict_reason(paper: LoadedPaper, match: MatchResult, candidate_report: CandidateReport) -> str | None:
-    if candidate_report.global_index < 0 or candidate_report.global_index >= len(paper.candidates):
+def _nearby_conflict_reason(
+    paper: LoadedPaper, match: MatchResult, candidate_report: CandidateReport
+) -> str | None:
+    if candidate_report.global_index < 0 or candidate_report.global_index >= len(
+        paper.candidates
+    ):
         return None
     candidate = paper.candidates[candidate_report.global_index]
     current_score = float(candidate_report.metrics.get("composite", 0.0))
@@ -369,10 +403,16 @@ def _nearby_conflict_reason(paper: LoadedPaper, match: MatchResult, candidate_re
 
     for position in range(start, end):
         other_gold = paper.gold[position]
-        if other_gold.index == match.gold_index or other_gold.statement_type != candidate.statement_type:
+        if (
+            other_gold.index == match.gold_index
+            or other_gold.statement_type != candidate.statement_type
+        ):
             continue
         scores = score_candidate(other_gold, candidate)
-        if scores.composite >= max(78.0, current_score - 5.0) or scores.token_recall >= 0.70:
+        if (
+            scores.composite >= max(78.0, current_score - 5.0)
+            or scores.token_recall >= 0.70
+        ):
             return f"nearby_gold_conflict:{other_gold.index}"
     return None
 
@@ -393,7 +433,12 @@ def _false_positive_reasons(
         match.gold_index,
         candidate.global_index,
     ):
-        if profile.config_id != baseline_profile(lookahead=profile.lookahead, selection=profile.selection).config_id:
+        if (
+            profile.config_id
+            != baseline_profile(
+                lookahead=profile.lookahead, selection=profile.selection
+            ).config_id
+        ):
             reasons.append("accepted_only_by_lenient_or_changed_from_baseline")
 
     len_ratio = float(candidate.metrics.get("len_ratio", 0.0))
@@ -402,7 +447,10 @@ def _false_positive_reasons(
 
     token_recall = float(candidate.metrics.get("token_recall", 0.0))
     token_precision = float(candidate.metrics.get("token_precision", 0.0))
-    if token_recall < LOW_TOKEN_RECALL_PRECISION_MIN or token_precision < LOW_TOKEN_RECALL_PRECISION_MIN:
+    if (
+        token_recall < LOW_TOKEN_RECALL_PRECISION_MIN
+        or token_precision < LOW_TOKEN_RECALL_PRECISION_MIN
+    ):
         reasons.append("low_token_recall_or_precision")
 
     conflict_reason = _nearby_conflict_reason(paper, match, candidate)
@@ -435,7 +483,9 @@ def _review_row(
         **_candidate_metric_fields(candidate),
         "current_result": match.result,
         "baseline_result": baseline_entry.get("result") if baseline_entry else None,
-        "baseline_candidate_global_index": baseline_entry.get("candidate_global_index") if baseline_entry else None,
+        "baseline_candidate_global_index": baseline_entry.get("candidate_global_index")
+        if baseline_entry
+        else None,
         "gold_excerpt": match.gold_excerpt,
     }
 
@@ -469,7 +519,10 @@ def _collect_review_rows(
                     )
             continue
 
-        if match.result in ACCEPTED_RESULTS and match.best_same_type_candidate is not None:
+        if (
+            match.result in ACCEPTED_RESULTS
+            and match.best_same_type_candidate is not None
+        ):
             reasons = _false_positive_reasons(paper, profile, match, baseline_entry)
             if reasons:
                 rows.append(
@@ -493,7 +546,9 @@ def _accepted_case_ids(matches_by_paper: dict[str, list[MatchResult]]) -> set[st
         for match in matches:
             candidate = match.best_same_type_candidate
             if match.result in ACCEPTED_RESULTS and candidate is not None:
-                case_ids.add(build_case_id(paper_id, match.gold_index, candidate.global_index))
+                case_ids.add(
+                    build_case_id(paper_id, match.gold_index, candidate.global_index)
+                )
     return case_ids
 
 
@@ -548,7 +603,11 @@ def compute_labeled_metrics(
             continue
         if record.label == "correct_match":
             true_positive += 1
-        elif record.label in {"should_match_different_candidate", "should_be_missing", "bad_candidate"}:
+        elif record.label in {
+            "should_match_different_candidate",
+            "should_be_missing",
+            "bad_candidate",
+        }:
             false_positive += 1
 
     false_negative = 0
@@ -596,14 +655,18 @@ def _summary_row(
             parse_errors=0,
             skipped_candidates=paper.skipped_candidates,
         )
-        status, _ = compute_verification_statuses(summary, accept_covered=profile.accept_covered)
+        status, _ = compute_verification_statuses(
+            summary, accept_covered=profile.accept_covered
+        )
         if status == "pass":
             pass_count += 1
         else:
             fail_count += 1
         totals.update(summary.to_dict())
 
-    labeled_metrics = compute_labeled_metrics(labels, _accepted_case_ids(matches_by_paper))
+    labeled_metrics = compute_labeled_metrics(
+        labels, _accepted_case_ids(matches_by_paper)
+    )
     row = {
         **profile.to_config_dict(),
         "papers_total": len(matches_by_paper),
@@ -642,7 +705,9 @@ def evaluate_profile(
             include_diagnostics=include_diagnostics,
         )
         matches_by_paper[paper.paper_id] = matches
-        review_rows.extend(_collect_review_rows(paper, matches, profile, baseline_matches))
+        review_rows.extend(
+            _collect_review_rows(paper, matches, profile, baseline_matches)
+        )
 
     row, _ = _summary_row(profile, matches_by_paper, papers_by_id, labels)
     return row, review_rows, matches_by_paper
@@ -654,14 +719,20 @@ def _init_profile_worker(
     include_diagnostics: bool,
     baseline_matches: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
-    global _WORKER_PAPERS, _WORKER_LABELS, _WORKER_INCLUDE_DIAGNOSTICS, _WORKER_BASELINE_MATCHES
+    global \
+        _WORKER_PAPERS, \
+        _WORKER_LABELS, \
+        _WORKER_INCLUDE_DIAGNOSTICS, \
+        _WORKER_BASELINE_MATCHES
     _WORKER_PAPERS = papers
     _WORKER_LABELS = labels
     _WORKER_INCLUDE_DIAGNOSTICS = include_diagnostics
     _WORKER_BASELINE_MATCHES = baseline_matches
 
 
-def _evaluate_profile_worker(index_and_profile: tuple[int, SweepProfile]) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
+def _evaluate_profile_worker(
+    index_and_profile: tuple[int, SweepProfile],
+) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
     index, profile = index_and_profile
     row, review_rows, _ = evaluate_profile(
         _WORKER_PAPERS,
@@ -700,11 +771,19 @@ def choose_recommended_config(rows: list[dict[str, Any]]) -> str | None:
     return str(best["config_id"])
 
 
-def _with_deltas(rows: list[dict[str, Any]], baseline_row: dict[str, Any]) -> list[dict[str, Any]]:
+def _with_deltas(
+    rows: list[dict[str, Any]], baseline_row: dict[str, Any]
+) -> list[dict[str, Any]]:
     for row in rows:
-        row["delta_matched_total"] = int(row.get("matched_total", 0)) - int(baseline_row.get("matched_total", 0))
-        row["delta_missing"] = int(row.get("missing", 0)) - int(baseline_row.get("missing", 0))
-        row["delta_truncated_like"] = int(row.get("truncated_like", 0)) - int(baseline_row.get("truncated_like", 0))
+        row["delta_matched_total"] = int(row.get("matched_total", 0)) - int(
+            baseline_row.get("matched_total", 0)
+        )
+        row["delta_missing"] = int(row.get("missing", 0)) - int(
+            baseline_row.get("missing", 0)
+        )
+        row["delta_truncated_like"] = int(row.get("truncated_like", 0)) - int(
+            baseline_row.get("truncated_like", 0)
+        )
         row["delta_type_mismatch_only"] = int(row.get("type_mismatch_only", 0)) - int(
             baseline_row.get("type_mismatch_only", 0)
         )
@@ -717,7 +796,12 @@ def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) ->
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in rows:
-            writer.writerow({key: "" if row.get(key) is None else row.get(key) for key in fieldnames})
+            writer.writerow(
+                {
+                    key: "" if row.get(key) is None else row.get(key)
+                    for key in fieldnames
+                }
+            )
 
 
 def sync_review_labels(path: Path, review_rows: list[dict[str, Any]]) -> None:
@@ -737,10 +821,16 @@ def sync_review_labels(path: Path, review_rows: list[dict[str, Any]]) -> None:
         if case_id and case_id not in unique_cases:
             unique_cases[case_id] = row
 
-    missing_rows = [row for case_id, row in sorted(unique_cases.items()) if case_id not in existing_case_ids]
+    missing_rows = [
+        row
+        for case_id, row in sorted(unique_cases.items())
+        if case_id not in existing_case_ids
+    ]
     if not path.exists():
         with path.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=REVIEW_LABEL_FIELDS, extrasaction="ignore")
+            writer = csv.DictWriter(
+                handle, fieldnames=REVIEW_LABEL_FIELDS, extrasaction="ignore"
+            )
             writer.writeheader()
             for row in missing_rows:
                 writer.writerow(_label_stub(row))
@@ -748,7 +838,9 @@ def sync_review_labels(path: Path, review_rows: list[dict[str, Any]]) -> None:
 
     if missing_rows:
         with path.open("a", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=REVIEW_LABEL_FIELDS, extrasaction="ignore")
+            writer = csv.DictWriter(
+                handle, fieldnames=REVIEW_LABEL_FIELDS, extrasaction="ignore"
+            )
             for row in missing_rows:
                 writer.writerow(_label_stub(row))
 
@@ -777,10 +869,18 @@ def _utc_run_id() -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Sweep statement verifier fuzzy-match parameters.")
+    parser = argparse.ArgumentParser(
+        description="Sweep statement verifier fuzzy-match parameters."
+    )
     parser.add_argument("--data-dir", type=Path, default=DATA_ROOT / "1-100")
-    parser.add_argument("--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100")
-    parser.add_argument("--output-root", type=Path, default=REPORTS_ROOT / "statement_verifier" / "fuzzy_sweep")
+    parser.add_argument(
+        "--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100"
+    )
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        default=REPORTS_ROOT / "statement_verifier" / "fuzzy_sweep",
+    )
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--labels-csv", type=Path, default=None)
     parser.add_argument(
@@ -794,11 +894,25 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["earliest_acceptable", "best_composite"],
         default="earliest_acceptable",
     )
-    parser.add_argument("--include-diagnostics", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--min-composite-values", default=",".join(str(v) for v in DEFAULT_MIN_COMPOSITE_VALUES))
-    parser.add_argument("--min-token-set-values", default=",".join(str(v) for v in DEFAULT_MIN_TOKEN_SET_VALUES))
-    parser.add_argument("--min-partial-values", default=",".join(str(v) for v in DEFAULT_MIN_PARTIAL_VALUES))
-    parser.add_argument("--min-len-ratio-values", default=",".join(str(v) for v in DEFAULT_MIN_LEN_RATIO_VALUES))
+    parser.add_argument(
+        "--include-diagnostics", action=argparse.BooleanOptionalAction, default=True
+    )
+    parser.add_argument(
+        "--min-composite-values",
+        default=",".join(str(v) for v in DEFAULT_MIN_COMPOSITE_VALUES),
+    )
+    parser.add_argument(
+        "--min-token-set-values",
+        default=",".join(str(v) for v in DEFAULT_MIN_TOKEN_SET_VALUES),
+    )
+    parser.add_argument(
+        "--min-partial-values",
+        default=",".join(str(v) for v in DEFAULT_MIN_PARTIAL_VALUES),
+    )
+    parser.add_argument(
+        "--min-len-ratio-values",
+        default=",".join(str(v) for v in DEFAULT_MIN_LEN_RATIO_VALUES),
+    )
     parser.add_argument("--max-profiles", type=int, default=None)
     parser.add_argument("--limit-papers", type=int, default=None)
     parser.add_argument(
@@ -881,7 +995,9 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
             initializer=_init_profile_worker,
             initargs=(papers, labels, args.include_diagnostics, baseline_matches),
         ) as executor:
-            futures = [executor.submit(_evaluate_profile_worker, job) for job in worker_jobs]
+            futures = [
+                executor.submit(_evaluate_profile_worker, job) for job in worker_jobs
+            ]
             for future in as_completed(futures):
                 index, row, profile_review_rows = future.result()
                 review_rows.extend(profile_review_rows)
@@ -919,13 +1035,18 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
         },
         "summaries": rows,
     }
-    (output_dir / "sweep_summary.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    (output_dir / "sweep_summary.json").write_text(
+        json.dumps(payload, indent=2), encoding="utf-8"
+    )
     return payload
 
 
 def main() -> int:
     args = build_parser().parse_args()
-    for directory, label in ((args.data_dir, "data"), (args.processed_dir, "processed")):
+    for directory, label in (
+        (args.data_dir, "data"),
+        (args.processed_dir, "processed"),
+    ):
         if not directory.exists():
             print(f"Error: {label} directory not found: {directory}")
             return 1
@@ -939,7 +1060,9 @@ def main() -> int:
     if payload["recommended_config_id"]:
         print(f"Recommended config from labels: {payload['recommended_config_id']}")
     else:
-        print("Recommended config from labels: unavailable until review labels are populated.")
+        print(
+            "Recommended config from labels: unavailable until review labels are populated."
+        )
     print(f"Wrote sweep summary: {outputs['sweep_summary_csv']}")
     print(f"Wrote review queue: {outputs['review_queue_csv']}")
     print(f"Wrote review labels: {outputs['review_labels_csv']}")

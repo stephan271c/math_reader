@@ -20,7 +20,9 @@ def clip_text(text: str, size: int = 220) -> str:
     return compact if len(compact) <= size else compact[: size - 3] + "..."
 
 
-def scored_to_candidate_report(scored: ScoredCandidate | None) -> CandidateReport | None:
+def scored_to_candidate_report(
+    scored: ScoredCandidate | None,
+) -> CandidateReport | None:
     if scored is None:
         return None
     return CandidateReport(
@@ -44,7 +46,9 @@ def classify_match(scored: ScoredCandidate | None, cfg: ThresholdConfig) -> str:
     return "none"
 
 
-def build_coverage_metrics(scored: ScoredCandidate | None, cfg: ThresholdConfig) -> CoverageMetrics | None:
+def build_coverage_metrics(
+    scored: ScoredCandidate | None, cfg: ThresholdConfig
+) -> CoverageMetrics | None:
     if scored is None:
         return None
     return CoverageMetrics(
@@ -85,9 +89,15 @@ def summarize_matches(
     return summary
 
 
-def compute_verification_statuses(summary: VerificationSummary, *, accept_covered: bool) -> tuple[str, str]:
+def compute_verification_statuses(
+    summary: VerificationSummary, *, accept_covered: bool
+) -> tuple[str, str]:
     has_issues = summary.missing or summary.truncated_like or summary.type_mismatch_only
-    status_strict = "fail" if (has_issues or (summary.matched_covered and not accept_covered)) else "pass"
+    status_strict = (
+        "fail"
+        if (has_issues or (summary.matched_covered and not accept_covered))
+        else "pass"
+    )
     status_coverage = "fail" if has_issues else "pass"
     return status_strict, status_coverage
 
@@ -130,7 +140,9 @@ def resolve_report_path(
         return llm_output_dirs[0] / report_name
 
     bucket = statements_path.parent.parent.name
-    output_path = default_report_path(processed_dir, paper_id, report_name, bucket=bucket)
+    output_path = default_report_path(
+        processed_dir, paper_id, report_name, bucket=bucket
+    )
     output_dir = output_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
     return output_path

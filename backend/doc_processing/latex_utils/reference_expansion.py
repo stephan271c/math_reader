@@ -17,7 +17,9 @@ TYPE_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 LEADING_DELIMITER_RE = re.compile(r"^\s*(?:[,;:]|\band\b|\bor\b)+\s*", re.IGNORECASE)
-TRAILING_DELIMITER_RE = re.compile(r"(?:\s*(?:[,;:]|\band\b|\bor\b))+?\s*$", re.IGNORECASE)
+TRAILING_DELIMITER_RE = re.compile(
+    r"(?:\s*(?:[,;:]|\band\b|\bor\b))+?\s*$", re.IGNORECASE
+)
 UNIT_PREFIX_RE = re.compile(
     rf"^\s*(?:(?:[,;:]|\band\b|\bor\b)\s*)*(?P<type>{ABSOLUTE_TYPE_GROUP})(?P<plural>s)?\b\.?\s*",
     re.IGNORECASE,
@@ -81,11 +83,18 @@ def _expand_numeric_range(left: str, right: str) -> list[str] | None:
     left_tail = left_segments[-1]
     right_tail = right_segments[-1]
     if not (left_tail.isdigit() and right_tail.isdigit()):
-        prefix_match_left = re.fullmatch(r"(?P<prefix>[A-Za-z]?)(?P<number>\d+)", left_tail)
-        prefix_match_right = re.fullmatch(r"(?P<prefix>[A-Za-z]?)(?P<number>\d+)", right_tail)
+        prefix_match_left = re.fullmatch(
+            r"(?P<prefix>[A-Za-z]?)(?P<number>\d+)", left_tail
+        )
+        prefix_match_right = re.fullmatch(
+            r"(?P<prefix>[A-Za-z]?)(?P<number>\d+)", right_tail
+        )
         if not prefix_match_left or not prefix_match_right:
             return None
-        if prefix_match_left.group("prefix").lower() != prefix_match_right.group("prefix").lower():
+        if (
+            prefix_match_left.group("prefix").lower()
+            != prefix_match_right.group("prefix").lower()
+        ):
             return None
         prefix = prefix_match_left.group("prefix").lower()
         start = int(prefix_match_left.group("number"))
@@ -93,7 +102,10 @@ def _expand_numeric_range(left: str, right: str) -> list[str] | None:
         if end < start or (end - start) > MAX_ENUMERATED_RANGE:
             return None
         base = ".".join(left_segments[:-1])
-        return [".".join(filter(None, [base, f"{prefix}{value}"])) for value in range(start, end + 1)]
+        return [
+            ".".join(filter(None, [base, f"{prefix}{value}"]))
+            for value in range(start, end + 1)
+        ]
 
     start = int(left_tail)
     end = int(right_tail)
@@ -101,7 +113,9 @@ def _expand_numeric_range(left: str, right: str) -> list[str] | None:
         return None
 
     base = ".".join(left_segments[:-1])
-    return [".".join(filter(None, [base, str(value)])) for value in range(start, end + 1)]
+    return [
+        ".".join(filter(None, [base, str(value)])) for value in range(start, end + 1)
+    ]
 
 
 def _parse_locator_token(token: str) -> str | None:
@@ -155,7 +169,9 @@ def _canonical_type_label(statement_type: str) -> str:
     return statement_type.title()
 
 
-def _make_atomic_ref(base_ref: dict[str, Any], *, statement_type: str, locator: str, unit_raw: str) -> dict[str, Any]:
+def _make_atomic_ref(
+    base_ref: dict[str, Any], *, statement_type: str, locator: str, unit_raw: str
+) -> dict[str, Any]:
     atomic = dict(base_ref)
     atomic["group_member_raw"] = unit_raw
     atomic["target"] = locator
@@ -212,7 +228,9 @@ def expand_grouped_reference(ref: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(raw_text, str) or not raw_text.strip():
         return [dict(ref)]
 
-    equation_labels = parse_equation_labels(raw_text, normalize_reference_label_fn=normalize_reference_label)
+    equation_labels = parse_equation_labels(
+        raw_text, normalize_reference_label_fn=normalize_reference_label
+    )
     if len(equation_labels) > 1:
         expanded_equations: list[dict[str, Any]] = []
         seen_equations: set[str] = set()

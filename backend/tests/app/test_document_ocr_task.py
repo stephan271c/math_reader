@@ -19,14 +19,20 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
 
     document_id = uuid4()
-    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    extraction_config = {
+        "api_key": "test-key",
+        "model": "test-model",
+        "base_url": "https://example.test",
+    }
     enqueue_document_ocr(document_id, extraction_config)
 
     assert captured["args"] == [str(document_id), extraction_config]
     assert captured["queue"] == "math_reader.ocr"
 
 
-def test_process_document_ocr_task_invokes_service_and_enqueues_statements(monkeypatch) -> None:
+def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
+    monkeypatch,
+) -> None:
     captured: dict[str, object] = {}
 
     class _FakeService:
@@ -50,7 +56,11 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(monke
     )
 
     document_id = uuid4()
-    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    extraction_config = {
+        "api_key": "test-key",
+        "model": "test-model",
+        "base_url": "https://example.test",
+    }
     process_document_ocr_task.run(str(document_id), extraction_config)
 
     assert captured["document_id"] == document_id
@@ -81,7 +91,9 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
     assert captured["enqueued"] is False
 
 
-def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(monkeypatch) -> None:
+def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
+    monkeypatch,
+) -> None:
     captured: dict[str, object] = {"enqueued": False}
 
     class _FailingService:
@@ -112,6 +124,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
+
     async def seed_document() -> None:
         async with session_factory() as session:
             session.add(
@@ -135,17 +148,25 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
 
         async def process_document(self, document_id: UUID) -> None:
             async with self.session_factory() as session:
-                await DocumentsRepository(session).update_status(document_id, DocumentStatus.ocr_ready)
+                await DocumentsRepository(session).update_status(
+                    document_id, DocumentStatus.ocr_ready
+                )
                 await session.commit()
 
     def fail_enqueue(document_id, extraction_config) -> None:
         raise ConnectionError("Redis is unavailable.")
 
-    monkeypatch.setattr("app.ingestion.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
     monkeypatch.setattr("app.ingestion.tasks.enqueue_document_statements", fail_enqueue)
 
-    extraction_config = {"api_key": "test-key", "model": "test-model", "base_url": "https://example.test"}
+    extraction_config = {
+        "api_key": "test-key",
+        "model": "test-model",
+        "base_url": "https://example.test",
+    }
     try:
         process_document_ocr_task.run(str(document_id), extraction_config)
     except ConnectionError as exc:

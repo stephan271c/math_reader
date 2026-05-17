@@ -68,7 +68,9 @@ def default_report_path(
     return paper_dir / "llm_output" / report_name
 
 
-def llm_output_path_for_split(split_file: Path, model: str, output_model: str | None = None) -> Path:
+def llm_output_path_for_split(
+    split_file: Path, model: str, output_model: str | None = None
+) -> Path:
     """Build the output JSON path for a flat-layout split markdown file and model."""
     split_dir = split_file.parent
     if split_dir.name != "split":
@@ -86,7 +88,9 @@ def llm_output_path_for_split(split_file: Path, model: str, output_model: str | 
     return output_dir / f"{split_file.stem}.json"
 
 
-def llm_output_path_for_reference_audit(source_part_file: Path, output_model: str) -> Path:
+def llm_output_path_for_reference_audit(
+    source_part_file: Path, output_model: str
+) -> Path:
     """Build the audit output path for a source part JSON file."""
     llm_output_dir = source_part_file.parent.parent
     output_dir = llm_output_dir / sanitize_model_name(output_model)

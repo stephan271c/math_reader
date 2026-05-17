@@ -61,7 +61,9 @@ class DocumentIngestService:
             checksum_sha256=checksum,
             status=initial_status,
         )
-        await self.documents.create_artifact(document_id=document.id, source_pdf=payload)
+        await self.documents.create_artifact(
+            document_id=document.id, source_pdf=payload
+        )
         await self.projects.add_documents(project_id, [document.id])
         await self.session.commit()
         if self.settings.ocr_auto_process_on_upload:
@@ -80,12 +82,18 @@ class DocumentIngestService:
         raise_on_failure: bool = True,
     ) -> bool:
         try:
-            payload = extraction_config.model_dump() if extraction_config is not None else None
+            payload = (
+                extraction_config.model_dump()
+                if extraction_config is not None
+                else None
+            )
             await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
         except Exception as exc:
             await self.documents.update_status(document_id, DocumentStatus.failed)
             await self.session.commit()
-            logger.exception("Document %s was saved, but OCR could not be queued.", document_id)
+            logger.exception(
+                "Document %s was saved, but OCR could not be queued.", document_id
+            )
             if raise_on_failure:
                 raise DocumentOcrEnqueueError(document_id) from exc
             return False
@@ -103,16 +111,24 @@ class DocumentIngestService:
         if document.artifact is None or document.artifact.source_pdf is None:
             raise FileNotFoundError("Document PDF not found.")
 
-        document = await self.documents.update_status(document_id, DocumentStatus.ocr_pending)
+        document = await self.documents.update_status(
+            document_id, DocumentStatus.ocr_pending
+        )
         await self.session.commit()
         await self.enqueue_ocr(document_id, extraction_config=extraction_config)
         return document
 
-    async def link_existing_documents(self, *, project_id: UUID, document_ids: list[UUID]) -> list[Document]:
+    async def link_existing_documents(
+        self, *, project_id: UUID, document_ids: list[UUID]
+    ) -> list[Document]:
         documents = await self.documents.get_many(document_ids)
         if len(documents) != len(set(document_ids)):
             found_ids = {document.id for document in documents}
-            missing = [str(document_id) for document_id in document_ids if document_id not in found_ids]
+            missing = [
+                str(document_id)
+                for document_id in document_ids
+                if document_id not in found_ids
+            ]
             raise ValueError(f"Unknown document ids: {', '.join(missing)}")
 
         await self.projects.add_documents(project_id, document_ids)

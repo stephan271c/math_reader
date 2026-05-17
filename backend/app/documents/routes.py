@@ -20,7 +20,9 @@ router = APIRouter()
 
 
 def _serialize_document(document, project_ids: list[UUID]) -> DocumentRead:
-    return DocumentRead.model_validate(document).model_copy(update={"project_ids": project_ids})
+    return DocumentRead.model_validate(document).model_copy(
+        update={"project_ids": project_ids}
+    )
 
 
 @router.get(
@@ -28,7 +30,9 @@ def _serialize_document(document, project_ids: list[UUID]) -> DocumentRead:
     response_model=list[DocumentRead],
     operation_id="listDocuments",
 )
-async def list_documents(session: AsyncSession = Depends(get_session)) -> list[DocumentRead]:
+async def list_documents(
+    session: AsyncSession = Depends(get_session),
+) -> list[DocumentRead]:
     repository = DocumentsRepository(session)
     documents = await repository.list()
     serialized: list[DocumentRead] = []
@@ -45,11 +49,15 @@ async def list_documents(session: AsyncSession = Depends(get_session)) -> list[D
     response_model=DocumentRead,
     operation_id="getDocument",
 )
-async def get_document(document_id: UUID, session: AsyncSession = Depends(get_session)) -> DocumentRead:
+async def get_document(
+    document_id: UUID, session: AsyncSession = Depends(get_session)
+) -> DocumentRead:
     repository = DocumentsRepository(session)
     document = await repository.get(document_id)
     if document is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
+        )
     project_ids = await repository.list_project_ids(document.id)
     return _serialize_document(document, project_ids)
 
@@ -76,7 +84,9 @@ async def get_document_pdf(
     repository = DocumentsRepository(session)
     document = await repository.get(document_id)
     if document is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
+        )
     if document.artifact is None or document.artifact.source_pdf is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

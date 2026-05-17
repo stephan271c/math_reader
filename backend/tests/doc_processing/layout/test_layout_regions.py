@@ -10,7 +10,10 @@ from doc_processing.layout.fragment_alignment import (
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
 )
-from doc_processing.layout.layout_regions import LayoutRegionResolver, _split_query_units
+from doc_processing.layout.layout_regions import (
+    LayoutRegionResolver,
+    _split_query_units,
+)
 from doc_processing.layout.pdf_line_index import (
     PdfLine,
     build_pdf_line_index,
@@ -141,7 +144,9 @@ def test_pdf_line_round_trips_current_json_shape() -> None:
 
 
 def test_query_units_preserve_closing_quote_and_bracket() -> None:
-    units = _split_query_units('"First important result." (See Lemma 1.) Next result follows.')
+    units = _split_query_units(
+        '"First important result." (See Lemma 1.) Next result follows.'
+    )
     assert [unit.text for unit in units] == [
         '"First important result."',
         "(See Lemma 1.)",
@@ -172,7 +177,6 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
     ]
     line_index = _build_pdf(pdf_lines)
     first_line = line_index["lines"][0]
-    middle_line = line_index["lines"][1]
     last_line = line_index["lines"][2]
 
     bbox_index = build_bbox_index(
@@ -183,7 +187,9 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
                     {
                         "index": 8,
                         "content": "\n".join(query_lines),
-                        "bbox_2d": _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                        "bbox_2d": _union_bbox(
+                            first_line["bbox_2d"], last_line["bbox_2d"]
+                        ),
                     }
                 ]
             ]
@@ -200,7 +206,9 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
         None,
         None,
         fallback_text="\n".join(query_lines),
-        bbox_regions=resolver.regions_for_text("\n".join(query_lines), max_block_span=1, topk=1),
+        bbox_regions=resolver.regions_for_text(
+            "\n".join(query_lines), max_block_span=1, topk=1
+        ),
     )
 
     assert [region["global_line_index"] for region in line_regions] == [0, 1, 2]
@@ -230,7 +238,9 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
                     {
                         "index": 9,
                         "content": "Only matching line.",
-                        "bbox_2d": _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                        "bbox_2d": _union_bbox(
+                            first_line["bbox_2d"], last_line["bbox_2d"]
+                        ),
                     }
                 ]
             ]
@@ -247,7 +257,9 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
         None,
         None,
         fallback_text="Only matching line.",
-        bbox_regions=resolver.regions_for_text("Only matching line.", max_block_span=1, topk=1),
+        bbox_regions=resolver.regions_for_text(
+            "Only matching line.", max_block_span=1, topk=1
+        ),
     )
 
     assert [region["global_line_index"] for region in line_regions] == [0]
@@ -273,7 +285,9 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
                     {
                         "index": 11,
                         "content": markdown,
-                        "bbox_2d": _union_bbox(first_line["bbox_2d"], second_line["bbox_2d"]),
+                        "bbox_2d": _union_bbox(
+                            first_line["bbox_2d"], second_line["bbox_2d"]
+                        ),
                     }
                 ]
             ]
@@ -321,7 +335,9 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
                     {
                         "index": 12,
                         "content": markdown,
-                        "bbox_2d": _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                        "bbox_2d": _union_bbox(
+                            first_line["bbox_2d"], last_line["bbox_2d"]
+                        ),
                     }
                 ]
             ]
@@ -422,7 +438,9 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
     assert second_pass_candidates[0].mode == "gapped_edge"
 
 
-def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block_is_weak() -> None:
+def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block_is_weak() -> (
+    None
+):
     block_one = "For every $n > 0$"
     block_two = "the sequence converges rapidly."
     markdown = f"{block_one}\n{block_two}"
@@ -453,6 +471,8 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
         fragment
         for fragment in fragments
         if fragment.start < boundary < fragment.end
-        and any(region.get("global_line_index") == 0 for region in fragment.line_regions)
+        and any(
+            region.get("global_line_index") == 0 for region in fragment.line_regions
+        )
     ]
     assert spanning

@@ -86,7 +86,9 @@ async def _stream_graph_response(
                 ):
                     yield event
             elif stream_type == "messages":
-                for content_part in _content_parts_from_message_stream_part(stream_data):
+                for content_part in _content_parts_from_message_stream_part(
+                    stream_data
+                ):
                     if content_part["type"] == "reasoning":
                         if reasoning_part_id is None:
                             reasoning_part_id = f"reasoning-{assistant_message_id}"
@@ -142,7 +144,9 @@ async def _stream_graph_response(
             yield _ui_sse(
                 {
                     "type": "message-metadata",
-                    "messageMetadata": {"backend_message_id": str(assistant_message_id)},
+                    "messageMetadata": {
+                        "backend_message_id": str(assistant_message_id)
+                    },
                 }
             )
         yield _ui_sse({"type": "finish", "finishReason": "stop"})
@@ -189,7 +193,9 @@ async def _step_events_from_updates(
         for message in _messages_from_update(node_update):
             if isinstance(message, AIMessage):
                 for tool_call in message.tool_calls:
-                    tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
+                    tool_call_id = str(
+                        tool_call.get("id") or tool_call.get("name") or uuid4()
+                    )
                     if tool_call_id not in active_steps:
                         tool_name = str(tool_call.get("name", ""))
                         title = _tool_step_title(tool_name)
@@ -277,7 +283,11 @@ def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[dict[str, str
             block_type = block.get("type", block_type)
         text = block.get("text")
         if not isinstance(text, str):
-            text = block.get("reasoning") if isinstance(block.get("reasoning"), str) else ""
+            text = (
+                block.get("reasoning")
+                if isinstance(block.get("reasoning"), str)
+                else ""
+            )
         if not text:
             continue
         if block_type in {"reasoning", "thinking"}:
@@ -356,7 +366,9 @@ def _tool_output_part(
     output = _parse_tool_output(message.content)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
-        error_text = output if isinstance(output, str) else _content_to_text(message.content)
+        error_text = (
+            output if isinstance(output, str) else _content_to_text(message.content)
+        )
         updated_part = None
         if matching_part is not None:
             updated_part = {

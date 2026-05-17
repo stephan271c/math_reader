@@ -135,7 +135,9 @@ class PdfLine:
             block_index=int(payload["block_index"]),
             line_index=int(payload["line_index"]),
             global_line_index=int(payload["global_line_index"]),
-            bbox_2d=[float(value) for value in bbox] if isinstance(bbox, (list, tuple)) else None,
+            bbox_2d=[float(value) for value in bbox]
+            if isinstance(bbox, (list, tuple))
+            else None,
             polygon=[
                 [float(point[0]), float(point[1])]
                 for point in polygon
@@ -243,9 +245,7 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
                         continue
 
                     raw_spans = [
-                        span
-                        for span in line.get("spans", [])
-                        if isinstance(span, dict)
+                        span for span in line.get("spans", []) if isinstance(span, dict)
                     ]
                     spans = [
                         span
@@ -255,7 +255,9 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
                     if not spans:
                         continue
 
-                    line_text = "".join(str(span.get("text") or "") for span in raw_spans).strip()
+                    line_text = "".join(
+                        str(span.get("text") or "") for span in raw_spans
+                    ).strip()
                     if not line_text:
                         continue
 
@@ -283,4 +285,9 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
     }
 
 
-__all__ = ["PdfLine", "PdfPageMeta", "build_pdf_line_index", "normalize_geometry_match_text"]
+__all__ = [
+    "PdfLine",
+    "PdfPageMeta",
+    "build_pdf_line_index",
+    "normalize_geometry_match_text",
+]

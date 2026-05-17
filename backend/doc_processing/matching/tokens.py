@@ -90,7 +90,9 @@ def prefix_suffix_token_variants(
     if not full_tokens:
         return []
 
-    variants: list[tuple[str, list[str], int]] = [("full", full_tokens, len(full_tokens))]
+    variants: list[tuple[str, list[str], int]] = [
+        ("full", full_tokens, len(full_tokens))
+    ]
     unique: set[tuple[str, ...]] = {tuple(full_tokens)}
     if len(full_tokens) < 4:
         return variants

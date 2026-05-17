@@ -10,7 +10,6 @@ def strip_nul_chars(value: Any) -> Any:
         return [strip_nul_chars(item) for item in value]
     if isinstance(value, dict):
         return {
-            strip_nul_chars(key): strip_nul_chars(item)
-            for key, item in value.items()
+            strip_nul_chars(key): strip_nul_chars(item) for key, item in value.items()
         }
     return value

@@ -16,7 +16,11 @@ from doc_processing.research_pipeline.s06_analysis.sweep_statement_fuzzy_params 
 )
 from doc_processing.statement_verifier.normalize import normalize_statement_text
 from doc_processing.statement_verifier.policy_eval import LoadedPaper
-from doc_processing.statement_verifier.types import Candidate, GoldStatement, tokenize_norm
+from doc_processing.statement_verifier.types import (
+    Candidate,
+    GoldStatement,
+    tokenize_norm,
+)
 
 
 class StatementFuzzySweepTests(unittest.TestCase):
@@ -47,7 +51,9 @@ class StatementFuzzySweepTests(unittest.TestCase):
             index_in_part=idx,
         )
 
-    def _paper(self, gold: list[GoldStatement], candidates: list[Candidate]) -> LoadedPaper:
+    def _paper(
+        self, gold: list[GoldStatement], candidates: list[Candidate]
+    ) -> LoadedPaper:
         return LoadedPaper(
             paper_id="9999.12345",
             gold=gold,
@@ -58,8 +64,16 @@ class StatementFuzzySweepTests(unittest.TestCase):
 
     def test_missing_statement_becomes_matched_as_thresholds_loosen(self) -> None:
         paper = self._paper(
-            [self._mk_gold(1, "theorem", "alpha beta gamma delta epsilon zeta eta theta")],
-            [self._mk_candidate(0, "theorem", "alpha beta gamma delta epsilon zeta eta")],
+            [
+                self._mk_gold(
+                    1, "theorem", "alpha beta gamma delta epsilon zeta eta theta"
+                )
+            ],
+            [
+                self._mk_candidate(
+                    0, "theorem", "alpha beta gamma delta epsilon zeta eta"
+                )
+            ],
         )
         strict = SweepProfile(
             min_composite=95.0,
@@ -102,7 +116,11 @@ class StatementFuzzySweepTests(unittest.TestCase):
                     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron",
                 )
             ],
-            [self._mk_candidate(0, "lemma", "alpha beta gamma delta epsilon zeta eta theta")],
+            [
+                self._mk_candidate(
+                    0, "lemma", "alpha beta gamma delta epsilon zeta eta theta"
+                )
+            ],
         )
         high_len_ratio = SweepProfile(
             min_composite=70.0,
@@ -117,8 +135,12 @@ class StatementFuzzySweepTests(unittest.TestCase):
             min_len_ratio=0.40,
         )
 
-        high_row, _, _ = evaluate_profile([paper], high_len_ratio, labels={}, include_diagnostics=True)
-        low_row, _, _ = evaluate_profile([paper], low_len_ratio, labels={}, include_diagnostics=True)
+        high_row, _, _ = evaluate_profile(
+            [paper], high_len_ratio, labels={}, include_diagnostics=True
+        )
+        low_row, _, _ = evaluate_profile(
+            [paper], low_len_ratio, labels={}, include_diagnostics=True
+        )
 
         self.assertEqual(high_row["truncated_like"], 1)
         self.assertEqual(high_row["matched_total"], 0)
@@ -133,10 +155,16 @@ class StatementFuzzySweepTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertNotEqual(first, different_candidate)
 
-    def test_wrong_candidate_label_counts_as_false_positive_under_lenient_match(self) -> None:
+    def test_wrong_candidate_label_counts_as_false_positive_under_lenient_match(
+        self,
+    ) -> None:
         paper = self._paper(
             [self._mk_gold(1, "definition", "alpha beta gamma delta epsilon zeta")],
-            [self._mk_candidate(0, "definition", "alpha beta gamma delta epsilon unrelated")],
+            [
+                self._mk_candidate(
+                    0, "definition", "alpha beta gamma delta epsilon unrelated"
+                )
+            ],
         )
         profile = SweepProfile(
             min_composite=45.0,
@@ -155,22 +183,30 @@ class StatementFuzzySweepTests(unittest.TestCase):
             )
         }
 
-        row, review_rows, _ = evaluate_profile([paper], profile, labels=labels, include_diagnostics=True)
+        row, review_rows, _ = evaluate_profile(
+            [paper], profile, labels=labels, include_diagnostics=True
+        )
 
         self.assertEqual(row["matched_total"], 1)
         self.assertEqual(row["labeled_false_positive"], 1)
         self.assertEqual(row["labeled_true_positive"], 0)
-        self.assertTrue(any(item["case_kind"] == "false_positive" for item in review_rows))
+        self.assertTrue(
+            any(item["case_kind"] == "false_positive" for item in review_rows)
+        )
 
     def test_labeled_metrics_counts_recall_by_gold_statement(self) -> None:
         correct_case = build_case_id("p1", 1, 10)
         wrong_case = build_case_id("p1", 2, 11)
         labels = {
             correct_case: LabelRecord(correct_case, "p1", 1, 10, "correct_match"),
-            wrong_case: LabelRecord(wrong_case, "p1", 2, 11, "should_match_different_candidate"),
+            wrong_case: LabelRecord(
+                wrong_case, "p1", 2, 11, "should_match_different_candidate"
+            ),
         }
 
-        metrics = compute_labeled_metrics(labels, accepted_case_ids={correct_case, wrong_case})
+        metrics = compute_labeled_metrics(
+            labels, accepted_case_ids={correct_case, wrong_case}
+        )
 
         self.assertEqual(metrics.true_positive, 1)
         self.assertEqual(metrics.false_positive, 1)
@@ -179,7 +215,9 @@ class StatementFuzzySweepTests(unittest.TestCase):
         self.assertEqual(metrics.recall, 0.5)
         self.assertEqual(metrics.f1, 0.5)
 
-    def test_review_labels_file_appends_missing_case_stubs_and_loads_labels(self) -> None:
+    def test_review_labels_file_appends_missing_case_stubs_and_loads_labels(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             labels_path = Path(tmpdir) / "review_labels.csv"
             existing_case = build_case_id("p1", 1, 1)
