@@ -25,9 +25,12 @@ from doc_processing.statement_verifier.report import (
     summarize_matches,
 )
 from doc_processing.statement_verifier.scoring import (
+    CompositeWeights,
+    composite_upper_bound,
     is_covered_match,
     is_full_match,
     score_candidate,
+    score_statements,
 )
 from doc_processing.statement_verifier.types import (
     Candidate,
@@ -155,6 +158,55 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
 
+    def test_default_composite_weights_match_existing_formula(self) -> None:
+        scores = score_statements(
+            normalize_statement_text("alpha beta gamma delta epsilon"),
+            normalize_statement_text("alpha beta gamma delta extra"),
+        )
+
+        expected = (
+            0.50 * scores.token_set_ratio
+            + 0.25 * scores.token_ratio
+            + 0.25 * scores.partial_ratio
+        )
+        self.assertAlmostEqual(scores.composite, expected)
+
+    def test_alternate_composite_weights_change_score_and_upper_bound(self) -> None:
+        weights = CompositeWeights(token_set=0.60, token_ratio=0.20, partial=0.20)
+        quick_scores = score_statements(
+            normalize_statement_text("alpha beta gamma delta epsilon"),
+            normalize_statement_text("gamma delta epsilon alpha beta"),
+            include_partial=False,
+            composite_weights=weights,
+        )
+        full_scores = score_statements(
+            normalize_statement_text("alpha beta gamma delta epsilon"),
+            normalize_statement_text("gamma delta epsilon alpha beta"),
+            composite_weights=weights,
+        )
+
+        expected_full = (
+            0.60 * full_scores.token_set_ratio
+            + 0.20 * full_scores.token_ratio
+            + 0.20 * full_scores.partial_ratio
+        )
+        expected_upper = (
+            0.60 * quick_scores.token_set_ratio
+            + 0.20 * quick_scores.token_ratio
+            + 0.20 * 100.0
+        )
+        self.assertAlmostEqual(full_scores.composite, expected_full)
+        self.assertAlmostEqual(
+            composite_upper_bound(quick_scores, composite_weights=weights),
+            expected_upper,
+        )
+
+    def test_invalid_composite_weights_are_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            CompositeWeights(token_set=0.50, token_ratio=0.50, partial=0.50)
+        with self.assertRaises(ValueError):
+            CompositeWeights(token_set=1.10, token_ratio=-0.10, partial=0.0)
+
     def test_report_helpers_share_summary_status_and_config_metadata(self) -> None:
         summary = summarize_matches(
             [self._mk_match("covered", match_quality="covered")],
@@ -257,6 +309,43 @@ class VerifyGoldSetTests(unittest.TestCase):
             )
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["summary"]["truncated_like"], 1)
+
+    def test_compare_paper_threads_alternate_composite_weights(self) -> None:
+        gold = self._mk_gold(1, "theorem", "alpha beta gamma delta epsilon")
+        candidate = self._mk_candidate(0, "theorem", "gamma delta epsilon alpha beta")
+        cfg = ThresholdConfig.from_preset(
+            "balanced",
+            min_composite=95.0,
+            min_token_set=90.0,
+            min_partial=75.0,
+            min_len_ratio=0.90,
+            cov_min_composite=101.0,
+        )
+
+        default_matches = compare_paper(
+            [gold],
+            [candidate],
+            cfg,
+            lookahead=120,
+            selection="earliest_acceptable",
+            reorder_recovery_enabled=False,
+            accept_covered=False,
+            include_diagnostics=True,
+        )
+        weighted_matches = compare_paper(
+            [gold],
+            [candidate],
+            cfg,
+            lookahead=120,
+            selection="earliest_acceptable",
+            reorder_recovery_enabled=False,
+            accept_covered=False,
+            include_diagnostics=True,
+            composite_weights=CompositeWeights(0.60, 0.20, 0.20),
+        )
+
+        self.assertEqual(default_matches[0].result, "missing")
+        self.assertEqual(weighted_matches[0].result, "matched")
 
     def test_missing_statement_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

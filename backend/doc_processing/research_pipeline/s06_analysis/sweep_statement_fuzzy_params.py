@@ -24,7 +24,7 @@ from doc_processing.statement_verifier.report import (
     compute_verification_statuses,
     summarize_matches,
 )
-from doc_processing.statement_verifier.scoring import score_candidate
+from doc_processing.statement_verifier.scoring import CompositeWeights, score_candidate
 from doc_processing.statement_verifier.match import compare_paper
 from doc_processing.statement_verifier.types import (
     CandidateReport,
@@ -161,15 +161,19 @@ class SweepProfile:
     selection: str = "earliest_acceptable"
     accept_covered: bool = True
     reorder_recovery: bool = True
+    composite_weights: CompositeWeights | None = None
 
     @property
     def config_id(self) -> str:
-        return (
+        threshold_id = (
             f"mc{_format_number(self.min_composite)}"
             f"_ts{_format_number(self.min_token_set)}"
             f"_mp{_format_number(self.min_partial)}"
             f"_lr{_format_number(self.min_len_ratio)}"
         )
+        if self.composite_weights is None:
+            return threshold_id
+        return f"{self.composite_weights.id}_{threshold_id}"
 
     def thresholds(self) -> ThresholdConfig:
         return ThresholdConfig.from_preset(
@@ -181,7 +185,7 @@ class SweepProfile:
         )
 
     def to_config_dict(self) -> dict[str, Any]:
-        return {
+        config = {
             "config_id": self.config_id,
             "min_composite": self.min_composite,
             "min_token_set": self.min_token_set,
@@ -192,6 +196,15 @@ class SweepProfile:
             "accept_covered": self.accept_covered,
             "reorder_recovery": self.reorder_recovery,
         }
+        if self.composite_weights is not None:
+            config.update(
+                {
+                    "composite_token_set_weight": self.composite_weights.token_set,
+                    "composite_token_ratio_weight": self.composite_weights.token_ratio,
+                    "composite_partial_weight": self.composite_weights.partial,
+                }
+            )
+        return config
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,7 +402,10 @@ def _baseline_lookup(
 
 
 def _nearby_conflict_reason(
-    paper: LoadedPaper, match: MatchResult, candidate_report: CandidateReport
+    paper: LoadedPaper,
+    match: MatchResult,
+    candidate_report: CandidateReport,
+    composite_weights: CompositeWeights | None,
 ) -> str | None:
     if candidate_report.global_index < 0 or candidate_report.global_index >= len(
         paper.candidates
@@ -408,7 +424,13 @@ def _nearby_conflict_reason(
             or other_gold.statement_type != candidate.statement_type
         ):
             continue
-        scores = score_candidate(other_gold, candidate)
+        scores = (
+            score_candidate(other_gold, candidate)
+            if composite_weights is None
+            else score_candidate(
+                other_gold, candidate, composite_weights=composite_weights
+            )
+        )
         if (
             scores.composite >= max(78.0, current_score - 5.0)
             or scores.token_recall >= 0.70
@@ -453,7 +475,9 @@ def _false_positive_reasons(
     ):
         reasons.append("low_token_recall_or_precision")
 
-    conflict_reason = _nearby_conflict_reason(paper, match, candidate)
+    conflict_reason = _nearby_conflict_reason(
+        paper, match, candidate, profile.composite_weights
+    )
     if conflict_reason is not None:
         reasons.append(conflict_reason)
 
@@ -703,6 +727,7 @@ def evaluate_profile(
             reorder_recovery_enabled=profile.reorder_recovery,
             accept_covered=profile.accept_covered,
             include_diagnostics=include_diagnostics,
+            composite_weights=profile.composite_weights,
         )
         matches_by_paper[paper.paper_id] = matches
         review_rows.extend(

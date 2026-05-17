@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .report import build_coverage_metrics, scored_to_candidate_report
-from .scoring import is_full_match, score_candidate
+from .scoring import CompositeWeights, is_full_match, score_candidate
 from .types import MatchResult, ScoredCandidate, ThresholdConfig
 
 
@@ -61,6 +61,8 @@ def reorder_recovery(
     cfg: ThresholdConfig,
     used: set[int],
     by_type: dict[str, list[int]],
+    *,
+    composite_weights: CompositeWeights | None = None,
 ) -> None:
     """Second pass: bipartite matching for remaining missing statements."""
     missing_positions = [
@@ -95,7 +97,13 @@ def reorder_recovery(
                     continue
 
                 candidate = candidates[candidate_idx]
-                scores = score_candidate(gold, candidate)
+                scores = (
+                    score_candidate(gold, candidate)
+                    if composite_weights is None
+                    else score_candidate(
+                        gold, candidate, composite_weights=composite_weights
+                    )
+                )
                 if not is_full_match(scores, cfg):
                     continue
 

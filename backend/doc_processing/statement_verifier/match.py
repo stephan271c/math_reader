@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from .recovery import reorder_recovery
 from .report import build_coverage_metrics, clip_text, scored_to_candidate_report
 from .scoring import (
+    CompositeWeights,
     composite_upper_bound,
     is_covered_match,
     is_full_match,
@@ -49,11 +50,14 @@ def _should_skip_expensive_score(
     *,
     allow_truncation: bool,
     include_diagnostics: bool,
+    composite_weights: CompositeWeights | None,
 ) -> bool:
     if allow_truncation and quick_scores.len_ratio < cfg.min_len_ratio:
         return False
 
-    upper_bound = composite_upper_bound(quick_scores)
+    upper_bound = composite_upper_bound(
+        quick_scores, composite_weights=composite_weights
+    )
     min_acceptable = min(cfg.min_composite, cfg.cov_min_composite)
     if upper_bound >= min_acceptable:
         return False
@@ -76,6 +80,7 @@ def _scan_same_type_forward(
     cfg: ThresholdConfig,
     mode: ScanMode,
     include_diagnostics: bool,
+    composite_weights: CompositeWeights | None,
 ) -> SameTypeScan:
     scan = SameTypeScan()
     start = bisect_left(same_indices, cursor)
@@ -83,17 +88,30 @@ def _scan_same_type_forward(
     for list_pos in range(start, len(same_indices)):
         idx = same_indices[list_pos]
         candidate = candidates[idx]
-        quick_scores = score_candidate_quick(gold, candidate)
+        quick_scores = (
+            score_candidate_quick(gold, candidate)
+            if composite_weights is None
+            else score_candidate_quick(
+                gold, candidate, composite_weights=composite_weights
+            )
+        )
         if _should_skip_expensive_score(
             quick_scores,
             scan.best_forward,
             cfg,
             allow_truncation=True,
             include_diagnostics=include_diagnostics,
+            composite_weights=composite_weights,
         ):
             scores = quick_scores
         else:
-            scores = score_candidate(gold, candidate)
+            scores = (
+                score_candidate(gold, candidate)
+                if composite_weights is None
+                else score_candidate(
+                    gold, candidate, composite_weights=composite_weights
+                )
+            )
         scored = ScoredCandidate(index=idx, candidate=candidate, scores=scores)
 
         scan.best_forward = _best_by_composite(scan.best_forward, scored)
@@ -134,6 +152,7 @@ def _scan_cross_type_forward(
     candidates: list[Candidate],
     cursor: int,
     cfg: ThresholdConfig,
+    composite_weights: CompositeWeights | None,
 ) -> tuple[ScoredCandidate | None, ScoredCandidate | None]:
     best_cross_forward: ScoredCandidate | None = None
     cross_strict_forward: ScoredCandidate | None = None
@@ -143,17 +162,30 @@ def _scan_cross_type_forward(
         if candidate.statement_type == gold.statement_type:
             continue
 
-        quick_scores = score_candidate_quick(gold, candidate)
+        quick_scores = (
+            score_candidate_quick(gold, candidate)
+            if composite_weights is None
+            else score_candidate_quick(
+                gold, candidate, composite_weights=composite_weights
+            )
+        )
         if _should_skip_expensive_score(
             quick_scores,
             best_cross_forward,
             cfg,
             allow_truncation=False,
             include_diagnostics=True,
+            composite_weights=composite_weights,
         ):
             scores = quick_scores
         else:
-            scores = score_candidate(gold, candidate)
+            scores = (
+                score_candidate(gold, candidate)
+                if composite_weights is None
+                else score_candidate(
+                    gold, candidate, composite_weights=composite_weights
+                )
+            )
         scored = ScoredCandidate(index=idx, candidate=candidate, scores=scores)
         best_cross_forward = _best_by_composite(best_cross_forward, scored)
 
@@ -173,6 +205,7 @@ def _match_one_statement(
     mode: ScanMode,
     accept_covered: bool,
     include_diagnostics: bool,
+    composite_weights: CompositeWeights | None,
 ) -> tuple[MatchResult, int]:
     total = len(candidates)
     window_end = min(total, cursor + max(1, lookahead))
@@ -186,6 +219,7 @@ def _match_one_statement(
         cfg,
         mode,
         include_diagnostics,
+        composite_weights,
     )
 
     if (
@@ -215,7 +249,7 @@ def _match_one_statement(
     cross_strict_forward: ScoredCandidate | None = None
     if include_diagnostics:
         best_cross_forward, cross_strict_forward = _scan_cross_type_forward(
-            gold, candidates, cursor, cfg
+            gold, candidates, cursor, cfg, composite_weights
         )
 
     if matched is not None:
@@ -266,6 +300,7 @@ def compare_paper(
     reorder_recovery_enabled: bool = False,
     accept_covered: bool = False,
     include_diagnostics: bool = True,
+    composite_weights: CompositeWeights | None = None,
 ) -> list[MatchResult]:
     mode: ScanMode = "earliest" if selection == "earliest_acceptable" else "best"
     cursor = 0
@@ -287,6 +322,7 @@ def compare_paper(
             mode,
             accept_covered,
             include_diagnostics,
+            composite_weights,
         )
         if (
             entry.result in ("matched", "covered")
@@ -297,6 +333,14 @@ def compare_paper(
         results.append(entry)
 
     if reorder_recovery_enabled:
-        reorder_recovery(results, gold_statements, candidates, cfg, used, by_type)
+        reorder_recovery(
+            results,
+            gold_statements,
+            candidates,
+            cfg,
+            used,
+            by_type,
+            composite_weights=composite_weights,
+        )
 
     return results
