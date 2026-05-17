@@ -93,7 +93,7 @@ export function ChatPanel() {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { viewerState } = usePdfViewer();
+  const { viewerState, resolveDocumentId } = usePdfViewer();
 
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -103,6 +103,15 @@ export function ChatPanel() {
   const currentPdfName = viewerState.activeDocumentId
     ? (viewerState.documents[viewerState.activeDocumentId]?.name ?? null)
     : null;
+  const activeViewerDocument = viewerState.activeDocumentId
+    ? viewerState.documents[viewerState.activeDocumentId]
+    : null;
+  const currentPdfDocumentId =
+    viewerState.activeDocumentId &&
+    activeViewerDocument?.uploadStatus !== "uploading" &&
+    activeViewerDocument?.uploadStatus !== "error"
+      ? resolveDocumentId(viewerState.activeDocumentId)
+      : null;
 
   useEffect(() => {
     if (!stream.error) {
@@ -185,6 +194,7 @@ export function ChatPanel() {
       selectedDocumentIds,
       pendingSelection,
       currentPdfName,
+      currentPdfDocumentId,
       {
         agentApiKey,
         agentModel,
@@ -211,6 +221,7 @@ export function ChatPanel() {
       selectedDocumentIds,
       null,
       currentPdfName,
+      currentPdfDocumentId,
       {
         agentApiKey,
         agentModel,

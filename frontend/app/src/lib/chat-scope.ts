@@ -129,6 +129,7 @@ export interface ChatRunContext {
   document_ids: string[];
   selection: PendingSelection | null;
   currentPdfName: string | null;
+  currentPdfDocumentId: string | null;
   agentModel: string | null;
   agentApiKey: string | null;
   agentProvider: LiteLLMChatProvider | null;
@@ -199,6 +200,7 @@ export function buildRunContext(
   documentIds: string[],
   selection: PendingSelection | null,
   currentPdfName: string | null = null,
+  currentPdfDocumentId: string | null = null,
   settings: AgentSettingsInput = {},
 ): ChatRunContext {
   return {
@@ -206,6 +208,7 @@ export function buildRunContext(
     document_ids: documentIds,
     selection,
     currentPdfName: blankToNull(currentPdfName),
+    currentPdfDocumentId: blankToNull(currentPdfDocumentId),
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
     agentProvider: providerToNull(settings.agentProvider),

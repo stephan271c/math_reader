@@ -21,10 +21,10 @@ from app.projects.repository import ProjectsRepository
 from app.rag.retrieval import RetrievalResult, RetrievalService
 
 
-DEFAULT_READ_DOCUMENT_MARKDOWN_LIMIT = 200
-MAX_READ_DOCUMENT_MARKDOWN_LIMIT = 2000
-MAX_READ_DOCUMENT_MARKDOWN_LINE_CHARS = 2000
-MAX_READ_DOCUMENT_MARKDOWN_TOTAL_CHARS = 50_000
+DEFAULT_READ_FILE_LIMIT = 200
+MAX_READ_FILE_LIMIT = 2000
+MAX_READ_FILE_LINE_CHARS = 5000
+MAX_READ_FILE_TOTAL_CHARS = 50_000
 
 
 def context_to_scope(context: PdfChatContext | None) -> ChatScope:
@@ -152,13 +152,13 @@ async def get_document_context_impl(
     }
 
 
-async def read_document_markdown_impl(
+async def read_file_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     scope: ChatScope,
     document_id: str,
     offset: int = 1,
-    limit: int = DEFAULT_READ_DOCUMENT_MARKDOWN_LIMIT,
+    limit: int = DEFAULT_READ_FILE_LIMIT,
 ) -> dict[str, Any]:
     requested_document_id = UUID(document_id)
     if offset < 1:
@@ -166,7 +166,7 @@ async def read_document_markdown_impl(
     if limit < 1:
         raise ValueError("Markdown read limit must be greater than or equal to 1.")
 
-    effective_limit = min(limit, MAX_READ_DOCUMENT_MARKDOWN_LIMIT)
+    effective_limit = min(limit, MAX_READ_FILE_LIMIT)
     async with session_factory() as session:
         documents = await load_scope_documents(session=session, scope=scope)
         available_ids = {document.id for document in documents}
@@ -193,30 +193,39 @@ async def read_document_markdown_impl(
         )
 
     start_index = offset - 1
-    line_limit_end_index = min(start_index + effective_limit, total_lines)
     rendered_lines: list[str] = []
     rendered_chars = 0
     next_line_number = offset
     truncated_by: str | None = None
-    for line_number, line in enumerate(
-        lines[start_index:line_limit_end_index],
-        start=offset,
-    ):
-        rendered_line = _format_markdown_read_line(line_number, line)
-        separator_chars = 1 if rendered_lines else 0
-        if (
-            rendered_chars + separator_chars + len(rendered_line)
-            > MAX_READ_DOCUMENT_MARKDOWN_TOTAL_CHARS
-        ):
-            truncated_by = "total_chars"
-            break
-        rendered_lines.append(rendered_line)
-        rendered_chars += separator_chars + len(rendered_line)
-        next_line_number = line_number + 1
-    else:
-        next_line_number = line_limit_end_index + 1
-        if line_limit_end_index < total_lines:
+    source_lines_read = 0
+    for line_number, line in enumerate(lines[start_index:], start=offset):
+        if source_lines_read >= effective_limit:
             truncated_by = "line_limit"
+            next_line_number = line_number
+            break
+
+        rendered_lines_for_source = _format_file_read_lines(line_number, line)
+        additional_chars = _additional_rendered_chars(
+            existing_line_count=len(rendered_lines),
+            new_lines=rendered_lines_for_source,
+        )
+        if rendered_chars + additional_chars > MAX_READ_FILE_TOTAL_CHARS:
+            truncated_by = "total_chars"
+            if rendered_lines:
+                next_line_number = line_number
+                break
+
+            rendered_line = _format_total_char_truncated_line(line_number, line)
+            rendered_lines.append(rendered_line)
+            rendered_chars = len(rendered_line)
+            source_lines_read += 1
+            next_line_number = line_number + 1
+            break
+
+        rendered_lines.extend(rendered_lines_for_source)
+        rendered_chars += additional_chars
+        source_lines_read += 1
+        next_line_number = line_number + 1
 
     has_more = next_line_number <= total_lines
     return {
@@ -293,18 +302,20 @@ def build_pdf_chat_tools(
         )
 
     @tool
-    async def read_document_markdown(
-        document_id: str,
+    async def read_file(
         runtime: ToolRuntime,
+        document_id: str | None = None,
         offset: int = 1,
-        limit: int = DEFAULT_READ_DOCUMENT_MARKDOWN_LIMIT,
+        limit: int = DEFAULT_READ_FILE_LIMIT,
     ) -> dict[str, Any]:
-        """Read OCR markdown lines for a scoped document using 1-indexed pagination."""
-        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
-        return await read_document_markdown_impl(
+        """Read OCR markdown lines for a scoped PDF using 1-indexed pagination."""
+        context = cast(PdfChatContext | None, runtime.context)
+        resolved_document_id = _resolve_read_file_document_id(context, document_id)
+        scope = context_to_scope(context)
+        return await read_file_impl(
             session_factory=session_factory_provider(),
             scope=scope,
-            document_id=document_id,
+            document_id=resolved_document_id,
             offset=offset,
             limit=limit,
         )
@@ -313,15 +324,59 @@ def build_pdf_chat_tools(
         list_scoped_documents,
         retrieve_scoped_context,
         get_document_context,
-        read_document_markdown,
+        read_file,
     ]
 
 
-def _format_markdown_read_line(line_number: int, line: str) -> str:
-    rendered = line
-    if len(rendered) > MAX_READ_DOCUMENT_MARKDOWN_LINE_CHARS:
-        rendered = f"{rendered[:MAX_READ_DOCUMENT_MARKDOWN_LINE_CHARS]}..."
-    return f"{line_number:05d} | {rendered}"
+def _resolve_read_file_document_id(
+    context: PdfChatContext | None,
+    document_id: str | None,
+) -> str:
+    if document_id:
+        return document_id
+    current_document_id = (context or {}).get("currentPdfDocumentId")
+    if isinstance(current_document_id, str) and current_document_id.strip():
+        return current_document_id.strip()
+    raise ValueError(
+        "read_file requires a document_id when no current PDF is open. "
+        "Provide document_id explicitly or call list_scoped_documents first."
+    )
+
+
+def _format_file_read_lines(line_number: int, line: str) -> list[str]:
+    if len(line) <= MAX_READ_FILE_LINE_CHARS:
+        return [f"{line_number:05d} | {line}"]
+
+    rendered_lines: list[str] = []
+    for chunk_index, start in enumerate(range(0, len(line), MAX_READ_FILE_LINE_CHARS)):
+        marker = (
+            f"{line_number:05d}"
+            if chunk_index == 0
+            else f"{line_number:05d}.{chunk_index}"
+        )
+        rendered_lines.append(
+            f"{marker} | {line[start:start + MAX_READ_FILE_LINE_CHARS]}"
+        )
+    return rendered_lines
+
+
+def _additional_rendered_chars(
+    *,
+    existing_line_count: int,
+    new_lines: list[str],
+) -> int:
+    total = 0
+    for index, rendered_line in enumerate(new_lines):
+        separator_chars = 1 if existing_line_count > 0 or index > 0 else 0
+        total += separator_chars + len(rendered_line)
+    return total
+
+
+def _format_total_char_truncated_line(line_number: int, line: str) -> str:
+    prefix = f"{line_number:05d} | "
+    marker = "... [line truncated to fit read_file total char limit]"
+    available_chars = max(MAX_READ_FILE_TOTAL_CHARS - len(prefix) - len(marker), 0)
+    return f"{prefix}{line[:available_chars]}{marker}"
 
 
 def _serialize_retrieval_result(item: RetrievalResult) -> dict[str, Any]:

@@ -58,7 +58,7 @@ test("chat stream state only treats assistant text as answer output", () => {
     parts: [
       { type: "step-start" },
       {
-        type: "tool-read_document_markdown",
+        type: "tool-read_file",
         toolCallId: "call-read",
         state: "output-available",
         input: { document_id: "doc-1", offset: 1, limit: 2 },

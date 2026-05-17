@@ -245,6 +245,7 @@ def _context_from_payload(
         "document_ids": [str(document_id) for document_id in document_ids],
         "selection": selection,
         "currentPdfName": payload.currentPdfName,
+        "currentPdfDocumentId": payload.currentPdfDocumentId,
         "agentModel": payload.agentModel,
         "agentApiKey": payload.agentApiKey,
         "agentProvider": payload.agentProvider,

@@ -121,6 +121,17 @@
             ],
             "title": "Agentreasoningeffort"
           },
+          "currentPdfDocumentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentpdfdocumentid"
+          },
           "currentPdfName": {
             "anyOf": [
               {
@@ -298,6 +309,17 @@
             ],
             "title": "Agentreasoningeffort"
           },
+          "currentPdfDocumentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentpdfdocumentid"
+          },
           "currentPdfName": {
             "anyOf": [
               {
@@ -394,6 +416,17 @@
               }
             ],
             "title": "Agentreasoningeffort"
+          },
+          "currentPdfDocumentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentpdfdocumentid"
           },
           "currentPdfName": {
             "anyOf": [

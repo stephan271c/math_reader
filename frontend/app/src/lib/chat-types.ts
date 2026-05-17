@@ -75,8 +75,8 @@ export interface PdfChatTools extends UITools {
     input: { document_id: string; chunk_id?: string | null; max_chars?: number };
     output: DocumentContext;
   };
-  read_document_markdown: {
-    input: { document_id: string; offset?: number; limit?: number };
+  read_file: {
+    input: { document_id?: string | null; offset?: number; limit?: number };
     output: DocumentMarkdownRead;
   };
 }

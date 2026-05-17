@@ -83,6 +83,7 @@ export default function useInterruptedActions({
     selectedDocumentIds,
     null,
     null,
+    null,
     {
       agentApiKey,
       agentModel,

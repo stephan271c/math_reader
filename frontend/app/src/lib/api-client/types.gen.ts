@@ -59,6 +59,10 @@ export type ChatEditRequest = {
      */
     agentReasoningEffort?: string | null;
     /**
+     * Currentpdfdocumentid
+     */
+    currentPdfDocumentId?: string | null;
+    /**
      * Currentpdfname
      */
     currentPdfName?: string | null;
@@ -140,6 +144,10 @@ export type ChatRerunRequest = {
      */
     agentReasoningEffort?: string | null;
     /**
+     * Currentpdfdocumentid
+     */
+    currentPdfDocumentId?: string | null;
+    /**
      * Currentpdfname
      */
     currentPdfName?: string | null;
@@ -174,6 +182,10 @@ export type ChatRunRequest = {
      * Agentreasoningeffort
      */
     agentReasoningEffort?: string | null;
+    /**
+     * Currentpdfdocumentid
+     */
+    currentPdfDocumentId?: string | null;
     /**
      * Currentpdfname
      */

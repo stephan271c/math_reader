@@ -16,10 +16,12 @@ from app.core.config import Settings
 from app.chat.graph.chat_model import create_chat_model
 from app.chat.graph.pdf_chat import build_pdf_chat_system_prompt, create_pdf_chat_agent
 from app.chat.graph.tools import (
-    MAX_READ_DOCUMENT_MARKDOWN_TOTAL_CHARS,
+    MAX_READ_FILE_LINE_CHARS,
+    MAX_READ_FILE_TOTAL_CHARS,
+    _resolve_read_file_document_id,
     build_pdf_chat_tools,
     list_scope_documents_impl,
-    read_document_markdown_impl,
+    read_file_impl,
 )
 from app.chat.graph.scope import extract_scope
 from app.chat.graph.types import PdfChatContext, SelectionInput
@@ -45,12 +47,14 @@ def _pdf_chat_context(
     agent_provider: str | None = None,
     agent_base_url: str | None = None,
     current_pdf_name: str | None = None,
+    current_pdf_document_id: str | None = None,
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
         "document_ids": document_ids,
         "selection": selection,
         "currentPdfName": current_pdf_name,
+        "currentPdfDocumentId": current_pdf_document_id,
         "agentModel": agent_model,
         "agentApiKey": agent_api_key,
         "agentProvider": agent_provider,
@@ -147,8 +151,19 @@ def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
         "list_scoped_documents",
         "retrieve_scoped_context",
         "get_document_context",
-        "read_document_markdown",
+        "read_file",
     }
+
+
+def test_read_file_requires_document_id_without_current_pdf() -> None:
+    with pytest.raises(ValueError, match="Provide document_id explicitly"):
+        _resolve_read_file_document_id(
+            _pdf_chat_context(
+                project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+                document_ids=[],
+            ),
+            None,
+        )
 
 
 def test_create_chat_model_requires_llm_configuration() -> None:
@@ -473,7 +488,7 @@ async def test_scope_helpers_validate_document_membership(client, session_factor
         )
 
 
-async def test_read_document_markdown_reads_default_window(
+async def test_read_file_reads_default_window(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -488,7 +503,7 @@ async def test_read_document_markdown_reads_default_window(
     markdown = "\n".join(f"Line {index}" for index in range(1, 602))
     await _seed_ready_document(session_factory, document["id"], markdown=markdown)
 
-    result = await read_document_markdown_impl(
+    result = await read_file_impl(
         session_factory=session_factory,
         scope=extract_scope(
             {
@@ -515,7 +530,7 @@ async def test_read_document_markdown_reads_default_window(
     assert result["text"].splitlines()[-1] == "00200 | Line 200"
 
 
-async def test_read_document_markdown_honors_offset_limit_and_truncates_long_lines(
+async def test_read_file_honors_source_line_limit_and_splits_long_lines(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -530,10 +545,12 @@ async def test_read_document_markdown_honors_offset_limit_and_truncates_long_lin
     await _seed_ready_document(
         session_factory,
         document["id"],
-        markdown="\n".join(["Alpha", "Beta", "x" * 2001, "Delta"]),
+        markdown="\n".join(
+            ["Alpha", "Beta", "x" * (MAX_READ_FILE_LINE_CHARS + 1), "Delta"]
+        ),
     )
 
-    result = await read_document_markdown_impl(
+    result = await read_file_impl(
         session_factory=session_factory,
         scope=extract_scope(
             {
@@ -545,22 +562,21 @@ async def test_read_document_markdown_honors_offset_limit_and_truncates_long_lin
         ),
         document_id=document["id"],
         offset=3,
-        limit=2,
+        limit=1,
     )
 
     lines = result["text"].splitlines()
     assert result["start_line"] == 3
-    assert result["end_line"] == 4
-    assert result["has_more"] is False
-    assert result["next_offset"] is None
-    assert result["truncated_by"] is None
+    assert result["end_line"] == 3
+    assert result["has_more"] is True
+    assert result["next_offset"] == 4
+    assert result["truncated_by"] == "line_limit"
     assert lines[0].startswith("00003 | ")
-    assert lines[0].endswith("...")
-    assert len(lines[0].removeprefix("00003 | ")) == 2003
-    assert lines[1] == "00004 | Delta"
+    assert len(lines[0].removeprefix("00003 | ")) == MAX_READ_FILE_LINE_CHARS
+    assert lines[1] == "00003.1 | x"
 
 
-async def test_read_document_markdown_reports_line_limit_truncation(
+async def test_read_file_reports_line_limit_truncation(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -578,7 +594,7 @@ async def test_read_document_markdown_reports_line_limit_truncation(
         markdown="\n".join(["Alpha", "Beta", "Gamma"]),
     )
 
-    result = await read_document_markdown_impl(
+    result = await read_file_impl(
         session_factory=session_factory,
         scope=extract_scope(
             {
@@ -599,7 +615,7 @@ async def test_read_document_markdown_reports_line_limit_truncation(
     assert result["text"].splitlines() == ["00001 | Alpha", "00002 | Beta"]
 
 
-async def test_read_document_markdown_reports_total_char_truncation(
+async def test_read_file_reports_total_char_truncation(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -617,7 +633,7 @@ async def test_read_document_markdown_reports_total_char_truncation(
         markdown="\n".join("x" * 2000 for _ in range(30)),
     )
 
-    result = await read_document_markdown_impl(
+    result = await read_file_impl(
         session_factory=session_factory,
         scope=extract_scope(
             {
@@ -632,7 +648,7 @@ async def test_read_document_markdown_reports_total_char_truncation(
     )
 
     text = result["text"]
-    assert len(text) <= MAX_READ_DOCUMENT_MARKDOWN_TOTAL_CHARS
+    assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
     assert result["end_line"] == 24
     assert result["has_more"] is True
     assert result["next_offset"] == 25
@@ -640,7 +656,52 @@ async def test_read_document_markdown_reports_total_char_truncation(
     assert len(text.splitlines()) == 24
 
 
-async def test_read_document_markdown_clamps_limit(
+async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Huge Markdown Line"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(
+        session_factory,
+        document["id"],
+        markdown="\n".join(["x" * (MAX_READ_FILE_TOTAL_CHARS + 1000), "Beta"]),
+    )
+
+    result = await read_file_impl(
+        session_factory=session_factory,
+        scope=extract_scope(
+            {
+                "configurable": {
+                    "project_id": project["id"],
+                    "document_ids": [document["id"]],
+                }
+            }
+        ),
+        document_id=document["id"],
+        limit=2,
+    )
+
+    text = result["text"]
+    assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
+    assert result["start_line"] == 1
+    assert result["end_line"] == 1
+    assert result["has_more"] is True
+    assert result["next_offset"] == 2
+    assert result["truncated_by"] == "total_chars"
+    assert text.startswith("00001 | ")
+    assert text.endswith("[line truncated to fit read_file total char limit]")
+
+
+async def test_read_file_clamps_limit(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -655,7 +716,7 @@ async def test_read_document_markdown_clamps_limit(
     markdown = "\n".join(f"Line {index}" for index in range(1, 2102))
     await _seed_ready_document(session_factory, document["id"], markdown=markdown)
 
-    result = await read_document_markdown_impl(
+    result = await read_file_impl(
         session_factory=session_factory,
         scope=extract_scope(
             {
@@ -676,7 +737,7 @@ async def test_read_document_markdown_clamps_limit(
     assert result["truncated_by"] == "line_limit"
 
 
-async def test_read_document_markdown_rejects_out_of_scope_document(
+async def test_read_file_rejects_out_of_scope_document(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -692,7 +753,7 @@ async def test_read_document_markdown_rejects_out_of_scope_document(
     await _seed_ready_document(session_factory, document["id"])
 
     with pytest.raises(ValueError, match="configured chat scope"):
-        await read_document_markdown_impl(
+        await read_file_impl(
             session_factory=session_factory,
             scope=extract_scope(
                 {
@@ -706,7 +767,7 @@ async def test_read_document_markdown_rejects_out_of_scope_document(
         )
 
 
-async def test_read_document_markdown_rejects_document_without_ocr(
+async def test_read_file_rejects_document_without_ocr(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -720,7 +781,7 @@ async def test_read_document_markdown_rejects_document_without_ocr(
     ).json()
 
     with pytest.raises(ValueError, match="OCR markdown"):
-        await read_document_markdown_impl(
+        await read_file_impl(
             session_factory=session_factory,
             scope=extract_scope(
                 {
@@ -734,7 +795,7 @@ async def test_read_document_markdown_rejects_document_without_ocr(
         )
 
 
-async def test_read_document_markdown_rejects_offset_beyond_document(
+async def test_read_file_rejects_offset_beyond_document(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -749,7 +810,7 @@ async def test_read_document_markdown_rejects_offset_beyond_document(
     await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta")
 
     with pytest.raises(ValueError, match="2 lines total"):
-        await read_document_markdown_impl(
+        await read_file_impl(
             session_factory=session_factory,
             scope=extract_scope(
                 {
@@ -815,7 +876,7 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
     assert any(isinstance(message, ToolMessage) for message in result["messages"])
 
 
-async def test_graph_can_read_document_markdown_before_answering(
+async def test_graph_can_read_file_before_answering(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -835,7 +896,7 @@ async def test_graph_can_read_document_markdown_before_answering(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_document_markdown",
+                        "name": "read_file",
                         "args": {"document_id": document["id"], "offset": 2, "limit": 1},
                         "id": "call-read-markdown",
                         "type": "tool_call",
@@ -861,6 +922,57 @@ async def test_graph_can_read_document_markdown_before_answering(
     assert tool_messages
     assert "00002 | Beta" in tool_messages[-1].content
     assert "beta" in result["messages"][-1].content.lower()
+
+
+async def test_graph_read_file_defaults_to_current_pdf_document(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "PDF Chat Current"})).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta")
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_file",
+                        "args": {"offset": 2, "limit": 1},
+                        "id": "call-read-current",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The current PDF line says Beta."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=MemorySaver(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Read line 2 of the open PDF")]},
+        config={"configurable": {"thread_id": "thread-read-current"}},
+        context=_pdf_chat_context(
+            project_id=project["id"],
+            document_ids=[document["id"]],
+            current_pdf_document_id=document["id"],
+        ),
+    )
+
+    tool_messages = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+    assert tool_messages
+    assert "00002 | Beta" in tool_messages[-1].content
 
 
 async def test_graph_can_make_multiple_tool_calls_before_answering(

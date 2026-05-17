@@ -36,6 +36,7 @@ class PdfChatContext(TypedDict):
     document_ids: list[str]
     selection: SelectionInput | None
     currentPdfName: NotRequired[str | None]
+    currentPdfDocumentId: NotRequired[str | None]
     agentModel: str | None
     agentApiKey: str | None
     agentProvider: NotRequired[str | None]

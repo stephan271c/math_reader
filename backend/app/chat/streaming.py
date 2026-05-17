@@ -402,7 +402,7 @@ def _tool_step_title(tool_name: str) -> str:
     titles = {
         "retrieve_scoped_context": "Retrieving context",
         "get_document_context": "Reading document",
-        "read_document_markdown": "Reading PDF markdown",
+        "read_file": "Reading PDF markdown",
         "list_scoped_documents": "Listing documents",
     }
     return titles.get(tool_name, f"Using {tool_name.replace('_', ' ')}")

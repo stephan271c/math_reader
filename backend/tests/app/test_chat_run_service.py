@@ -139,6 +139,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
                 document_ids=[document_id],
                 selection=selection,
                 currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
             ),
         )
 
@@ -149,6 +150,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.context["document_ids"] == [str(document_id)]
     assert prepared.context["selection"] == selection
     assert prepared.context["currentPdfName"] == "paper.pdf"
+    assert prepared.context["currentPdfDocumentId"] == str(document_id)
     assert len(prepared.graph_input["messages"]) == 1
     graph_message = prepared.graph_input["messages"][0]
     assert isinstance(graph_message, HumanMessage)

@@ -168,6 +168,7 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
             "document_ids": [],
             "selection": selection,
             "currentPdfName": "Active Paper.pdf",
+            "currentPdfDocumentId": str(uuid4()),
         },
     )
 
@@ -177,6 +178,7 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
     assert graph.context["project_id"] == project["id"]
     assert graph.context["selection"] == selection
     assert graph.context["currentPdfName"] == "Active Paper.pdf"
+    assert graph.context["currentPdfDocumentId"] is not None
 
 
 async def test_stream_error_does_not_persist_assistant_message(client, app) -> None:
@@ -558,7 +560,7 @@ async def test_step_events_ignore_stale_tool_part_index() -> None:
     assert persisted_ui_parts == [{"type": "step-start"}]
 
 
-async def test_step_events_title_read_document_markdown_tool() -> None:
+async def test_step_events_title_read_file_tool() -> None:
     events = [
         event
         async for event in _step_events_from_updates(
@@ -569,7 +571,7 @@ async def test_step_events_title_read_document_markdown_tool() -> None:
                             content="",
                             tool_calls=[
                                 {
-                                    "name": "read_document_markdown",
+                                    "name": "read_file",
                                     "args": {
                                         "document_id": "doc-1",
                                         "offset": 2,
@@ -596,7 +598,7 @@ async def test_step_events_title_read_document_markdown_tool() -> None:
         for chunk in chunks
         if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
     )
-    assert tool_input["toolName"] == "read_document_markdown"
+    assert tool_input["toolName"] == "read_file"
     assert tool_input["title"] == "Reading PDF markdown"
 
 
