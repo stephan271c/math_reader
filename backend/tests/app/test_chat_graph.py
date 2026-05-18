@@ -19,6 +19,7 @@ from app.chat.graph.tools import (
     MAX_READ_FILE_LINE_CHARS,
     MAX_READ_FILE_TOTAL_CHARS,
     _resolve_read_file_document_id,
+    _resolve_retrieval_document_id,
     build_pdf_chat_tools,
     list_scope_documents_impl,
     read_file_impl,
@@ -140,6 +141,7 @@ def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
     assert "Active PDF selection:" in prompt
     assert "Pages: 1" in prompt
     assert "Selected theorem text" in prompt
+    assert "scope='current_pdf'" in prompt
     assert "inspect_active_selection" not in prompt
 
 
@@ -161,17 +163,87 @@ def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
     }
 
 
-def test_retrieve_scoped_context_tool_accepts_optional_document_id() -> None:
+def test_retrieve_scoped_context_tool_accepts_optional_scope_and_document_id() -> None:
     retrieve_tool = next(
         item
         for item in build_pdf_chat_tools()
         if item.name == "retrieve_scoped_context"
     )
+    scope_field = retrieve_tool.args_schema.model_fields["scope"]
     document_id_field = retrieve_tool.args_schema.model_fields["document_id"]
 
+    assert "scope" in retrieve_tool.args
+    assert scope_field.is_required() is False
+    assert scope_field.default is None
     assert "document_id" in retrieve_tool.args
     assert document_id_field.is_required() is False
     assert document_id_field.default is None
+
+
+def test_resolve_retrieval_document_id_handles_project_and_document_scope() -> None:
+    context = _pdf_chat_context(
+        project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+        document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
+    )
+
+    assert _resolve_retrieval_document_id(context, None, None) is None
+    assert (
+        _resolve_retrieval_document_id(
+            context, None, " e0a5a4a8-6f71-48c8-b91d-33ac8d004733 "
+        )
+        == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+    )
+    assert _resolve_retrieval_document_id(context, "project", None) is None
+    assert (
+        _resolve_retrieval_document_id(
+            context, "document", "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+        )
+        == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+    )
+
+
+def test_resolve_retrieval_document_id_handles_current_pdf_scope() -> None:
+    context = _pdf_chat_context(
+        project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+        document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
+        current_pdf_document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 ",
+    )
+
+    assert (
+        _resolve_retrieval_document_id(context, "current_pdf", None)
+        == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+    )
+
+
+@pytest.mark.parametrize(
+    ("scope", "document_id", "message"),
+    [
+        ("current_pdf", None, "No current PDF is open"),
+        ("document", None, "requires document_id"),
+        (
+            "project",
+            "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+            "cannot include document_id",
+        ),
+        (
+            "current_pdf",
+            "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+            "cannot include document_id",
+        ),
+    ],
+)
+def test_resolve_retrieval_document_id_rejects_invalid_scope_combinations(
+    scope: str,
+    document_id: str | None,
+    message: str,
+) -> None:
+    context = _pdf_chat_context(
+        project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+        document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
+    )
+
+    with pytest.raises(ValueError, match=message):
+        _resolve_retrieval_document_id(context, scope, document_id)  # type: ignore[arg-type]
 
 
 def test_read_file_requires_document_id_without_current_pdf() -> None:
@@ -985,6 +1057,92 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
     assert isinstance(result["messages"][-1], AIMessage)
     assert "retrieved chunk" in result["messages"][-1].content.lower()
     assert any(isinstance(message, ToolMessage) for message in result["messages"])
+
+
+async def test_graph_retrieval_scope_current_pdf_uses_runtime_context(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Current RAG"})
+    ).json()
+    current_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    other_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=UUID(current_document["id"]),
+                    chunk_id="current-chunk",
+                    text="Current PDF retrieval context.",
+                    embedding=[0.5, 0.0],
+                ),
+                DocumentChunk(
+                    document_id=UUID(other_document["id"]),
+                    chunk_id="other-chunk",
+                    text="Other PDF retrieval context.",
+                    embedding=[2.0, 0.0],
+                ),
+            ]
+        )
+        await session.commit()
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "retrieve_scoped_context",
+                        "args": {
+                            "query": "retrieval context",
+                            "scope": "current_pdf",
+                            "limit": 2,
+                        },
+                        "id": "call-retrieve-current",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The current PDF context was retrieved."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=MemorySaver(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Search the open PDF")]},
+        config={"configurable": {"thread_id": "thread-current-retrieval"}},
+        context=_pdf_chat_context(
+            project_id=project["id"],
+            document_ids=[current_document["id"]],
+            current_pdf_document_id=current_document["id"],
+        ),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert tool_messages
+    assert "Current PDF retrieval context." in tool_messages[-1].content
+    assert "Other PDF retrieval context." not in tool_messages[-1].content
 
 
 async def test_graph_can_read_file_before_answering(

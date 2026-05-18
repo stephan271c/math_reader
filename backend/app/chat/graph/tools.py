@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from langchain_core.tools import tool
@@ -25,6 +25,8 @@ DEFAULT_READ_FILE_LIMIT = 200
 MAX_READ_FILE_LIMIT = 2000
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
+
+RetrievalScope = Literal["project", "current_pdf", "document"]
 
 
 def context_to_scope(context: PdfChatContext | None) -> ChatScope:
@@ -232,16 +234,21 @@ def build_pdf_chat_tools(
     async def retrieve_scoped_context(
         query: str,
         runtime: ToolRuntime,
+        scope: RetrievalScope | None = None,
         document_id: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """Retrieve relevant chunks across the project, or within one linked PDF when document_id is provided."""
-        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
+        """Retrieve relevant chunks using scope='project', 'current_pdf', or 'document'."""
+        context = cast(PdfChatContext | None, runtime.context)
+        resolved_document_id = _resolve_retrieval_document_id(
+            context, scope, document_id
+        )
+        chat_scope = context_to_scope(context)
         return await retrieve_scoped_context_impl(
             session_factory=session_factory_provider(),
-            scope=scope,
+            scope=chat_scope,
             query=query,
-            document_id=document_id,
+            document_id=resolved_document_id,
             limit=limit,
         )
 
@@ -255,10 +262,10 @@ def build_pdf_chat_tools(
         """Read OCR markdown lines for a scoped PDF using 1-indexed pagination."""
         context = cast(PdfChatContext | None, runtime.context)
         resolved_document_id = _resolve_read_file_document_id(context, document_id)
-        scope = context_to_scope(context)
+        chat_scope = context_to_scope(context)
         return await read_file_impl(
             session_factory=session_factory_provider(),
-            scope=scope,
+            scope=chat_scope,
             document_id=resolved_document_id,
             offset=offset,
             limit=limit,
@@ -271,19 +278,73 @@ def build_pdf_chat_tools(
     ]
 
 
+def _resolve_retrieval_document_id(
+    context: PdfChatContext | None,
+    scope: RetrievalScope | None,
+    document_id: str | None,
+) -> str | None:
+    normalized_document_id = _normalize_document_id(document_id)
+    if scope is None:
+        return normalized_document_id
+
+    if scope == "project":
+        if normalized_document_id is not None:
+            raise ValueError(
+                "retrieve_scoped_context scope='project' cannot include document_id."
+            )
+        return None
+
+    if scope == "current_pdf":
+        if normalized_document_id is not None:
+            raise ValueError(
+                "retrieve_scoped_context scope='current_pdf' cannot include document_id."
+            )
+        return _resolve_current_pdf_document_id(context)
+
+    if scope == "document":
+        if normalized_document_id is None:
+            raise ValueError(
+                "retrieve_scoped_context scope='document' requires document_id."
+            )
+        return normalized_document_id
+
+    raise ValueError(
+        "retrieve_scoped_context scope must be project, current_pdf, or document."
+    )
+
+
 def _resolve_read_file_document_id(
     context: PdfChatContext | None,
     document_id: str | None,
 ) -> str:
-    if document_id:
-        return document_id
-    current_document_id = (context or {}).get("currentPdfDocumentId")
-    if isinstance(current_document_id, str) and current_document_id.strip():
-        return current_document_id.strip()
-    raise ValueError(
-        "read_file requires a document_id when no current PDF is open. "
-        "Provide document_id explicitly or call list_scoped_documents first."
+    normalized_document_id = _normalize_document_id(document_id)
+    if normalized_document_id is not None:
+        return normalized_document_id
+    try:
+        return _resolve_current_pdf_document_id(context)
+    except ValueError as exc:
+        raise ValueError(
+            "read_file requires a document_id when no current PDF is open. "
+            "Provide document_id explicitly or call list_scoped_documents first."
+        ) from exc
+
+
+def _resolve_current_pdf_document_id(context: PdfChatContext | None) -> str:
+    current_document_id = _normalize_document_id(
+        (context or {}).get("currentPdfDocumentId")
     )
+    if current_document_id is not None:
+        return current_document_id
+    raise ValueError(
+        "No current PDF is open. Provide document_id explicitly or call "
+        "list_scoped_documents first."
+    )
+
+
+def _normalize_document_id(document_id: object) -> str | None:
+    if isinstance(document_id, str) and document_id.strip():
+        return document_id.strip()
+    return None
 
 
 def _format_file_read_lines(line_number: int, line: str) -> list[str]:

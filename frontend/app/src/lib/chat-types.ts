@@ -52,7 +52,12 @@ export interface PdfChatTools extends UITools {
     output: DocumentSummary[];
   };
   retrieve_scoped_context: {
-    input: { query: string; limit?: number };
+    input: {
+      query: string;
+      scope?: "project" | "current_pdf" | "document" | null;
+      document_id?: string | null;
+      limit?: number;
+    };
     output: RetrievalResult[];
   };
   read_file: {
