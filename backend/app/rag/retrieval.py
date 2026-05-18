@@ -2,16 +2,23 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import re
 from uuid import UUID
 
 import numpy as np
-from sqlalchemy import select, text
+from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.embeddings import embed_query
+
+RRF_K = 60
+RRF_CANDIDATE_MULTIPLIER = 10
+RRF_MIN_CANDIDATES = 50
+TEXT_SEARCH_CONFIG = "simple"
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 
 
 @dataclass(slots=True)
@@ -23,7 +30,7 @@ class RetrievalResult:
 
 
 class RetrievalService:
-    """Semantic retrieval backed by pgvector inner product similarity."""
+    """Hybrid retrieval backed by pgvector and PostgreSQL full-text search."""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -43,22 +50,32 @@ class RetrievalService:
         query_vec = await asyncio.to_thread(embed_query, query)
 
         if self._is_pg:
-            return await self._retrieve_pg(query_vec, project_id, document_id, limit)
-        return await self._retrieve_fallback(query_vec, project_id, document_id, limit)
+            return await self._retrieve_pg(
+                query, query_vec, project_id, document_id, limit
+            )
+        return await self._retrieve_fallback(
+            query, query_vec, project_id, document_id, limit
+        )
 
     async def _retrieve_pg(
         self,
+        query: str,
         query_vec: list[float],
         project_id: UUID,
         document_id: UUID | None,
         limit: int,
     ) -> list[RetrievalResult]:
         await self._configure_hnsw_search()
-        distance_col = DocumentChunk.embedding.max_inner_product(query_vec).label(
-            "distance"
-        )
-        stmt = (
-            select(DocumentChunk, distance_col)
+
+        candidate_limit = _rrf_candidate_limit(limit)
+        distance_col = DocumentChunk.embedding.max_inner_product(query_vec)
+        semantic_base = (
+            select(
+                DocumentChunk.id.label("chunk_pk"),
+                func.row_number()
+                .over(order_by=(distance_col.asc(), DocumentChunk.id.asc()))
+                .label("rank"),
+            )
             .join(
                 ProjectDocument,
                 ProjectDocument.document_id == DocumentChunk.document_id,
@@ -67,24 +84,93 @@ class RetrievalService:
                 ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
             )
-            .order_by("distance")
-            .limit(limit)
         )
         if document_id is not None:
-            stmt = stmt.where(DocumentChunk.document_id == document_id)
+            semantic_base = semantic_base.where(
+                DocumentChunk.document_id == document_id
+            )
+        semantic_search = (
+            semantic_base.order_by(distance_col.asc(), DocumentChunk.id.asc())
+            .limit(candidate_limit)
+            .cte("semantic_search")
+        )
+
+        search_config = literal_column(f"'{TEXT_SEARCH_CONFIG}'")
+        search_vector = func.to_tsvector(search_config, DocumentChunk.text)
+        search_query = func.websearch_to_tsquery(search_config, query)
+        keyword_score = func.ts_rank_cd(search_vector, search_query)
+        keyword_base = (
+            select(
+                DocumentChunk.id.label("chunk_pk"),
+                func.row_number()
+                .over(order_by=(keyword_score.desc(), DocumentChunk.id.asc()))
+                .label("rank"),
+            )
+            .join(
+                ProjectDocument,
+                ProjectDocument.document_id == DocumentChunk.document_id,
+            )
+            .where(
+                ProjectDocument.project_id == project_id,
+                DocumentChunk.embedding.is_not(None),
+                search_vector.op("@@")(search_query),
+            )
+        )
+        if document_id is not None:
+            keyword_base = keyword_base.where(DocumentChunk.document_id == document_id)
+        keyword_search = (
+            keyword_base.order_by(keyword_score.desc(), DocumentChunk.id.asc())
+            .limit(candidate_limit)
+            .cte("keyword_search")
+        )
+
+        chunk_pk = func.coalesce(
+            semantic_search.c.chunk_pk, keyword_search.c.chunk_pk
+        ).label("chunk_pk")
+        semantic_rank = semantic_search.c.rank.label("semantic_rank")
+        keyword_rank = keyword_search.c.rank.label("keyword_rank")
+        score = (
+            func.coalesce(1.0 / (RRF_K + semantic_search.c.rank), 0.0)
+            + func.coalesce(1.0 / (RRF_K + keyword_search.c.rank), 0.0)
+        ).label("score")
+        fused_search = (
+            select(chunk_pk, semantic_rank, keyword_rank, score)
+            .select_from(
+                semantic_search.join(
+                    keyword_search,
+                    semantic_search.c.chunk_pk == keyword_search.c.chunk_pk,
+                    full=True,
+                )
+            )
+            .cte("fused_search")
+        )
+
+        stmt = (
+            select(DocumentChunk, fused_search.c.score)
+            .join(fused_search, fused_search.c.chunk_pk == DocumentChunk.id)
+            .order_by(
+                fused_search.c.score.desc(),
+                fused_search.c.semantic_rank.asc().nulls_last(),
+                fused_search.c.keyword_rank.asc().nulls_last(),
+                DocumentChunk.document_id.asc(),
+                DocumentChunk.chunk_id.asc(),
+            )
+            .limit(limit)
+        )
         rows = (await self.session.execute(stmt)).all()
         return [
             RetrievalResult(
                 document_id=chunk.document_id,
                 chunk_id=chunk.chunk_id,
-                score=-distance,
+                score=float(score),
                 text=chunk.text,
             )
-            for chunk, distance in rows
+            for chunk, score in rows
         ]
 
     async def _retrieve_fallback(
         self,
+        query: str,
         query_vec: list[float],
         project_id: UUID,
         document_id: UUID | None,
@@ -105,12 +191,53 @@ class RetrievalService:
             stmt = stmt.where(DocumentChunk.document_id == document_id)
         rows = await self.session.scalars(stmt)
         query_arr = np.asarray(query_vec, dtype=np.float32)
-        ranked: list[tuple[float, DocumentChunk]] = []
-        for chunk in rows:
+        chunks = list(rows)
+        semantic_ranked: list[tuple[float, DocumentChunk]] = []
+        for chunk in chunks:
             emb = np.asarray(chunk.embedding, dtype=np.float32)
             similarity = float(np.dot(query_arr, emb))
-            ranked.append((similarity, chunk))
-        ranked.sort(key=lambda pair: pair[0], reverse=True)
+            semantic_ranked.append((similarity, chunk))
+        semantic_ranked.sort(
+            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
+        )
+
+        semantic_ranks = {
+            chunk.id: rank
+            for rank, (_score, chunk) in enumerate(semantic_ranked, start=1)
+        }
+        query_tokens = _token_counts(query)
+        keyword_ranked = [
+            (score, chunk)
+            for chunk in chunks
+            if (score := _keyword_overlap_score(query_tokens, chunk.text)) > 0
+        ]
+        keyword_ranked.sort(
+            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
+        )
+        keyword_ranks = {
+            chunk.id: rank
+            for rank, (_score, chunk) in enumerate(keyword_ranked, start=1)
+        }
+
+        fused_ranked = [
+            (
+                _rrf_score(semantic_ranks.get(chunk.id), keyword_ranks.get(chunk.id)),
+                semantic_ranks.get(chunk.id),
+                keyword_ranks.get(chunk.id),
+                chunk,
+            )
+            for chunk in chunks
+            if chunk.id in semantic_ranks or chunk.id in keyword_ranks
+        ]
+        fused_ranked.sort(
+            key=lambda item: (
+                -item[0],
+                item[1] if item[1] is not None else len(chunks) + 1,
+                item[2] if item[2] is not None else len(chunks) + 1,
+                str(item[3].document_id),
+                item[3].chunk_id,
+            )
+        )
         return [
             RetrievalResult(
                 document_id=chunk.document_id,
@@ -118,7 +245,7 @@ class RetrievalService:
                 score=score,
                 text=chunk.text,
             )
-            for score, chunk in ranked[:limit]
+            for score, _semantic_rank, _keyword_rank, chunk in fused_ranked[:limit]
         ]
 
     async def _configure_hnsw_search(self) -> None:
@@ -148,3 +275,33 @@ def _normalize_hnsw_iterative_scan(value: str | None) -> str | None:
             "rag_hnsw_iterative_scan must be strict_order, relaxed_order, or disabled."
         )
     return normalized
+
+
+def _rrf_candidate_limit(limit: int) -> int:
+    return max(limit, 1) * RRF_CANDIDATE_MULTIPLIER + RRF_MIN_CANDIDATES
+
+
+def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:
+    score = 0.0
+    if semantic_rank is not None:
+        score += 1.0 / (RRF_K + semantic_rank)
+    if keyword_rank is not None:
+        score += 1.0 / (RRF_K + keyword_rank)
+    return score
+
+
+def _token_counts(text_value: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for token in _TOKEN_RE.findall(text_value.lower()):
+        counts[token] = counts.get(token, 0) + 1
+    return counts
+
+
+def _keyword_overlap_score(query_tokens: dict[str, int], text_value: str) -> int:
+    if not query_tokens:
+        return 0
+    chunk_tokens = _token_counts(text_value)
+    return sum(
+        min(query_count, chunk_tokens.get(token, 0))
+        for token, query_count in query_tokens.items()
+    )

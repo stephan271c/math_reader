@@ -43,3 +43,15 @@ def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:
     assert "CREATE INDEX CONCURRENTLY" in migration
     assert "ix_document_chunks_embedding_hnsw_ip" in migration
     assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+
+
+def test_document_chunks_text_search_migration_uses_simple_gin_index() -> None:
+    migration = Path(
+        "alembic/versions/0007_add_document_chunks_text_search_index.py"
+    ).read_text(encoding="utf-8")
+
+    assert "USING gin" in migration
+    assert "to_tsvector('simple', text)" in migration
+    assert "CREATE INDEX CONCURRENTLY" in migration
+    assert "ix_document_chunks_text_search_gin" in migration
+    assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
