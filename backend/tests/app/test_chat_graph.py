@@ -156,7 +156,6 @@ def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
     assert tool_names == {
         "list_scoped_documents",
         "retrieve_scoped_context",
-        "get_document_context",
         "read_file",
     }
 
@@ -1048,19 +1047,19 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
                 content="",
                 tool_calls=[
                     {
-                        "name": "get_document_context",
+                        "name": "read_file",
                         "args": {
                             "document_id": document["id"],
-                            "chunk_id": "chunk-1",
-                            "max_chars": 1200,
+                            "offset": 1,
+                            "limit": 2,
                         },
-                        "id": "call-document-context",
+                        "id": "call-read-file",
                         "type": "tool_call",
                     }
                 ],
             ),
             AIMessage(
-                content="The theorem statement is confirmed by the detailed chunk context."
+                content="The theorem statement is confirmed by retrieval and OCR lines."
             ),
         ]
     )
@@ -1081,8 +1080,12 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
         message for message in result["messages"] if isinstance(message, ToolMessage)
     ]
     assert len(tool_messages) >= 2
+    assert (
+        "00002 | This theorem statement is stored for retrieval."
+        in tool_messages[-1].content
+    )
     assert isinstance(result["messages"][-1], AIMessage)
-    assert "detailed chunk context" in result["messages"][-1].content.lower()
+    assert "ocr lines" in result["messages"][-1].content.lower()
 
 
 async def test_graph_uses_selection_prompt_context_and_persists_messages(

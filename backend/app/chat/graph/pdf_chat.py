@@ -29,7 +29,6 @@ PDF_CHAT_SYSTEM_PROMPT = (
     "Use `retrieve_scoped_context` as the primary evidence-gathering tool.\n"
     "Use `read_file` when you need a specific 1-indexed OCR markdown line window. "
     "It defaults to the current open PDF when one is available.\n"
-    "Use `get_document_context` for deeper inspection of a specific chunk.\n"
     "Use `list_scoped_documents` when you need to understand which documents are available."
 )
 

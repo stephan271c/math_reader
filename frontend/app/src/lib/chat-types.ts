@@ -23,22 +23,6 @@ export interface RetrievalResult {
   text: string;
 }
 
-export interface DocumentContext {
-  document_id: string;
-  title: string;
-  content_type?: string;
-  text?: string;
-  chunk_id?: string;
-  source_offsets?: unknown;
-  metadata?: unknown;
-  chunks?: Array<{
-    chunk_id: string;
-    text: string;
-    source_offsets?: unknown;
-    metadata?: unknown;
-  }>;
-}
-
 export interface DocumentMarkdownRead {
   document_id: string;
   title: string;
@@ -70,10 +54,6 @@ export interface PdfChatTools extends UITools {
   retrieve_scoped_context: {
     input: { query: string; limit?: number };
     output: RetrievalResult[];
-  };
-  get_document_context: {
-    input: { document_id: string; chunk_id?: string | null; max_chars?: number };
-    output: DocumentContext;
   };
   read_file: {
     input: { document_id?: string | null; offset?: number; limit?: number };

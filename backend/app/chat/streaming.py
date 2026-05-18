@@ -413,7 +413,6 @@ def _parse_tool_output(content: object) -> Any:
 def _tool_step_title(tool_name: str) -> str:
     titles = {
         "retrieve_scoped_context": "Retrieving context",
-        "get_document_context": "Reading document",
         "read_file": "Reading PDF markdown",
         "list_scoped_documents": "Listing documents",
     }

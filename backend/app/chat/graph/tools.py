@@ -98,72 +98,6 @@ async def retrieve_scoped_context_impl(
     return [_serialize_retrieval_result(item) for item in retrieval_results]
 
 
-async def get_document_context_impl(
-    *,
-    session_factory: async_sessionmaker[AsyncSession],
-    scope: ChatScope,
-    document_id: str,
-    chunk_id: str | None = None,
-    max_chars: int = 1200,
-) -> dict[str, Any]:
-    requested_document_id = UUID(document_id)
-    async with session_factory() as session:
-        documents = await load_scope_documents(session=session, scope=scope)
-        available_ids = {document.id for document in documents}
-        if requested_document_id not in available_ids:
-            raise ValueError("Requested document is not in the configured chat scope.")
-
-        document = await session.scalar(
-            select(Document)
-            .options(selectinload(Document.artifact), selectinload(Document.chunks))
-            .where(Document.id == requested_document_id)
-        )
-        if document is None:
-            raise ValueError("Requested document does not exist.")
-
-    if chunk_id:
-        chunk = next(
-            (item for item in document.chunks if item.chunk_id == chunk_id), None
-        )
-        if chunk is None:
-            raise ValueError(
-                f"Chunk '{chunk_id}' was not found for the requested document."
-            )
-        return {
-            "document_id": str(document.id),
-            "title": document.title,
-            "chunk_id": chunk.chunk_id,
-            "text": chunk.text[:max_chars],
-            "source_offsets": chunk.source_offsets,
-            "metadata": chunk.metadata_json,
-        }
-
-    markdown = document.artifact.ocr_markdown if document.artifact else None
-    if markdown:
-        return {
-            "document_id": str(document.id),
-            "title": document.title,
-            "content_type": "ocr_markdown",
-            "text": markdown[:max_chars],
-        }
-
-    preview_chunks = [
-        {
-            "chunk_id": item.chunk_id,
-            "text": item.text[: min(max_chars, 400)],
-            "source_offsets": item.source_offsets,
-            "metadata": item.metadata_json,
-        }
-        for item in document.chunks[:3]
-    ]
-    return {
-        "document_id": str(document.id),
-        "title": document.title,
-        "content_type": "chunks",
-        "chunks": preview_chunks,
-    }
-
-
 async def read_file_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
@@ -299,23 +233,6 @@ def build_pdf_chat_tools(
         )
 
     @tool
-    async def get_document_context(
-        document_id: str,
-        runtime: ToolRuntime,
-        chunk_id: str | None = None,
-        max_chars: int = 1200,
-    ) -> dict[str, Any]:
-        """Fetch detailed OCR or chunk context for a scoped document."""
-        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
-        return await get_document_context_impl(
-            session_factory=session_factory_provider(),
-            scope=scope,
-            document_id=document_id,
-            chunk_id=chunk_id,
-            max_chars=max_chars,
-        )
-
-    @tool
     async def read_file(
         runtime: ToolRuntime,
         document_id: str | None = None,
@@ -337,7 +254,6 @@ def build_pdf_chat_tools(
     return [
         list_scoped_documents,
         retrieve_scoped_context,
-        get_document_context,
         read_file,
     ]
 
