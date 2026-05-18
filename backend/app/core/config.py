@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     statement_task_time_limit_seconds: int = 3900
     rag_task_soft_time_limit_seconds: int = 1800
     rag_task_time_limit_seconds: int = 2100
+    rag_hnsw_ef_search: int = 200
+    rag_hnsw_iterative_scan: str | None = "strict_order"
     ocr_enabled: bool = True
     ocr_manage_container: bool = True
     ocr_auto_process_on_upload: bool = True

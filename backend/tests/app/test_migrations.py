@@ -31,3 +31,15 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
     }.issubset(tables)
     project_columns = {column["name"] for column in inspector.get_columns("projects")}
     assert "description" not in project_columns
+
+
+def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:
+    migration = Path("alembic/versions/0006_add_hnsw_inner_product_index.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "USING hnsw" in migration
+    assert "embedding vector_ip_ops" in migration
+    assert "CREATE INDEX CONCURRENTLY" in migration
+    assert "ix_document_chunks_embedding_hnsw_ip" in migration
+    assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration

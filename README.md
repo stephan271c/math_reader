@@ -236,3 +236,21 @@ uv run python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_refe
   --prompt doc_processing/prompts/extract_refs.md
 
 ```
+
+
+# Full stack app setup
+From the top level directory:
+
+`docker compose up -d`
+
+frontend:
+```
+cd frontend
+pnpm dev
+```
+
+Backend:
+```
+cd backend
+uv run uvicorn app.main:app --reload --port 8000
+```

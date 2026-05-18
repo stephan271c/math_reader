@@ -86,13 +86,24 @@ async def retrieve_scoped_context_impl(
     session_factory: async_sessionmaker[AsyncSession],
     scope: ChatScope,
     query: str,
+    document_id: str | None = None,
     limit: int = 5,
 ) -> list[dict[str, Any]]:
+    scoped_document_id = UUID(document_id) if document_id else None
     async with session_factory() as session:
-        documents = await load_scope_documents(session=session, scope=scope)
+        if scoped_document_id is not None:
+            documents = await ProjectsRepository(session).list_documents(
+                scope.project_id
+            )
+            available_ids = {document.id for document in documents}
+            if scoped_document_id not in available_ids:
+                raise ValueError(
+                    "Requested retrieval document is not linked to the configured project."
+                )
         retrieval_results = await RetrievalService(session).retrieve(
             query=query,
-            document_ids=[document.id for document in documents],
+            project_id=scope.project_id,
+            document_id=scoped_document_id,
             limit=limit,
         )
     return [_serialize_retrieval_result(item) for item in retrieval_results]
@@ -221,14 +232,16 @@ def build_pdf_chat_tools(
     async def retrieve_scoped_context(
         query: str,
         runtime: ToolRuntime,
+        document_id: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """Retrieve the most relevant chunk or OCR snippets for a query within the current scope."""
+        """Retrieve relevant chunks across the project, or within one linked PDF when document_id is provided."""
         scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
         return await retrieve_scoped_context_impl(
             session_factory=session_factory_provider(),
             scope=scope,
             query=query,
+            document_id=document_id,
             limit=limit,
         )
 

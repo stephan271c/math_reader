@@ -22,6 +22,7 @@ from app.chat.graph.tools import (
     build_pdf_chat_tools,
     list_scope_documents_impl,
     read_file_impl,
+    retrieve_scoped_context_impl,
 )
 from app.chat.graph.scope import extract_scope
 from app.chat.graph.types import PdfChatContext, SelectionInput
@@ -158,6 +159,19 @@ def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
         "retrieve_scoped_context",
         "read_file",
     }
+
+
+def test_retrieve_scoped_context_tool_accepts_optional_document_id() -> None:
+    retrieve_tool = next(
+        item
+        for item in build_pdf_chat_tools()
+        if item.name == "retrieve_scoped_context"
+    )
+    document_id_field = retrieve_tool.args_schema.model_fields["document_id"]
+
+    assert "document_id" in retrieve_tool.args
+    assert document_id_field.is_required() is False
+    assert document_id_field.default is None
 
 
 def test_read_file_requires_document_id_without_current_pdf() -> None:
@@ -491,6 +505,78 @@ async def test_scope_helpers_validate_document_membership(
                 }
             ),
         )
+
+
+async def test_retrieve_scoped_context_defaults_to_project_and_can_filter_document(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Project Retrieval"})
+    ).json()
+    first_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    second_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=UUID(first_document["id"]),
+                    chunk_id="first-chunk",
+                    text="First document context.",
+                    embedding=[0.5, 0.0],
+                ),
+                DocumentChunk(
+                    document_id=UUID(second_document["id"]),
+                    chunk_id="second-chunk",
+                    text="Second document context.",
+                    embedding=[2.0, 0.0],
+                ),
+            ]
+        )
+        await session.commit()
+
+    scope = extract_scope(
+        {
+            "configurable": {
+                "project_id": project["id"],
+                "document_ids": [first_document["id"]],
+            }
+        }
+    )
+
+    project_results = await retrieve_scoped_context_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="context",
+        limit=2,
+    )
+    document_results = await retrieve_scoped_context_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="context",
+        document_id=first_document["id"],
+        limit=2,
+    )
+
+    assert [item["chunk_id"] for item in project_results] == [
+        "second-chunk",
+        "first-chunk",
+    ]
+    assert [item["chunk_id"] for item in document_results] == ["first-chunk"]
 
 
 async def test_read_file_reads_default_window(

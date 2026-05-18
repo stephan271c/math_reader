@@ -15,8 +15,9 @@ wheels/
 # Data
 data/
 processed*/
-
+reports/
 priv_docs/
+artifacts/
 
 # LangGraph dev server
 backend/.langgraph_api/

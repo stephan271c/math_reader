@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from uuid import UUID
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
+from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.embeddings import embed_query
 
@@ -21,7 +23,7 @@ class RetrievalResult:
 
 
 class RetrievalService:
-    """Semantic retrieval backed by pgvector cosine similarity."""
+    """Semantic retrieval backed by pgvector inner product similarity."""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -31,42 +33,51 @@ class RetrievalService:
         self,
         *,
         query: str,
-        document_ids: list[UUID],
+        project_id: UUID,
+        document_id: UUID | None = None,
         limit: int = 5,
     ) -> list[RetrievalResult]:
-        if not query.strip() or not document_ids:
+        if not query.strip():
             return []
 
         query_vec = await asyncio.to_thread(embed_query, query)
 
         if self._is_pg:
-            return await self._retrieve_pg(query_vec, document_ids, limit)
-        return await self._retrieve_fallback(query_vec, document_ids, limit)
+            return await self._retrieve_pg(query_vec, project_id, document_id, limit)
+        return await self._retrieve_fallback(query_vec, project_id, document_id, limit)
 
     async def _retrieve_pg(
         self,
         query_vec: list[float],
-        document_ids: list[UUID],
+        project_id: UUID,
+        document_id: UUID | None,
         limit: int,
     ) -> list[RetrievalResult]:
-        distance_col = DocumentChunk.embedding.cosine_distance(query_vec).label(
+        await self._configure_hnsw_search()
+        distance_col = DocumentChunk.embedding.max_inner_product(query_vec).label(
             "distance"
         )
         stmt = (
             select(DocumentChunk, distance_col)
+            .join(
+                ProjectDocument,
+                ProjectDocument.document_id == DocumentChunk.document_id,
+            )
             .where(
-                DocumentChunk.document_id.in_(document_ids),
+                ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
             )
             .order_by("distance")
             .limit(limit)
         )
+        if document_id is not None:
+            stmt = stmt.where(DocumentChunk.document_id == document_id)
         rows = (await self.session.execute(stmt)).all()
         return [
             RetrievalResult(
                 document_id=chunk.document_id,
                 chunk_id=chunk.chunk_id,
-                score=1.0 - distance,
+                score=-distance,
                 text=chunk.text,
             )
             for chunk, distance in rows
@@ -75,24 +86,29 @@ class RetrievalService:
     async def _retrieve_fallback(
         self,
         query_vec: list[float],
-        document_ids: list[UUID],
+        project_id: UUID,
+        document_id: UUID | None,
         limit: int,
     ) -> list[RetrievalResult]:
-        rows = await self.session.scalars(
-            select(DocumentChunk).where(
-                DocumentChunk.document_id.in_(document_ids),
+        stmt = (
+            select(DocumentChunk)
+            .join(
+                ProjectDocument,
+                ProjectDocument.document_id == DocumentChunk.document_id,
+            )
+            .where(
+                ProjectDocument.project_id == project_id,
                 DocumentChunk.embedding.is_not(None),
             )
         )
+        if document_id is not None:
+            stmt = stmt.where(DocumentChunk.document_id == document_id)
+        rows = await self.session.scalars(stmt)
         query_arr = np.asarray(query_vec, dtype=np.float32)
-        query_norm = np.linalg.norm(query_arr)
         ranked: list[tuple[float, DocumentChunk]] = []
         for chunk in rows:
             emb = np.asarray(chunk.embedding, dtype=np.float32)
-            emb_norm = np.linalg.norm(emb)
-            if emb_norm == 0 or query_norm == 0:
-                continue
-            similarity = float(np.dot(query_arr, emb) / (query_norm * emb_norm))
+            similarity = float(np.dot(query_arr, emb))
             ranked.append((similarity, chunk))
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         return [
@@ -104,3 +120,31 @@ class RetrievalService:
             )
             for score, chunk in ranked[:limit]
         ]
+
+    async def _configure_hnsw_search(self) -> None:
+        settings = get_settings()
+        ef_search = settings.rag_hnsw_ef_search
+        if ef_search <= 0:
+            raise ValueError("rag_hnsw_ef_search must be greater than zero.")
+        await self.session.execute(text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
+
+        iterative_scan = _normalize_hnsw_iterative_scan(
+            settings.rag_hnsw_iterative_scan
+        )
+        if iterative_scan is not None:
+            await self.session.execute(
+                text(f"SET LOCAL hnsw.iterative_scan = {iterative_scan}")
+            )
+
+
+def _normalize_hnsw_iterative_scan(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if normalized in {"", "none", "off", "disabled", "false"}:
+        return None
+    if normalized not in {"strict_order", "relaxed_order"}:
+        raise ValueError(
+            "rag_hnsw_iterative_scan must be strict_order, relaxed_order, or disabled."
+        )
+    return normalized
