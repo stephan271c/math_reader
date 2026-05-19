@@ -58,6 +58,16 @@ REF_MATCH_AMBIG_MIN_EDIT = 72.0
 REF_MATCH_HIGH_MIN_COMPOSITE = 88.0
 REF_MATCH_HIGH_MIN_EDIT = 82.0
 REF_MATCH_MARGIN_MIN = 8.0
+REF_MATCH_EDIT_WEIGHT = 0.45
+REF_MATCH_PARTIAL_WEIGHT = 0.20
+REF_MATCH_PREFIX_WEIGHT = 0.35
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceFuzzyWeights:
+    edit: float = REF_MATCH_EDIT_WEIGHT
+    partial: float = REF_MATCH_PARTIAL_WEIGHT
+    prefix: float = REF_MATCH_PREFIX_WEIGHT
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +77,7 @@ class ReferenceFuzzyConfig:
     high_min_composite: float = REF_MATCH_HIGH_MIN_COMPOSITE
     high_min_edit: float = REF_MATCH_HIGH_MIN_EDIT
     margin_min: float = REF_MATCH_MARGIN_MIN
+    composite_weights: ReferenceFuzzyWeights = ReferenceFuzzyWeights()
 
 
 def _semantic_prefix_window(
@@ -500,7 +511,12 @@ def _single_segment_numeric_typo(
     )
 
 
-def _locator_similarity(left: str | None, right: str | None) -> dict[str, Any]:
+def _locator_similarity(
+    left: str | None,
+    right: str | None,
+    composite_weights: ReferenceFuzzyWeights | None = None,
+) -> dict[str, Any]:
+    composite_weights = composite_weights or ReferenceFuzzyWeights()
     left_text = str(left or "")
     right_text = str(right or "")
     edit_ratio = float(fuzz.ratio(left_text, right_text))
@@ -523,7 +539,11 @@ def _locator_similarity(left: str | None, right: str | None) -> dict[str, Any]:
         )
     )
 
-    composite = 0.45 * edit_ratio + 0.20 * partial_ratio + 0.35 * prefix_segment_ratio
+    composite = (
+        composite_weights.edit * edit_ratio
+        + composite_weights.partial * partial_ratio
+        + composite_weights.prefix * prefix_segment_ratio
+    )
     if not segment_count_match:
         composite -= 8.0
     if tail_numeric_delta is not None:
@@ -625,6 +645,7 @@ def _build_locator_edge(
     score = _locator_similarity(
         structured_entry.get("locator"),
         programmatic_entry.get("locator"),
+        fuzzy_config.composite_weights,
     )
     if (
         score["composite"] < fuzzy_config.ambig_min_composite
