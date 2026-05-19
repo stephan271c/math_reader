@@ -5,16 +5,18 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from doc_processing.latex_utils.label_classification import parse_typed_label_suffix
-from doc_processing.latex_utils.reference_normalization import (
+from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
+from doc_processing.latex_utils.references.mentions import extract_references_from_text
+from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from doc_processing.latex_utils.core import LABEL_RE, ReferencePolicy
-from doc_processing.latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
-from doc_processing.latex_utils.reference_mentions import extract_references_from_text
-from doc_processing.latex_utils.reference_parsing import parse_equation_labels
+from doc_processing.latex_utils.references.parsing import TAG_RE, parse_equation_labels
+from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.latex_utils.syntax.environments import scan_latex_document
+from doc_processing.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
 def _extract_statement_equation_numbers(
@@ -48,8 +50,10 @@ def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
     text = "\n".join(part for part in text_parts if part)
 
     labels: list[str] = []
-    for match in EQUATION_ENV_PATTERN.finditer(text):
-        body = match.group("body")
+    for env in scan_latex_document(text, EQUATION_ENV_NAMES).environments:
+        if env.base_name not in EQUATION_ENV_NAMES:
+            continue
+        body = env.body(text)
         for raw_label in LABEL_RE.findall(body):
             normalized = normalize_reference_label_canonical(raw_label)
             if normalized and normalized not in labels:

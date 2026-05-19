@@ -21,8 +21,10 @@ from .latex_parser import (
     discover_statement_environments,
     extract_bibliography_registry,
     extract_equation_candidates,
+    extract_references_from_text,  # noqa: F401 - compatibility re-export for tests/scripts
     link_references,
-    normalize_shorthand_env_endings,
+    normalize_latex_structure_aliases,
+    normalize_shorthand_env_endings,  # noqa: F401 - compatibility re-export for tests/scripts
     parse_statements,
 )
 from .source_archive_utils import (
@@ -127,12 +129,10 @@ def process_paper(
         try:
             source_file_rel = tex_file.relative_to(source_dir).as_posix()
             raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
-            normalized_content = normalize_shorthand_env_endings(raw_content)
             raw_tex_contents[tex_file] = raw_content
-            normalized_tex_contents[tex_file] = normalized_content
             source_file_names.append(tex_file.name)
             source_file_rel_names.append(source_file_rel)
-            tex_contents[source_file_rel] = normalized_content
+            tex_contents[source_file_rel] = raw_content
             print(f"    Loaded {source_file_rel}")
         except Exception as exc:
             print(f"    Error reading {tex_file}: {exc}")
@@ -141,16 +141,23 @@ def process_paper(
         tex_contents
     )
 
+    tex_contents = {}
     for tex_file in tex_files:
         raw_content = raw_tex_contents.get(tex_file)
-        normalized_content = normalized_tex_contents.get(tex_file)
-        if raw_content is None or normalized_content is None:
+        if raw_content is None:
             continue
+        normalized_content = normalize_latex_structure_aliases(
+            raw_content,
+            statement_env_names,
+        )
+        normalized_tex_contents[tex_file] = normalized_content
+        source_file_rel = tex_file.relative_to(source_dir).as_posix()
+        tex_contents[source_file_rel] = normalized_content
         statements = parse_statements(
             raw_content,
             tex_file,
             normalized_content=normalized_content,
-            source_file_rel=tex_file.relative_to(source_dir).as_posix(),
+            source_file_rel=source_file_rel,
             statement_env_names=statement_env_names,
             statement_env_to_type=statement_env_to_type,
         )

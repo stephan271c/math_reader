@@ -5,14 +5,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, ReferencePolicy, REF_COMMAND_RE
-from .grammar import EQUATION_MENTION_RE
-from .reference_normalization import (
+from ..statements.types import ABSOLUTE_TYPE_GROUP
+from .commands import CITE_COMMAND_RE, REF_COMMAND_RE
+from .policy import ReferencePolicy
+from .parsing import EQUATION_MENTION_RE
+from .normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from .reference_parsing import (
+from .parsing import (
     find_absolute_references,
     parse_citation_groups,
     parse_equation_labels,

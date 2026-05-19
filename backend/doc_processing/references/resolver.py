@@ -8,18 +8,18 @@ from pathlib import Path
 from typing import Any
 
 from doc_processing.extraction.parts import flatten_statement_payloads
-from doc_processing.latex_utils.label_classification import parse_typed_label_suffix
-from doc_processing.latex_utils.reference_normalization import (
+from doc_processing.latex_utils.references.expansion import expand_grouped_reference
+from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
+from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from doc_processing.latex_utils.reference_expansion import expand_grouped_reference
-from doc_processing.latex_utils.reference_parsing import (
+from doc_processing.latex_utils.references.parsing import (
     parse_absolute_reference,
     parse_sub_locator,
 )
-from doc_processing.latex_utils.reference_semantics import (
+from doc_processing.latex_utils.references.semantics import (
     enrich_reference_classification,
     expand_reference_variants,
 )
@@ -368,7 +368,9 @@ def _resolve_primary_absolute_reference(
         selected_labels = [target_label]
         method = "absolute_target_registry"
     elif parsed_type == "assumption":
-        from doc_processing.latex_utils.reference_parsing import parse_assumption_labels
+        from doc_processing.latex_utils.references.parsing import (
+            parse_assumption_labels,
+        )
 
         assumption_labels = [
             normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))

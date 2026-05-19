@@ -4,25 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from doc_processing.latex_utils.core import LABEL_RE
-from doc_processing.latex_utils.grammar import EQUATION_ENV_PATTERN, TAG_RE
-from doc_processing.latex_utils.reference_normalization import (
+from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
-from doc_processing.latex_utils.reference_parsing import parse_equation_labels
-from doc_processing.latex_utils.statement_text import (
+from doc_processing.latex_utils.references.parsing import TAG_RE, parse_equation_labels
+from doc_processing.latex_utils.statements.context import (
     extract_line_context,
-    is_position_commented,
     line_number_from_pos,
     line_positions,
 )
-
-
-def _span_overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:
-    for s_start, s_end in spans:
-        if start < s_end and s_start < end:
-            return True
-    return False
+from doc_processing.latex_utils.syntax.environments import scan_latex_document
+from doc_processing.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
+from doc_processing.latex_utils.syntax.spans import span_overlaps
 
 
 def extract_equation_candidates(
@@ -39,14 +33,22 @@ def extract_equation_candidates(
 
     candidates: list[dict[str, Any]] = []
     canonical_source_file_rel = source_file_rel or source_file
-    for match in EQUATION_ENV_PATTERN.finditer(tex_content):
-        start, end = match.start(), match.end()
-        if is_position_commented(tex_content, start):
+    scan = scan_latex_document(tex_content, EQUATION_ENV_NAMES)
+    accepted_equation_spans: list[tuple[int, int]] = []
+    for env in scan.environments:
+        start, end = env.start, env.end
+        if env.base_name not in EQUATION_ENV_NAMES:
             continue
-        if _span_overlaps(blocked_spans, start, end):
+        if span_overlaps(blocked_spans, start, end):
             continue
+        if any(
+            outer_start <= start and end <= outer_end
+            for outer_start, outer_end in accepted_equation_spans
+        ):
+            continue
+        accepted_equation_spans.append((start, end))
 
-        body = match.group("body")
+        body = env.body(tex_content)
         labels: list[str] = []
         for raw_label in LABEL_RE.findall(body):
             normalized = normalize_reference_label_canonical(raw_label)

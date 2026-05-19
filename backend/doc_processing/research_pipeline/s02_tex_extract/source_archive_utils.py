@@ -12,9 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils.reference_normalization import (
-    normalize_reference_label_canonical,
-)
+from doc_processing.latex_utils import normalize_reference_label_canonical
 
 NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}")
 BIBCITE_RE = re.compile(r"\\bibcite\{([^}]*)\}\{([^}]*)\}")

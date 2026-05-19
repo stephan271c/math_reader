@@ -5,12 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .core import ABSOLUTE_TYPE_GROUP
-from .reference_normalization import (
+from ..statements.types import ABSOLUTE_TYPE_GROUP
+from .normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from .reference_parsing import parse_equation_labels
+from .parsing import parse_equation_labels
 
 TYPE_TOKEN_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?P<plural>s)?\b\.?",

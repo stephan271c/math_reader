@@ -5,12 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .core import ABSOLUTE_TYPE_GROUP
-from .reference_normalization import (
+from ..statements.types import ABSOLUTE_TYPE_GROUP
+from .normalization import (
     normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
-from .reference_parsing import (
+from .parsing import (
     extract_citation_items,
     extract_citation_token,
     extract_locator_from_citation_group,

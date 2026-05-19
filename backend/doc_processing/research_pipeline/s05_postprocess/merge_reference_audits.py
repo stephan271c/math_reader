@@ -9,17 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils.core import build_reference_policy
-from doc_processing.latex_utils.reference_mentions import (
+from doc_processing.latex_utils import (
     TEXTUAL_LABEL_TOKEN,
+    build_reference_policy,
+    extract_citation_items,
     extract_references_from_text,
-)
-from doc_processing.latex_utils.reference_normalization import (
     normalize_reference_label_canonical,
     normalize_type,
-)
-from doc_processing.latex_utils.reference_parsing import (
-    extract_citation_items,
     parse_absolute_reference,
     parse_equation_labels,
 )

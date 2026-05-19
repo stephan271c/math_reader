@@ -5,9 +5,20 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from .core import ABSOLUTE_TYPE_GROUP, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
-from .grammar import BRACKET_GROUP_RE, EQUATION_LABEL_GROUP
-from .reference_normalization import normalize_reference_label_canonical
+from ..statements.types import ABSOLUTE_TYPE_GROUP
+from .commands import CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from .normalization import normalize_reference_label_canonical
+
+BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
+EQUATION_LABEL_GROUP = r"(?:[A-Za-z]?\d+(?:\.\d+)+|[A-Za-z]\.\d+(?:\.\d+)*)"
+TAG_RE = re.compile(r"\\tag\*?\{([^}]*)\}")
+EQUATION_MENTION_RE = re.compile(
+    r"(?:\b(?:Eq(?:uation)?|System|Formula|Identity|Estimate)s?\.?\s*)?"
+    rf"\(\s*{EQUATION_LABEL_GROUP}\s*\)"
+    rf"(?:\s*\(\s*[a-zivxlcdm]+\s*\))?"
+    rf"(?:\s*(?:,|and|or|-)\s*\(\s*{EQUATION_LABEL_GROUP}\s*\)\s*(?:\(\s*[a-zivxlcdm]+\s*\))?)*",
+    re.IGNORECASE,
+)
 
 ABSOLUTE_REFERENCE_RE = re.compile(
     rf"\b(?P<type>{ABSOLUTE_TYPE_GROUP})(?:s)?\b"

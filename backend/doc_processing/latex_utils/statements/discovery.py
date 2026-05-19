@@ -1,18 +1,41 @@
-"""Shared discovery of theorem-like environments from LaTeX sources."""
+"""Discovery of theorem-like environments from LaTeX sources."""
 
 from __future__ import annotations
 
-from .grammar import (
-    ALL_ENV_NAMES,
-    DECLARETHEOREM_NAME_RE,
-    DECLARETHEOREM_RE,
-    ENV_TO_TYPE,
-    NEWMDTHEOREMENV_RE,
-    NEWTHEOREM_RE,
-    SPNEWTHEOREM_RE,
+import re
+
+from ..references.normalization import normalize_type
+from ..syntax.comments import is_position_commented
+from .types import ALL_ENV_NAMES, ENV_TO_TYPE
+
+NEWTHEOREM_RE = re.compile(
+    r"\\newtheorem\*?\{(?P<env>[^}]+)\}"
+    r"(?:\[[^\]]+\])?"
+    r"\{(?P<title>[^}]*)\}"
+    r"(?:\[[^\]]+\])?",
+    re.IGNORECASE,
 )
-from .reference_normalization import normalize_type
-from .tex_normalization import is_position_commented
+DECLARETHEOREM_RE = re.compile(
+    r"\\declaretheorem(?:\[(?P<options>[^\]]*)\])?\{(?P<env>[^}]+)\}",
+    re.IGNORECASE,
+)
+DECLARETHEOREM_NAME_RE = re.compile(
+    r"(?:^|,)\s*name\s*=\s*(?P<value>\{[^{}]*\}|[^,\]]+)",
+    re.IGNORECASE,
+)
+SPNEWTHEOREM_RE = re.compile(
+    r"\\spnewtheorem\*?\{(?P<env>[^}]+)\}\{(?P<title>[^}]*)\}",
+    re.IGNORECASE,
+)
+NEWMDTHEOREMENV_RE = re.compile(
+    r"\\newmdtheoremenv\*?"
+    r"(?:\[[^\]]+\])?"
+    r"\{(?P<env>[^}]+)\}"
+    r"(?:\[[^\]]+\])?"
+    r"\{(?P<title>[^}]*)\}"
+    r"(?:\[[^\]]+\])?",
+    re.IGNORECASE,
+)
 
 
 def _declaretheorem_title(options: str) -> str | None:
@@ -97,3 +120,15 @@ def discover_statement_environments(
             )
 
     return env_names, env_to_type
+
+
+__all__ = [
+    "ALL_ENV_NAMES",
+    "DECLARETHEOREM_NAME_RE",
+    "DECLARETHEOREM_RE",
+    "ENV_TO_TYPE",
+    "NEWTHEOREM_RE",
+    "NEWMDTHEOREMENV_RE",
+    "SPNEWTHEOREM_RE",
+    "discover_statement_environments",
+]

@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.latex_utils.bibliography import extract_bibliography_registry
+from doc_processing.latex_utils.references.bibliography import (
+    extract_bibliography_registry,
+)
 
 
 class BibliographyRegistryTests(unittest.TestCase):

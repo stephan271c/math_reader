@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .core import TYPE_ALIASES
+from ..statements.types import TYPE_ALIASES
 
 SUBITEM_TRAILING_RE = re.compile(
     r"(?:\.\(\s*[a-zivxlcdm]+\s*\)|\(\s*[a-zivxlcdm]+\s*\))$",

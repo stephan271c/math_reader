@@ -1,4 +1,4 @@
-from doc_processing.latex_utils.reference_expansion import (
+from doc_processing.latex_utils.references.expansion import (
     expand_grouped_reference,
     split_grouped_reference_units,
 )

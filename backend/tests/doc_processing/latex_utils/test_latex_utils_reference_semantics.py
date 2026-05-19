@@ -1,4 +1,4 @@
-from doc_processing.latex_utils.reference_semantics import (
+from doc_processing.latex_utils.references.semantics import (
     enrich_reference_classification,
     expand_reference_variants,
     merge_citation_items,

@@ -7,10 +7,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from doc_processing.latex_utils.grammar import TAG_RE
-from doc_processing.latex_utils.reference_normalization import (
+from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
 )
+from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.statement_verifier.normalize import normalize_statement_text
 from doc_processing.statement_verifier.scoring import score_statements
 

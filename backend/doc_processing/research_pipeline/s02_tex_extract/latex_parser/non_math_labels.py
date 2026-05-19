@@ -6,20 +6,20 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils.core import LABEL_RE
-from doc_processing.latex_utils.label_classification import (
+from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.labels import (
     NON_MATH_REASON_PRIORITY,
     infer_non_math_label_reason,
 )
-from doc_processing.latex_utils.reference_normalization import (
+from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
-from doc_processing.latex_utils.statement_text import (
+from doc_processing.latex_utils.statements.context import (
     extract_line_context,
-    is_position_commented,
     line_number_from_pos,
     line_positions,
 )
+from doc_processing.latex_utils.syntax.comments import is_position_commented
 
 
 def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str]:

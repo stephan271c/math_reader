@@ -13,13 +13,18 @@ from doc_processing.research_pipeline.s02_tex_extract.extract_statements_from_te
     extract_equation_candidates,
     extract_references_from_text,
     link_references,
+    normalize_latex_structure_aliases,
     normalize_shorthand_env_endings,
     parse_statements,
 )
-from doc_processing.latex_utils.statement_text import (
+from doc_processing.latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
 )
+from doc_processing.latex_utils.syntax.math_spans import collect_latex_math_spans
+
+
+DATA_ROOT = Path(__file__).resolve().parents[3].parent / "data"
 
 
 class ExtractStatementsTests(unittest.TestCase):
@@ -59,6 +64,39 @@ class ExtractStatementsTests(unittest.TestCase):
         item = statements[0]
         self.assertEqual(item["statement"], "A statement.")
         self.assertTrue(item["proof"].startswith("Proof."))
+
+    def test_inline_proof_word_inside_math_does_not_split(self) -> None:
+        tex = "\\begin{lemma}Let $x=\nProof.\\ y$ be fixed. Continue.\\end{lemma}"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertIsNone(statements[0]["proof"])
+        self.assertEqual(
+            statements[0]["statement"],
+            "Let $x=\nProof.\\ y$ be fixed. Continue.",
+        )
+
+    def test_inline_begin_proof_inside_math_does_not_split(self) -> None:
+        tex = (
+            "\\begin{lemma}"
+            "Let $x=\\begin{proof}not proof\\end{proof}$ be fixed. Continue."
+            "\\end{lemma}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertIsNone(statements[0]["proof"])
+        self.assertIn(r"\begin{proof}not proof", statements[0]["statement"])
+
+    def test_inline_proof_marker_inside_definition_does_not_split(self) -> None:
+        tex = (
+            "\\begin{lemma}"
+            "A statement. \\newcommand{\\fakeproof}{\\begin{proof}Fake\\end{proof}}"
+            " Continue."
+            "\\end{lemma}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertIsNone(statements[0]["proof"])
+        self.assertIn("Continue.", statements[0]["statement"])
 
     def test_trailing_begin_proof_attached(self) -> None:
         tex = (
@@ -136,6 +174,368 @@ class ExtractStatementsTests(unittest.TestCase):
             [item["statement"] for item in statements],
             ["A theorem.", "A definition.", "Another theorem."],
         )
+
+    def test_macro_definition_env_bodies_are_not_statements(self) -> None:
+        tex = (
+            "\\newcommand{\\bdefn}{\\begin{defn}}\n\\newcommand{\\edefn}{\\end{defn}}\n"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(statements, [])
+
+    def test_newcommand_begin_end_alias_extracts_statement(self) -> None:
+        tex = (
+            "\\newcommand{\\bthm}{\\begin{theorem}}\n"
+            "\\newcommand{\\ethm}{\\end{theorem}}\n"
+            "\\bthm Real theorem. \\ethm"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+
+    def test_def_begin_end_alias_extracts_statement(self) -> None:
+        tex = (
+            "\\def\\blem{\\begin{lemma}}\n"
+            "\\def\\elem{\\end{lemma}}\n"
+            "\\blem Real lemma. \\elem"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "lemma")
+        self.assertEqual(statements[0]["statement"], "Real lemma.")
+
+    def test_proposition_begin_end_alias_extracts_statement(self) -> None:
+        tex = (
+            "\\newcommand{\\bprop}{\\begin{proposition}}\n"
+            "\\newcommand{\\eprop}{\\end{proposition}}\n"
+            "\\bprop Real proposition. \\eprop"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "proposition")
+        self.assertEqual(statements[0]["statement"], "Real proposition.")
+
+    def test_alias_uses_in_math_and_definitions_are_not_rewritten(self) -> None:
+        tex = (
+            "\\newcommand{\\bthm}{\\begin{theorem}}\n"
+            "\\newcommand{\\ethm}{\\end{theorem}}\n"
+            "\\newcommand{\\stored}{\\bthm Fake. \\ethm}\n"
+            "$\\bthm Fake in math. \\ethm$\n"
+            "\\bthm Real theorem. \\ethm"
+        )
+        normalized = normalize_latex_structure_aliases(tex)
+        self.assertIn("\\newcommand{\\stored}{\\bthm Fake. \\ethm}", normalized)
+        self.assertIn("$\\bthm Fake in math. \\ethm$", normalized)
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+
+    def test_alias_with_arguments_is_not_rewritten(self) -> None:
+        tex = (
+            "\\newcommand{\\bthm}[1]{\\begin{theorem}}\n"
+            "\\newcommand{\\ethm}{\\end{theorem}}\n"
+            "\\bthm{Title} Not extracted. \\ethm"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(statements, [])
+
+    def test_newenvironment_wrapper_definition_is_not_statement(self) -> None:
+        tex = (
+            "\\newtheorem{theo}{Theorem}[section]\n"
+            "\\newenvironment{theorem}[1][]\n"
+            "{\\begin{theo}[#1]\\begin{leftbar}}\n"
+            "{\\end{leftbar}\\end{theo}}\n"
+            "\\begin{theorem}Real wrapped theorem.\\end{theorem}\n"
+        )
+        normalized = normalize_shorthand_env_endings(tex)
+        env_names, env_to_type = discover_statement_environments(
+            {"paper.tex": normalized}
+        )
+        statements = parse_statements(
+            tex,
+            Path("paper.tex"),
+            normalized_content=normalized,
+            statement_env_names=env_names,
+            statement_env_to_type=env_to_type,
+        )
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "theorem")
+        self.assertEqual(statements[0]["statement"], "Real wrapped theorem.")
+
+    def test_explicit_math_ep_macro_is_not_normalized_as_statement_end(self) -> None:
+        tex = (
+            "\\newcommand{\\ep}{\\varepsilon}\n"
+            "\\begin{proposition}"
+            "Let $0<\\ep<1$. Then $C(\\ep)>0$ exists."
+            "\\end{proposition}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertIn("\\ep", statements[0]["statement"])
+        self.assertNotIn("\\end{proposition}", statements[0]["statement"])
+
+    def test_explicit_ep_statement_end_alias_still_extracts(self) -> None:
+        tex = "\\def\\ep{\\end{proposition}}\n\\begin{proposition}A proposition.\\ep"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "proposition")
+        self.assertEqual(statements[0]["statement"], "A proposition.")
+
+    def test_shorthand_redefinition_from_statement_end_to_math_is_position_sensitive(
+        self,
+    ) -> None:
+        tex = (
+            "\\def\\ep{\\end{proposition}}\n"
+            "\\begin{proposition}First.\\ep\n"
+            "\\renewcommand{\\ep}{\\varepsilon}\n"
+            "\\begin{proposition}Let $\\ep>0$.\\end{proposition}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 2)
+        self.assertEqual(statements[0]["statement"], "First.")
+        self.assertEqual(statements[1]["statement"], "Let $\\ep>0$.")
+
+    def test_shorthand_redefinition_from_math_to_statement_end_is_position_sensitive(
+        self,
+    ) -> None:
+        tex = (
+            "\\newcommand{\\ep}{\\varepsilon}\n"
+            "\\begin{proposition}Let $\\ep>0$.\\end{proposition}\n"
+            "\\renewcommand{\\ep}{\\end{proposition}}\n"
+            "\\begin{proposition}Second.\\ep"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 2)
+        self.assertEqual(statements[0]["statement"], "Let $\\ep>0$.")
+        self.assertEqual(statements[1]["statement"], "Second.")
+
+    def test_shorthand_uses_in_math_and_definitions_are_not_rewritten(self) -> None:
+        tex = (
+            "\\newcommand{\\stored}{\\ep}\n\\begin{proposition}Let $\\ep>0$. Done.\\ep"
+        )
+        normalized = normalize_shorthand_env_endings(tex)
+        self.assertIn("\\newcommand{\\stored}{\\ep}", normalized)
+        self.assertIn("$\\ep>0$", normalized)
+        self.assertIn("Done.\\end{proposition}", normalized)
+
+    def test_commented_math_macro_definition_does_not_suppress_shorthand(self) -> None:
+        tex = "%\\newcommand{\\ep}{\\varepsilon}\n\\begin{proposition}A.\\ep"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "A.")
+
+    def test_statement_match_inside_definition_does_not_block_trailing_proof(
+        self,
+    ) -> None:
+        tex = (
+            "\\begin{theorem}Real theorem.\\end{theorem}\n"
+            "\\newcommand{\\fake}{\\begin{theorem}Fake.\\end{theorem}}\n"
+            "\\begin{proof}Real proof.\\end{proof}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+        self.assertEqual(
+            statements[0]["proof"], "\\begin{proof}Real proof.\\end{proof}"
+        )
+
+    def test_begin_alias_inside_definition_does_not_consume_real_statement(
+        self,
+    ) -> None:
+        tex = (
+            "\\newcommand{\\bt}{\\begin{theorem}}\n"
+            "\\begin{theorem}Real theorem.\\end{theorem}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+
+    def test_proof_environment_inside_definition_is_not_attached(
+        self,
+    ) -> None:
+        tex = (
+            "\\begin{theorem}Real theorem.\\end{theorem}\n"
+            "\\newcommand{\\fakeproof}{\\begin{proof}Fake.\\end{proof}}\n"
+            "\\begin{proof}Real proof.\\end{proof}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(
+            statements[0]["proof"], "\\begin{proof}Real proof.\\end{proof}"
+        )
+
+    def test_proof_markers_inside_math_are_ignored_for_trailing_proofs(self) -> None:
+        tex = (
+            "\\begin{theorem}Real theorem.\\end{theorem}\n"
+            "$\\begin{proof}Fake.\\end{proof}$\n"
+            "\\begin{proof}Real proof.\\end{proof}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(
+            statements[0]["proof"], "\\begin{proof}Real proof.\\end{proof}"
+        )
+
+    def test_statement_end_marker_inside_math_does_not_truncate_statement(
+        self,
+    ) -> None:
+        tex = (
+            "\\begin{theorem}"
+            "Let $x=\\end{theorem}$ be a displayed token. Continue."
+            "\\end{theorem}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(
+            statements[0]["statement"],
+            "Let $x=\\end{theorem}$ be a displayed token. Continue.",
+        )
+
+    def test_statement_environment_inside_math_is_ignored(self) -> None:
+        tex = (
+            "$\\begin{theorem}Fake.\\end{theorem}$\n"
+            "\\begin{theorem}Real theorem.\\end{theorem}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+
+    def test_macro_heavy_inline_dollars_before_example(self) -> None:
+        tex = (
+            "Write $\\fixtureop_x$ instead of $\\fixtureop_{\\{x\\}}$ "
+            "for $\\fixtureop\\in\\{A,B,C,D\\}$.\n"
+            "\\begin{example}\\label{fixture:macro-heavy}\n"
+            "For $\\FixtureOmega=\\{t_\\circ\\}$, we have "
+            "$g_{\\{t_\\circ\\}}(\\alpha)=0$.\n"
+            "\\end{example}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "example")
+        self.assertEqual(statements[0]["label"], "fixture:macro-heavy")
+
+    def test_malformed_display_math_before_proposition(self) -> None:
+        tex = (
+            "$$\\begin{array}{lcl}\n"
+            "a&=&b\n"
+            "$$\\\\\n"
+            "&=&c\n"
+            "\\end{array}$$\n"
+            "\\begin{prop}\\label{fixture:malformed-display}\n"
+            "Let $\\alpha$ be real.\n"
+            "\\end{prop}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "proposition")
+        self.assertEqual(statements[0]["label"], "fixture:malformed-display")
+
+    def test_theorem_inside_comment_is_still_ignored(self) -> None:
+        tex = (
+            "\\begin{comment}\n"
+            "\\begin{theorem}\\label{old}\n"
+            "Old inactive result.\n"
+            "\\end{theorem}\n"
+            "\\end{comment}\n"
+            "\\begin{theorem}\\label{live}\n"
+            "Live result.\n"
+            "\\end{theorem}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["label"], "live")
+
+    def test_argument_macro_definition_bodies_are_not_statements(self) -> None:
+        tex = (
+            "\\newcommand{\\bex}[1]{\\begin{example}\\label{#1}}\n"
+            "\\newcommand{\\eex}{\\end{example}}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(statements, [])
+
+    def test_suspicious_multiline_dollar_does_not_mask_statement_start(
+        self,
+    ) -> None:
+        tex = (
+            "A malformed trailing dollar $.\n"
+            "\\begin{example}\\label{fixture:macro-heavy}\n"
+            "For $x=1$.\n"
+            "\\end{example}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "example")
+        self.assertEqual(statements[0]["label"], "fixture:macro-heavy")
+
+    def test_suspicious_multiline_dollar_does_not_mask_statement_end(
+        self,
+    ) -> None:
+        tex = (
+            "\\begin{proposition}\\label{fixture:multiline-close}\n"
+            "A malformed math span starts here $U_\\Omega\\).\n"
+            "\\end{proposition}\n"
+            "The next dollar closes it $ and normal text follows."
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "proposition")
+        self.assertEqual(statements[0]["label"], "fixture:multiline-close")
+
+    def test_escaped_display_optional_linebreak_does_not_mask_statement(
+        self,
+    ) -> None:
+        tex = (
+            "\\begin{equation}\n"
+            "a=b\\\\[0.4em]\n"
+            "c=d\n"
+            "\\end{equation}\n"
+            "\\begin{theorem}Real theorem.\\end{theorem}"
+        )
+        math_spans = collect_latex_math_spans(tex)
+        self.assertEqual(len(math_spans), 1)
+        self.assertEqual(
+            tex[math_spans[0][0] : math_spans[0][1]].strip(),
+            tex.split("\n\\begin{theorem}")[0],
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+
+    def test_definition_linebreak_optional_arg_does_not_mask_statement(
+        self,
+    ) -> None:
+        tex = (
+            "\\newenvironment{problem}"
+            "{\\begin{tabular}{l}Title\\\\[2\\fboxsep]\\BODY}"
+            "{\\end{tabular}}\n"
+            "\\begin{theorem}Real theorem.\\end{theorem}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["statement"], "Real theorem.")
+
+    def test_verbatim_dollar_does_not_inflate_trailing_proof(self) -> None:
+        tex = (
+            "\\begin{theorem}A theorem.\\end{theorem}\n"
+            "\\begin{proof}\n"
+            "\\begin{verbatim}\n"
+            "awk '{print $1}'\n"
+            "\\end{verbatim}\n"
+            "Done.\n"
+            "\\end{proof}\n"
+            "\\begin{remark}A remark.\\end{remark}"
+        )
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(len(statements), 2)
+        self.assertEqual(statements[0]["statement"], "A theorem.")
+        self.assertIn("awk", statements[0]["proof"])
+        self.assertNotIn("\\begin{remark}", statements[0]["proof"])
+        self.assertEqual(statements[1]["statement"], "A remark.")
+
+    def test_corollary_macro_definition_body_is_not_statement(self) -> None:
+        tex = "\\newcommand{\\bcor}{\\begin{Corollary}}\n"
+        statements = parse_statements(tex, Path("paper.tex"))
+        self.assertEqual(statements, [])
 
     def test_bracket_header_not_used_as_label(self) -> None:
         tex = r"\begin{theorem}[Fixture Attribution]\label{thm:g}Text.\end{theorem}"
@@ -270,6 +670,90 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(line_number_from_pos(positions, 5), 2)
         self.assertEqual(line_number_from_pos(positions, 6), 3)
 
+    def _parse_fixture_statements(self, bucket: str, paper_id: str) -> list[dict]:
+        source_dir = DATA_ROOT / bucket / paper_id / f"{paper_id}_source"
+        if not source_dir.exists():
+            self.skipTest(f"fixture source directory not available: {source_dir}")
+
+        tex_files = sorted(source_dir.rglob("*.tex"))
+        raw_tex_contents: dict[Path, str] = {}
+        tex_contents_by_rel_path: dict[str, str] = {}
+        for tex_file in tex_files:
+            raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
+            source_file_rel = tex_file.relative_to(source_dir).as_posix()
+            raw_tex_contents[tex_file] = raw_content
+            tex_contents_by_rel_path[source_file_rel] = raw_content
+
+        statement_env_names, statement_env_to_type = discover_statement_environments(
+            tex_contents_by_rel_path
+        )
+
+        statements: list[dict] = []
+        for tex_file in tex_files:
+            source_file_rel = tex_file.relative_to(source_dir).as_posix()
+            raw_content = raw_tex_contents[tex_file]
+            normalized_content = normalize_latex_structure_aliases(
+                raw_content,
+                statement_env_names,
+            )
+            statements.extend(
+                parse_statements(
+                    raw_content,
+                    tex_file,
+                    normalized_content=normalized_content,
+                    source_file_rel=source_file_rel,
+                    statement_env_names=statement_env_names,
+                    statement_env_to_type=statement_env_to_type,
+                )
+            )
+
+        if len(tex_files) > 1:
+            statements, _ = _dedupe_statement_rows(statements)
+        return statements
+
+    def test_fixture_2109_04199_recovers_three_real_statements(self) -> None:
+        statements = self._parse_fixture_statements("701-800", "2012.40051")
+        self.assertEqual(len(statements), 3)
+        self.assertEqual([item["line_number"] for item in statements], [158, 185, 217])
+        self.assertEqual(
+            [item["type"] for item in statements],
+            ["theorem", "corollary", "lemma"],
+        )
+
+    def test_fixture_2111_02673_recovers_six_real_statements(self) -> None:
+        statements = self._parse_fixture_statements("701-800", "2012.40052")
+        self.assertGreaterEqual(len(statements), 6)
+        self.assertTrue(
+            {506, 540, 546, 576, 624, 681}.issubset(
+                {item["line_number"] for item in statements}
+            )
+        )
+
+    def test_fixture_2507_20386_recovers_algorithm(self) -> None:
+        statements = self._parse_fixture_statements("1-100", "2012.40085")
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(statements[0]["type"], "algorithm")
+        self.assertEqual(statements[0]["line_number"], 434)
+
+    def test_fixture_2202_08640_recovers_early_environments(self) -> None:
+        statements = self._parse_fixture_statements("801-900", "2012.40057")
+        self.assertEqual(len(statements), 48)
+        self.assertLess(min(item["line_number"] for item in statements), 1000)
+
+    def test_fixture_2404_12453_keeps_macro_definitions_blocked(self) -> None:
+        statements = self._parse_fixture_statements("201-300", "2012.40080")
+        self.assertEqual(statements, [])
+
+    def test_fixture_1410_7115_does_not_swallow_later_statements_in_proof(
+        self,
+    ) -> None:
+        statements = self._parse_fixture_statements("601-700", "2012.40003")
+        self.assertGreaterEqual(len(statements), 20)
+        self.assertEqual(statements[0]["line_number"], 101)
+        self.assertLess(len(statements[0]["proof"] or ""), 1000)
+        self.assertNotIn("\\begin{Rmk}", statements[0]["proof"] or "")
+        self.assertIn(131, {item["line_number"] for item in statements})
+
 
 class ReferenceLinkingTests(unittest.TestCase):
     def _blocked_spans(self, statements: list[dict]) -> list[tuple[int, int]]:
@@ -296,7 +780,7 @@ class ReferenceLinkingTests(unittest.TestCase):
         non_math_label_objects: dict[str, list[dict]] | None = None,
     ) -> tuple[list[dict], list[dict]]:
         path = Path("paper.tex")
-        normalized = normalize_shorthand_env_endings(tex)
+        normalized = normalize_latex_structure_aliases(tex)
         statements = parse_statements(tex, path, normalized_content=normalized)
         for idx, stmt in enumerate(statements):
             stmt["index"] = idx
@@ -359,6 +843,61 @@ class ReferenceLinkingTests(unittest.TestCase):
         self.assertEqual(ref_objects[0]["object_type"], "equation")
         self.assertEqual(ref_objects[0]["display_number"], "2.4")
         self.assertEqual(ref_objects[0]["line_context"]["prev"], "")
+
+    def test_equation_environment_inside_definition_is_not_registered(self) -> None:
+        tex = (
+            "\\newcommand{\\fakeeq}{\\begin{equation}\\tag{9.9}x=y\\end{equation}}\n"
+            "\\begin{equation}\\tag{1.1}a=b\\end{equation}\n"
+        )
+        path = Path("paper.tex")
+        normalized = normalize_latex_structure_aliases(tex)
+        candidates = extract_equation_candidates(
+            normalized,
+            source_file=path.name,
+            source_file_rel=path.name,
+            blocked_spans=[],
+            aux_label_to_number={},
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["display_numbers"], ["1.1"])
+
+    def test_equation_aliases_create_equation_candidates(self) -> None:
+        tex = (
+            "\\newcommand{\\be}{\\begin{equation}}\n"
+            "\\newcommand{\\ee}{\\end{equation}}\n"
+            "\\be\\label{eq:alias}\\tag{3.2}x=y\\ee\n"
+        )
+        path = Path("paper.tex")
+        normalized = normalize_latex_structure_aliases(tex)
+        candidates = extract_equation_candidates(
+            normalized,
+            source_file=path.name,
+            source_file_rel=path.name,
+            blocked_spans=[],
+            aux_label_to_number={},
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["latex_labels"], ["eq:alias"])
+        self.assertEqual(candidates[0]["display_numbers"], ["3.2"])
+
+    def test_equation_aliases_inside_definitions_are_not_registered(self) -> None:
+        tex = (
+            "\\newcommand{\\be}{\\begin{equation}}\n"
+            "\\newcommand{\\ee}{\\end{equation}}\n"
+            "\\newcommand{\\fakeeq}{\\be\\tag{9.9}x=y\\ee}\n"
+            "\\be\\tag{1.1}a=b\\ee\n"
+        )
+        path = Path("paper.tex")
+        normalized = normalize_latex_structure_aliases(tex)
+        candidates = extract_equation_candidates(
+            normalized,
+            source_file=path.name,
+            source_file_rel=path.name,
+            blocked_spans=[],
+            aux_label_to_number={},
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["display_numbers"], ["1.1"])
 
     def test_eqref_to_equation_inside_statement_links_to_statement(self) -> None:
         tex = (

@@ -6,6 +6,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DOC_PROCESSING_ROOT = PROJECT_ROOT / "doc_processing"
+TESTS_ROOT = PROJECT_ROOT / "tests"
 PIPELINE_ROOT = DOC_PROCESSING_ROOT / "research_pipeline"
 LATEX_UTILS_ROOT = DOC_PROCESSING_ROOT / "latex_utils"
 APP_ROOT = PROJECT_ROOT / "app"
@@ -26,6 +27,15 @@ def _iter_non_research_doc_processing_python_files() -> list[Path]:
 
 def _iter_app_python_files() -> list[Path]:
     return sorted(path for path in APP_ROOT.rglob("*.py") if path.is_file())
+
+
+def _iter_repo_python_files() -> list[Path]:
+    return sorted(
+        path
+        for root in (DOC_PROCESSING_ROOT, TESTS_ROOT)
+        for path in root.rglob("*.py")
+        if path.is_file()
+    )
 
 
 def _relative_path(path: Path) -> str:
@@ -182,4 +192,27 @@ def test_latex_utils_does_not_depend_on_pipeline_modules() -> None:
 
     assert not violations, (
         "latex_utils must not depend on pipeline modules:\n" + "\n".join(violations)
+    )
+
+
+def test_removed_latex_utils_shim_imports_are_forbidden() -> None:
+    legacy_modules = {
+        "doc_processing.latex_utils.bibliography",
+        "doc_processing.latex_utils.core",
+        "doc_processing.latex_utils.environment_discovery",
+        "doc_processing.latex_utils.grammar",
+        "doc_processing.latex_utils.label_classification",
+        "doc_processing.latex_utils.latex_structure",
+        "doc_processing.latex_utils.reference_expansion",
+        "doc_processing.latex_utils.reference_mentions",
+        "doc_processing.latex_utils.reference_normalization",
+        "doc_processing.latex_utils.reference_parsing",
+        "doc_processing.latex_utils.reference_semantics",
+        "doc_processing.latex_utils.statement_text",
+        "doc_processing.latex_utils.tex_normalization",
+    }
+    violations = _collect_forbidden_imports(_iter_repo_python_files(), legacy_modules)
+
+    assert not violations, (
+        "Removed latex_utils shim imports are forbidden:\n" + "\n".join(violations)
     )

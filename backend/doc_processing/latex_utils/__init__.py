@@ -1,19 +1,11 @@
 """Shared LaTeX normalization and reference parsing helpers."""
 
-from .core import (
-    ABSOLUTE_TYPE_GROUP,
-    BIBITEM_RE,
-    CITE_COMMAND_RE,
-    LABEL_RE,
-    REF_COMMAND_RE,
-    ReferencePolicy,
-    STATEMENT_ENVIRONMENTS,
-    TYPE_ALIASES,
-    build_reference_policy,
-)
-from .bibliography import extract_bibliography_registry
-from .environment_discovery import discover_statement_environments
-from .label_classification import (
+from .references.commands import BIBITEM_RE, CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from .references.policy import ReferencePolicy, build_reference_policy
+from .statements.types import ABSOLUTE_TYPE_GROUP, STATEMENT_ENVIRONMENTS, TYPE_ALIASES
+from .references.bibliography import extract_bibliography_registry
+from .statements.discovery import discover_statement_environments
+from .references.labels import (
     FIGURE_CONTEXT_RE,
     ITEM_CONTEXT_RE,
     NON_MATH_LABEL_PREFIXES,
@@ -24,19 +16,21 @@ from .label_classification import (
     infer_non_math_label_reason,
     parse_typed_label_suffix,
 )
-from .reference_normalization import (
+from .references.normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
 )
-from .reference_mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
-from .reference_expansion import expand_grouped_reference, split_grouped_reference_units
-from .tex_normalization import (
+from .references.mentions import TEXTUAL_LABEL_TOKEN, extract_references_from_text
+from .references.expansion import (
+    expand_grouped_reference,
+    split_grouped_reference_units,
+)
+from .syntax.text import (
     LATEX_COMMAND_TOKEN_MAP,
-    has_unescaped_comment,
-    is_position_commented,
+    RE,
     join_spaced_letters,
     normalize_latex_text,
     normalize_operators,
@@ -47,15 +41,20 @@ from .tex_normalization import (
     strip_remaining_latex,
     unwrap_format_commands,
 )
-from .statement_text import (
+from .syntax.comments import has_unescaped_comment, is_position_commented
+from .statements.proof import (
     extract_trailing_proof,
     extract_trailing_proof_with_offset,
     find_first_proof_marker,
-    normalize_shorthand_env_endings,
     split_statement_and_proof,
     split_statement_and_proof_with_offset,
 )
-from .reference_parsing import (
+from .statements.aliases import (
+    expand_environment_aliases,
+    normalize_latex_structure_aliases,
+)
+from .statements.shorthand import normalize_shorthand_env_endings
+from .references.parsing import (
     extract_citation_items,
     extract_citation_token,
     extract_locator_from_citation_group,
@@ -69,7 +68,7 @@ from .reference_parsing import (
     parse_sub_locator,
     should_skip_semantic_citation_parse,
 )
-from .reference_semantics import (
+from .references.semantics import (
     enrich_reference_classification,
     expand_reference_variants,
     merge_citation_items,
@@ -101,6 +100,7 @@ __all__ = [
     "extract_locator_from_citation_group",
     "extract_references_from_text",
     "expand_grouped_reference",
+    "expand_environment_aliases",
     "expand_reference_variants",
     "extract_trailing_proof",
     "extract_trailing_proof_with_offset",
@@ -111,6 +111,7 @@ __all__ = [
     "normalize_label_canonical",
     "normalize_label_verbatim",
     "normalize_latex_text",
+    "normalize_latex_structure_aliases",
     "normalize_operators",
     "normalize_shorthand_env_endings",
     "normalize_reference_label_canonical",
@@ -126,6 +127,7 @@ __all__ = [
     "parse_sub_locator",
     "REF_COMMAND_RE",
     "LATEX_COMMAND_TOKEN_MAP",
+    "RE",
     "has_unescaped_comment",
     "is_position_commented",
     "join_spaced_letters",

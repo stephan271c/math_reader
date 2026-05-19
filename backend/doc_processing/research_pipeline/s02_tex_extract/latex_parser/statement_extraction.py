@@ -2,23 +2,35 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils.core import LABEL_RE
-from doc_processing.latex_utils.environment_discovery import ALL_ENV_NAMES, ENV_TO_TYPE
-from doc_processing.latex_utils.reference_normalization import (
+from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_verbatim,
 )
-from doc_processing.latex_utils.statement_text import (
-    extract_trailing_proof_with_offset,
-    is_position_commented,
+from doc_processing.latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
-    normalize_shorthand_env_endings,
+)
+from doc_processing.latex_utils.statements.proof import (
+    extract_trailing_proof_with_offset,
     split_statement_and_proof_with_offset,
+)
+from doc_processing.latex_utils.statements.aliases import (
+    normalize_latex_structure_aliases,
+)
+from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
+from doc_processing.latex_utils.syntax.comments import is_position_commented
+from doc_processing.latex_utils.syntax.environments import (
+    LatexEnvironmentSpan,
+    scan_latex_document,
+)
+from doc_processing.latex_utils.syntax.spans import (
+    is_position_in_spans,
+    mask_spans,
+    only_whitespace_or_comments,
 )
 
 
@@ -33,25 +45,16 @@ def parse_statements(
 ) -> list[dict]:
     """Parse all mathematical statements from LaTeX content."""
     statements: list[dict[str, Any]] = []
-    normalized = (
-        normalized_content
-        if normalized_content is not None
-        else normalize_shorthand_env_endings(tex_content)
-    )
-
     active_env_names = (
         statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
     )
     active_env_to_type = (
         statement_env_to_type if statement_env_to_type is not None else ENV_TO_TYPE
     )
-    env_pattern = "|".join(re.escape(name) for name in active_env_names)
-    pattern = re.compile(
-        r"\\begin\{(" + env_pattern + r")(\*?)\}"
-        r"(?:\s*\[[^\]]*\])?"
-        r"(.*?)"
-        r"\\end\{\1\2\}",
-        re.DOTALL | re.IGNORECASE,
+    normalized = (
+        normalized_content
+        if normalized_content is not None
+        else normalize_latex_structure_aliases(tex_content, active_env_names)
     )
 
     _, line_positions_index = line_positions(normalized)
@@ -68,25 +71,77 @@ def parse_statements(
             return True
         return all(line.strip().startswith("%") for line in non_empty_lines)
 
-    matches = list(pattern.finditer(normalized))
-    canonical_source_file_rel = source_file_rel or tex_file.name
-    for idx, match in enumerate(matches):
-        env_name = match.group(1).lower()
-        content_raw = match.group(3)
-        content = content_raw.strip()
-
-        if is_position_commented(normalized, match.start()):
+    active_env_lookup = {env_name.lower() for env_name in active_env_names}
+    scan = scan_latex_document(normalized, [*active_env_lookup, "proof"])
+    matches: list[LatexEnvironmentSpan] = []
+    for env in scan.environments:
+        env_name = env.base_name
+        if env_name not in active_env_lookup:
+            continue
+        content = env.body(normalized).strip()
+        if is_position_in_spans(scan.blocked_spans, env.start):
+            continue
+        if is_position_commented(normalized, env.start):
             continue
         if is_commented_out(content):
             continue
+        matches.append(env)
+
+    proof_envs = [
+        env
+        for env in scan.environments
+        if env.base_name == "proof"
+        and not is_position_in_spans(scan.blocked_spans, env.start)
+        and not is_position_commented(normalized, env.start)
+    ]
+
+    def relative_ignored_spans(start: int, end: int) -> list[tuple[int, int]]:
+        return [
+            (max(span_start, start) - start, min(span_end, end) - start)
+            for span_start, span_end in scan.blocked_spans
+            if span_start < end and span_end > start
+        ]
+
+    def find_trailing_proof_env(start: int, end: int) -> LatexEnvironmentSpan | None:
+        for proof_env in proof_envs:
+            if proof_env.start < start:
+                continue
+            if proof_env.start >= end:
+                return None
+            if any(
+                start < candidate.start < proof_env.end
+                for candidate in matches
+                if candidate.start != start
+            ):
+                return None
+            prefix = normalized[start : proof_env.start]
+            ignored_spans = relative_ignored_spans(start, proof_env.start)
+            if only_whitespace_or_comments(mask_spans(prefix, ignored_spans)):
+                return proof_env
+            return None
+        return None
+
+    canonical_source_file_rel = source_file_rel or tex_file.name
+    for idx, match in enumerate(matches):
+        env_name = match.base_name
+        content_raw = match.body(normalized)
+        content = content_raw.strip()
+        leading_trim = len(content_raw) - len(content_raw.lstrip())
+        content_abs_start = match.body_start + leading_trim
+        content_abs_end = content_abs_start + len(content)
 
         statement_type = active_env_to_type.get(env_name, env_name)
 
-        line_num = get_line_number(match.start())
-        line_end = get_line_number(match.end())
+        line_num = get_line_number(match.start)
+        line_end = get_line_number(match.end)
 
         statement_text, proof_text, inline_proof_offset = (
-            split_statement_and_proof_with_offset(content)
+            split_statement_and_proof_with_offset(
+                content,
+                ignored_spans=relative_ignored_spans(
+                    content_abs_start, content_abs_end
+                ),
+            )
         )
         statement_labels = [
             label
@@ -104,23 +159,32 @@ def parse_statements(
         trailing_proof_span: tuple[int, int] | None = None
         if proof_text is None:
             next_start = (
-                matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized)
+                matches[idx + 1].start if idx + 1 < len(matches) else len(normalized)
             )
-            trailing_segment = normalized[match.end() : next_start]
-            trailing_proof, trailing_cut = extract_trailing_proof_with_offset(
-                trailing_segment
-            )
-            if trailing_proof is not None and trailing_cut is not None:
-                proof_text = trailing_proof
-                proof_abs_start = match.end() + trailing_cut
+            proof_env = find_trailing_proof_env(match.end, next_start)
+            if proof_env is not None:
+                proof_text = proof_env.source(normalized).strip()
                 trailing_proof_span = (
-                    proof_abs_start,
-                    proof_abs_start + len(trailing_proof),
+                    proof_env.start,
+                    proof_env.end,
                 )
+            else:
+                trailing_segment = normalized[match.end : next_start]
+                trailing_proof, trailing_cut = extract_trailing_proof_with_offset(
+                    trailing_segment,
+                    ignored_spans=relative_ignored_spans(match.end, next_start),
+                )
+                if trailing_proof is not None and trailing_cut is not None:
+                    proof_text = trailing_proof
+                    proof_abs_start = match.end + trailing_cut
+                    trailing_proof_span = (
+                        proof_abs_start,
+                        proof_abs_start + len(trailing_proof),
+                    )
 
         proof_span: tuple[int, int] | None = None
         if inline_proof_offset is not None and proof_text is not None:
-            proof_abs_start = match.start(3) + inline_proof_offset
+            proof_abs_start = match.body_start + leading_trim + inline_proof_offset
             proof_span = (proof_abs_start, proof_abs_start + len(proof_text))
         elif trailing_proof_span is not None:
             proof_span = trailing_proof_span
@@ -134,7 +198,7 @@ def parse_statements(
                 "source_file": tex_file.name,
                 "source_file_rel": canonical_source_file_rel,
                 "line_number": line_num,
-                "_statement_span": (match.start(), match.end()),
+                "_statement_span": (match.start, match.end),
                 "_statement_line_span": (line_num, line_end),
                 "_proof_span": proof_span,
                 "_all_labels": all_labels,

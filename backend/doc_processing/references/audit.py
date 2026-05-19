@@ -7,27 +7,28 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from doc_processing.latex_utils.core import ABSOLUTE_TYPE_GROUP, ReferencePolicy
-from doc_processing.latex_utils.grammar import BRACKET_GROUP_RE
-from doc_processing.latex_utils.reference_normalization import (
-    normalize_reference_label_canonical as normalize_reference_label,
-    normalize_type,
-)
-from doc_processing.latex_utils.reference_expansion import expand_grouped_reference
-from doc_processing.latex_utils.reference_mentions import (
+from doc_processing.latex_utils.references.expansion import expand_grouped_reference
+from doc_processing.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
     extract_references_from_text,
 )
-from doc_processing.latex_utils.reference_parsing import (
+from doc_processing.latex_utils.references.normalization import (
+    normalize_reference_label_canonical as normalize_reference_label,
+    normalize_type,
+)
+from doc_processing.latex_utils.references.parsing import (
+    BRACKET_GROUP_RE,
     extract_citation_token,
     parse_absolute_reference,
     parse_citation_groups,
 )
-from doc_processing.latex_utils.reference_semantics import (
+from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.latex_utils.references.semantics import (
     enrich_reference_classification,
     merge_citation_items,
     parse_citation_statement_details,
 )
+from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 
 TYPE_TRAILING_SEGMENT_RE = re.compile(
     rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",

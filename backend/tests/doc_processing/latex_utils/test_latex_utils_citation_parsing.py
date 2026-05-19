@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from doc_processing.latex_utils.reference_parsing import (
+from doc_processing.latex_utils.references.parsing import (
     extract_citation_items,
     extract_citation_token,
     extract_locator_from_citation_group,

@@ -5,14 +5,12 @@ import unicodedata
 from collections import Counter, defaultdict
 from typing import Any
 
-from doc_processing.latex_utils.core import REF_COMMAND_RE
-from doc_processing.latex_utils.reference_normalization import (
-    normalize_reference_label_canonical,
-    normalize_type,
-)
-from doc_processing.latex_utils.reference_parsing import (
+from doc_processing.latex_utils import (
+    REF_COMMAND_RE,
     extract_citation_items,
     extract_locator_from_citation_group,
+    normalize_reference_label_canonical,
+    normalize_type,
     parse_absolute_reference,
     parse_citation_groups,
     parse_equation_labels,

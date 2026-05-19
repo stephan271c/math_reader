@@ -17,24 +17,26 @@ __all__ = [
     "extract_equation_candidates",
     "extract_references_from_text",
     "link_references",
+    "normalize_latex_structure_aliases",
     "normalize_shorthand_env_endings",
     "parse_statements",
 ]
 
 _EXPORT_MODULES = {
-    "ReferencePolicy": "doc_processing.latex_utils.core",
-    "build_reference_policy": "doc_processing.latex_utils.core",
+    "ReferencePolicy": "doc_processing.latex_utils",
+    "build_reference_policy": "doc_processing.latex_utils",
     "build_global_label_index": ".label_index",
     "_collect_blocked_spans": ".statement_extraction",
     "_strip_internal_statement_fields": ".cleanup",
     "collect_non_math_label_objects": ".non_math_labels",
     "collect_non_math_label_scopes": ".non_math_labels",
-    "discover_statement_environments": "doc_processing.latex_utils.environment_discovery",
-    "extract_bibliography_registry": "doc_processing.latex_utils.bibliography",
+    "discover_statement_environments": "doc_processing.latex_utils",
+    "extract_bibliography_registry": "doc_processing.latex_utils",
     "extract_equation_candidates": ".equation_candidates",
-    "extract_references_from_text": "doc_processing.latex_utils.reference_mentions",
+    "extract_references_from_text": "doc_processing.latex_utils",
     "link_references": ".reference_linking",
-    "normalize_shorthand_env_endings": "doc_processing.latex_utils.statement_text",
+    "normalize_latex_structure_aliases": "doc_processing.latex_utils",
+    "normalize_shorthand_env_endings": "doc_processing.latex_utils",
     "parse_statements": ".statement_extraction",
 }
 

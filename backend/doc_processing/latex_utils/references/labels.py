@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .reference_normalization import normalize_reference_label_canonical, normalize_type
+from .normalization import normalize_reference_label_canonical, normalize_type
 
 FIGURE_CONTEXT_RE = re.compile(
     r"\\begin\{figure\*?\}|\\caption\{|\\includegraphics", re.IGNORECASE

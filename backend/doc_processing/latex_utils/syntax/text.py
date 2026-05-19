@@ -7,6 +7,8 @@ import unicodedata
 from collections.abc import Callable
 from typing import Any
 
+from .comments import has_unescaped_comment, is_position_commented
+
 LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
     "alpha": "alpha",
     "beta": "beta",
@@ -72,26 +74,6 @@ def join_spaced_letters(match: re.Match[str]) -> str:
 
 def strip_latex_comments(text: str) -> str:
     return "\n".join(RE["latex_comment"].sub(" ", line) for line in text.splitlines())
-
-
-def has_unescaped_comment(text: str) -> bool:
-    for idx, ch in enumerate(text):
-        if ch != "%":
-            continue
-        backslashes = 0
-        scan = idx - 1
-        while scan >= 0 and text[scan] == "\\":
-            backslashes += 1
-            scan -= 1
-        if backslashes % 2 == 0:
-            return True
-    return False
-
-
-def is_position_commented(text: str, pos: int) -> bool:
-    line_start = text.rfind("\n", 0, pos) + 1
-    prefix = text[line_start:pos]
-    return has_unescaped_comment(prefix)
 
 
 def strip_citations_and_refs(text: str) -> str:
