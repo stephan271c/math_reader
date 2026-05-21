@@ -2,8 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  createDocumentChatAnchor,
+  deleteDocumentChatAnchor,
+  listDocumentChatAnchors,
   resolveDocumentSelection,
   retryDocumentOcr,
+  saveAnnotatedDocumentPdf,
   uploadProjectDocument,
 } from "./backend-api";
 
@@ -201,6 +205,121 @@ test("resolveDocumentSelection posts selection geometry to resolve endpoint", as
       text: "raw text",
     });
     assert.equal(result.text, "resolved markdown");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("saveAnnotatedDocumentPdf uploads a PDF multipart payload", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({
+      document_id: "doc-1",
+      annotation_revision: 1,
+      annotated_pdf_sha256: "a".repeat(64),
+      has_annotated_pdf: true,
+    });
+  };
+
+  try {
+    const file = new File(["%PDF-1.4 annotated"], "paper.pdf", {
+      type: "application/pdf",
+    });
+    const metadata = await saveAnnotatedDocumentPdf(
+      "http://api.test",
+      "doc-1",
+      file,
+    );
+
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/pdf/annotated",
+    );
+    assert.equal(calls[0].method, "PUT");
+    assert.ok(calls[0].formData instanceof FormData);
+    assert.equal((calls[0].formData.get("file") as File).name, "paper.pdf");
+    assert.equal(metadata.annotation_revision, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("document chat anchor helpers create and list anchors", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    if ((await requestFrom(input)).method === "GET") {
+      return jsonResponse([]);
+    }
+    return jsonResponse({
+      id: "anchor-1",
+      document_id: "doc-1",
+      thread_id: "thread-1",
+      message_id: "message-1",
+      selected_text: "selected text",
+      pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+      source_offsets: { start: 1, end: 4 },
+      sentence_indices: [0],
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+  };
+
+  try {
+    await createDocumentChatAnchor("http://api.test", "doc-1", {
+      thread_id: "thread-1",
+      message_id: "message-1",
+      selected_text: "selected text",
+      pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+      source_offsets: { start: 1, end: 4 },
+      sentence_indices: [0],
+    });
+    await listDocumentChatAnchors("http://api.test", "doc-1");
+
+    assert.equal(calls[0].method, "POST");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/chat-anchors",
+    );
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
+      thread_id: "thread-1",
+      message_id: "message-1",
+      selected_text: "selected text",
+      pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+      source_offsets: { start: 1, end: 4 },
+      sentence_indices: [0],
+    });
+    assert.equal(calls[1].method, "GET");
+    assert.equal(
+      calls[1].url,
+      "http://api.test/api/v1/documents/doc-1/chat-anchors",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("deleteDocumentChatAnchor sends document-scoped delete request", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    await deleteDocumentChatAnchor("http://api.test", "doc-1", "anchor-1");
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "DELETE");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/chat-anchors/anchor-1",
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

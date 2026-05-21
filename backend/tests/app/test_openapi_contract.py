@@ -29,11 +29,35 @@ def test_openapi_uses_stable_operation_ids(app) -> None:
         ("get", "/api/v1/documents"): "listDocuments",
         ("get", "/api/v1/documents/{document_id}"): "getDocument",
         ("get", "/api/v1/documents/{document_id}/pdf"): "getDocumentPdf",
+        (
+            "get",
+            "/api/v1/documents/{document_id}/pdf/original",
+        ): "getOriginalDocumentPdf",
+        (
+            "put",
+            "/api/v1/documents/{document_id}/pdf/annotated",
+        ): "saveAnnotatedDocumentPdf",
+        (
+            "delete",
+            "/api/v1/documents/{document_id}/pdf/annotated",
+        ): "resetAnnotatedDocumentPdf",
         ("post", "/api/v1/documents/{document_id}/ocr/retry"): "retryDocumentOcr",
         (
             "post",
             "/api/v1/documents/{document_id}/selection/resolve",
         ): "resolveDocumentSelection",
+        (
+            "get",
+            "/api/v1/documents/{document_id}/chat-anchors",
+        ): "listDocumentChatAnchors",
+        (
+            "post",
+            "/api/v1/documents/{document_id}/chat-anchors",
+        ): "createDocumentChatAnchor",
+        (
+            "delete",
+            "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}",
+        ): "deleteDocumentChatAnchor",
         ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
         (
             "post",
@@ -70,6 +94,13 @@ def test_openapi_documents_binary_pdf_response(app) -> None:
         "type": "string",
         "format": "binary",
     }
+
+    original_content = _operation(
+        schema,
+        "/api/v1/documents/{document_id}/pdf/original",
+        "get",
+    )["responses"]["200"]["content"]
+    assert original_content == content
 
 
 def test_openapi_documents_chat_stream_responses(app) -> None:

@@ -15,11 +15,11 @@ export function AppWorkspace() {
       <ProjectProvider>
         <SelectionProvider>
           <ThreadProvider>
-            <StreamProvider>
-              <PdfViewerProvider>
+            <PdfViewerProvider>
+              <StreamProvider>
                 <ReaderWorkspace />
-              </PdfViewerProvider>
-            </StreamProvider>
+              </StreamProvider>
+            </PdfViewerProvider>
           </ThreadProvider>
         </SelectionProvider>
       </ProjectProvider>

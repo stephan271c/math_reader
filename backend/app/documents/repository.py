@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import hashlib
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from app.documents.models import Document, DocumentArtifact
+from app.chat.models import ChatMessage, ChatThread
+from app.documents.models import Document, DocumentArtifact, DocumentChatAnchor
 from app.documents.enums import DocumentStatus
 from app.projects.models import ProjectDocument
 
@@ -136,6 +138,29 @@ class DocumentsRepository:
         await self.session.refresh(artifact)
         return artifact
 
+    async def store_annotated_pdf(
+        self,
+        *,
+        document_id: UUID,
+        annotated_pdf: bytes,
+    ) -> DocumentArtifact:
+        artifact = await self.get_or_create_artifact(document_id)
+        artifact.annotated_pdf = annotated_pdf
+        artifact.annotated_pdf_sha256 = hashlib.sha256(annotated_pdf).hexdigest()
+        artifact.annotation_revision += 1
+        await self.session.flush()
+        await self.session.refresh(artifact)
+        return artifact
+
+    async def clear_annotated_pdf(self, *, document_id: UUID) -> DocumentArtifact:
+        artifact = await self.get_or_create_artifact(document_id)
+        artifact.annotated_pdf = None
+        artifact.annotated_pdf_sha256 = None
+        artifact.annotation_revision += 1
+        await self.session.flush()
+        await self.session.refresh(artifact)
+        return artifact
+
     async def store_statement_pipeline_result(
         self,
         *,
@@ -191,3 +216,61 @@ class DocumentsRepository:
             )
         )
         return list(result.all())
+
+    async def get_thread(self, thread_id: UUID) -> ChatThread | None:
+        return await self.session.get(ChatThread, thread_id)
+
+    async def get_thread_message(
+        self, *, thread_id: UUID, message_id: UUID
+    ) -> ChatMessage | None:
+        return await self.session.scalar(
+            select(ChatMessage).where(
+                ChatMessage.id == message_id,
+                ChatMessage.thread_id == thread_id,
+            )
+        )
+
+    async def create_chat_anchor(
+        self,
+        *,
+        document_id: UUID,
+        thread_id: UUID,
+        message_id: UUID | None,
+        selected_text: str | None,
+        pages_json: list[dict[str, Any]],
+        source_offsets_json: dict[str, Any] | None,
+        sentence_indices_json: list[int] | None,
+    ) -> DocumentChatAnchor:
+        anchor = DocumentChatAnchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=message_id,
+            selected_text=selected_text,
+            pages_json=pages_json,
+            source_offsets_json=source_offsets_json,
+            sentence_indices_json=sentence_indices_json,
+        )
+        self.session.add(anchor)
+        await self.session.flush()
+        await self.session.refresh(anchor)
+        return anchor
+
+    async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
+        result = await self.session.scalars(
+            select(DocumentChatAnchor)
+            .where(DocumentChatAnchor.document_id == document_id)
+            .order_by(DocumentChatAnchor.created_at.asc())
+        )
+        return list(result.all())
+
+    async def get_chat_anchor(self, anchor_id: UUID) -> DocumentChatAnchor | None:
+        return await self.session.get(DocumentChatAnchor, anchor_id)
+
+    async def delete_chat_anchor(self, *, document_id: UUID, anchor_id: UUID) -> None:
+        await self.session.execute(
+            delete(DocumentChatAnchor).where(
+                DocumentChatAnchor.id == anchor_id,
+                DocumentChatAnchor.document_id == document_id,
+            )
+        )
+        await self.session.flush()

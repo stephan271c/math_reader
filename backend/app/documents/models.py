@@ -33,6 +33,9 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingString(255), nullable=True
     )
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    # SHA-256 of the immutable original upload. Display/annotation copies must
+    # not update this value because OCR/RAG provenance and duplicate detection
+    # are tied to the original bytes only.
     checksum_sha256: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(DocumentStatus, native_enum=False),
@@ -62,6 +65,10 @@ class DocumentArtifact(TimestampMixin, Base):
         primary_key=True,
     )
     source_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    annotated_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    annotated_pdf_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
     ocr_markdown: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
     ocr_blocks_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(
         NulStrippingJSON(),
@@ -84,5 +91,37 @@ class DocumentArtifact(TimestampMixin, Base):
         nullable=True,
     )
     artifact_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    annotation_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")
+
+
+class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "document_chat_anchors"
+    __table_args__ = (
+        Index("ix_document_chat_anchors_document_id", "document_id"),
+        Index("ix_document_chat_anchors_thread_id", "thread_id"),
+    )
+
+    document_id: Mapped[object] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    thread_id: Mapped[object] = mapped_column(
+        ForeignKey("chat_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[object | None] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    selected_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    pages_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        NulStrippingJSON(), nullable=False
+    )
+    source_offsets_json: Mapped[dict[str, Any] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
+    sentence_indices_json: Mapped[list[int] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )

@@ -19,6 +19,7 @@ import {
   streamChatRun,
   type ChatUiMessageStream,
 } from "@/lib/chat-api";
+import { createDocumentChatAnchor as createDocumentChatAnchorForApi } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import {
@@ -29,6 +30,7 @@ import {
 } from "@/lib/chat-stream-state";
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
+import { usePdfViewer } from "./PdfViewer";
 
 export type StateType = {
   messages: Message[];
@@ -73,6 +75,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const [threadId, setThreadId] = useQueryState("threadId");
   const { apiUrl, projectId } = useProject();
   const { getThreads, setThreads } = useThreads();
+  const { refreshDocumentChatAnchors } = usePdfViewer();
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -203,12 +206,37 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           humanMessage.id,
           signal,
         );
+        if (context.selection && humanMessage.id) {
+          createDocumentChatAnchorForApi(
+            apiUrl,
+            context.selection.document_id,
+            {
+              thread_id: activeThreadId,
+              message_id: humanMessage.id,
+              selected_text: context.selection.text,
+              pages: context.selection.pages,
+              source_offsets: context.selection.source_offsets ?? null,
+              sentence_indices: context.selection.sentence_indices ?? null,
+            },
+          )
+            .then(() => refreshDocumentChatAnchors(context.selection!.document_id))
+            .catch((error) => {
+              const message =
+                error instanceof Error
+                  ? error.message
+                  : "Unable to create chat anchor.";
+              toast.warning("Chat anchor was not saved", {
+                description: message,
+              });
+            });
+        }
         return { source, threadId: activeThreadId };
       });
     },
     [
       apiUrl,
       projectId,
+      refreshDocumentChatAnchors,
       runStreamingRequest,
       setThreadId,
       threadId,

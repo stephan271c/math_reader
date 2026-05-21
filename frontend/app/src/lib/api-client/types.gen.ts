@@ -5,6 +5,16 @@ export type ClientOptions = {
 };
 
 /**
+ * Body_saveAnnotatedDocumentPdf
+ */
+export type BodySaveAnnotatedDocumentPdf = {
+    /**
+     * File
+     */
+    file: Blob | File;
+};
+
+/**
  * Body_uploadProjectDocument
  */
 export type BodyUploadProjectDocument = {
@@ -241,6 +251,108 @@ export type ChatThreadUpdate = {
      * Title
      */
     title?: string | null;
+};
+
+/**
+ * DocumentAnnotationMetadata
+ */
+export type DocumentAnnotationMetadata = {
+    /**
+     * Annotated Pdf Sha256
+     */
+    annotated_pdf_sha256?: string | null;
+    /**
+     * Annotation Revision
+     */
+    annotation_revision: number;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Has Annotated Pdf
+     */
+    has_annotated_pdf: boolean;
+};
+
+/**
+ * DocumentChatAnchorCreate
+ */
+export type DocumentChatAnchorCreate = {
+    /**
+     * Message Id
+     */
+    message_id?: string | null;
+    /**
+     * Pages
+     */
+    pages: Array<SelectionPageRequest>;
+    /**
+     * Selected Text
+     */
+    selected_text?: string | null;
+    /**
+     * Sentence Indices
+     */
+    sentence_indices?: Array<number> | null;
+    /**
+     * Source Offsets
+     */
+    source_offsets?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+};
+
+/**
+ * DocumentChatAnchorRead
+ */
+export type DocumentChatAnchorRead = {
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Message Id
+     */
+    message_id: string | null;
+    /**
+     * Pages
+     */
+    pages: Array<SelectionPageRequest>;
+    /**
+     * Selected Text
+     */
+    selected_text: string | null;
+    /**
+     * Sentence Indices
+     */
+    sentence_indices?: Array<number> | null;
+    /**
+     * Source Offsets
+     */
+    source_offsets?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
 };
 
 /**
@@ -797,6 +909,102 @@ export type GetDocumentResponses = {
 
 export type GetDocumentResponse = GetDocumentResponses[keyof GetDocumentResponses];
 
+export type ListDocumentChatAnchorsData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/chat-anchors';
+};
+
+export type ListDocumentChatAnchorsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListDocumentChatAnchorsError = ListDocumentChatAnchorsErrors[keyof ListDocumentChatAnchorsErrors];
+
+export type ListDocumentChatAnchorsResponses = {
+    /**
+     * Response Listdocumentchatanchors
+     *
+     * Successful Response
+     */
+    200: Array<DocumentChatAnchorRead>;
+};
+
+export type ListDocumentChatAnchorsResponse = ListDocumentChatAnchorsResponses[keyof ListDocumentChatAnchorsResponses];
+
+export type CreateDocumentChatAnchorData = {
+    body: DocumentChatAnchorCreate;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/chat-anchors';
+};
+
+export type CreateDocumentChatAnchorErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateDocumentChatAnchorError = CreateDocumentChatAnchorErrors[keyof CreateDocumentChatAnchorErrors];
+
+export type CreateDocumentChatAnchorResponses = {
+    /**
+     * Successful Response
+     */
+    201: DocumentChatAnchorRead;
+};
+
+export type CreateDocumentChatAnchorResponse = CreateDocumentChatAnchorResponses[keyof CreateDocumentChatAnchorResponses];
+
+export type DeleteDocumentChatAnchorData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+        /**
+         * Anchor Id
+         */
+        anchor_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/chat-anchors/{anchor_id}';
+};
+
+export type DeleteDocumentChatAnchorErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteDocumentChatAnchorError = DeleteDocumentChatAnchorErrors[keyof DeleteDocumentChatAnchorErrors];
+
+export type DeleteDocumentChatAnchorResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteDocumentChatAnchorResponse = DeleteDocumentChatAnchorResponses[keyof DeleteDocumentChatAnchorResponses];
+
 export type RetryDocumentOcrData = {
     /**
      * Extraction Config
@@ -859,6 +1067,96 @@ export type GetDocumentPdfResponses = {
 };
 
 export type GetDocumentPdfResponse = GetDocumentPdfResponses[keyof GetDocumentPdfResponses];
+
+export type ResetAnnotatedDocumentPdfData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/pdf/annotated';
+};
+
+export type ResetAnnotatedDocumentPdfErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResetAnnotatedDocumentPdfError = ResetAnnotatedDocumentPdfErrors[keyof ResetAnnotatedDocumentPdfErrors];
+
+export type ResetAnnotatedDocumentPdfResponses = {
+    /**
+     * Successful Response
+     */
+    200: DocumentAnnotationMetadata;
+};
+
+export type ResetAnnotatedDocumentPdfResponse = ResetAnnotatedDocumentPdfResponses[keyof ResetAnnotatedDocumentPdfResponses];
+
+export type SaveAnnotatedDocumentPdfData = {
+    body: BodySaveAnnotatedDocumentPdf;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/pdf/annotated';
+};
+
+export type SaveAnnotatedDocumentPdfErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SaveAnnotatedDocumentPdfError = SaveAnnotatedDocumentPdfErrors[keyof SaveAnnotatedDocumentPdfErrors];
+
+export type SaveAnnotatedDocumentPdfResponses = {
+    /**
+     * Successful Response
+     */
+    200: DocumentAnnotationMetadata;
+};
+
+export type SaveAnnotatedDocumentPdfResponse = SaveAnnotatedDocumentPdfResponses[keyof SaveAnnotatedDocumentPdfResponses];
+
+export type GetOriginalDocumentPdfData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/pdf/original';
+};
+
+export type GetOriginalDocumentPdfErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetOriginalDocumentPdfError = GetOriginalDocumentPdfErrors[keyof GetOriginalDocumentPdfErrors];
+
+export type GetOriginalDocumentPdfResponses = {
+    /**
+     * Original uploaded PDF bytes.
+     */
+    200: Blob | File;
+};
+
+export type GetOriginalDocumentPdfResponse = GetOriginalDocumentPdfResponses[keyof GetOriginalDocumentPdfResponses];
 
 export type ResolveDocumentSelectionData = {
     body: SelectionResolveRequest;

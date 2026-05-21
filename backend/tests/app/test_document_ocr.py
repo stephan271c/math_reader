@@ -36,6 +36,7 @@ class _SuccessfulParser:
 
     def parse(self, path: str, save_layout_visualization: bool = False):
         assert Path(path).exists()
+        assert Path(path).read_bytes() == b"%PDF-1.4 fake"
         assert save_layout_visualization is False
         return _FakeParseResult(
             markdown_result="# Parsed OCR",
@@ -60,7 +61,9 @@ async def _seed_document(session_factory, document_id: UUID) -> None:
             status=DocumentStatus.ocr_pending,
         )
         artifact = DocumentArtifact(
-            document_id=document_id, source_pdf=b"%PDF-1.4 fake"
+            document_id=document_id,
+            source_pdf=b"%PDF-1.4 fake",
+            annotated_pdf=b"%PDF-1.4 annotated copy",
         )
         session.add(document)
         session.add(artifact)

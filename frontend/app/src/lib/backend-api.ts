@@ -1,13 +1,20 @@
 import {
+  createDocumentChatAnchor as createDocumentChatAnchorRequest,
   createProject as createProjectRequest,
+  deleteDocumentChatAnchor as deleteDocumentChatAnchorRequest,
   getDocumentPdf,
+  listDocumentChatAnchors as listDocumentChatAnchorsRequest,
   listProjectDocuments as listProjectDocumentsRequest,
   listProjects as listProjectsRequest,
   resolveDocumentSelection as resolveDocumentSelectionRequest,
   retryDocumentOcr as retryDocumentOcrRequest,
+  saveAnnotatedDocumentPdf as saveAnnotatedDocumentPdfRequest,
   uploadProjectDocument as uploadProjectDocumentRequest,
 } from "./api-client/sdk.gen";
 import type {
+  DocumentAnnotationMetadata,
+  DocumentChatAnchorCreate,
+  DocumentChatAnchorRead,
   DocumentRead,
   ExtractionPipelineConfig,
   ProjectRead,
@@ -16,6 +23,11 @@ import type {
 } from "./api-client/types.gen";
 
 export type { DocumentRead, ProjectRead };
+export type {
+  DocumentAnnotationMetadata,
+  DocumentChatAnchorCreate,
+  DocumentChatAnchorRead,
+};
 export type ExtractionPipelineSettings = {
   apiKey: string;
   model: string;
@@ -191,6 +203,63 @@ export async function getDocumentPdfBuffer(
   // typing. The generated schema type is Blob/File, but arrayBuffer parsing
   // returns ArrayBuffer at runtime.
   return data as unknown as ArrayBuffer;
+}
+
+export async function saveAnnotatedDocumentPdf(
+  apiUrl: string,
+  documentId: string,
+  file: File,
+): Promise<DocumentAnnotationMetadata> {
+  return withRequestError("Annotated PDF save failed", () =>
+    saveAnnotatedDocumentPdfRequest({
+      baseUrl: apiUrl,
+      body: { file },
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function listDocumentChatAnchors(
+  apiUrl: string,
+  documentId: string,
+): Promise<DocumentChatAnchorRead[]> {
+  return withRequestError("Failed to load chat anchors", () =>
+    listDocumentChatAnchorsRequest({
+      baseUrl: apiUrl,
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function createDocumentChatAnchor(
+  apiUrl: string,
+  documentId: string,
+  payload: DocumentChatAnchorCreate,
+): Promise<DocumentChatAnchorRead> {
+  return withRequestError("Failed to create chat anchor", () =>
+    createDocumentChatAnchorRequest({
+      baseUrl: apiUrl,
+      body: payload,
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function deleteDocumentChatAnchor(
+  apiUrl: string,
+  documentId: string,
+  anchorId: string,
+): Promise<void> {
+  await withRequestError("Failed to delete chat anchor", () =>
+    deleteDocumentChatAnchorRequest({
+      baseUrl: apiUrl,
+      path: { document_id: documentId, anchor_id: anchorId },
+      throwOnError: true,
+    }),
+  );
 }
 
 export async function resolveDocumentSelection(

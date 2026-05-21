@@ -6,6 +6,8 @@ export interface ViewerDocumentSnapshot {
   status: ViewerDocumentStatus;
   error: string | null;
   uploadStatus?: "uploading" | "synced" | "error";
+  annotationSaveStatus?: "idle" | "saving" | "saved" | "error";
+  annotationRevision?: number;
 }
 
 export interface ViewerState {
