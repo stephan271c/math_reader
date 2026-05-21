@@ -19,6 +19,7 @@ from doc_processing.references.resolver import (
     build_statement_registry,
     resolve_references,
 )
+from doc_processing.references.summary import build_reference_resolution_summary
 
 from .contracts import (
     _DEFAULT_CHUNK_LIMIT,
@@ -285,116 +286,6 @@ def _attach_statement_regions(
     return highlighted_count
 
 
-def _build_resolution_summary(
-    *,
-    document_id: str,
-    parts_processed: int,
-    parts_skipped: int,
-    statements: list[dict[str, Any]],
-    stats: dict[str, Any],
-    bbox_index: dict[str, Any] | None,
-) -> dict[str, Any]:
-    absolute_total = stats["absolute_references_total"]
-    references_total = stats["references_total"]
-    resolution_rate = (
-        round(stats["absolute_references_resolved"] / absolute_total, 6)
-        if absolute_total
-        else 0.0
-    )
-    analysis_success_rate = (
-        round(stats["analysis_success_total"] / references_total, 6)
-        if references_total
-        else 0.0
-    )
-    analysis_citation_rate = (
-        round(stats["analysis_citation_total"] / references_total, 6)
-        if references_total
-        else 0.0
-    )
-    analysis_failure_rate = (
-        round(stats["analysis_failure_total"] / references_total, 6)
-        if references_total
-        else 0.0
-    )
-    analysis_by_kind_summary: dict[str, dict[str, float | int]] = {}
-    raw_analysis_by_kind = stats.get("analysis_by_kind", {})
-    for kind in ("absolute", "semantic", "relative"):
-        kind_counts = raw_analysis_by_kind.get(
-            kind, {"success": 0, "citation": 0, "failure": 0}
-        )
-        kind_total = (
-            kind_counts["success"] + kind_counts["citation"] + kind_counts["failure"]
-        )
-        analysis_by_kind_summary[kind] = {
-            "total": kind_total,
-            "success": kind_counts["success"],
-            "citation": kind_counts["citation"],
-            "failure": kind_counts["failure"],
-            "success_rate": round(kind_counts["success"] / kind_total, 6)
-            if kind_total
-            else 0.0,
-            "citation_rate": round(kind_counts["citation"] / kind_total, 6)
-            if kind_total
-            else 0.0,
-            "failure_rate": round(kind_counts["failure"] / kind_total, 6)
-            if kind_total
-            else 0.0,
-        }
-
-    return {
-        "document_id": document_id,
-        "parts_processed": parts_processed,
-        "parts_skipped": parts_skipped,
-        "statements_total": len(statements),
-        "references_total": references_total,
-        "absolute_references_total": stats["absolute_references_total"],
-        "absolute_references_resolved": stats["absolute_references_resolved"],
-        "absolute_references_unresolved": stats["absolute_references_unresolved"],
-        "resolution_rate": resolution_rate,
-        "analysis_success_total": stats["analysis_success_total"],
-        "analysis_citation_total": stats["analysis_citation_total"],
-        "analysis_failure_total": stats["analysis_failure_total"],
-        "analysis_success_rate": analysis_success_rate,
-        "analysis_citation_rate": analysis_citation_rate,
-        "analysis_failure_rate": analysis_failure_rate,
-        "analysis_by_kind": analysis_by_kind_summary,
-        "equation_references_total": stats["equation_references_total"],
-        "equation_references_linked_statement": stats[
-            "equation_references_linked_statement"
-        ],
-        "equation_references_linked_bbox_only": stats[
-            "equation_references_linked_bbox_only"
-        ],
-        "equation_references_unresolved": stats["equation_references_unresolved"],
-        "equation_labels_total": stats["equation_labels_total"],
-        "equation_labels_matched_near_bbox": stats["equation_labels_matched_near_bbox"],
-        "equation_labels_matched_global_bbox": stats[
-            "equation_labels_matched_global_bbox"
-        ],
-        "equation_labels_matched_statement_fallback": stats[
-            "equation_labels_matched_statement_fallback"
-        ],
-        "equation_labels_unmatched": stats["equation_labels_unmatched"],
-        "programmatic_reference_total": stats["programmatic_reference_total"],
-        "structured_comparable_reference_total": stats[
-            "structured_comparable_reference_total"
-        ],
-        "exact_match_total": stats["exact_match_total"],
-        "same_type_wrong_locator_total": stats["same_type_wrong_locator_total"],
-        "same_locator_wrong_type_total": stats["same_locator_wrong_type_total"],
-        "ambiguous_total": stats["ambiguous_total"],
-        "structured_only_total": stats["structured_only_total"],
-        "programmatic_only_total": stats["programmatic_only_total"],
-        "resolution_method_counts": dict(
-            sorted(stats["resolution_method_counts"].items())
-        ),
-        "unresolved_resolution_method_counts": dict(
-            sorted(stats["unresolved_resolution_method_counts"].items())
-        ),
-        "bbox_index_loaded": bool(bbox_index),
-    }
-
-
 def _run_enrichment(
     *,
     document_id: str,
@@ -414,7 +305,7 @@ def _run_enrichment(
         source_pdf=source_pdf,
     )
 
-    stats, _unresolved = resolve_references(
+    resolution_result = resolve_references(
         statements,
         registry,
         equation_statement_registry,
@@ -433,13 +324,15 @@ def _run_enrichment(
     )
     result = {
         "statements": statements,
-        "summary": _build_resolution_summary(
-            document_id=document_id,
-            parts_processed=len(parts) - parts_skipped,
-            parts_skipped=parts_skipped,
-            statements=statements,
-            stats=stats,
-            bbox_index=layout_context.bbox_index,
+        "summary": build_reference_resolution_summary(
+            stats=resolution_result.stats,
+            statements_total=len(statements),
+            bbox_index_loaded=bool(layout_context.bbox_index),
+            extra_fields={
+                "document_id": document_id,
+                "parts_processed": len(parts) - parts_skipped,
+                "parts_skipped": parts_skipped,
+            },
         ),
     }
     details = {

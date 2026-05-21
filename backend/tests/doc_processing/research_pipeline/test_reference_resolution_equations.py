@@ -6,7 +6,8 @@ from doc_processing.references.equations import (
     _link_equation_reference,
     _match_equation_label_to_bboxes,
 )
-from doc_processing.references.resolver import ResolutionContext
+from doc_processing.references.context import ResolutionContext
+from doc_processing.references.stats import ResolutionStats
 
 
 def make_bbox_index() -> dict:
@@ -78,17 +79,7 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
         self.assertEqual(len(global_refs), 1)
 
     def test_link_equation_reference_uses_statement_registry_fallback(self) -> None:
-        stats = {
-            "equation_references_total": 0,
-            "equation_references_linked_statement": 0,
-            "equation_references_linked_bbox_only": 0,
-            "equation_references_unresolved": 0,
-            "equation_labels_total": 0,
-            "equation_labels_matched_near_bbox": 0,
-            "equation_labels_matched_global_bbox": 0,
-            "equation_labels_matched_statement_fallback": 0,
-            "equation_labels_unmatched": 0,
-        }
+        stats = ResolutionStats()
         context = ResolutionContext(
             statements=[{"index": 0, "statement": "Anchor statement"}],
             registry={},
@@ -115,8 +106,9 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             ref["equation_link"]["equation_bbox_matches"][0]["source"],
             "statement_equations_fallback",
         )
-        self.assertEqual(stats["equation_references_total"], 1)
-        self.assertEqual(stats["equation_labels_matched_statement_fallback"], 1)
+        raw_stats = stats.as_raw_dict()
+        self.assertEqual(raw_stats["equation_references_total"], 1)
+        self.assertEqual(raw_stats["equation_labels_matched_statement_fallback"], 1)
 
     def test_dedupe_bbox_refs_removes_duplicate_block_matches(self) -> None:
         refs = [

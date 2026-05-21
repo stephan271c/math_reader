@@ -126,6 +126,7 @@ class ResolveReferencesTests(unittest.TestCase):
             ref = result["statements"][1]["references"][0]
             self.assertEqual(ref["resolved_index"], 0)
             self.assertEqual(ref["resolved_type"], "Proposition")
+            self.assertEqual(ref["resolution_method"], "absolute_target_registry")
 
     def test_resolved_internal_reference_adds_used_by_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,8 +153,13 @@ class ResolveReferencesTests(unittest.TestCase):
             )
 
             result = resolve_directory(input_dir)
+            ref = result["statements"][1]["references"][0]
             used_by = result["statements"][0]["used_by"]
 
+            self.assertEqual(ref["resolved_index"], 0)
+            self.assertEqual(ref["resolved_type"], "Lemma")
+            self.assertEqual(ref["resolution_method"], "absolute_target_registry")
+            self.assertEqual(ref["resolution_confidence"], "high")
             self.assertEqual(len(used_by), 1)
             self.assertEqual(used_by[0]["statement_index"], 1)
             self.assertEqual(used_by[0]["part_file"], "paper_part_001.json")
@@ -429,6 +435,40 @@ class ResolveReferencesTests(unittest.TestCase):
             ref = result["statements"][0]["references"][0]
             self.assertIsNone(ref["resolved_index"])
             self.assertIsNone(ref["resolved_type"])
+
+    def test_unresolved_absolute_reference_records_not_found_counter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Theorem",
+                        "author_label": "10",
+                        "system_number": "10",
+                        "references": [
+                            {
+                                "raw": "Proposition 9",
+                                "kind": "absolute",
+                                "target": "9",
+                            }
+                        ],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            ref = result["statements"][0]["references"][0]
+            self.assertIsNone(ref["resolved_index"])
+            self.assertIsNone(ref["resolved_type"])
+            self.assertEqual(ref["resolution_method"], "absolute_not_found")
+            self.assertEqual(
+                result["summary"]["unresolved_resolution_method_counts"][
+                    "absolute_not_found"
+                ],
+                1,
+            )
 
     def test_absolute_abbreviation_parses_and_resolves(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1873,6 +1913,42 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertEqual(summary["analysis_failure_total"], 1)
             self.assertIn("analysis_by_kind", summary)
             self.assertEqual(summary["analysis_by_kind"]["relative"]["failure"], 1)
+
+    def test_non_dict_and_unknown_kind_references_are_preserved_and_counted(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = Path(tmp)
+            write_part_json(
+                input_dir,
+                "paper_part_001.json",
+                [
+                    {
+                        "type": "Remark",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "references": [
+                            "free-form reference note",
+                            {"raw": "unclassified reference", "kind": 7},
+                        ],
+                    }
+                ],
+            )
+
+            result = resolve_directory(input_dir)
+            refs = result["statements"][0]["references"]
+            summary = result["summary"]
+
+            self.assertEqual(refs[0], "free-form reference note")
+            self.assertEqual(refs[1]["resolution_method"], "non_absolute_unresolved")
+            self.assertEqual(refs[1]["resolution_confidence"], "low")
+            self.assertEqual(refs[1]["analysis_status"], "failure")
+            self.assertEqual(summary["references_total"], 2)
+            self.assertEqual(summary["analysis_failure_total"], 1)
+            self.assertEqual(
+                summary["resolution_method_counts"]["non_absolute_unresolved"],
+                1,
+            )
 
     def test_programmatic_references_extract_absolute_from_proof(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

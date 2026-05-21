@@ -15,7 +15,8 @@ from doc_processing.statement_verifier.normalize import normalize_statement_text
 from doc_processing.statement_verifier.scoring import score_statements
 
 if TYPE_CHECKING:
-    from .resolver import ResolutionContext
+    from .context import ResolutionContext
+    from .stats import ResolutionStats
 
 logger = logging.getLogger(__name__)
 
@@ -435,13 +436,13 @@ def _link_equation_reference(
     *,
     statement: dict[str, Any],
     context: ResolutionContext,
-    stats: dict[str, Any],
+    stats: ResolutionStats,
     bbox_near_window: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
     allow_statement_links: bool,
 ) -> list[int]:
-    stats["equation_references_total"] += 1
+    stats.record_equation_reference()
 
     raw_labels = ref_copy.get("equation_labels")
     normalized_labels: list[str] = []
@@ -465,11 +466,11 @@ def _link_equation_reference(
     }
 
     if not normalized_labels:
-        stats["equation_references_unresolved"] += 1
+        stats.record_equation_reference_unresolved()
         ref_copy["equation_link"] = equation_link
         return []
 
-    stats["equation_labels_total"] += len(normalized_labels)
+    stats.record_equation_labels(len(normalized_labels))
 
     statement_index = statement["index"]
     anchors: list[dict[str, Any]] = []
@@ -540,9 +541,9 @@ def _link_equation_reference(
         label_statement_indices: set[int] = set()
         if bbox_refs:
             if source.startswith("near_bbox"):
-                stats["equation_labels_matched_near_bbox"] += 1
+                stats.record_equation_label_near_bbox()
             elif source.startswith("global_bbox"):
-                stats["equation_labels_matched_global_bbox"] += 1
+                stats.record_equation_label_global_bbox()
 
             if allow_statement_links:
                 association_candidates: list[tuple[int, dict[str, float]]] = []
@@ -572,11 +573,11 @@ def _link_equation_reference(
             fallback_indices = list(context.equation_statement_registry.get(label, []))
             if fallback_indices and allow_statement_links:
                 source = "statement_equations_fallback"
-                stats["equation_labels_matched_statement_fallback"] += 1
+                stats.record_equation_label_statement_fallback()
                 label_statement_indices.update(fallback_indices)
 
         if source == "unmatched":
-            stats["equation_labels_unmatched"] += 1
+            stats.record_equation_label_unmatched()
 
         label_match["source"] = source
         label_match["bbox_refs"] = bbox_refs
@@ -590,14 +591,14 @@ def _link_equation_reference(
     if sorted_statement_indices:
         equation_link["status"] = "linked_statement"
         equation_link["linked_statement_indices"] = sorted_statement_indices
-        stats["equation_references_linked_statement"] += 1
+        stats.record_equation_reference_linked_statement()
     elif linked_bbox_refs:
         equation_link["status"] = "linked_bbox_only"
         equation_link["linked_bbox_refs"] = _dedupe_bbox_refs(linked_bbox_refs)
-        stats["equation_references_linked_bbox_only"] += 1
+        stats.record_equation_reference_linked_bbox_only()
     else:
         equation_link["status"] = "unresolved"
-        stats["equation_references_unresolved"] += 1
+        stats.record_equation_reference_unresolved()
 
     ref_copy["equation_link"] = equation_link
     return sorted_statement_indices
