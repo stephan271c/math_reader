@@ -106,7 +106,6 @@ async def test_project_and_chat_models_strip_nul_chars_on_persist(
             id=thread_id,
             project_id=project_id,
             title="Thread\x00 title",
-            document_ids_json=["doc\x001"],
         )
         message = ChatMessage(
             id=message_id,
@@ -128,6 +127,5 @@ async def test_project_and_chat_models_strip_nul_chars_on_persist(
         assert message is not None
         assert project.name == "Project"
         assert thread.title == "Thread title"
-        assert thread.document_ids_json == ["doc1"]
         assert message.content == "Hello chat"
         assert message.metadata_json == {"tool": "metadata"}

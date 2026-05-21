@@ -14,8 +14,6 @@ from app.chat.run_service import (
     ChatRunService,
     default_thread_title,
     require_thread,
-    thread_document_ids,
-    validate_document_scope,
 )
 from app.chat.schemas import (
     ChatEditRequest,
@@ -70,11 +68,9 @@ async def create_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     await _require_project(session, project_id)
-    await validate_document_scope(session, project_id, payload.document_ids)
     thread = await ChatRepository(session).create_thread(
         project_id=project_id,
         title=payload.title,
-        document_ids=payload.document_ids,
     )
     await session.commit()
     return _serialize_thread(thread)
@@ -120,16 +116,9 @@ async def update_chat_thread(
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
     thread = await require_thread(repository, thread_id)
-    if payload.document_ids is not None:
-        await validate_document_scope(
-            session,
-            UUID(str(thread.project_id)),
-            payload.document_ids,
-        )
     thread = await repository.update_thread(
         thread,
         title=payload.title,
-        document_ids=payload.document_ids,
     )
     await session.commit()
     return _serialize_thread(thread)
@@ -223,7 +212,6 @@ def _serialize_thread(thread: ChatThread) -> ChatThreadRead:
         id=UUID(str(thread.id)),
         project_id=UUID(str(thread.project_id)),
         title=thread.title,
-        document_ids=thread_document_ids(thread),
         preview=_thread_preview(thread),
         created_at=thread.created_at,
         updated_at=thread.updated_at,

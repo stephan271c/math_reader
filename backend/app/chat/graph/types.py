@@ -33,7 +33,6 @@ class DocumentSummary:
 
 class PdfChatContext(TypedDict):
     project_id: str
-    document_ids: list[str]
     selection: SelectionInput | None
     currentPdfName: NotRequired[str | None]
     currentPdfDocumentId: NotRequired[str | None]

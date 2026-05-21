@@ -15,7 +15,6 @@ from app.chat.graph.types import PdfChatContext
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
-from app.projects.repository import ProjectsRepository
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +26,12 @@ class PreparedChatRun:
     graph_input: dict[str, Any]
     title_text: str
     context: PdfChatContext
+
+
+@dataclass(slots=True)
+class _LoadedThread:
+    thread: ChatThread
+    project_id: UUID
 
 
 class ChatRunService:
@@ -48,19 +53,8 @@ class ChatRunService:
         thread_id: UUID,
         payload: ChatRunRequest,
     ) -> PreparedChatRun:
-        thread = await require_thread(self.repository, thread_id)
-        project_id = UUID(str(thread.project_id))
-        document_ids = payload.document_ids
-        if document_ids is None:
-            document_ids = thread_document_ids(thread)
-        await validate_document_scope(self.session, project_id, document_ids)
-
-        if payload.document_ids is not None:
-            thread.document_ids_json = [
-                str(document_id) for document_id in document_ids
-            ]
-        if thread.title is None:
-            thread.title = default_thread_title(payload.message)
+        loaded = await _load_thread(self.repository, thread_id)
+        _ensure_thread_title(loaded.thread, payload.message)
 
         human_message_id = payload.message_id or uuid4()
         await self.repository.create_message(
@@ -68,28 +62,24 @@ class ChatRunService:
             role=ChatMessageRole.human,
             content=payload.message,
             message_id=human_message_id,
-            metadata_json={"selection": payload.selection}
-            if payload.selection
-            else None,
+            metadata_json=_message_metadata_from_selection(payload.selection),
         )
-        await self.session.commit()
-        await self.session.close()
+        await self._commit_and_close()
 
-        return PreparedChatRun(
+        return _prepared_run(
             thread_id=thread_id,
             human_message_id=human_message_id,
+            title_text=payload.message,
+            context=_chat_context(
+                project_id=loaded.project_id,
+                selection=payload.selection,
+                payload=payload,
+            ),
             graph_input={
                 "messages": [
                     HumanMessage(content=payload.message, id=str(human_message_id))
                 ]
             },
-            title_text=payload.message,
-            context=_context_from_payload(
-                project_id=project_id,
-                document_ids=document_ids,
-                selection=payload.selection,
-                payload=payload,
-            ),
         )
 
     async def prepare_rerun(
@@ -99,7 +89,7 @@ class ChatRunService:
         assistant_message_id: UUID,
         payload: ChatRerunRequest,
     ) -> PreparedChatRun:
-        thread = await require_thread(self.repository, thread_id)
+        loaded = await _load_thread(self.repository, thread_id)
         messages = await self.repository.list_messages(thread_id)
         assistant_message = _require_latest_assistant_message(
             messages, assistant_message_id
@@ -111,41 +101,25 @@ class ChatRunService:
                 detail="Cannot rerun a response without a preceding user message.",
             )
 
-        project_id = UUID(str(thread.project_id))
-        document_ids = (
-            payload.document_ids
-            if payload.document_ids is not None
-            else thread_document_ids(thread)
-        )
-        await validate_document_scope(self.session, project_id, document_ids)
-        if payload.document_ids is not None:
-            thread.document_ids_json = [
-                str(document_id) for document_id in document_ids
-            ]
-
         await self.repository.delete_messages([assistant_message])
         await self.session.commit()
 
-        await _prune_graph_after_human(
-            request=self.request,
-            thread_id=thread_id,
-            human_message=human_message,
+        await _GraphPruner(self.request).prune_after_human(
+            thread_id=thread_id, human_message=human_message
         )
         await self.session.close()
 
-        return PreparedChatRun(
+        selection = _payload_selection_or_message_selection(payload, human_message)
+        return _prepared_run(
             thread_id=thread_id,
             human_message_id=UUID(str(human_message.id)),
-            graph_input={"messages": []},
             title_text=human_message.content,
-            context=_context_from_payload(
-                project_id=project_id,
-                document_ids=document_ids,
-                selection=_payload_selection_or_message_selection(
-                    payload, human_message
-                ),
+            context=_chat_context(
+                project_id=loaded.project_id,
+                selection=selection,
                 payload=payload,
             ),
+            graph_input={"messages": []},
         )
 
     async def prepare_edit(
@@ -155,23 +129,11 @@ class ChatRunService:
         human_message_id: UUID,
         payload: ChatEditRequest,
     ) -> PreparedChatRun:
-        thread = await require_thread(self.repository, thread_id)
+        loaded = await _load_thread(self.repository, thread_id)
         messages = await self.repository.list_messages(thread_id)
         human_message = _require_latest_human_message(messages, human_message_id)
 
-        project_id = UUID(str(thread.project_id))
-        document_ids = (
-            payload.document_ids
-            if payload.document_ids is not None
-            else thread_document_ids(thread)
-        )
-        await validate_document_scope(self.session, project_id, document_ids)
-        if payload.document_ids is not None:
-            thread.document_ids_json = [
-                str(document_id) for document_id in document_ids
-            ]
-        if thread.title is None:
-            thread.title = default_thread_title(payload.message)
+        _ensure_thread_title(loaded.thread, payload.message)
 
         next_metadata = _edited_message_metadata(payload, human_message)
         following_messages = _messages_after_message(messages, human_message)
@@ -183,26 +145,28 @@ class ChatRunService:
         )
         await self.session.commit()
 
-        await _prune_graph_after_human(
-            request=self.request,
+        await _GraphPruner(self.request).prune_after_human(
             thread_id=thread_id,
             human_message=human_message,
             replacement_text=payload.message,
         )
         await self.session.close()
 
-        return PreparedChatRun(
+        return _prepared_run(
             thread_id=thread_id,
             human_message_id=human_message_id,
-            graph_input={"messages": []},
             title_text=payload.message,
-            context=_context_from_payload(
-                project_id=project_id,
-                document_ids=document_ids,
+            context=_chat_context(
+                project_id=loaded.project_id,
                 selection=_message_selection(human_message),
                 payload=payload,
             ),
+            graph_input={"messages": []},
         )
+
+    async def _commit_and_close(self) -> None:
+        await self.session.commit()
+        await self.session.close()
 
 
 def default_thread_title(text: str) -> str:
@@ -220,41 +184,45 @@ async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThr
     return thread
 
 
-def thread_document_ids(thread: ChatThread) -> list[UUID]:
-    return [UUID(str(document_id)) for document_id in (thread.document_ids_json or [])]
+async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedThread:
+    thread = await require_thread(repository, thread_id)
+    return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
 
 
-async def validate_document_scope(
-    session: AsyncSession,
-    project_id: UUID,
-    document_ids: list[UUID],
-) -> None:
-    if not document_ids:
-        return
-    documents = await ProjectsRepository(session).list_documents(project_id)
-    linked_document_ids = {document.id for document in documents}
-    missing = [
-        str(document_id)
-        for document_id in document_ids
-        if document_id not in linked_document_ids
-    ]
-    if missing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Documents are not linked to the project: {', '.join(missing)}",
-        )
+def _ensure_thread_title(thread: ChatThread, text: str) -> None:
+    if thread.title is None:
+        thread.title = default_thread_title(text)
 
 
-def _context_from_payload(
+def _message_metadata_from_selection(selection: Any) -> dict | None:
+    return {"selection": selection} if selection else None
+
+
+def _prepared_run(
+    *,
+    thread_id: UUID,
+    human_message_id: UUID,
+    title_text: str,
+    context: PdfChatContext,
+    graph_input: dict[str, Any],
+) -> PreparedChatRun:
+    return PreparedChatRun(
+        thread_id=thread_id,
+        human_message_id=human_message_id,
+        graph_input=graph_input,
+        title_text=title_text,
+        context=context,
+    )
+
+
+def _chat_context(
     *,
     project_id: UUID,
-    document_ids: list[UUID],
     selection: Any,
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
 ) -> PdfChatContext:
     return {
         "project_id": str(project_id),
-        "document_ids": [str(document_id) for document_id in document_ids],
         "selection": selection,
         "currentPdfName": payload.currentPdfName,
         "currentPdfDocumentId": payload.currentPdfDocumentId,
@@ -266,17 +234,46 @@ def _context_from_payload(
     }
 
 
-async def _prune_graph_after_human(
+class _GraphPruner:
+    def __init__(self, request: Request) -> None:
+        self.request = request
+
+    async def prune_after_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message: ChatMessage,
+        replacement_text: str | None = None,
+    ) -> None:
+        graph = await get_pdf_chat_graph(self.request)
+        config = {"configurable": {"thread_id": str(thread_id)}}
+        state = await graph.aget_state(config)
+        graph_messages = state.values.get("messages", []) if state.values else []
+
+        updates, found_target = _graph_prune_updates(
+            graph_messages=graph_messages,
+            human_message=human_message,
+            replacement_text=replacement_text,
+        )
+
+        if not found_target:
+            logger.warning(
+                "Chat graph state for thread %s did not contain human message %s; "
+                "adding the message before rewritten run.",
+                thread_id,
+                human_message.id,
+            )
+
+        if updates:
+            await graph.aupdate_state(config, {"messages": updates})
+
+
+def _graph_prune_updates(
     *,
-    request: Request,
-    thread_id: UUID,
+    graph_messages: list[Any],
     human_message: ChatMessage,
-    replacement_text: str | None = None,
-) -> None:
-    graph = await get_pdf_chat_graph(request)
-    config = {"configurable": {"thread_id": str(thread_id)}}
-    state = await graph.aget_state(config)
-    graph_messages = state.values.get("messages", []) if state.values else []
+    replacement_text: str | None,
+) -> tuple[list[BaseMessage], bool]:
     target_id = str(human_message.id)
     updates: list[BaseMessage] = []
     found_target = False
@@ -292,12 +289,6 @@ async def _prune_graph_after_human(
             updates.append(RemoveMessage(id=str(message_id)))
 
     if not found_target:
-        logger.warning(
-            "Chat graph state for thread %s did not contain human message %s; "
-            "adding the message before rewritten run.",
-            thread_id,
-            human_message.id,
-        )
         updates.append(
             HumanMessage(
                 content=(
@@ -309,8 +300,7 @@ async def _prune_graph_after_human(
             )
         )
 
-    if updates:
-        await graph.aupdate_state(config, {"messages": updates})
+    return updates, found_target
 
 
 def _require_latest_assistant_message(

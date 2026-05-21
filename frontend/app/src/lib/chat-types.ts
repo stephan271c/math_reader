@@ -47,11 +47,11 @@ export interface PdfChatMetadata {
 export type PdfChatDataParts = Record<string, never>;
 
 export interface PdfChatTools extends UITools {
-  list_scoped_documents: {
+  list_project_documents: {
     input: Record<string, never>;
     output: DocumentSummary[];
   };
-  retrieve_scoped_context: {
+  retrieve_project_context: {
     input: {
       query: string;
       scope?: "project" | "current_pdf" | "document" | null;

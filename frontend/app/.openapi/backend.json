@@ -143,21 +143,6 @@
             ],
             "title": "Currentpdfname"
           },
-          "document_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Ids"
-          },
           "message": {
             "title": "Message",
             "type": "string"
@@ -331,21 +316,6 @@
             ],
             "title": "Currentpdfname"
           },
-          "document_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Ids"
-          },
           "selection": {
             "anyOf": [
               {
@@ -439,21 +409,6 @@
             ],
             "title": "Currentpdfname"
           },
-          "document_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Ids"
-          },
           "message": {
             "title": "Message",
             "type": "string"
@@ -489,14 +444,6 @@
       },
       "ChatThreadCreate": {
         "properties": {
-          "document_ids": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "title": "Document Ids",
-            "type": "array"
-          },
           "title": {
             "anyOf": [
               {
@@ -518,14 +465,6 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
-          },
-          "document_ids": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "title": "Document Ids",
-            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -569,7 +508,6 @@
           "id",
           "project_id",
           "title",
-          "document_ids",
           "created_at",
           "updated_at"
         ],
@@ -578,21 +516,6 @@
       },
       "ChatThreadUpdate": {
         "properties": {
-          "document_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Ids"
-          },
           "title": {
             "anyOf": [
               {

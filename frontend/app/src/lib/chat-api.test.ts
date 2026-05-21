@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  createProjectChatThreadForApi,
   editChatMessage,
   listChatThreadMessagesForApi,
   readChatSse,
@@ -17,7 +18,6 @@ type FetchCall = {
 
 const context = {
   project_id: "project-1",
-  document_ids: [],
   selection: null,
   currentPdfName: "Active Paper.pdf",
   currentPdfDocumentId: "doc-active",
@@ -61,7 +61,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
     uiStream([
       'data: {"type":"start","messageId":"a1"}\n\n',
       'data: {"type":"start-step"}\n\n',
-      'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_scoped_documents","input":{},"title":"Listing documents"}\n\n',
+      'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_project_documents","input":{},"title":"Listing documents"}\n\n',
       'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
       'data: {"type":"finish-step"}\n\n',
       'data: {"type":"text-start","id":"text-1"}\n\n',
@@ -89,7 +89,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
     assert.equal(final?.role, "assistant");
     assert.deepEqual(
       final?.parts.map((part) => part.type),
-      ["step-start", "tool-list_scoped_documents", "text"],
+      ["step-start", "tool-list_project_documents", "text"],
     );
     const finalPart = final?.parts.at(-1);
     assert.equal(finalPart?.type, "text");
@@ -139,7 +139,7 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
                 url: "https://example.test/source",
               },
               {
-                type: "tool-list_scoped_documents",
+                type: "tool-list_project_documents",
                 toolCallId: "call-1",
                 state: "output-available",
                 input: {},
@@ -147,13 +147,13 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
                 title: "Listing documents",
               },
               {
-                type: "tool-list_scoped_documents",
+                type: "tool-list_project_documents",
                 toolCallId: "call-missing-output",
                 state: "output-available",
                 input: {},
               },
               {
-                type: "tool-list_scoped_documents",
+                type: "tool-list_project_documents",
                 state: "input-available",
                 input: {},
               },
@@ -179,7 +179,7 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
       messages[1].parts.map((part) => part.type),
       [
         "step-start",
-        "tool-list_scoped_documents",
+        "tool-list_project_documents",
         "text",
         "reasoning",
         "text",
@@ -195,6 +195,41 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
         : "",
       "Private note",
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("createProjectChatThreadForApi creates thread without document scope", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: FetchCall[] = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push(await captureJsonCall(input, init));
+    return new Response(
+      JSON.stringify({
+        id: "thread-1",
+        project_id: "project-1",
+        title: null,
+        preview: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  };
+
+  try {
+    const thread = await createProjectChatThreadForApi(
+      "http://api.test",
+      "project-1",
+    );
+
+    assert.equal(thread.id, "thread-1");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/projects/project-1/chat/threads",
+    );
+    assert.deepEqual(calls[0].body, {});
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -223,7 +258,6 @@ test("streamChatRun posts optional client human message id", async () => {
     assert.deepEqual(calls[0].body, {
       message: "With id",
       message_id: "human-1",
-      document_ids: [],
       selection: null,
       currentPdfName: "Active Paper.pdf",
       currentPdfDocumentId: "doc-active",
@@ -235,7 +269,6 @@ test("streamChatRun posts optional client human message id", async () => {
     });
     assert.deepEqual(calls[1].body, {
       message: "No id",
-      document_ids: [],
       selection: null,
       currentPdfName: "Active Paper.pdf",
       currentPdfDocumentId: "doc-active",
@@ -262,7 +295,6 @@ test("rerunChatMessage posts rewritten run settings without selection", async ()
     await drain(
       await rerunChatMessage("http://api.test", "thread-1", "ai-1", {
         project_id: "project-1",
-        document_ids: ["doc-1"],
         selection: {
           document_id: "doc-1",
           pages: [],
@@ -283,7 +315,6 @@ test("rerunChatMessage posts rewritten run settings without selection", async ()
       "http://api.test/api/v1/chat/threads/thread-1/messages/ai-1/rerun/stream",
     );
     assert.deepEqual(calls[0].body, {
-      document_ids: ["doc-1"],
       currentPdfName: "Active Paper.pdf",
       currentPdfDocumentId: "doc-1",
       agentModel: "model-a",
@@ -309,7 +340,6 @@ test("editChatMessage posts edited text and rewritten run settings", async () =>
     await drain(
       await editChatMessage("http://api.test", "thread-1", "human-1", "Edited", {
         project_id: "project-1",
-        document_ids: [],
         selection: null,
         currentPdfName: "Active Paper.pdf",
         currentPdfDocumentId: null,
@@ -327,7 +357,6 @@ test("editChatMessage posts edited text and rewritten run settings", async () =>
     );
     assert.deepEqual(calls[0].body, {
       message: "Edited",
-      document_ids: [],
       currentPdfName: "Active Paper.pdf",
       currentPdfDocumentId: null,
       agentModel: null,

@@ -24,15 +24,15 @@ from app.chat.graph.types import PdfChatContext
 PdfChatGraph = CompiledStateGraph[Any, PdfChatContext, Any, Any]
 
 PDF_CHAT_SYSTEM_PROMPT = (
-    "You are an expert assistant for answering questions about scoped PDF documents.\n\n"
-    "Ground every answer in the available project/document scope.\n"
-    "Use `retrieve_scoped_context` as the primary evidence-gathering tool. "
+    "You are an expert assistant for answering questions about project PDF documents.\n\n"
+    "Ground every answer in the documents linked to the current project.\n"
+    "Use `retrieve_project_context` as the primary evidence-gathering tool. "
     "Use scope='project' for broad questions, scope='current_pdf' for the "
     "currently open PDF, and scope='document' with document_id only after "
     "choosing a specific document.\n"
     "Use `read_file` when you need a specific 1-indexed OCR markdown line window. "
     "It defaults to the current open PDF when one is available.\n"
-    "Use `list_scoped_documents` when you need to understand which documents are available."
+    "Use `list_project_documents` when you need to understand which documents are available."
 )
 
 

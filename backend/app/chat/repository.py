@@ -20,12 +20,10 @@ class ChatRepository:
         *,
         project_id: UUID,
         title: str | None,
-        document_ids: Sequence[UUID],
     ) -> ChatThread:
         thread = ChatThread(
             project_id=project_id,
             title=title,
-            document_ids_json=[str(document_id) for document_id in document_ids],
         )
         self.session.add(thread)
         await self.session.flush()
@@ -54,14 +52,9 @@ class ChatRepository:
         thread: ChatThread,
         *,
         title: str | None = None,
-        document_ids: Sequence[UUID] | None = None,
     ) -> ChatThread:
         if title is not None:
             thread.title = title
-        if document_ids is not None:
-            thread.document_ids_json = [
-                str(document_id) for document_id in document_ids
-            ]
         await self.session.flush()
         await self.session.refresh(thread)
         return thread

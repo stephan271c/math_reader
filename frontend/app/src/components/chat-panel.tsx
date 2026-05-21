@@ -84,7 +84,7 @@ export function ChatPanel() {
   const [assistantTextReceived, setAssistantTextReceived] = useState(false);
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
-  const { projectId, selectedDocumentIds } = useProject();
+  const { projectId } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const {
     agentApiKey,
@@ -191,7 +191,6 @@ export function ChatPanel() {
 
     const context = buildRunContext(
       projectId,
-      selectedDocumentIds,
       pendingSelection,
       currentPdfName,
       currentPdfDocumentId,
@@ -218,7 +217,6 @@ export function ChatPanel() {
   const buildCurrentRunContext = () =>
     buildRunContext(
       projectId,
-      selectedDocumentIds,
       null,
       currentPdfName,
       currentPdfDocumentId,

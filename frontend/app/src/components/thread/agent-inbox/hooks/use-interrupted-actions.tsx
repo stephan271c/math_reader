@@ -57,7 +57,7 @@ export default function useInterruptedActions({
   interrupt,
 }: UseInterruptedActionsInput): UseInterruptedActionsValue {
   const thread = useStreamContext();
-  const { projectId, selectedDocumentIds } = useProject();
+  const { projectId } = useProject();
   const {
     agentApiKey,
     agentModel,
@@ -80,7 +80,6 @@ export default function useInterruptedActions({
   const [acceptAllowed, setAcceptAllowed] = useState(false);
   const runContext = buildRunContext(
     projectId,
-    selectedDocumentIds,
     null,
     null,
     null,

@@ -21,9 +21,9 @@ from app.chat.graph.tools import (
     _resolve_read_file_document_id,
     _resolve_retrieval_document_id,
     build_pdf_chat_tools,
-    list_scope_documents_impl,
+    list_project_documents_impl,
     read_file_impl,
-    retrieve_scoped_context_impl,
+    retrieve_project_context_impl,
 )
 from app.chat.graph.scope import extract_scope
 from app.chat.graph.types import PdfChatContext, SelectionInput
@@ -42,7 +42,6 @@ class ScriptedToolChatModel(FakeMessagesListChatModel):
 def _pdf_chat_context(
     *,
     project_id: str,
-    document_ids: list[str],
     selection: SelectionInput | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
@@ -53,7 +52,6 @@ def _pdf_chat_context(
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
-        "document_ids": document_ids,
         "selection": selection,
         "currentPdfName": current_pdf_name,
         "currentPdfDocumentId": current_pdf_document_id,
@@ -105,27 +103,22 @@ async def _seed_ready_document(
         await session.commit()
 
 
-def test_extract_scope_reads_project_and_document_ids() -> None:
+def test_extract_scope_reads_project_id() -> None:
     scope = extract_scope(
         {
             "configurable": {
                 "project_id": "9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-                "document_ids": ["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
             }
         }
     )
 
     assert str(scope.project_id) == "9db6430f-139d-4c7d-a5ea-1659c16fe3d4"
-    assert [str(document_id) for document_id in scope.document_ids] == [
-        "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
-    ]
 
 
 def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
     prompt = build_pdf_chat_system_prompt(
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-            document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
             current_pdf_name="Active Paper.pdf",
             selection={
                 "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -157,17 +150,17 @@ def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
 
     assert "inspect_active_selection" not in tool_names
     assert tool_names == {
-        "list_scoped_documents",
-        "retrieve_scoped_context",
+        "list_project_documents",
+        "retrieve_project_context",
         "read_file",
     }
 
 
-def test_retrieve_scoped_context_tool_accepts_optional_scope_and_document_id() -> None:
+def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id() -> None:
     retrieve_tool = next(
         item
         for item in build_pdf_chat_tools()
-        if item.name == "retrieve_scoped_context"
+        if item.name == "retrieve_project_context"
     )
     scope_field = retrieve_tool.args_schema.model_fields["scope"]
     document_id_field = retrieve_tool.args_schema.model_fields["document_id"]
@@ -183,7 +176,6 @@ def test_retrieve_scoped_context_tool_accepts_optional_scope_and_document_id() -
 def test_resolve_retrieval_document_id_handles_project_and_document_scope() -> None:
     context = _pdf_chat_context(
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-        document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
     )
 
     assert _resolve_retrieval_document_id(context, None, None) is None
@@ -205,7 +197,6 @@ def test_resolve_retrieval_document_id_handles_project_and_document_scope() -> N
 def test_resolve_retrieval_document_id_handles_current_pdf_scope() -> None:
     context = _pdf_chat_context(
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-        document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
         current_pdf_document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 ",
     )
 
@@ -239,7 +230,6 @@ def test_resolve_retrieval_document_id_rejects_invalid_scope_combinations(
 ) -> None:
     context = _pdf_chat_context(
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-        document_ids=["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
     )
 
     with pytest.raises(ValueError, match=message):
@@ -251,7 +241,6 @@ def test_read_file_requires_document_id_without_current_pdf() -> None:
         _resolve_read_file_document_id(
             _pdf_chat_context(
                 project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-                document_ids=[],
             ),
             None,
         )
@@ -556,30 +545,41 @@ def test_create_chat_model_rejects_unknown_reasoning_values() -> None:
         )
 
 
-async def test_scope_helpers_validate_document_membership(
+async def test_list_project_documents_returns_project_documents(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "LangGraph"})).json()
-    await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    first_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    second_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+
+    documents = await list_project_documents_impl(
+        session_factory=session_factory,
+        scope=extract_scope(
+            {
+                "configurable": {
+                    "project_id": project["id"],
+                }
+            }
+        ),
     )
 
-    with pytest.raises(ValueError, match="Documents are not linked"):
-        await list_scope_documents_impl(
-            session_factory=session_factory,
-            scope=extract_scope(
-                {
-                    "configurable": {
-                        "project_id": project["id"],
-                        "document_ids": ["e0a5a4a8-6f71-48c8-b91d-33ac8d004733"],
-                    }
-                }
-            ),
-        )
+    assert {document.id for document in documents} == {
+        first_document["id"],
+        second_document["id"],
+    }
 
 
-async def test_retrieve_scoped_context_defaults_to_project_and_can_filter_document(
+async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -598,6 +598,15 @@ async def test_retrieve_scoped_context_defaults_to_project_and_can_filter_docume
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    other_project = (
+        await client.post("/api/v1/projects", json={"name": "Other Project"})
+    ).json()
+    other_document = (
+        await client.post(
+            f"/api/v1/projects/{other_project['id']}/documents/upload",
+            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
         )
     ).json()
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
@@ -625,22 +634,21 @@ async def test_retrieve_scoped_context_defaults_to_project_and_can_filter_docume
         {
             "configurable": {
                 "project_id": project["id"],
-                "document_ids": [first_document["id"]],
             }
         }
     )
 
-    project_results = await retrieve_scoped_context_impl(
+    project_results = await retrieve_project_context_impl(
         session_factory=session_factory,
         scope=scope,
         query="context",
         limit=2,
     )
-    document_results = await retrieve_scoped_context_impl(
+    document_results = await retrieve_project_context_impl(
         session_factory=session_factory,
         scope=scope,
         query="context",
-        document_id=first_document["id"],
+        document_id=second_document["id"],
         limit=2,
     )
 
@@ -648,7 +656,16 @@ async def test_retrieve_scoped_context_defaults_to_project_and_can_filter_docume
         "second-chunk",
         "first-chunk",
     ]
-    assert [item["chunk_id"] for item in document_results] == ["first-chunk"]
+    assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
+
+    with pytest.raises(ValueError, match="not linked"):
+        await retrieve_project_context_impl(
+            session_factory=session_factory,
+            scope=scope,
+            query="context",
+            document_id=other_document["id"],
+            limit=2,
+        )
 
 
 async def test_read_file_reads_default_window(
@@ -674,7 +691,6 @@ async def test_read_file_reads_default_window(
             {
                 "configurable": {
                     "project_id": project["id"],
-                    "document_ids": [document["id"]],
                 }
             }
         ),
@@ -693,6 +709,46 @@ async def test_read_file_reads_default_window(
     assert result["truncated_by"] == "line_limit"
     assert result["text"].splitlines()[0] == "00001 | Line 1"
     assert result["text"].splitlines()[-1] == "00200 | Line 200"
+
+
+async def test_read_file_allows_project_document(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Project Markdown Read"})
+    ).json()
+    await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+    )
+    second_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(
+        session_factory,
+        second_document["id"],
+        markdown="Second document markdown.",
+    )
+
+    result = await read_file_impl(
+        session_factory=session_factory,
+        scope=extract_scope(
+            {
+                "configurable": {
+                    "project_id": project["id"],
+                }
+            }
+        ),
+        document_id=second_document["id"],
+    )
+
+    assert result["document_id"] == second_document["id"]
+    assert result["text"] == "00001 | Second document markdown."
 
 
 async def test_read_file_honors_source_line_limit_and_splits_long_lines(
@@ -723,7 +779,6 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
             {
                 "configurable": {
                     "project_id": project["id"],
-                    "document_ids": [document["id"]],
                 }
             }
         ),
@@ -769,7 +824,6 @@ async def test_read_file_reports_line_limit_truncation(
             {
                 "configurable": {
                     "project_id": project["id"],
-                    "document_ids": [document["id"]],
                 }
             }
         ),
@@ -810,7 +864,6 @@ async def test_read_file_reports_total_char_truncation(
             {
                 "configurable": {
                     "project_id": project["id"],
-                    "document_ids": [document["id"]],
                 }
             }
         ),
@@ -853,7 +906,6 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
             {
                 "configurable": {
                     "project_id": project["id"],
-                    "document_ids": [document["id"]],
                 }
             }
         ),
@@ -895,7 +947,6 @@ async def test_read_file_clamps_limit(
             {
                 "configurable": {
                     "project_id": project["id"],
-                    "document_ids": [document["id"]],
                 }
             }
         ),
@@ -910,7 +961,7 @@ async def test_read_file_clamps_limit(
     assert result["truncated_by"] == "line_limit"
 
 
-async def test_read_file_rejects_out_of_scope_document(
+async def test_read_file_rejects_unlinked_document(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -929,14 +980,13 @@ async def test_read_file_rejects_out_of_scope_document(
     ).json()
     await _seed_ready_document(session_factory, document["id"])
 
-    with pytest.raises(ValueError, match="configured chat scope"):
+    with pytest.raises(ValueError, match="not linked to the configured project"):
         await read_file_impl(
             session_factory=session_factory,
             scope=extract_scope(
                 {
                     "configurable": {
                         "project_id": second_project["id"],
-                        "document_ids": [],
                     }
                 }
             ),
@@ -964,7 +1014,6 @@ async def test_read_file_rejects_document_without_ocr(
                 {
                     "configurable": {
                         "project_id": project["id"],
-                        "document_ids": [document["id"]],
                     }
                 }
             ),
@@ -995,7 +1044,6 @@ async def test_read_file_rejects_offset_beyond_document(
                 {
                     "configurable": {
                         "project_id": project["id"],
-                        "document_ids": [document["id"]],
                     }
                 }
             ),
@@ -1024,7 +1072,7 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_scoped_context",
+                        "name": "retrieve_project_context",
                         "args": {"query": "theorem statement", "limit": 3},
                         "id": "call-retrieve",
                         "type": "tool_call",
@@ -1046,7 +1094,7 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
             "thread_id": "thread-1",
         }
     }
-    context = _pdf_chat_context(project_id=project["id"], document_ids=[document["id"]])
+    context = _pdf_chat_context(project_id=project["id"])
 
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find the theorem statement")]},
@@ -1107,7 +1155,7 @@ async def test_graph_retrieval_scope_current_pdf_uses_runtime_context(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_scoped_context",
+                        "name": "retrieve_project_context",
                         "args": {
                             "query": "retrieval context",
                             "scope": "current_pdf",
@@ -1132,7 +1180,6 @@ async def test_graph_retrieval_scope_current_pdf_uses_runtime_context(
         config={"configurable": {"thread_id": "thread-current-retrieval"}},
         context=_pdf_chat_context(
             project_id=project["id"],
-            document_ids=[current_document["id"]],
             current_pdf_document_id=current_document["id"],
         ),
     )
@@ -1192,9 +1239,7 @@ async def test_graph_can_read_file_before_answering(
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Read line 2")]},
         config={"configurable": {"thread_id": "thread-read-markdown"}},
-        context=_pdf_chat_context(
-            project_id=project["id"], document_ids=[document["id"]]
-        ),
+        context=_pdf_chat_context(project_id=project["id"]),
     )
 
     tool_messages = [
@@ -1248,7 +1293,6 @@ async def test_graph_read_file_defaults_to_current_pdf_document(
         config={"configurable": {"thread_id": "thread-read-current"}},
         context=_pdf_chat_context(
             project_id=project["id"],
-            document_ids=[document["id"]],
             current_pdf_document_id=document["id"],
         ),
     )
@@ -1280,7 +1324,7 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_scoped_context",
+                        "name": "retrieve_project_context",
                         "args": {"query": "theorem statement", "limit": 3},
                         "id": "call-retrieve",
                         "type": "tool_call",
@@ -1312,7 +1356,7 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
         checkpointer=MemorySaver(),
         session_factory_provider=lambda: session_factory,
     )
-    context = _pdf_chat_context(project_id=project["id"], document_ids=[document["id"]])
+    context = _pdf_chat_context(project_id=project["id"])
 
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find and confirm the theorem statement")]},
@@ -1352,7 +1396,7 @@ async def test_graph_uses_selection_prompt_context_and_persists_messages(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_scoped_context",
+                        "name": "retrieve_project_context",
                         "args": {"query": "theorem statement", "limit": 3},
                         "id": "call-retrieve",
                         "type": "tool_call",
@@ -1377,7 +1421,7 @@ async def test_graph_uses_selection_prompt_context_and_persists_messages(
             "thread_id": "thread-1",
         }
     }
-    context = _pdf_chat_context(project_id=project["id"], document_ids=[document["id"]])
+    context = _pdf_chat_context(project_id=project["id"])
 
     first = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find the theorem statement")]},
@@ -1401,7 +1445,6 @@ async def test_graph_uses_selection_prompt_context_and_persists_messages(
         config=config,
         context=_pdf_chat_context(
             project_id=project["id"],
-            document_ids=[document["id"]],
             selection=selection,
         ),
     )
@@ -1437,7 +1480,6 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         config=config,
         context=_pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-            document_ids=[],
             agent_model="first",
         ),
     )
@@ -1446,7 +1488,6 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         config=config,
         context=_pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-            document_ids=[],
             agent_model="second",
         ),
     )

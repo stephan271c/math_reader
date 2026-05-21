@@ -31,6 +31,10 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
     }.issubset(tables)
     project_columns = {column["name"] for column in inspector.get_columns("projects")}
     assert "description" not in project_columns
+    chat_thread_columns = {
+        column["name"] for column in inspector.get_columns("chat_threads")
+    }
+    assert "document_ids_json" not in chat_thread_columns
 
 
 def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:

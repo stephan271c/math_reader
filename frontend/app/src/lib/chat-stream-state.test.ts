@@ -43,7 +43,7 @@ test("chat stream state only treats assistant text as answer output", () => {
     parts: [
       { type: "step-start" },
       {
-        type: "tool-list_scoped_documents",
+        type: "tool-list_project_documents",
         toolCallId: "call-1",
         state: "input-available",
         input: {},

@@ -13,19 +13,16 @@ from app.shared.schemas import ORMModel
 
 class ChatThreadCreate(BaseModel):
     title: str | None = None
-    document_ids: list[UUID] = Field(default_factory=list)
 
 
 class ChatThreadUpdate(BaseModel):
     title: str | None = None
-    document_ids: list[UUID] | None = None
 
 
 class ChatThreadRead(ORMModel):
     id: UUID
     project_id: UUID
     title: str | None
-    document_ids: list[UUID]
     preview: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -44,7 +41,6 @@ class ChatMessageRead(ORMModel):
 class ChatRunRequest(BaseModel):
     message: str
     message_id: UUID | None = None
-    document_ids: list[UUID] | None = None
     selection: SelectionInput | None = None
     currentPdfName: str | None = None
     currentPdfDocumentId: str | None = None
@@ -56,7 +52,6 @@ class ChatRunRequest(BaseModel):
 
 
 class ChatRerunRequest(BaseModel):
-    document_ids: list[UUID] | None = None
     selection: SelectionInput | None = None
     currentPdfName: str | None = None
     currentPdfDocumentId: str | None = None

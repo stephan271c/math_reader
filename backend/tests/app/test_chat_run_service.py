@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.run_service import ChatRunService, validate_document_scope
+from app.chat.run_service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
@@ -40,7 +40,6 @@ async def _seed_thread(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     project_id: UUID | None = None,
-    document_ids: list[UUID] | None = None,
 ) -> tuple[UUID, UUID]:
     async with session_factory() as session:
         if project_id is None:
@@ -51,7 +50,6 @@ async def _seed_thread(
         thread = await ChatRepository(session).create_thread(
             project_id=project_id,
             title=None,
-            document_ids=document_ids or [],
         )
         await session.commit()
         return project_id, UUID(str(thread.id))
@@ -86,6 +84,8 @@ async def _seed_messages(
     session_factory: async_sessionmaker[AsyncSession],
     thread_id: UUID,
     messages: list[tuple[ChatMessageRole, str]],
+    *,
+    metadata_by_index: dict[int, dict[str, Any] | None] | None = None,
 ) -> list[UUID]:
     base_time = datetime(2026, 1, 1, tzinfo=UTC)
     message_ids: list[UUID] = []
@@ -99,6 +99,7 @@ async def _seed_messages(
                     thread_id=thread_id,
                     role=role,
                     content=content,
+                    metadata_json=(metadata_by_index or {}).get(index),
                     created_at=base_time + timedelta(seconds=index),
                     updated_at=base_time + timedelta(seconds=index),
                 )
@@ -121,7 +122,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     _, thread_id = await _seed_thread(
         session_factory,
         project_id=project_id,
-        document_ids=[document_id],
     )
     message_id = uuid4()
     selection = {
@@ -136,7 +136,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
             payload=ChatRunRequest(
                 message="Explain the proof",
                 message_id=message_id,
-                document_ids=[document_id],
                 selection=selection,
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -147,7 +146,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.human_message_id == message_id
     assert prepared.title_text == "Explain the proof"
     assert prepared.context["project_id"] == str(project_id)
-    assert prepared.context["document_ids"] == [str(document_id)]
     assert prepared.context["selection"] == selection
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfDocumentId"] == str(document_id)
@@ -163,24 +161,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
     assert thread is not None
     assert thread.title == "Explain the proof"
-    assert thread.document_ids_json == [str(document_id)]
     assert [(message.id, message.role, message.content) for message in messages] == [
         (message_id, ChatMessageRole.human, "Explain the proof")
     ]
     assert messages[0].metadata_json == {"selection": selection}
-
-
-async def test_validate_document_scope_rejects_unlinked_documents(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    project_id, _ = await _seed_thread(session_factory)
-
-    async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
-            await validate_document_scope(session, project_id, [uuid4()])
-
-    assert exc_info.value.status_code == 400
-    assert "not linked" in exc_info.value.detail
 
 
 async def test_prepare_rerun_rejects_non_latest_assistant_response(
@@ -203,7 +187,7 @@ async def test_prepare_rerun_rejects_non_latest_assistant_response(
             await ChatRunService(session, _service_request()).prepare_rerun(
                 thread_id=thread_id,
                 assistant_message_id=message_ids[1],
-                payload=ChatRerunRequest(document_ids=[]),
+                payload=ChatRerunRequest(),
             )
 
     assert exc_info.value.status_code == 409
@@ -230,7 +214,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
             await ChatRunService(session, _service_request()).prepare_edit(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
-                payload=ChatEditRequest(message="wrong role", document_ids=[]),
+                payload=ChatEditRequest(message="wrong role"),
             )
     assert exc_info.value.status_code == 409
     assert "not a user message" in exc_info.value.detail
@@ -240,7 +224,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
             await ChatRunService(session, _service_request()).prepare_edit(
                 thread_id=thread_id,
                 human_message_id=message_ids[0],
-                payload=ChatEditRequest(message="old human", document_ids=[]),
+                payload=ChatEditRequest(message="old human"),
             )
     assert exc_info.value.status_code == 409
     assert "latest user message" in exc_info.value.detail
@@ -266,7 +250,7 @@ async def test_prepare_rerun_deletes_assistant_and_adds_missing_graph_human(
         prepared = await ChatRunService(session, _service_request(graph)).prepare_rerun(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
-            payload=ChatRerunRequest(document_ids=[]),
+            payload=ChatRerunRequest(),
         )
 
     assert prepared.human_message_id == human_id
@@ -285,6 +269,72 @@ async def test_prepare_rerun_deletes_assistant_and_adds_missing_graph_human(
     assert [(message.id, message.role, message.content) for message in messages] == [
         (human_id, ChatMessageRole.human, "question")
     ]
+
+
+async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_explicit_none(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    _, preserved_thread_id = await _seed_thread(session_factory)
+    preserved_human_id, preserved_assistant_id = await _seed_messages(
+        session_factory,
+        preserved_thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+        metadata_by_index={0: {"selection": selection}},
+    )
+    preserved_graph = _FakeGraph(
+        messages=[
+            HumanMessage(content="question", id=str(preserved_human_id)),
+            AIMessage(content="answer", id=str(preserved_assistant_id)),
+        ]
+    )
+
+    async with session_factory() as session:
+        preserved = await ChatRunService(
+            session, _service_request(preserved_graph)
+        ).prepare_rerun(
+            thread_id=preserved_thread_id,
+            assistant_message_id=preserved_assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert preserved.context["selection"] == selection
+
+    _, cleared_thread_id = await _seed_thread(session_factory)
+    cleared_human_id, cleared_assistant_id = await _seed_messages(
+        session_factory,
+        cleared_thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+        metadata_by_index={0: {"selection": selection}},
+    )
+    cleared_graph = _FakeGraph(
+        messages=[
+            HumanMessage(content="question", id=str(cleared_human_id)),
+            AIMessage(content="answer", id=str(cleared_assistant_id)),
+        ]
+    )
+
+    async with session_factory() as session:
+        cleared = await ChatRunService(
+            session, _service_request(cleared_graph)
+        ).prepare_rerun(
+            thread_id=cleared_thread_id,
+            assistant_message_id=cleared_assistant_id,
+            payload=ChatRerunRequest(selection=None),
+        )
+
+    assert cleared.context["selection"] is None
 
 
 async def test_prepare_edit_updates_human_deletes_following_and_prunes_graph(
@@ -310,7 +360,7 @@ async def test_prepare_edit_updates_human_deletes_following_and_prunes_graph(
         prepared = await ChatRunService(session, _service_request(graph)).prepare_edit(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question", document_ids=[]),
+            payload=ChatEditRequest(message="new question"),
         )
 
     assert prepared.human_message_id == human_id
@@ -331,3 +381,79 @@ async def test_prepare_edit_updates_human_deletes_following_and_prunes_graph(
     assert [(message.id, message.role, message.content) for message in messages] == [
         (human_id, ChatMessageRole.human, "new question")
     ]
+
+
+async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_explicit_none(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    _, preserved_thread_id = await _seed_thread(session_factory)
+    preserved_human_id, preserved_assistant_id = await _seed_messages(
+        session_factory,
+        preserved_thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: {"selection": selection}},
+    )
+    preserved_graph = _FakeGraph(
+        messages=[
+            HumanMessage(content="old question", id=str(preserved_human_id)),
+            AIMessage(content="old answer", id=str(preserved_assistant_id)),
+        ]
+    )
+
+    async with session_factory() as session:
+        preserved = await ChatRunService(
+            session, _service_request(preserved_graph)
+        ).prepare_edit(
+            thread_id=preserved_thread_id,
+            human_message_id=preserved_human_id,
+            payload=ChatEditRequest(message="new question"),
+        )
+
+    assert preserved.context["selection"] == selection
+    async with session_factory() as session:
+        preserved_messages = await ChatRepository(session).list_messages(
+            preserved_thread_id
+        )
+    assert preserved_messages[0].metadata_json == {"selection": selection}
+
+    _, cleared_thread_id = await _seed_thread(session_factory)
+    cleared_human_id, cleared_assistant_id = await _seed_messages(
+        session_factory,
+        cleared_thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: {"selection": selection}},
+    )
+    cleared_graph = _FakeGraph(
+        messages=[
+            HumanMessage(content="old question", id=str(cleared_human_id)),
+            AIMessage(content="old answer", id=str(cleared_assistant_id)),
+        ]
+    )
+
+    async with session_factory() as session:
+        cleared = await ChatRunService(
+            session, _service_request(cleared_graph)
+        ).prepare_edit(
+            thread_id=cleared_thread_id,
+            human_message_id=cleared_human_id,
+            payload=ChatEditRequest(message="new question", selection=None),
+        )
+
+    assert cleared.context["selection"] is None
+    async with session_factory() as session:
+        cleared_messages = await ChatRepository(session).list_messages(
+            cleared_thread_id
+        )
+    assert cleared_messages[0].metadata_json is None

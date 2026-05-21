@@ -71,7 +71,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
   const [threadId, setThreadId] = useQueryState("threadId");
-  const { apiUrl, projectId, selectedDocumentIds } = useProject();
+  const { apiUrl, projectId } = useProject();
   const { getThreads, setThreads } = useThreads();
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -189,7 +189,6 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           const thread = await createProjectChatThreadForApi(
             apiUrl,
             projectId,
-            selectedDocumentIds,
           );
           activeThreadId = thread.id;
           skipInitialFetchForThreadId.current = thread.id;
@@ -211,7 +210,6 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       apiUrl,
       projectId,
       runStreamingRequest,
-      selectedDocumentIds,
       setThreadId,
       threadId,
     ],

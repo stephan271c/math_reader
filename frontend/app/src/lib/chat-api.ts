@@ -183,12 +183,11 @@ export async function listProjectChatThreadsForApi(
 export async function createProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
-  documentIds: string[],
 ): Promise<ChatThread> {
   try {
     return await createProjectChatThread({
       baseUrl: apiUrl,
-      body: { document_ids: documentIds },
+      body: {},
       path: { project_id: projectId },
       throwOnError: true,
     });
@@ -215,7 +214,6 @@ export async function listChatThreadMessagesForApi(
 
 function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
   return {
-    document_ids: context.document_ids,
     currentPdfName: context.currentPdfName,
     currentPdfDocumentId: context.currentPdfDocumentId,
     agentModel: context.agentModel,

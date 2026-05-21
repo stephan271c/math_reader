@@ -22,11 +22,6 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     title: Mapped[str | None] = mapped_column(NulStrippingString(255), nullable=True)
-    document_ids_json: Mapped[list[str]] = mapped_column(
-        NulStrippingJSON(),
-        default=list,
-        nullable=False,
-    )
 
     project: Mapped["Project"] = relationship(back_populates="chat_threads")
     messages: Mapped[list["ChatMessage"]] = relationship(

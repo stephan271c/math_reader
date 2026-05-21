@@ -126,7 +126,6 @@ export interface PendingSelection extends SelectionInput {
 export interface ChatRunContext {
   [key: string]: unknown;
   project_id: string;
-  document_ids: string[];
   selection: PendingSelection | null;
   currentPdfName: string | null;
   currentPdfDocumentId: string | null;
@@ -197,7 +196,6 @@ function providerToNull(
 
 export function buildRunContext(
   projectId: string,
-  documentIds: string[],
   selection: PendingSelection | null,
   currentPdfName: string | null = null,
   currentPdfDocumentId: string | null = null,
@@ -205,7 +203,6 @@ export function buildRunContext(
 ): ChatRunContext {
   return {
     project_id: projectId,
-    document_ids: documentIds,
     selection,
     currentPdfName: blankToNull(currentPdfName),
     currentPdfDocumentId: blankToNull(currentPdfDocumentId),

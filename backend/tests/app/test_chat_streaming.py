@@ -38,14 +38,14 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Chat"})).json()
     thread_response = await client.post(
         f"/api/v1/projects/{project['id']}/chat/threads",
-        json={"document_ids": []},
+        json={},
     )
     assert thread_response.status_code == 201
     thread = thread_response.json()
 
     first = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Hello graph", "document_ids": []},
+        json={"message": "Hello graph"},
     )
     assert first.status_code == 200
     assert first.headers["x-vercel-ai-ui-message-stream"] == "v1"
@@ -69,7 +69,7 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
 
     second = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Second turn", "document_ids": []},
+        json={"message": "Second turn"},
     )
     assert second.status_code == 200
     assert "Echo: Second turn" in second.text
@@ -100,30 +100,12 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
     ]
 
 
-async def test_chat_rejects_documents_outside_project(client) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Scoped"})).json()
-    thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
-        )
-    ).json()
-
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Use this document", "document_ids": [str(uuid4())]},
-    )
-
-    assert response.status_code == 400
-    assert "not linked" in response.json()["detail"]
-
-
 async def test_chat_threads_are_listed_by_project(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
     created = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"title": "A thread", "document_ids": []},
+            json={"title": "A thread"},
         )
     ).json()
 
@@ -160,7 +142,7 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
     selection = {
@@ -173,7 +155,6 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
         json={
             "message": "Explain this",
-            "document_ids": [],
             "selection": selection,
             "currentPdfName": "Active Paper.pdf",
             "currentPdfDocumentId": str(uuid4()),
@@ -209,13 +190,13 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "This should fail", "document_ids": []},
+        json={"message": "This should fail"},
     )
 
     assert response.status_code == 200
@@ -255,7 +236,7 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
                                 content="",
                                 tool_calls=[
                                     {
-                                        "name": "list_scoped_documents",
+                                        "name": "list_project_documents",
                                         "args": {},
                                         "id": "call-list",
                                         "type": "tool_call",
@@ -275,13 +256,13 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Start a tool then fail", "document_ids": []},
+        json={"message": "Start a tool then fail"},
     )
 
     assert response.status_code == 200
@@ -324,13 +305,13 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Stream this", "document_ids": []},
+        json={"message": "Stream this"},
     )
 
     assert response.status_code == 200
@@ -382,13 +363,13 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Think", "document_ids": []},
+        json={"message": "Think"},
     )
 
     assert response.status_code == 200
@@ -436,13 +417,13 @@ async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Show code", "document_ids": []},
+        json={"message": "Show code"},
     )
 
     assert response.status_code == 200
@@ -489,7 +470,7 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
                                 content="",
                                 tool_calls=[
                                     {
-                                        "name": "list_scoped_documents",
+                                        "name": "list_project_documents",
                                         "args": {},
                                         "id": "call-list",
                                         "type": "tool_call",
@@ -507,7 +488,7 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
                         "messages": [
                             ToolMessage(
                                 content="[]",
-                                name="list_scoped_documents",
+                                name="list_project_documents",
                                 tool_call_id="call-list",
                             )
                         ]
@@ -521,13 +502,13 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Use a tool", "document_ids": []},
+        json={"message": "Use a tool"},
     )
 
     assert response.status_code == 200
@@ -550,7 +531,7 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
         for chunk in chunks
         if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
     )
-    assert tool_input["toolName"] == "list_scoped_documents"
+    assert tool_input["toolName"] == "list_project_documents"
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -567,7 +548,7 @@ async def test_step_events_ignore_stale_tool_part_index() -> None:
                     "messages": [
                         ToolMessage(
                             content="[]",
-                            name="list_scoped_documents",
+                            name="list_project_documents",
                             tool_call_id="call-list",
                         )
                     ]
@@ -635,13 +616,13 @@ async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> No
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Stream through graph", "document_ids": []},
+        json={"message": "Stream through graph"},
     )
 
     assert response.status_code == 200
@@ -671,13 +652,13 @@ async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Explain reruns", "document_ids": []},
+        json={"message": "Explain reruns"},
     )
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -689,7 +670,7 @@ async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[-1]['id']}/rerun/stream",
-        json={"document_ids": []},
+        json={},
     )
 
     assert response.status_code == 200
@@ -723,13 +704,13 @@ async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
 
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Original text", "document_ids": []},
+        json={"message": "Original text"},
     )
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -737,7 +718,7 @@ async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/edit/stream",
-        json={"message": "Edited text", "document_ids": []},
+        json={"message": "Edited text"},
     )
 
     assert response.status_code == 200
@@ -773,7 +754,7 @@ async def test_edit_latest_user_message_uses_client_provided_run_message_id(
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
     client_message_id = uuid4()
@@ -783,7 +764,6 @@ async def test_edit_latest_user_message_uses_client_provided_run_message_id(
         json={
             "message": "Original client-id text",
             "message_id": str(client_message_id),
-            "document_ids": [],
         },
     )
     messages = (
@@ -793,7 +773,7 @@ async def test_edit_latest_user_message_uses_client_provided_run_message_id(
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{client_message_id}/edit/stream",
-        json={"message": "Edited client-id text", "document_ids": []},
+        json={"message": "Edited client-id text"},
     )
 
     assert response.status_code == 200
@@ -812,16 +792,16 @@ async def test_rerun_and_edit_reject_non_latest_or_wrong_role(client) -> None:
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"document_ids": []},
+            json={},
         )
     ).json()
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "First", "document_ids": []},
+        json={"message": "First"},
     )
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Second", "document_ids": []},
+        json={"message": "Second"},
     )
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -829,11 +809,11 @@ async def test_rerun_and_edit_reject_non_latest_or_wrong_role(client) -> None:
 
     rerun_response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[1]['id']}/rerun/stream",
-        json={"document_ids": []},
+        json={},
     )
     edit_response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{messages[1]['id']}/edit/stream",
-        json={"message": "Wrong role", "document_ids": []},
+        json={"message": "Wrong role"},
     )
 
     assert rerun_response.status_code == 409

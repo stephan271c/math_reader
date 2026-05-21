@@ -34,44 +34,29 @@ def context_to_scope(context: PdfChatContext | None) -> ChatScope:
         raise ValueError("PDF chat tools require runtime context.")
     return ChatScope(
         project_id=UUID(context["project_id"]),
-        document_ids=[UUID(document_id) for document_id in context["document_ids"]],
     )
 
 
-async def load_scope_documents(
-    *, session: AsyncSession, scope: ChatScope
+async def load_project_documents(
+    *, session: AsyncSession, project_id: UUID
 ) -> list[Document]:
     projects = ProjectsRepository(session)
-    project = await projects.get(scope.project_id)
+    project = await projects.get(project_id)
     if project is None:
         raise ValueError("Configured project does not exist.")
 
-    documents = await projects.list_documents(scope.project_id)
-    if not scope.document_ids:
-        return documents
-
-    allowed_ids = {document.id for document in documents}
-    missing = [
-        str(document_id)
-        for document_id in scope.document_ids
-        if document_id not in allowed_ids
-    ]
-    if missing:
-        raise ValueError(
-            f"Documents are not linked to the configured project: {', '.join(missing)}"
-        )
-
-    selected_ids = set(scope.document_ids)
-    return [document for document in documents if document.id in selected_ids]
+    return await projects.list_documents(project_id)
 
 
-async def list_scope_documents_impl(
+async def list_project_documents_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     scope: ChatScope,
 ) -> list[DocumentSummary]:
     async with session_factory() as session:
-        documents = await load_scope_documents(session=session, scope=scope)
+        documents = await load_project_documents(
+            session=session, project_id=scope.project_id
+        )
     return [
         DocumentSummary(
             id=str(document.id),
@@ -83,7 +68,7 @@ async def list_scope_documents_impl(
     ]
 
 
-async def retrieve_scoped_context_impl(
+async def retrieve_project_context_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     scope: ChatScope,
@@ -94,8 +79,8 @@ async def retrieve_scoped_context_impl(
     scoped_document_id = UUID(document_id) if document_id else None
     async with session_factory() as session:
         if scoped_document_id is not None:
-            documents = await ProjectsRepository(session).list_documents(
-                scope.project_id
+            documents = await load_project_documents(
+                session=session, project_id=scope.project_id
             )
             available_ids = {document.id for document in documents}
             if scoped_document_id not in available_ids:
@@ -127,10 +112,14 @@ async def read_file_impl(
 
     effective_limit = min(limit, MAX_READ_FILE_LIMIT)
     async with session_factory() as session:
-        documents = await load_scope_documents(session=session, scope=scope)
+        documents = await load_project_documents(
+            session=session, project_id=scope.project_id
+        )
         available_ids = {document.id for document in documents}
         if requested_document_id not in available_ids:
-            raise ValueError("Requested document is not in the configured chat scope.")
+            raise ValueError(
+                "Requested document is not linked to the configured project."
+            )
 
         document = await session.scalar(
             select(Document)
@@ -211,12 +200,12 @@ def build_pdf_chat_tools(
     ] = get_session_factory,
 ) -> list[Any]:
     @tool
-    async def list_scoped_documents(
+    async def list_project_documents(
         runtime: ToolRuntime,
     ) -> list[dict[str, Any]]:
-        """List the documents available in the current project/document scope."""
+        """List the documents available in the current project."""
         scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
-        documents = await list_scope_documents_impl(
+        documents = await list_project_documents_impl(
             session_factory=session_factory_provider(),
             scope=scope,
         )
@@ -231,20 +220,20 @@ def build_pdf_chat_tools(
         ]
 
     @tool
-    async def retrieve_scoped_context(
+    async def retrieve_project_context(
         query: str,
         runtime: ToolRuntime,
         scope: RetrievalScope | None = None,
         document_id: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """Retrieve relevant chunks using scope='project', 'current_pdf', or 'document'."""
+        """Retrieve project chunks using scope='project', 'current_pdf', or 'document'."""
         context = cast(PdfChatContext | None, runtime.context)
         resolved_document_id = _resolve_retrieval_document_id(
             context, scope, document_id
         )
         chat_scope = context_to_scope(context)
-        return await retrieve_scoped_context_impl(
+        return await retrieve_project_context_impl(
             session_factory=session_factory_provider(),
             scope=chat_scope,
             query=query,
@@ -259,7 +248,7 @@ def build_pdf_chat_tools(
         offset: int = 1,
         limit: int = DEFAULT_READ_FILE_LIMIT,
     ) -> dict[str, Any]:
-        """Read OCR markdown lines for a scoped PDF using 1-indexed pagination."""
+        """Read OCR markdown lines for a project PDF using 1-indexed pagination."""
         context = cast(PdfChatContext | None, runtime.context)
         resolved_document_id = _resolve_read_file_document_id(context, document_id)
         chat_scope = context_to_scope(context)
@@ -272,8 +261,8 @@ def build_pdf_chat_tools(
         )
 
     return [
-        list_scoped_documents,
-        retrieve_scoped_context,
+        list_project_documents,
+        retrieve_project_context,
         read_file,
     ]
 
@@ -290,26 +279,26 @@ def _resolve_retrieval_document_id(
     if scope == "project":
         if normalized_document_id is not None:
             raise ValueError(
-                "retrieve_scoped_context scope='project' cannot include document_id."
+                "retrieve_project_context scope='project' cannot include document_id."
             )
         return None
 
     if scope == "current_pdf":
         if normalized_document_id is not None:
             raise ValueError(
-                "retrieve_scoped_context scope='current_pdf' cannot include document_id."
+                "retrieve_project_context scope='current_pdf' cannot include document_id."
             )
         return _resolve_current_pdf_document_id(context)
 
     if scope == "document":
         if normalized_document_id is None:
             raise ValueError(
-                "retrieve_scoped_context scope='document' requires document_id."
+                "retrieve_project_context scope='document' requires document_id."
             )
         return normalized_document_id
 
     raise ValueError(
-        "retrieve_scoped_context scope must be project, current_pdf, or document."
+        "retrieve_project_context scope must be project, current_pdf, or document."
     )
 
 
@@ -325,7 +314,7 @@ def _resolve_read_file_document_id(
     except ValueError as exc:
         raise ValueError(
             "read_file requires a document_id when no current PDF is open. "
-            "Provide document_id explicitly or call list_scoped_documents first."
+            "Provide document_id explicitly or call list_project_documents first."
         ) from exc
 
 
@@ -337,7 +326,7 @@ def _resolve_current_pdf_document_id(context: PdfChatContext | None) -> str:
         return current_document_id
     raise ValueError(
         "No current PDF is open. Provide document_id explicitly or call "
-        "list_scoped_documents first."
+        "list_project_documents first."
     )
 
 

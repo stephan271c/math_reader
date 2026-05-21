@@ -13,21 +13,8 @@ import {
 test("scope helpers keep project scope stable", () => {
   assert.deepEqual(parseDocumentIds("a,b,,c"), ["a", "b", "c"]);
   assert.equal(serializeDocumentIds(["a", "b", "a"]), "a,b");
-  assert.deepEqual(buildRunContext("project-1", [], null), {
+  assert.deepEqual(buildRunContext("project-1", null), {
     project_id: "project-1",
-    document_ids: [],
-    selection: null,
-    currentPdfName: null,
-    currentPdfDocumentId: null,
-    agentModel: null,
-    agentApiKey: null,
-    agentProvider: null,
-    agentBaseUrl: null,
-    agentReasoningEffort: null,
-  });
-  assert.deepEqual(buildRunContext("project-1", ["doc-1"], null), {
-    project_id: "project-1",
-    document_ids: ["doc-1"],
     selection: null,
     currentPdfName: null,
     currentPdfDocumentId: null,
@@ -43,7 +30,6 @@ test("run context includes transient selection and model settings", () => {
   assert.deepEqual(
     buildRunContext(
       "project-1",
-      ["doc-1"],
       {
         document_id: "doc-1",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
@@ -61,7 +47,6 @@ test("run context includes transient selection and model settings", () => {
     ),
     {
       project_id: "project-1",
-      document_ids: ["doc-1"],
       selection: {
         document_id: "doc-1",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],

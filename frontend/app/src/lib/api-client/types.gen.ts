@@ -67,10 +67,6 @@ export type ChatEditRequest = {
      */
     currentPdfName?: string | null;
     /**
-     * Document Ids
-     */
-    document_ids?: Array<string> | null;
-    /**
      * Message
      */
     message: string;
@@ -151,10 +147,6 @@ export type ChatRerunRequest = {
      * Currentpdfname
      */
     currentPdfName?: string | null;
-    /**
-     * Document Ids
-     */
-    document_ids?: Array<string> | null;
     selection?: SelectionInput | null;
 };
 
@@ -191,10 +183,6 @@ export type ChatRunRequest = {
      */
     currentPdfName?: string | null;
     /**
-     * Document Ids
-     */
-    document_ids?: Array<string> | null;
-    /**
      * Message
      */
     message: string;
@@ -210,10 +198,6 @@ export type ChatRunRequest = {
  */
 export type ChatThreadCreate = {
     /**
-     * Document Ids
-     */
-    document_ids?: Array<string>;
-    /**
      * Title
      */
     title?: string | null;
@@ -227,10 +211,6 @@ export type ChatThreadRead = {
      * Created At
      */
     created_at: string;
-    /**
-     * Document Ids
-     */
-    document_ids: Array<string>;
     /**
      * Id
      */
@@ -257,10 +237,6 @@ export type ChatThreadRead = {
  * ChatThreadUpdate
  */
 export type ChatThreadUpdate = {
-    /**
-     * Document Ids
-     */
-    document_ids?: Array<string> | null;
     /**
      * Title
      */
