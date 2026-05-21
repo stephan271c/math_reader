@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock, patch
 
 from doc_processing.llm_io.discovery import iter_llm_part_json_files
 from doc_processing.llm_io.model_paths import llm_output_path_for_reference_audit
+from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    collect_source_part_files,
+)
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit import (
     build_statement_name,
     build_statement_request_payload,
-    collect_source_part_files,
     process_files_async,
 )
 

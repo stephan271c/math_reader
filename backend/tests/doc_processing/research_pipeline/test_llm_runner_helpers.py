@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    collect_source_part_files,
+    collect_split_files,
+    collect_unique_paths,
+    partition_existing_outputs,
+    print_dry_run_report,
+)
+
+
+def test_collect_unique_paths_dedupes_overlapping_roots(tmp_path: Path) -> None:
+    split_dir = tmp_path / "paper" / "split"
+    split_dir.mkdir(parents=True)
+    part_2 = split_dir / "1234.56789_part_002.md"
+    part_1 = split_dir / "1234.56789_part_001.md"
+    part_2.write_text("two", encoding="utf-8")
+    part_1.write_text("one", encoding="utf-8")
+
+    def find_markdown(path: Path):
+        if path.is_file() and path.suffix == ".md":
+            yield path
+            return
+        yield from path.rglob("*.md")
+
+    collected = collect_unique_paths([tmp_path, part_1, split_dir], find_markdown)
+
+    assert collected == [part_1, part_2]
+
+
+def test_collect_split_files_discovers_explicit_and_recursive_inputs(
+    tmp_path: Path,
+) -> None:
+    split_dir = tmp_path / "paper" / "split"
+    split_dir.mkdir(parents=True)
+    split_file = split_dir / "1234.56789_part_001.md"
+    split_file.write_text("split", encoding="utf-8")
+    rejected = split_dir / "1234.56789_full.md"
+    rejected.write_text("full", encoding="utf-8")
+
+    assert collect_split_files([tmp_path]) == [split_file]
+    assert collect_split_files([split_file]) == [split_file]
+    assert collect_split_files([rejected]) == []
+
+
+def test_collect_source_part_files_discovers_supported_inputs(
+    tmp_path: Path,
+) -> None:
+    model_dir = (
+        tmp_path / "processed_output" / "1-100" / "1234.56789" / "llm_output" / "GLM-5"
+    )
+    model_dir.mkdir(parents=True)
+    part_file = model_dir / "1234.56789_part_001.json"
+    part_file.write_text("{}", encoding="utf-8")
+    llm_output_dir = model_dir.parent
+    paper_dir = llm_output_dir.parent
+
+    expected = [part_file]
+    assert collect_source_part_files([tmp_path], "GLM-5") == expected
+    assert collect_source_part_files([paper_dir], "GLM-5") == expected
+    assert collect_source_part_files([llm_output_dir], "GLM-5") == expected
+    assert collect_source_part_files([model_dir], "GLM-5") == expected
+    assert collect_source_part_files([part_file], "GLM-5") == expected
+
+
+def test_collect_source_part_files_rejects_audit_and_report_json(
+    tmp_path: Path,
+) -> None:
+    model_dir = tmp_path / "paper" / "llm_output" / "GLM-5"
+    audit_dir = tmp_path / "paper" / "llm_output" / "reference-audit-GLM-5"
+    model_dir.mkdir(parents=True)
+    audit_dir.mkdir(parents=True)
+    part_file = model_dir / "1234.56789_part_001.json"
+    audit_file = audit_dir / "1234.56789_part_001.reference_audit.json"
+    report_file = model_dir / "verification_report.json"
+    part_file.write_text("{}", encoding="utf-8")
+    audit_file.write_text("{}", encoding="utf-8")
+    report_file.write_text("{}", encoding="utf-8")
+
+    assert collect_source_part_files([tmp_path], "GLM-5") == [part_file]
+
+
+def test_partition_existing_outputs_preserves_indices_and_supports_force(
+    tmp_path: Path,
+) -> None:
+    source_1 = tmp_path / "a.md"
+    source_2 = tmp_path / "b.md"
+    source_1.write_text("a", encoding="utf-8")
+    source_2.write_text("b", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / "a.json").write_text("{}", encoding="utf-8")
+
+    def output_for(source: Path) -> Path:
+        return output_dir / f"{source.stem}.json"
+
+    jobs, skipped = partition_existing_outputs(
+        [source_1, source_2],
+        output_for,
+        skip_existing=True,
+        logger=logging.getLogger(__name__),
+        skip_log_message="Skipping: %s",
+    )
+
+    assert skipped == 1
+    assert jobs == [(2, source_2, output_dir / "b.json")]
+
+    forced_jobs, forced_skipped = partition_existing_outputs(
+        [source_1, source_2],
+        output_for,
+        skip_existing=False,
+        logger=logging.getLogger(__name__),
+        skip_log_message="Skipping: %s",
+    )
+
+    assert forced_skipped == 0
+    assert forced_jobs == [
+        (1, source_1, output_dir / "a.json"),
+        (2, source_2, output_dir / "b.json"),
+    ]
+
+
+def test_print_dry_run_report_limits_preview_and_reports_overflow(capsys) -> None:
+    print_dry_run_report(
+        ["Total files found: 22", "Would process: 22"],
+        list(range(22)),
+        preview_formatter=lambda idx: f"  [{idx}] item-{idx}",
+    )
+
+    captured = capsys.readouterr()
+    assert captured.out.startswith("\n=== DRY RUN ===\n")
+    assert "Total files found: 22\n" in captured.out
+    assert "  [19] item-19\n" in captured.out
+    assert "  [20] item-20\n" not in captured.out
+    assert "  ... and 2 more\n" in captured.out

@@ -12,11 +12,10 @@ import argparse
 import asyncio
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from doc_processing.llm_io.model_paths import (
     extract_paper_id_from_part,
@@ -26,12 +25,20 @@ from doc_processing.llm_io.model_paths import (
 from doc_processing.llm_io.litellm_client import (
     get_client,
     is_shutdown_requested,
-    reset_shutdown_requested,
     send_llm_request,
-    setup_signal_handlers,
 )
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
+from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    collect_source_part_files,
+    configure_cli_logging,
+    find_source_part_files,  # noqa: F401 - re-exported for existing imports
+    log_llm_result_summary,
+    partition_existing_outputs,
+    print_dry_run_report,
+    setup_runner_signal_handlers,
+    validate_input_paths,
+)
 from project_paths import PROMPTS_ROOT
 
 DEFAULT_MODEL = "GLM-5"
@@ -41,7 +48,6 @@ DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 1
 DEFAULT_BATCH_CHAR_LIMIT = 20000
-PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
 
@@ -114,40 +120,6 @@ class RunStats:
     statements_succeeded: int = 0
     statements_failed: int = 0
     invalid_source_entries: int = 0
-
-
-def find_source_part_files(input_path: Path, source_model: str) -> Iterable[Path]:
-    """Yield source part JSON files from explicit files or scanned directories."""
-    if input_path.is_file():
-        if input_path.suffix.lower() == ".json" and PART_FILE_RE.fullmatch(
-            input_path.name
-        ):
-            yield input_path
-        return
-
-    for path in sorted(input_path.rglob("*_part_*.json")):
-        if not path.is_file() or not PART_FILE_RE.fullmatch(path.name):
-            continue
-        if path.parent.name != source_model:
-            continue
-        if path.parent.parent.name != "llm_output":
-            continue
-        yield path
-
-
-def collect_source_part_files(input_paths: list[Path], source_model: str) -> list[Path]:
-    seen: set[Path] = set()
-    source_files: list[Path] = []
-
-    for input_path in input_paths:
-        for part_file in find_source_part_files(input_path, source_model):
-            canonical = part_file.resolve(strict=False)
-            if canonical in seen:
-                continue
-            seen.add(canonical)
-            source_files.append(part_file)
-
-    return sorted(source_files)
 
 
 def normalize_optional_str(value: Any) -> str | None:
@@ -783,16 +755,16 @@ async def process_files_async(
 
     logger.info("Found %d source part files to check", len(part_files))
 
-    parts_to_process: list[Path] = []
-    for part_file in part_files:
-        output_path = llm_output_path_for_reference_audit(
+    part_output_jobs, stats.parts_skipped = partition_existing_outputs(
+        part_files,
+        lambda part_file: llm_output_path_for_reference_audit(
             part_file, selected_output_model
-        )
-        if skip_existing and output_path.exists():
-            logger.debug("Skipping (audit exists): %s", part_file)
-            stats.parts_skipped += 1
-            continue
-        parts_to_process.append(part_file)
+        ),
+        skip_existing=skip_existing,
+        logger=logger,
+        skip_log_message="Skipping (audit exists): %s",
+    )
+    parts_to_process = [part_file for _, part_file, _ in part_output_jobs]
 
     logger.info(
         "Parts to process: %d (skipping %d existing)",
@@ -825,22 +797,23 @@ async def process_files_async(
         stats.request_batches_total += len(part_batch_jobs)
 
     if dry_run:
-        print("\n=== DRY RUN ===")
-        print(f"Source parts found: {stats.parts_found}")
-        print(f"Already processed:  {stats.parts_skipped}")
-        print(f"Would process:      {len(states)}")
-        print(f"Load errors:        {stats.parts_errors}")
-        print(f"Statement requests: {stats.statements_total}")
-        print(f"API batches:        {stats.request_batches_total}")
-        print(f"Invalid entries:    {stats.invalid_source_entries}")
-        print(f"Concurrency:        {concurrency}")
+        summary_lines = [
+            f"Source parts found: {stats.parts_found}",
+            f"Already processed:  {stats.parts_skipped}",
+            f"Would process:      {len(states)}",
+            f"Load errors:        {stats.parts_errors}",
+            f"Statement requests: {stats.statements_total}",
+            f"API batches:        {stats.request_batches_total}",
+            f"Invalid entries:    {stats.invalid_source_entries}",
+            f"Concurrency:        {concurrency}",
+        ]
         if batch_char_limit is not None:
-            print(f"Batch char limit:   {batch_char_limit}")
-        print()
-        for part_file in list(states)[:20]:
-            print(f"  {part_file}")
-        if len(states) > 20:
-            print(f"  ... and {len(states) - 20} more")
+            summary_lines.append(f"Batch char limit:   {batch_char_limit}")
+        print_dry_run_report(
+            summary_lines,
+            list(states),
+            preview_formatter=lambda part_file: f"  {part_file}",
+        )
         return stats
 
     if not states:
@@ -870,11 +843,12 @@ async def process_files_async(
         stop_requested=is_shutdown_requested,
     )
 
-    if len(results) < len(batch_jobs):
-        logger.info("Shutdown requested, stopping new task creation...")
-
-    if results:
-        logger.info("Processing %d statement batch results...", len(results))
+    log_llm_result_summary(
+        logger,
+        results_count=len(results),
+        scheduled_count=len(batch_jobs),
+        result_log_template="Processing %d statement batch results...",
+    )
 
     for result in results:
         if result.succeeded:
@@ -1032,23 +1006,16 @@ Examples:
 
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s: %(message)s",
-    )
+    configure_cli_logging(verbose=args.verbose)
 
-    missing_paths = [path for path in args.input_paths if not path.exists()]
-    if missing_paths:
-        for path in missing_paths:
-            logger.error("Input path does not exist: %s", path)
+    if not validate_input_paths(args.input_paths, logger):
         return 1
 
     output_model = (
         args.output_model or f"reference-audit-{sanitize_model_name(args.model)}"
     )
 
-    reset_shutdown_requested()
-    setup_signal_handlers(logger)
+    setup_runner_signal_handlers(logger)
 
     try:
         stats = asyncio.run(

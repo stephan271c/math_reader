@@ -21,17 +21,26 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Optional
 
 from doc_processing.extraction.normalization import normalize_extraction_completion
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
-from doc_processing.llm_io.model_paths import llm_output_path_for_split
 from doc_processing.llm_io.litellm_client import (
     get_client,
     is_shutdown_requested,
-    reset_shutdown_requested,
     send_llm_request,
-    setup_signal_handlers,
+)
+from doc_processing.llm_io.model_paths import llm_output_path_for_split
+from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+    PathOutputJob,
+    collect_split_files,
+    configure_cli_logging,
+    find_split_files,  # noqa: F401 - re-exported for existing imports
+    log_llm_result_summary,
+    partition_existing_outputs,
+    print_dry_run_report,
+    setup_runner_signal_handlers,
+    validate_input_paths,
 )
 from project_paths import PROMPTS_ROOT
 
@@ -44,39 +53,7 @@ DEFAULT_CONCURRENCY = 3
 
 logger = logging.getLogger(__name__)
 
-FileJob = tuple[int, Path, Path]
-
-
-def find_split_files(input_path: Path) -> Iterator[Path]:
-    """Find all split markdown files under the given path.
-
-    Searches for files matching pattern: **/split/*_part_*.md
-    """
-    if input_path.is_file():
-        if "_part_" in input_path.name and input_path.suffix == ".md":
-            yield input_path
-        return
-
-    # Search for split files in directory structure
-    for split_file in sorted(input_path.rglob("split/*_part_*.md")):
-        yield split_file
-
-
-def collect_split_files(input_paths: list[Path]) -> list[Path]:
-    """Collect unique split markdown files across multiple input paths."""
-    seen: set[Path] = set()
-    split_files: list[Path] = []
-
-    for input_path in input_paths:
-        for split_file in find_split_files(input_path):
-            # De-duplicate when files are reachable from overlapping roots.
-            canonical = split_file.resolve(strict=False)
-            if canonical in seen:
-                continue
-            seen.add(canonical)
-            split_files.append(split_file)
-
-    return sorted(split_files)
+FileJob = PathOutputJob
 
 
 async def _process_single_file_body(
@@ -153,34 +130,29 @@ async def process_files_async(
 
     logger.info("Found %d split files to check", len(split_files))
 
-    # Filter to files that need processing
-    files_to_process: list[tuple[int, Path, Path]] = []
-    skipped = 0
-
-    for idx, split_file in enumerate(split_files, 1):
-        output_path = llm_output_path_for_split(split_file, model)
-
-        if skip_existing and output_path.exists():
-            logger.debug("Skipping (output exists): %s", split_file)
-            skipped += 1
-        else:
-            files_to_process.append((idx, split_file, output_path))
+    files_to_process, skipped = partition_existing_outputs(
+        split_files,
+        lambda split_file: llm_output_path_for_split(split_file, model),
+        skip_existing=skip_existing,
+        logger=logger,
+        skip_log_message="Skipping (output exists): %s",
+    )
 
     logger.info(
         "Files to process: %d (skipping %d existing)", len(files_to_process), skipped
     )
 
     if dry_run:
-        print("\n=== DRY RUN ===")
-        print(f"Total files found: {len(split_files)}")
-        print(f"Already processed: {skipped}")
-        print(f"Would process: {len(files_to_process)}")
-        print(f"Concurrency: {concurrency}")
-        print()
-        for idx, split_file, output_path in files_to_process[:20]:
-            print(f"  [{idx}] {split_file}")
-        if len(files_to_process) > 20:
-            print(f"  ... and {len(files_to_process) - 20} more")
+        print_dry_run_report(
+            [
+                f"Total files found: {len(split_files)}",
+                f"Already processed: {skipped}",
+                f"Would process: {len(files_to_process)}",
+                f"Concurrency: {concurrency}",
+            ],
+            files_to_process,
+            preview_formatter=lambda job: f"  [{job[0]}] {job[1]}",
+        )
         return len(files_to_process), skipped, 0
 
     if not files_to_process:
@@ -218,11 +190,12 @@ async def process_files_async(
         stop_requested=is_shutdown_requested,
     )
 
-    if len(results) < len(files_to_process):
-        logger.info("Shutdown requested, stopping new task creation...")
-
-    if results:
-        logger.info("Processing %d task results...", len(results))
+    log_llm_result_summary(
+        logger,
+        results_count=len(results),
+        scheduled_count=len(files_to_process),
+        result_log_template="Processing %d task results...",
+    )
 
     for result in results:
         if result.succeeded:
@@ -339,22 +312,12 @@ Examples:
 
     args = parser.parse_args()
 
-    # Configure logging
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s: %(message)s",
-    )
+    configure_cli_logging(verbose=args.verbose)
 
-    # Validate input paths
-    missing_paths = [p for p in args.input_paths if not p.exists()]
-    if missing_paths:
-        for missing_path in missing_paths:
-            logger.error("Input path does not exist: %s", missing_path)
+    if not validate_input_paths(args.input_paths, logger):
         return 1
 
-    # Setup signal handlers for graceful shutdown
-    reset_shutdown_requested()
-    setup_signal_handlers(logger)
+    setup_runner_signal_handlers(logger)
 
     try:
         processed, skipped, errors = asyncio.run(
