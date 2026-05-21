@@ -95,7 +95,6 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             equation_statement_registry={"2.1": [7]},
             bbox_index=None,
             statement_norms={0: "anchor statement"},
-            stats=stats,
         )
         ref = {"equation_labels": ["2.1"]}
 
@@ -103,6 +102,7 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             ref,
             statement={"index": 0, "statement": "Anchor statement"},
             context=context,
+            stats=stats,
             bbox_near_window=5,
             bbox_global_fallback=True,
             bbox_anchor_topk=2,
@@ -115,6 +115,8 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             ref["equation_link"]["equation_bbox_matches"][0]["source"],
             "statement_equations_fallback",
         )
+        self.assertEqual(stats["equation_references_total"], 1)
+        self.assertEqual(stats["equation_labels_matched_statement_fallback"], 1)
 
     def test_dedupe_bbox_refs_removes_duplicate_block_matches(self) -> None:
         refs = [

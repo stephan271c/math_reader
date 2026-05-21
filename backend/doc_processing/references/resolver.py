@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.latex_utils.references.expansion import expand_grouped_reference
@@ -53,6 +53,16 @@ PART_PATTERN = "*_part_*.json"
 RESOLUTION_MARGIN_MIN = 15.0
 RESOLUTION_HIGH_CONFIDENCE_SCORE = 135.0
 RESOLUTION_HIGH_CONFIDENCE_MARGIN = 25.0
+_AUDIT_STAT_FIELDS = (
+    "programmatic_reference_total",
+    "structured_comparable_reference_total",
+    "exact_match_total",
+    "same_type_wrong_locator_total",
+    "same_locator_wrong_type_total",
+    "ambiguous_total",
+    "structured_only_total",
+    "programmatic_only_total",
+)
 
 
 @dataclass(slots=True)
@@ -71,7 +81,6 @@ class ResolutionContext:
     bbox_index: dict[str, Any] | None
     statement_norms: dict[int, str]
     anchor_cache: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
-    stats: dict[str, Any] = field(default_factory=dict)
 
 
 def discover_part_files(input_dir: Path) -> list[Path]:
@@ -467,6 +476,7 @@ def _resolve_single_absolute_reference(
     *,
     statement: dict[str, Any],
     context: ResolutionContext,
+    stats: dict[str, Any],
     link_equation_bboxes: bool,
     bbox_near_window: int,
     bbox_global_fallback: bool,
@@ -497,6 +507,7 @@ def _resolve_single_absolute_reference(
             ref_copy,
             statement=statement,
             context=context,
+            stats=stats,
             bbox_near_window=bbox_near_window,
             bbox_global_fallback=bbox_global_fallback,
             bbox_anchor_topk=bbox_anchor_topk,
@@ -624,18 +635,8 @@ def attach_used_by_links(statements: list[dict[str, Any]]) -> None:
         )
 
 
-def resolve_references(
-    statements: list[dict[str, Any]],
-    registry: dict[tuple[str, str], list[int]],
-    equation_statement_registry: dict[str, list[int]],
-    *,
-    bbox_index: dict[str, Any] | None,
-    link_equation_bboxes: bool,
-    bbox_near_window: int,
-    bbox_global_fallback: bool,
-    bbox_anchor_topk: int,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    stats = {
+def _new_resolution_stats() -> dict[str, Any]:
+    return {
         "references_total": 0,
         "absolute_references_total": 0,
         "absolute_references_resolved": 0,
@@ -663,9 +664,245 @@ def resolve_references(
         "structured_only_total": 0,
         "programmatic_only_total": 0,
     }
-    analysis_by_kind: dict[str, dict[str, int]] = defaultdict(
-        lambda: {"success": 0, "citation": 0, "failure": 0}
+
+
+def _new_analysis_by_kind() -> dict[str, dict[str, int]]:
+    return defaultdict(lambda: {"success": 0, "citation": 0, "failure": 0})
+
+
+def _reference_kind_key(ref_copy: dict[str, Any]) -> str:
+    kind = ref_copy.get("kind")
+    if isinstance(kind, str):
+        return kind.lower().strip()
+    return "unknown"
+
+
+def _iter_materialized_references(ref: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    for variant in expand_reference_variants(ref):
+        yield from expand_grouped_reference(variant)
+
+
+def _classify_materialized_reference(
+    materialized_ref: dict[str, Any],
+) -> dict[str, Any]:
+    ref_copy = dict(materialized_ref)
+    enrich_reference_classification(ref_copy)
+    return ref_copy
+
+
+def _record_resolution_method(
+    stats: dict[str, Any],
+    ref_copy: dict[str, Any],
+    *,
+    unresolved: bool,
+) -> None:
+    method = ref_copy.get("resolution_method")
+    if not isinstance(method, str) or not method:
+        return
+
+    stats["resolution_method_counts"][method] += 1
+    if unresolved:
+        stats["unresolved_resolution_method_counts"][method] += 1
+
+
+def _record_resolution_analysis(
+    stats: dict[str, Any],
+    analysis_by_kind: dict[str, dict[str, int]],
+    ref_copy: dict[str, Any],
+    *,
+    kind_key: str,
+) -> None:
+    status = assign_analysis_status(ref_copy)
+    stats[f"analysis_{status}_total"] += 1
+    if kind_key in {"absolute", "semantic", "relative"}:
+        analysis_by_kind[kind_key][status] += 1
+
+
+def _fold_reference_audit_stats(
+    stats: dict[str, Any], reference_audit: dict[str, Any]
+) -> None:
+    for field_name in _AUDIT_STAT_FIELDS:
+        stats[field_name] += int(reference_audit.get(field_name, 0))
+
+
+def _unresolved_reference_record(
+    statement: dict[str, Any], ref_copy: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "part_file": statement.get("part_file"),
+        "part_statement_index": statement.get("part_statement_index"),
+        "index": statement.get("index"),
+        "raw": ref_copy.get("raw"),
+        "target": ref_copy.get("target"),
+        "resolution_method": ref_copy.get("resolution_method"),
+        "resolution_confidence": ref_copy.get("resolution_confidence"),
+        "candidate_resolutions": ref_copy.get("candidate_resolutions"),
+    }
+
+
+def _resolve_non_absolute_reference(
+    ref_copy: dict[str, Any],
+    *,
+    statement: dict[str, Any],
+    context: ResolutionContext,
+    kind_key: str,
+) -> None:
+    if kind_key == "semantic":
+        _resolve_semantic_reference(
+            ref_copy,
+            statement=statement,
+            context=context,
+        )
+        return
+
+    ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
+    ref_copy.setdefault("resolution_confidence", "low")
+
+
+def _resolve_absolute_reference_and_record(
+    ref_copy: dict[str, Any],
+    *,
+    statement: dict[str, Any],
+    context: ResolutionContext,
+    stats: dict[str, Any],
+    unresolved: list[dict[str, Any]],
+    link_equation_bboxes: bool,
+    bbox_near_window: int,
+    bbox_global_fallback: bool,
+    bbox_anchor_topk: int,
+) -> None:
+    stats["absolute_references_total"] += 1
+    if ref_copy.get("grouped_atomic"):
+        ref_copy["resolution_method"] = "grouped_atomic_member"
+
+    _resolve_single_absolute_reference(
+        ref_copy,
+        statement=statement,
+        context=context,
+        stats=stats,
+        link_equation_bboxes=link_equation_bboxes,
+        bbox_near_window=bbox_near_window,
+        bbox_global_fallback=bbox_global_fallback,
+        bbox_anchor_topk=bbox_anchor_topk,
     )
+
+    final_indices = _normalize_resolved_indices(ref_copy)
+    _record_resolution_method(stats, ref_copy, unresolved=not final_indices)
+    if final_indices:
+        stats["absolute_references_resolved"] += 1
+        return
+
+    stats["absolute_references_unresolved"] += 1
+    unresolved.append(_unresolved_reference_record(statement, ref_copy))
+
+
+def _resolve_statement_references(
+    statement: dict[str, Any],
+    *,
+    context: ResolutionContext,
+    stats: dict[str, Any],
+    analysis_by_kind: dict[str, dict[str, int]],
+    unresolved: list[dict[str, Any]],
+    link_equation_bboxes: bool,
+    bbox_near_window: int,
+    bbox_global_fallback: bool,
+    bbox_anchor_topk: int,
+) -> list[Any]:
+    updated_references: list[Any] = []
+    references = statement.get("references")
+    if not isinstance(references, list):
+        return updated_references
+
+    for ref in references:
+        if not isinstance(ref, dict):
+            stats["references_total"] += 1
+            updated_references.append(ref)
+            continue
+
+        for materialized_ref in _iter_materialized_references(ref):
+            stats["references_total"] += 1
+            ref_copy = _classify_materialized_reference(materialized_ref)
+            kind_key = _reference_kind_key(ref_copy)
+
+            if kind_key != "absolute":
+                _resolve_non_absolute_reference(
+                    ref_copy,
+                    statement=statement,
+                    context=context,
+                    kind_key=kind_key,
+                )
+                _record_resolution_method(
+                    stats,
+                    ref_copy,
+                    unresolved=not _normalize_resolved_indices(ref_copy),
+                )
+                _record_resolution_analysis(
+                    stats,
+                    analysis_by_kind,
+                    ref_copy,
+                    kind_key=kind_key,
+                )
+                updated_references.append(ref_copy)
+                continue
+
+            _resolve_absolute_reference_and_record(
+                ref_copy,
+                statement=statement,
+                context=context,
+                stats=stats,
+                unresolved=unresolved,
+                link_equation_bboxes=link_equation_bboxes,
+                bbox_near_window=bbox_near_window,
+                bbox_global_fallback=bbox_global_fallback,
+                bbox_anchor_topk=bbox_anchor_topk,
+            )
+            _record_resolution_analysis(
+                stats,
+                analysis_by_kind,
+                ref_copy,
+                kind_key="absolute",
+            )
+            updated_references.append(ref_copy)
+
+    return updated_references
+
+
+def _attach_statement_reference_audit(
+    statement: dict[str, Any],
+    updated_references: list[Any],
+    *,
+    stats: dict[str, Any],
+) -> None:
+    statement["references"] = updated_references
+    programmatic_refs, reference_audit = audit_references_for_statement(
+        statement, updated_references
+    )
+    statement["programmatic_references"] = programmatic_refs
+    statement["reference_audit"] = reference_audit
+    _fold_reference_audit_stats(stats, reference_audit)
+
+
+def _finalize_analysis_by_kind(
+    stats: dict[str, Any], analysis_by_kind: dict[str, dict[str, int]]
+) -> None:
+    for kind in ("absolute", "semantic", "relative"):
+        analysis_by_kind.setdefault(kind, {"success": 0, "citation": 0, "failure": 0})
+    stats["analysis_by_kind"] = analysis_by_kind
+
+
+def resolve_references(
+    statements: list[dict[str, Any]],
+    registry: dict[tuple[str, str], list[int]],
+    equation_statement_registry: dict[str, list[int]],
+    *,
+    bbox_index: dict[str, Any] | None,
+    link_equation_bboxes: bool,
+    bbox_near_window: int,
+    bbox_global_fallback: bool,
+    bbox_anchor_topk: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    stats = _new_resolution_stats()
+    analysis_by_kind = _new_analysis_by_kind()
     unresolved: list[dict[str, Any]] = []
 
     context = ResolutionContext(
@@ -677,7 +914,6 @@ def resolve_references(
             statement["index"]: normalize_statement_text(statement.get("statement", ""))
             for statement in statements
         },
-        stats=stats,
     )
 
     for statement in statements:
@@ -685,122 +921,24 @@ def resolve_references(
         if not isinstance(references, list):
             continue
 
-        updated_references: list[Any] = []
-        for ref in references:
-            if not isinstance(ref, dict):
-                stats["references_total"] += 1
-                updated_references.append(ref)
-                continue
-
-            variants = expand_reference_variants(ref)
-            for variant in variants:
-                materialized_refs = expand_grouped_reference(variant)
-                for materialized_ref in materialized_refs:
-                    stats["references_total"] += 1
-                    ref_copy = dict(materialized_ref)
-                    enrich_reference_classification(ref_copy)
-
-                    kind = ref_copy.get("kind")
-                    if isinstance(kind, str):
-                        kind_key = kind.lower().strip()
-                    else:
-                        kind_key = "unknown"
-
-                    if kind_key == "semantic":
-                        _resolve_semantic_reference(
-                            ref_copy,
-                            statement=statement,
-                            context=context,
-                        )
-                    elif kind_key != "absolute":
-                        ref_copy.setdefault(
-                            "resolution_method", "non_absolute_unresolved"
-                        )
-                        ref_copy.setdefault("resolution_confidence", "low")
-
-                    if kind_key != "absolute":
-                        method = ref_copy.get("resolution_method")
-                        if isinstance(method, str) and method:
-                            stats["resolution_method_counts"][method] += 1
-                            if not _normalize_resolved_indices(ref_copy):
-                                stats["unresolved_resolution_method_counts"][
-                                    method
-                                ] += 1
-                        status = assign_analysis_status(ref_copy)
-                        stats[f"analysis_{status}_total"] += 1
-                        if kind_key in {"absolute", "semantic", "relative"}:
-                            analysis_by_kind[kind_key][status] += 1
-                        updated_references.append(ref_copy)
-                        continue
-
-                    stats["absolute_references_total"] += 1
-                    if ref_copy.get("grouped_atomic"):
-                        ref_copy["resolution_method"] = "grouped_atomic_member"
-                    _resolve_single_absolute_reference(
-                        ref_copy,
-                        statement=statement,
-                        context=context,
-                        link_equation_bboxes=link_equation_bboxes,
-                        bbox_near_window=bbox_near_window,
-                        bbox_global_fallback=bbox_global_fallback,
-                        bbox_anchor_topk=bbox_anchor_topk,
-                    )
-
-                    final_indices = _normalize_resolved_indices(ref_copy)
-                    method = ref_copy.get("resolution_method")
-                    if isinstance(method, str) and method:
-                        stats["resolution_method_counts"][method] += 1
-                    if final_indices:
-                        stats["absolute_references_resolved"] += 1
-                    else:
-                        stats["absolute_references_unresolved"] += 1
-                        if isinstance(method, str) and method:
-                            stats["unresolved_resolution_method_counts"][method] += 1
-                        unresolved.append(
-                            {
-                                "part_file": statement.get("part_file"),
-                                "part_statement_index": statement.get(
-                                    "part_statement_index"
-                                ),
-                                "index": statement.get("index"),
-                                "raw": ref_copy.get("raw"),
-                                "target": ref_copy.get("target"),
-                                "resolution_method": ref_copy.get("resolution_method"),
-                                "resolution_confidence": ref_copy.get(
-                                    "resolution_confidence"
-                                ),
-                                "candidate_resolutions": ref_copy.get(
-                                    "candidate_resolutions"
-                                ),
-                            }
-                        )
-
-                    status = assign_analysis_status(ref_copy)
-                    stats[f"analysis_{status}_total"] += 1
-                    analysis_by_kind["absolute"][status] += 1
-                    updated_references.append(ref_copy)
-
-        statement["references"] = updated_references
-        programmatic_refs, reference_audit = audit_references_for_statement(
-            statement, updated_references
+        updated_references = _resolve_statement_references(
+            statement,
+            context=context,
+            stats=stats,
+            analysis_by_kind=analysis_by_kind,
+            unresolved=unresolved,
+            link_equation_bboxes=link_equation_bboxes,
+            bbox_near_window=bbox_near_window,
+            bbox_global_fallback=bbox_global_fallback,
+            bbox_anchor_topk=bbox_anchor_topk,
         )
-        statement["programmatic_references"] = programmatic_refs
-        statement["reference_audit"] = reference_audit
-        for field_name in (
-            "programmatic_reference_total",
-            "structured_comparable_reference_total",
-            "exact_match_total",
-            "same_type_wrong_locator_total",
-            "same_locator_wrong_type_total",
-            "ambiguous_total",
-            "structured_only_total",
-            "programmatic_only_total",
-        ):
-            stats[field_name] += int(reference_audit.get(field_name, 0))
+        _attach_statement_reference_audit(
+            statement,
+            updated_references,
+            stats=stats,
+        )
 
-    for kind in ("absolute", "semantic", "relative"):
-        analysis_by_kind.setdefault(kind, {"success": 0, "citation": 0, "failure": 0})
-    stats["analysis_by_kind"] = analysis_by_kind
+    _finalize_analysis_by_kind(stats, analysis_by_kind)
     attach_used_by_links(statements)
     return stats, unresolved
 
