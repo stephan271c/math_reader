@@ -15,27 +15,9 @@ class OcrRuntimeError(RuntimeError):
     pass
 
 
-class OcrRuntimeManager:
+class OcrRuntimeProbe:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
-
-    async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
-        await asyncio.to_thread(
-            self.ensure_runtime, verify_generation=verify_generation
-        )
-
-    def ensure_runtime(self, *, verify_generation: bool = True) -> None:
-        if not self.settings.ocr_enabled:
-            return
-
-        if self.settings.ocr_manage_container:
-            if self._is_runtime_ready(verify_generation=verify_generation):
-                return
-            self._ensure_docker_available()
-            self._ensure_image_available()
-            self._ensure_container_running()
-
-        self.wait_for_ready(verify_generation=verify_generation)
 
     def wait_for_ready(self, *, verify_generation: bool = True) -> None:
         api_base = self._api_base_url
@@ -65,7 +47,7 @@ class OcrRuntimeManager:
             f"Last error: {last_error}"
         )
 
-    def _is_runtime_ready(self, *, verify_generation: bool) -> bool:
+    def is_runtime_ready(self, *, verify_generation: bool) -> bool:
         api_base = self._api_base_url
         ready, _last_error = self._probe_ready(
             f"{api_base}/health",
@@ -148,6 +130,26 @@ class OcrRuntimeManager:
     @property
     def _api_base_url(self) -> str:
         return f"http://{self.settings.ocr_api_host}:{self.settings.ocr_api_port}"
+
+    @staticmethod
+    def _extract_model_name(payload: dict[str, Any]) -> str | None:
+        data = payload.get("data")
+        if not isinstance(data, list):
+            return None
+        for item in data:
+            if isinstance(item, dict) and item.get("id"):
+                return str(item["id"])
+        return None
+
+
+class OcrDockerRuntime:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+
+    def ensure_running(self) -> None:
+        self._ensure_docker_available()
+        self._ensure_image_available()
+        self._ensure_container_running()
 
     def _ensure_docker_available(self) -> None:
         self._run_command(
@@ -274,12 +276,28 @@ class OcrRuntimeManager:
             raise OcrRuntimeError(f"{error_prefix}: {detail}")
         return result.stdout.strip()
 
-    @staticmethod
-    def _extract_model_name(payload: dict[str, Any]) -> str | None:
-        data = payload.get("data")
-        if not isinstance(data, list):
-            return None
-        for item in data:
-            if isinstance(item, dict) and item.get("id"):
-                return str(item["id"])
-        return None
+
+class OcrRuntimeManager:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+        self.probe = OcrRuntimeProbe(self.settings)
+        self.docker_runtime = OcrDockerRuntime(self.settings)
+
+    async def ensure_runtime_async(self, *, verify_generation: bool = True) -> None:
+        await asyncio.to_thread(
+            self.ensure_runtime, verify_generation=verify_generation
+        )
+
+    def ensure_runtime(self, *, verify_generation: bool = True) -> None:
+        if not self.settings.ocr_enabled:
+            return
+
+        if self.settings.ocr_manage_container:
+            if self.probe.is_runtime_ready(verify_generation=verify_generation):
+                return
+            self.docker_runtime.ensure_running()
+
+        self.wait_for_ready(verify_generation=verify_generation)
+
+    def wait_for_ready(self, *, verify_generation: bool = True) -> None:
+        self.probe.wait_for_ready(verify_generation=verify_generation)
