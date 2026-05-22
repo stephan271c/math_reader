@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from langchain_core.messages import BaseMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
+
+from app.chat.agent.runtime_config import (
+    CHAT_TURN_ID_METADATA_KEY,
+    pdf_chat_agent_config,
+)
+
+
+class PdfChatCheckpointHistory:
+    """Typed adapter for checkpoint replay lookup."""
+
+    def __init__(self, *, checkpointer: BaseCheckpointSaver | None) -> None:
+        self.checkpointer = checkpointer
+
+    async def checkpoint_after_human_turn(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+    ) -> str | None:
+        for checkpoint in await self._checkpoints_oldest_first(thread_id):
+            if not _is_turn_checkpoint(checkpoint, turn_id):
+                continue
+
+            messages = _messages_from_checkpoint_tuple(checkpoint)
+            if messages and isinstance(messages[-1], HumanMessage):
+                return _checkpoint_id(checkpoint)
+
+        return None
+
+    async def checkpoint_before_turn(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+    ) -> str | None:
+        previous_checkpoint_id: str | None = None
+
+        for checkpoint in await self._checkpoints_oldest_first(thread_id):
+            checkpoint_id = _checkpoint_id(checkpoint)
+            checkpoint_turn_id = _checkpoint_turn_id(checkpoint)
+            if checkpoint_turn_id == str(turn_id):
+                if previous_checkpoint_id is not None:
+                    return previous_checkpoint_id
+                if not _messages_from_checkpoint_tuple(checkpoint):
+                    return checkpoint_id
+                return None
+
+            if checkpoint_turn_id is not None and checkpoint_id is not None:
+                previous_checkpoint_id = checkpoint_id
+
+        return None
+
+    async def _checkpoints_oldest_first(self, thread_id: UUID) -> list[CheckpointTuple]:
+        if self.checkpointer is None:
+            return []
+
+        config = pdf_chat_agent_config(str(thread_id))
+        checkpoints = [item async for item in self.checkpointer.alist(config)]
+        checkpoints.reverse()
+        return checkpoints
+
+
+def _messages_from_checkpoint_tuple(
+    checkpoint_tuple: CheckpointTuple,
+) -> list[BaseMessage]:
+    channel_values = checkpoint_tuple.checkpoint.get("channel_values", {})
+    messages = channel_values.get("messages", [])
+    if isinstance(messages, BaseMessage):
+        return [messages]
+    if isinstance(messages, list):
+        return [message for message in messages if isinstance(message, BaseMessage)]
+    return []
+
+
+def _checkpoint_id(checkpoint: CheckpointTuple) -> str | None:
+    checkpoint_id = checkpoint.config["configurable"].get("checkpoint_id")
+    return str(checkpoint_id) if checkpoint_id else None
+
+
+def _checkpoint_turn_id(checkpoint: CheckpointTuple) -> str | None:
+    metadata = checkpoint.metadata or {}
+    value = metadata.get(CHAT_TURN_ID_METADATA_KEY)
+    return str(value) if value else None
+
+
+def _is_turn_checkpoint(checkpoint: CheckpointTuple, turn_id: UUID) -> bool:
+    return _checkpoint_turn_id(checkpoint) == str(turn_id)
+
+
+__all__ = ["PdfChatCheckpointHistory"]

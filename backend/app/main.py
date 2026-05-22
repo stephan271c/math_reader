@@ -5,9 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import app.db.models  # noqa: F401
 from app.api.router import api_router
-from app.chat.graph.runtime import (
-    close_pdf_chat_graph,
-    start_pdf_chat_graph,
+from app.chat.agent.runtime import (
+    close_pdf_chat_agent,
+    start_pdf_chat_agent,
 )
 from app.core.config import Settings, get_settings
 from app.ingestion.runtime import OcrRuntimeManager
@@ -15,7 +15,7 @@ from app.ingestion.runtime import OcrRuntimeManager
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    await start_pdf_chat_graph(app)
+    await start_pdf_chat_agent(app)
     try:
         runtime_manager: OcrRuntimeManager | None = getattr(
             app.state,
@@ -26,7 +26,7 @@ async def _lifespan(app: FastAPI):
             await runtime_manager.ensure_runtime_async(verify_generation=False)
         yield
     finally:
-        await close_pdf_chat_graph(app)
+        await close_pdf_chat_agent(app)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

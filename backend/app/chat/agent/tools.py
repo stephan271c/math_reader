@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Literal, cast
+from typing import Any, Literal
 from uuid import UUID
 
-from langchain_core.tools import tool
-from langgraph.prebuilt.tool_node import ToolRuntime
+from langchain.tools import ToolRuntime, tool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.db.session import get_session_factory
-from app.chat.graph.scope import ChatScope
-from app.chat.graph.types import (
+from app.chat.agent.scope import ChatScope
+from app.chat.agent.types import (
     DocumentSummary,
     PdfChatContext,
+    ProjectDocumentToolResult,
+    ReadFileResult,
+    RetrievalContextResult,
 )
 from app.documents.models import Document
 from app.projects.repository import ProjectsRepository
@@ -75,7 +77,7 @@ async def retrieve_project_context_impl(
     query: str,
     document_id: str | None = None,
     limit: int = 5,
-) -> list[dict[str, Any]]:
+) -> list[RetrievalContextResult]:
     scoped_document_id = UUID(document_id) if document_id else None
     async with session_factory() as session:
         if scoped_document_id is not None:
@@ -103,7 +105,7 @@ async def read_file_impl(
     document_id: str,
     offset: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
-) -> dict[str, Any]:
+) -> ReadFileResult:
     requested_document_id = UUID(document_id)
     if offset < 1:
         raise ValueError("Markdown read offset must be greater than or equal to 1.")
@@ -144,7 +146,7 @@ async def read_file_impl(
     rendered_lines: list[str] = []
     rendered_chars = 0
     next_line_number = offset
-    truncated_by: str | None = None
+    truncated_by: Literal["line_limit", "total_chars"] | None = None
     source_lines_read = 0
     for line_number, line in enumerate(lines[start_index:], start=offset):
         if source_lines_read >= effective_limit:
@@ -201,10 +203,10 @@ def build_pdf_chat_tools(
 ) -> list[Any]:
     @tool
     async def list_project_documents(
-        runtime: ToolRuntime,
-    ) -> list[dict[str, Any]]:
+        runtime: ToolRuntime[PdfChatContext],
+    ) -> list[ProjectDocumentToolResult]:
         """List the documents available in the current project."""
-        scope = context_to_scope(cast(PdfChatContext | None, runtime.context))
+        scope = context_to_scope(runtime.context)
         documents = await list_project_documents_impl(
             session_factory=session_factory_provider(),
             scope=scope,
@@ -222,13 +224,13 @@ def build_pdf_chat_tools(
     @tool
     async def retrieve_project_context(
         query: str,
-        runtime: ToolRuntime,
+        runtime: ToolRuntime[PdfChatContext],
         scope: RetrievalScope | None = None,
         document_id: str | None = None,
         limit: int = 5,
-    ) -> list[dict[str, Any]]:
+    ) -> list[RetrievalContextResult]:
         """Retrieve project chunks using scope='project', 'current_pdf', or 'document'."""
-        context = cast(PdfChatContext | None, runtime.context)
+        context = runtime.context
         resolved_document_id = _resolve_retrieval_document_id(
             context, scope, document_id
         )
@@ -243,13 +245,13 @@ def build_pdf_chat_tools(
 
     @tool
     async def read_file(
-        runtime: ToolRuntime,
+        runtime: ToolRuntime[PdfChatContext],
         document_id: str | None = None,
         offset: int = 1,
         limit: int = DEFAULT_READ_FILE_LIMIT,
-    ) -> dict[str, Any]:
+    ) -> ReadFileResult:
         """Read OCR markdown lines for a project PDF using 1-indexed pagination."""
-        context = cast(PdfChatContext | None, runtime.context)
+        context = runtime.context
         resolved_document_id = _resolve_read_file_document_id(context, document_id)
         chat_scope = context_to_scope(context)
         return await read_file_impl(
@@ -319,9 +321,11 @@ def _resolve_read_file_document_id(
 
 
 def _resolve_current_pdf_document_id(context: PdfChatContext | None) -> str:
-    current_document_id = _normalize_document_id(
-        (context or {}).get("currentPdfDocumentId")
-    )
+    current_document_id = None
+    if context is not None:
+        current_document_id = _normalize_document_id(
+            context.get("currentPdfDocumentId")
+        )
     if current_document_id is not None:
         return current_document_id
     raise ValueError(
@@ -372,7 +376,7 @@ def _format_total_char_truncated_line(line_number: int, line: str) -> str:
     return f"{prefix}{line[:available_chars]}{marker}"
 
 
-def _serialize_retrieval_result(item: RetrievalResult) -> dict[str, Any]:
+def _serialize_retrieval_result(item: RetrievalResult) -> RetrievalContextResult:
     return {
         "document_id": str(item.document_id),
         "chunk_id": item.chunk_id,

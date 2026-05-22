@@ -76,6 +76,7 @@ export type ChatEditRequest = {
      * Currentpdfname
      */
     currentPdfName?: string | null;
+    currentPdfPage?: CurrentPdfPageInput | null;
     /**
      * Message
      */
@@ -123,7 +124,7 @@ export type ChatMessageRead = {
 /**
  * ChatMessageRole
  */
-export type ChatMessageRole = 'human' | 'ai';
+export type ChatMessageRole = 'context' | 'human' | 'ai';
 
 /**
  * ChatRerunRequest
@@ -157,6 +158,7 @@ export type ChatRerunRequest = {
      * Currentpdfname
      */
     currentPdfName?: string | null;
+    currentPdfPage?: CurrentPdfPageInput | null;
     selection?: SelectionInput | null;
 };
 
@@ -192,6 +194,7 @@ export type ChatRunRequest = {
      * Currentpdfname
      */
     currentPdfName?: string | null;
+    currentPdfPage?: CurrentPdfPageInput | null;
     /**
      * Message
      */
@@ -251,6 +254,24 @@ export type ChatThreadUpdate = {
      * Title
      */
     title?: string | null;
+};
+
+/**
+ * CurrentPdfPageInput
+ */
+export type CurrentPdfPageInput = {
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Page Number
+     */
+    page_number: number;
 };
 
 /**

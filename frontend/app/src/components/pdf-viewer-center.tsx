@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { createPluginRegistration } from "@embedpdf/core";
 import { EmbedPDF } from "@embedpdf/core/react";
 import { usePdfiumEngine } from "@embedpdf/engines/react";
@@ -20,7 +20,11 @@ import {
 import { ExportPluginPackage } from "@embedpdf/plugin-export/react";
 import { HistoryPluginPackage } from "@embedpdf/plugin-history/react";
 import { RenderLayer, RenderPluginPackage } from "@embedpdf/plugin-render/react";
-import { Scroller, ScrollPluginPackage } from "@embedpdf/plugin-scroll/react";
+import {
+  Scroller,
+  ScrollPluginPackage,
+  useScroll,
+} from "@embedpdf/plugin-scroll/react";
 import {
   SelectionLayer,
   SelectionPluginPackage,
@@ -185,6 +189,17 @@ function ChatAnchorLayer(props: {
   );
 }
 
+function ActivePageTracker({ documentId }: { documentId: string }) {
+  const { setDocumentCurrentPage } = usePdfViewer();
+  const { state } = useScroll(documentId);
+
+  useEffect(() => {
+    setDocumentCurrentPage(documentId, state.currentPage);
+  }, [documentId, setDocumentCurrentPage, state.currentPage]);
+
+  return null;
+}
+
 function ActiveDocumentViewer({ documentId }: { documentId: string }) {
   return (
     <DocumentContent documentId={documentId}>
@@ -206,6 +221,7 @@ function ActiveDocumentViewer({ documentId }: { documentId: string }) {
 
         return (
           <div className="relative h-full">
+            <ActivePageTracker documentId={documentId} />
             <AnnotationToolbar documentId={documentId} />
             <Viewport documentId={documentId} className="h-full w-full bg-slate-100">
               <Scroller

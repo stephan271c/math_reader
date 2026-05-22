@@ -2,27 +2,43 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import Request
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
 from app.chat.enums import ChatMessageRole
-from app.chat.graph.runtime import get_pdf_chat_graph
+from app.chat.agent.runtime import get_pdf_chat_agent, pdf_chat_agent_config
+from app.chat.agent.types import (
+    ChatMessageMetadata,
+    PersistedToolPart,
+    PersistedUiPart,
+    ToolInputAvailableChunk,
+    ToolOutputChunk,
+)
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
-from app.chat.run_service import PreparedChatRun, default_thread_title
+from app.chat.run_service import (
+    ChatReplacementPlan,
+    PreparedChatRun,
+    default_thread_title,
+)
+from app.chat.turn_locks import ThreadTurnLock
 from app.db.session import get_session_factory
 
 logger = logging.getLogger(__name__)
 
+AGENT_RUNTIME_STEP_METADATA_KEY = "langgraph_node"
+AGENT_RUNTIME_TOOLS_STEP = "tools"
+
 
 @dataclass(slots=True)
 class _PersistedUiParts:
-    parts: list[dict[str, Any]] = field(default_factory=list)
+    parts: list[PersistedUiPart] = field(default_factory=list)
     tool_part_indexes: dict[str, int] = field(default_factory=dict)
 
     def add_tool_input(
@@ -90,21 +106,26 @@ async def stream_chat_response(
     *,
     request: Request,
     prepared: PreparedChatRun,
+    turn_lock: ThreadTurnLock | None = None,
 ) -> AsyncIterator[str]:
     """Route-facing chat stream boundary for SSE generation."""
-    async for event in _stream_graph_response(
-        request=request,
-        prepared=prepared,
-    ):
-        yield event
+    try:
+        async for event in _stream_agent_response(
+            request=request,
+            prepared=prepared,
+        ):
+            yield event
+    finally:
+        if turn_lock is not None:
+            await asyncio.shield(turn_lock.release())
 
 
-async def _stream_graph_response(
+async def _stream_agent_response(
     *,
     request: Request,
     prepared: PreparedChatRun,
 ) -> AsyncIterator[str]:
-    graph = await get_pdf_chat_graph(request)
+    agent = await get_pdf_chat_agent(request)
     thread_id = prepared.thread_id
     state = _AssistantStreamState()
 
@@ -117,9 +138,13 @@ async def _stream_graph_response(
     )
 
     try:
-        async for chunk in graph.astream(
-            prepared.graph_input,
-            config={"configurable": {"thread_id": str(thread_id)}},
+        async for chunk in agent.astream(
+            prepared.agent_input,
+            config=pdf_chat_agent_config(
+                str(thread_id),
+                checkpoint_id=prepared.checkpoint_id,
+                turn_id=str(prepared.turn_id),
+            ),
             context=prepared.context,
             stream_mode=["updates", "messages"],
             version="v2",
@@ -139,23 +164,24 @@ async def _stream_graph_response(
         if state.text_started:
             yield _ui_sse({"type": "text-end", "id": state.text_part_id})
 
-        if state.text_started or state.persisted_ui_parts.parts:
-            await _persist_assistant_message(
-                thread_id=thread_id,
-                assistant_message_id=state.assistant_message_id,
-                emitted_text=state.emitted_text,
-                persisted_ui_parts=state.persisted_ui_parts.parts,
-                title_text=prepared.title_text,
-            )
+        await _persist_assistant_message(
+            thread_id=thread_id,
+            assistant_message_id=state.assistant_message_id,
+            turn_id=prepared.turn_id,
+            emitted_text=state.emitted_text,
+            persisted_ui_parts=state.persisted_ui_parts.parts,
+            title_text=prepared.title_text,
+            replacement_plan=prepared.replacement_plan,
+        )
 
-            yield _ui_sse(
-                {
-                    "type": "message-metadata",
-                    "messageMetadata": {
-                        "backend_message_id": str(state.assistant_message_id)
-                    },
-                }
-            )
+        yield _ui_sse(
+            {
+                "type": "message-metadata",
+                "messageMetadata": {
+                    "backend_message_id": str(state.assistant_message_id)
+                },
+            }
+        )
         yield _ui_sse({"type": "finish", "finishReason": "stop"})
         yield _ui_done()
     except Exception as exc:
@@ -169,7 +195,7 @@ async def _stream_graph_response(
         yield _ui_done()
 
 
-def _ui_sse(data: dict[str, Any]) -> str:
+def _ui_sse(data: Mapping[str, Any]) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
 
@@ -193,8 +219,8 @@ def _handle_update_chunk(
         return []
 
     events: list[str] = []
-    for node_update in stream_data.values():
-        for message in _messages_from_update(node_update):
+    for step_update in stream_data.values():
+        for message in _messages_from_update(step_update):
             if isinstance(message, AIMessage):
                 events.extend(_handle_ai_update_message(message, state))
             elif isinstance(message, ToolMessage):
@@ -295,7 +321,7 @@ async def _step_events_from_updates(
     active_steps: dict[str, str],
     active_tool_part_indexes: dict[str, int],
     completed_steps: set[str],
-    persisted_ui_parts: list[dict[str, Any]],
+    persisted_ui_parts: list[PersistedUiPart],
 ) -> AsyncIterator[str]:
     state = _AssistantStreamState(
         active_steps=active_steps,
@@ -313,20 +339,30 @@ async def _persist_assistant_message(
     *,
     thread_id: UUID,
     assistant_message_id: UUID,
+    turn_id: UUID,
     emitted_text: str,
-    persisted_ui_parts: list[dict[str, Any]],
+    persisted_ui_parts: list[PersistedUiPart],
     title_text: str,
+    replacement_plan: ChatReplacementPlan | None = None,
 ) -> None:
     session_factory = get_session_factory()
     async with session_factory() as session:
-        await ChatRepository(session).create_message(
+        repository = ChatRepository(session)
+        await _apply_replacement_plan(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=replacement_plan,
+        )
+        await repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.ai,
             content=emitted_text,
             message_id=assistant_message_id,
-            metadata_json={"ui_parts": persisted_ui_parts}
-            if persisted_ui_parts
-            else None,
+            metadata_json=_assistant_metadata(
+                emitted_text=emitted_text,
+                persisted_ui_parts=persisted_ui_parts,
+            ),
+            turn_id=turn_id,
         )
         thread = await session.get(ChatThread, thread_id)
         if thread is not None:
@@ -334,12 +370,99 @@ async def _persist_assistant_message(
         await session.commit()
 
 
-def _messages_from_update(node_update: Any) -> list[BaseMessage]:
-    if isinstance(node_update, BaseMessage):
-        return [node_update]
-    if not isinstance(node_update, dict):
+async def _apply_replacement_plan(
+    *,
+    repository: ChatRepository,
+    thread_id: UUID,
+    replacement_plan: ChatReplacementPlan | None,
+) -> None:
+    if replacement_plan is None:
+        return
+
+    await _ensure_replacement_tail(
+        repository=repository,
+        thread_id=thread_id,
+        replacement_plan=replacement_plan,
+    )
+    await repository.replace_context_messages_for_human(
+        thread_id=thread_id,
+        human_message_id=replacement_plan.human_message_id,
+        turn_id=replacement_plan.turn_id,
+        context_messages=replacement_plan.context_messages,
+    )
+
+    if replacement_plan.update_human_message is not None:
+        update_plan = replacement_plan.update_human_message
+        message = await repository.get_message(thread_id, update_plan.message_id)
+        if message is None:
+            raise RuntimeError(
+                f"Cannot apply chat edit; message {update_plan.message_id} not found."
+            )
+        await repository.update_message(
+            message,
+            content=update_plan.content,
+            metadata_json=update_plan.metadata_json,
+            turn_id=update_plan.turn_id,
+        )
+    else:
+        human_message = await repository.get_message(
+            thread_id,
+            replacement_plan.human_message_id,
+        )
+        if human_message is None:
+            raise RuntimeError(
+                "Cannot apply chat replacement; human message "
+                f"{replacement_plan.human_message_id} not found."
+            )
+        if getattr(human_message, "turn_id", None) is None:
+            await repository.assign_message_turn_id(
+                human_message,
+                turn_id=replacement_plan.turn_id,
+            )
+
+    delete_messages = []
+    for message_id in replacement_plan.delete_message_ids:
+        message = await repository.get_message(thread_id, message_id)
+        if message is not None:
+            delete_messages.append(message)
+    if delete_messages:
+        await repository.delete_messages(delete_messages)
+
+
+async def _ensure_replacement_tail(
+    *,
+    repository: ChatRepository,
+    thread_id: UUID,
+    replacement_plan: ChatReplacementPlan,
+) -> None:
+    messages = await repository.list_messages(thread_id)
+    expected = replacement_plan.expected_tail_message_ids
+    actual_tail = tuple(UUID(str(message.id)) for message in messages[-len(expected) :])
+    if actual_tail != expected:
+        raise RuntimeError(
+            "Cannot apply chat replacement; thread messages changed while the "
+            "replacement response was streaming."
+        )
+
+
+def _assistant_metadata(
+    *,
+    emitted_text: str,
+    persisted_ui_parts: list[PersistedUiPart],
+) -> ChatMessageMetadata | None:
+    if persisted_ui_parts:
+        return {"ui_parts": persisted_ui_parts}
+    if not emitted_text:
+        return {"empty_response": True}
+    return None
+
+
+def _messages_from_update(step_update: Any) -> list[BaseMessage]:
+    if isinstance(step_update, BaseMessage):
+        return [step_update]
+    if not isinstance(step_update, dict):
         return []
-    messages = node_update.get("messages", [])
+    messages = step_update.get("messages", [])
     if isinstance(messages, BaseMessage):
         return [messages]
     if isinstance(messages, list):
@@ -352,7 +475,7 @@ def _content_parts_from_message_stream_part(stream_data: Any) -> list[dict[str, 
         return []
     message = stream_data[0]
     metadata = stream_data[1] if len(stream_data) > 1 else {}
-    if isinstance(metadata, dict) and metadata.get("langgraph_node") != "agent":
+    if isinstance(metadata, dict) and _is_tool_step_message(metadata):
         return []
     if not isinstance(message, BaseMessage):
         return []
@@ -365,6 +488,12 @@ def _content_parts_from_message_stream_part(stream_data: Any) -> list[dict[str, 
             return parts
     text = _content_to_text(message.content)
     return [{"type": "text", "text": text}] if text else []
+
+
+def _is_tool_step_message(metadata: dict[str, Any]) -> bool:
+    # LangChain create_agent streams v2 message chunks with internal runtime
+    # metadata; tool-step chunks are observations, not user-visible text.
+    return metadata.get(AGENT_RUNTIME_STEP_METADATA_KEY) == AGENT_RUNTIME_TOOLS_STEP
 
 
 def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[dict[str, str]]:
@@ -438,7 +567,7 @@ def _stream_tool_input_chunk(
     tool_name: str,
     tool_input: dict[str, Any],
     title: str,
-) -> dict[str, Any]:
+) -> ToolInputAvailableChunk:
     return {
         "type": "tool-input-available",
         "toolCallId": tool_call_id,
@@ -454,7 +583,7 @@ def _persisted_tool_input_part(
     tool_name: str,
     tool_input: dict[str, Any],
     title: str,
-) -> dict[str, Any]:
+) -> PersistedToolPart:
     return {
         "type": f"tool-{tool_name}",
         "toolCallId": tool_call_id,
@@ -467,7 +596,7 @@ def _persisted_tool_input_part(
 def _stream_tool_output_chunk(
     tool_call_id: str,
     message: ToolMessage,
-) -> dict[str, Any]:
+) -> ToolOutputChunk:
     output = _parse_tool_output(message.content)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
@@ -488,17 +617,17 @@ def _stream_tool_output_chunk(
 
 def _persisted_tool_output_part(
     message: ToolMessage,
-    matching_part: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    if matching_part is not None:
-        return _updated_persisted_tool_part(message, matching_part)
-    return None
+    matching_part: PersistedUiPart | None,
+) -> PersistedUiPart | None:
+    if matching_part is None or "toolCallId" not in matching_part:
+        return None
+    return _updated_persisted_tool_part(message, matching_part)
 
 
 def _updated_persisted_tool_part(
     message: ToolMessage,
-    matching_part: dict[str, Any],
-) -> dict[str, Any]:
+    matching_part: PersistedToolPart,
+) -> PersistedToolPart:
     output = _parse_tool_output(message.content)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
@@ -516,7 +645,7 @@ def _updated_persisted_tool_part(
         }
         updated_part["state"] = "output-available"
         updated_part["output"] = output
-    return updated_part
+    return cast(PersistedToolPart, updated_part)
 
 
 def _parse_tool_output(content: object) -> Any:

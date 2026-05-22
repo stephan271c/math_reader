@@ -1,21 +1,39 @@
 from __future__ import annotations
 
-from uuid import UUID
+import warnings
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_litellm import ChatLiteLLM
-from langgraph.checkpoint.memory import MemorySaver
 from litellm.utils import get_optional_params
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.core.config import Settings
-from app.chat.graph.chat_model import create_chat_model
-from app.chat.graph.pdf_chat import build_pdf_chat_system_prompt, create_pdf_chat_agent
-from app.chat.graph.tools import (
+import app.chat.agent.pdf_chat as pdf_chat_module
+from app.chat.agent.chat_model import EchoChatModel, create_chat_model
+from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.generated_context import (
+    CurrentPdfContext,
+    build_turn_agent_messages,
+    build_turn_generated_context,
+    chat_messages_to_langchain_messages,
+)
+from app.chat.agent.context_rendering import (
+    build_project_documents_context,
+    render_project_documents_context,
+)
+from app.chat.agent.page_context import (
+    markdown_line_number_for_char_offset,
+    page_markdown_window_from_alignment,
+)
+from app.chat.agent.pdf_chat import create_pdf_chat_agent
+from app.chat.agent.prompt import build_pdf_chat_system_prompt
+from app.chat.agent.runtime import pdf_chat_agent_config
+from app.chat.agent.scope import extract_scope
+from app.chat.agent.tools import (
     MAX_READ_FILE_LINE_CHARS,
     MAX_READ_FILE_TOTAL_CHARS,
     _resolve_read_file_document_id,
@@ -25,12 +43,14 @@ from app.chat.graph.tools import (
     read_file_impl,
     retrieve_project_context_impl,
 )
-from app.chat.graph.scope import extract_scope
-from app.chat.graph.types import PdfChatContext, SelectionInput
-from app.documents.models import Document, DocumentArtifact
-from app.rag.models import DocumentChunk
+from app.chat.agent.types import PdfChatContext, SelectionInput
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
+from app.core.config import Settings
 from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
 from app.rag.embeddings import embed_query
+from app.rag.models import DocumentChunk
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):
@@ -115,7 +135,7 @@ def test_extract_scope_reads_project_id() -> None:
     assert str(scope.project_id) == "9db6430f-139d-4c7d-a5ea-1659c16fe3d4"
 
 
-def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
+def test_pdf_chat_prompt_excludes_turn_context() -> None:
     prompt = build_pdf_chat_system_prompt(
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
@@ -130,10 +150,10 @@ def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
         )
     )
 
-    assert "Current open PDF: Active Paper.pdf" in prompt
-    assert "Active PDF selection:" in prompt
-    assert "Pages: 1" in prompt
-    assert "Selected theorem text" in prompt
+    assert "Current open PDF: Active Paper.pdf" not in prompt
+    assert "Active PDF selection:" not in prompt
+    assert "Pages: 1" not in prompt
+    assert "Selected theorem text" not in prompt
     assert "scope='current_pdf'" in prompt
     assert "inspect_active_selection" not in prompt
 
@@ -141,8 +161,275 @@ def test_pdf_chat_prompt_includes_current_pdf_name_and_selection() -> None:
 def test_pdf_chat_prompt_handles_absent_turn_context() -> None:
     prompt = build_pdf_chat_system_prompt(None)
 
-    assert "Current open PDF: none" in prompt
-    assert "Active PDF selection: none" in prompt
+    assert "Turn context:" not in prompt
+    assert "Current open PDF: none" not in prompt
+    assert "Active PDF selection: none" not in prompt
+
+
+def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
+    prompt = build_pdf_chat_system_prompt(
+        {
+            "project_id": "9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            "selection": None,
+            "contextBaseline": {
+                "projectDocuments": {
+                    "total_count": 1,
+                    "rendered_count": 1,
+                    "truncated": False,
+                    "items": [
+                        {
+                            "id": "doc-1",
+                            "title": "Paper.pdf",
+                            "status": "ocr_ready",
+                            "has_ocr": True,
+                            "is_current": True,
+                        }
+                    ],
+                },
+                "projectDocumentIds": ["doc-1"],
+                "initialCurrentPdfName": "Paper.pdf",
+                "initialCurrentPdfPage": {
+                    "document_id": "doc-1",
+                    "page_index": 6,
+                    "page_number": 7,
+                    "markdown_start_line": 201,
+                    "markdown_end_line": 246,
+                    "mapping_method": "selection_alignment",
+                    "confidence": "high",
+                },
+            },
+            "agentModel": None,
+            "agentApiKey": None,
+            "agentBaseUrl": None,
+        }
+    )
+
+    assert '<project_documents count="1" rendered="1" truncated="false">' in prompt
+    assert 'document_id="doc-1"' in prompt
+    assert 'current="true"' in prompt
+    assert "<initial_reading_position>" in prompt
+    assert "Initial visible page: 7" in prompt
+    assert 'read_file(document_id="doc-1", offset=201, limit=46)' in prompt
+
+
+def test_generated_context_messages_precede_human_message() -> None:
+    human_message_id = uuid4()
+    selection = {
+        "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
+        "text": "Selected theorem text",
+    }
+
+    drafts = build_turn_generated_context(
+        human_message_id=human_message_id,
+        selection=selection,
+        current_pdf=CurrentPdfContext(
+            name="Active Paper.pdf",
+            document_id=selection["document_id"],
+            page={
+                "document_id": selection["document_id"],
+                "page_index": 0,
+                "page_number": 1,
+                "markdown_start_line": 10,
+                "markdown_end_line": 12,
+                "mapping_method": "selection_alignment",
+                "confidence": "high",
+            },
+        ),
+        include_reading_position=True,
+    )
+    messages = build_turn_agent_messages(
+        human_message_id=human_message_id,
+        human_content="Explain this",
+        generated_context=drafts,
+    )
+
+    assert [draft.event for draft in drafts] == ["reading_position", "active_selection"]
+    assert isinstance(messages[0], SystemMessage)
+    assert "<reading_position>" in str(messages[0].content)
+    assert isinstance(messages[1], SystemMessage)
+    assert "<active_selection>" in str(messages[1].content)
+    assert "Selected theorem text" in str(messages[1].content)
+    assert isinstance(messages[2], HumanMessage)
+    assert messages[2].content == "Explain this"
+
+
+def test_generated_context_omits_reading_position_when_not_changed() -> None:
+    human_message_id = uuid4()
+
+    drafts = build_turn_generated_context(
+        human_message_id=human_message_id,
+        selection=None,
+        current_pdf=CurrentPdfContext(
+            name="Active Paper.pdf",
+            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        ),
+    )
+
+    assert drafts == ()
+
+
+def test_project_document_manifest_is_bounded_and_escaped() -> None:
+    documents = [
+        Document(
+            id=uuid4(),
+            title='A <bad "title">.pdf',
+            original_filename="a.pdf",
+            content_type="application/pdf",
+            file_size=1,
+            checksum_sha256=uuid4().hex,
+            status=DocumentStatus.ocr_ready,
+        )
+        for _ in range(3)
+    ]
+    current_id = str(documents[1].id)
+
+    context = build_project_documents_context(
+        documents=documents,
+        current_document_id=current_id,
+    )
+    rendered = render_project_documents_context(context)
+
+    assert rendered is not None
+    assert '<project_documents count="3" rendered="3" truncated="false">' in rendered
+    assert 'current="true"' in rendered
+    assert "&lt;bad &quot;title&quot;&gt;" in rendered
+    assert "ocr_markdown" not in rendered
+
+
+def test_page_markdown_window_maps_character_offsets_to_one_indexed_lines() -> None:
+    markdown = "line 1\nline 2\nline 3\nline 4\n"
+    alignment = {
+        "lines": [
+            {
+                "page_index": 1,
+                "markdown_fragments": [
+                    {"markdown_offsets": {"start": 7, "end": 13}},
+                ],
+            },
+            {
+                "page_index": 1,
+                "markdown_fragments": [
+                    {"markdown_offsets": {"start": 14, "end": 20}},
+                ],
+            },
+        ]
+    }
+
+    assert markdown_line_number_for_char_offset(markdown, 7) == 2
+    assert page_markdown_window_from_alignment(
+        markdown=markdown,
+        alignment=alignment,
+        page_index=1,
+    ) == {
+        "markdown_start_line": 2,
+        "markdown_end_line": 3,
+        "confidence": "high",
+    }
+
+
+def test_persisted_generated_context_reconstructs_before_human_message() -> None:
+    thread_id = uuid4()
+    human_message_id = uuid4()
+    context_message = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content="<active_selection>\nText\n</active_selection>",
+        metadata_json={
+            "generated_context": True,
+            "context_event": "active_selection",
+            "human_message_id": str(human_message_id),
+        },
+    )
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        content="Typed text",
+    )
+    ai_message = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.ai,
+        content="Answer",
+    )
+
+    messages = chat_messages_to_langchain_messages(
+        [human_message, ai_message, context_message]
+    )
+
+    assert [type(message) for message in messages] == [
+        SystemMessage,
+        HumanMessage,
+        AIMessage,
+    ]
+    assert messages[1].content == "Typed text"
+
+
+def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    sentinel = object()
+
+    def fake_create_agent(**kwargs):
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(pdf_chat_module, "create_agent", fake_create_agent)
+
+    result = pdf_chat_module.create_pdf_chat_agent()
+
+    assert result is sentinel
+    assert isinstance(captured["model"], EchoChatModel)
+    assert {tool.name for tool in captured["tools"]} == {
+        "list_project_documents",
+        "retrieve_project_context",
+        "read_file",
+    }
+    assert len(captured["middleware"]) == 2
+    assert captured["context_schema"] is PdfChatContext
+    assert captured["name"] == "pdf_chat"
+
+
+async def test_pdf_chat_agent_config_ignores_legacy_unnamespaced_thread_state() -> None:
+    agent = create_pdf_chat_agent(
+        model=ScriptedToolChatModel(
+            responses=[
+                AIMessage(content="Legacy response."),
+                AIMessage(content="Fresh response."),
+            ]
+        ),
+        checkpointer=create_memory_checkpointer(),
+    )
+    thread_id = "thread-with-legacy-state"
+    context = _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
+
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Legacy question")]},
+        config={"configurable": {"thread_id": thread_id}},
+        context=context,
+    )
+    legacy_state = await agent.aget_state({"configurable": {"thread_id": thread_id}})
+    assert [
+        message.content
+        for message in legacy_state.values["messages"]
+        if getattr(message, "type", None) in {"human", "ai"}
+    ] == ["Legacy question", "Legacy response."]
+
+    isolated_state = await agent.aget_state(pdf_chat_agent_config(thread_id))
+    assert not (isolated_state.values or {}).get("messages")
+
+    fresh = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Fresh question")]},
+        config=pdf_chat_agent_config(thread_id),
+        context=context,
+    )
+
+    assert [
+        message.content
+        for message in fresh["messages"]
+        if getattr(message, "type", None) in {"human", "ai"}
+    ] == ["Fresh question", "Fresh response."]
 
 
 def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
@@ -548,7 +835,7 @@ def test_create_chat_model_rejects_unknown_reasoning_values() -> None:
 async def test_list_project_documents_returns_project_documents(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "LangGraph"})).json()
+    project = (await client.post("/api/v1/projects", json={"name": "LangAgent"})).json()
     first_document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
@@ -1052,7 +1339,7 @@ async def test_read_file_rejects_offset_beyond_document(
         )
 
 
-async def test_graph_uses_retrieval_tool_for_one_turn(
+async def test_agent_uses_retrieval_tool_for_one_turn(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
     project = (
@@ -1086,7 +1373,7 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
     )
     agent = create_pdf_chat_agent(
         model=fake_model,
-        checkpointer=MemorySaver(),
+        checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
     config = {
@@ -1096,18 +1383,25 @@ async def test_graph_uses_retrieval_tool_for_one_turn(
     }
     context = _pdf_chat_context(project_id=project["id"])
 
-    result = await agent.ainvoke(
-        {"messages": [HumanMessage(content="Find the theorem statement")]},
-        config=config,
-        context=context,
-    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = await agent.ainvoke(
+            {"messages": [HumanMessage(content="Find the theorem statement")]},
+            config=config,
+            context=context,
+        )
 
     assert isinstance(result["messages"][-1], AIMessage)
     assert "retrieved chunk" in result["messages"][-1].content.lower()
     assert any(isinstance(message, ToolMessage) for message in result["messages"])
+    assert not [
+        warning
+        for warning in caught
+        if "PydanticSerializationUnexpectedValue" in str(warning.message)
+    ]
 
 
-async def test_graph_retrieval_scope_current_pdf_uses_runtime_context(
+async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -1171,7 +1465,7 @@ async def test_graph_retrieval_scope_current_pdf_uses_runtime_context(
     )
     agent = create_pdf_chat_agent(
         model=fake_model,
-        checkpointer=MemorySaver(),
+        checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
 
@@ -1192,7 +1486,7 @@ async def test_graph_retrieval_scope_current_pdf_uses_runtime_context(
     assert "Other PDF retrieval context." not in tool_messages[-1].content
 
 
-async def test_graph_can_read_file_before_answering(
+async def test_agent_can_read_file_before_answering(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -1232,7 +1526,7 @@ async def test_graph_can_read_file_before_answering(
     )
     agent = create_pdf_chat_agent(
         model=fake_model,
-        checkpointer=MemorySaver(),
+        checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
 
@@ -1250,7 +1544,7 @@ async def test_graph_can_read_file_before_answering(
     assert "beta" in result["messages"][-1].content.lower()
 
 
-async def test_graph_read_file_defaults_to_current_pdf_document(
+async def test_agent_read_file_defaults_to_current_pdf_document(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -1284,7 +1578,7 @@ async def test_graph_read_file_defaults_to_current_pdf_document(
     )
     agent = create_pdf_chat_agent(
         model=fake_model,
-        checkpointer=MemorySaver(),
+        checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
 
@@ -1304,7 +1598,7 @@ async def test_graph_read_file_defaults_to_current_pdf_document(
     assert "00002 | Beta" in tool_messages[-1].content
 
 
-async def test_graph_can_make_multiple_tool_calls_before_answering(
+async def test_agent_can_make_multiple_tool_calls_before_answering(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
     project = (
@@ -1353,7 +1647,7 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
     )
     agent = create_pdf_chat_agent(
         model=fake_model,
-        checkpointer=MemorySaver(),
+        checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
     context = _pdf_chat_context(project_id=project["id"])
@@ -1376,7 +1670,7 @@ async def test_graph_can_make_multiple_tool_calls_before_answering(
     assert "ocr lines" in result["messages"][-1].content.lower()
 
 
-async def test_graph_uses_selection_prompt_context_and_persists_messages(
+async def test_agent_uses_selection_prompt_context_and_persists_messages(
     client, session_factory, pdf_bytes: bytes
 ) -> None:
     project = (
@@ -1413,7 +1707,7 @@ async def test_graph_uses_selection_prompt_context_and_persists_messages(
     )
     agent = create_pdf_chat_agent(
         model=fake_model,
-        checkpointer=MemorySaver(),
+        checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
     config = {
@@ -1470,9 +1764,9 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         return first_model if context["agentModel"] == "first" else second_model
 
     monkeypatch.setattr(
-        "app.chat.graph.pdf_chat.create_chat_model", create_model_from_context
+        "app.chat.agent.middleware.create_chat_model", create_model_from_context
     )
-    agent = create_pdf_chat_agent(checkpointer=MemorySaver())
+    agent = create_pdf_chat_agent(checkpointer=create_memory_checkpointer())
     config = {"configurable": {"thread_id": "thread-model-switch"}}
 
     first = await agent.ainvoke(

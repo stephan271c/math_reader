@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.chat.graph.types import SelectionInput
+from app.chat.agent.types import SelectionInput
 from app.chat.enums import ChatMessageRole
 from app.shared.schemas import ORMModel
 
@@ -38,12 +38,19 @@ class ChatMessageRead(ORMModel):
     updated_at: datetime
 
 
+class CurrentPdfPageInput(BaseModel):
+    document_id: UUID
+    page_index: int = Field(ge=0)
+    page_number: int = Field(ge=1)
+
+
 class ChatRunRequest(BaseModel):
     message: str
     message_id: UUID | None = None
     selection: SelectionInput | None = None
     currentPdfName: str | None = None
     currentPdfDocumentId: str | None = None
+    currentPdfPage: CurrentPdfPageInput | None = None
     agentModel: str | None = None
     agentApiKey: str | None = None
     agentProvider: str | None = None
@@ -55,6 +62,7 @@ class ChatRerunRequest(BaseModel):
     selection: SelectionInput | None = None
     currentPdfName: str | None = None
     currentPdfDocumentId: str | None = None
+    currentPdfPage: CurrentPdfPageInput | None = None
     agentModel: str | None = None
     agentApiKey: str | None = None
     agentProvider: str | None = None

@@ -18,6 +18,7 @@ test("scope helpers keep project scope stable", () => {
     selection: null,
     currentPdfName: null,
     currentPdfDocumentId: null,
+    currentPdfPage: null,
     agentModel: null,
     agentApiKey: null,
     agentProvider: null,
@@ -44,6 +45,7 @@ test("run context includes transient selection and model settings", () => {
         agentBaseUrl: " https://api.openai.com/v1 ",
         agentReasoningEffort: "high",
       },
+      { document_id: "doc-1", page_index: 2, page_number: 3 },
     ),
     {
       project_id: "project-1",
@@ -54,6 +56,7 @@ test("run context includes transient selection and model settings", () => {
       },
       currentPdfName: "Active Paper.pdf",
       currentPdfDocumentId: "doc-1",
+      currentPdfPage: { document_id: "doc-1", page_index: 2, page_number: 3 },
       agentModel: "openai:gpt-5.4",
       agentApiKey: "sk-test",
       agentProvider: "openai",

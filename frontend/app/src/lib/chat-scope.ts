@@ -123,12 +123,19 @@ export interface PendingSelection extends SelectionInput {
   source_offsets?: { start: number | null; end: number | null };
 }
 
+export interface CurrentPdfPageContext {
+  document_id: string;
+  page_index: number;
+  page_number: number;
+}
+
 export interface ChatRunContext {
   [key: string]: unknown;
   project_id: string;
   selection: PendingSelection | null;
   currentPdfName: string | null;
   currentPdfDocumentId: string | null;
+  currentPdfPage: CurrentPdfPageContext | null;
   agentModel: string | null;
   agentApiKey: string | null;
   agentProvider: LiteLLMChatProvider | null;
@@ -200,12 +207,14 @@ export function buildRunContext(
   currentPdfName: string | null = null,
   currentPdfDocumentId: string | null = null,
   settings: AgentSettingsInput = {},
+  currentPdfPage: CurrentPdfPageContext | null = null,
 ): ChatRunContext {
   return {
     project_id: projectId,
     selection,
     currentPdfName: blankToNull(currentPdfName),
     currentPdfDocumentId: blankToNull(currentPdfDocumentId),
+    currentPdfPage,
     agentModel: blankToNull(settings.agentModel),
     agentApiKey: blankToNull(settings.agentApiKey),
     agentProvider: providerToNull(settings.agentProvider),

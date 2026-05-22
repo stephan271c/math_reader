@@ -10,7 +10,6 @@ from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
 class Settings(BaseSettings):
     app_name: str = "Math Reader API"
     api_v1_prefix: str = "/api/v1"
-    langgraph_assistant_id: str = "pdf_chat"
     database_url: str = Field(
         default="postgresql+asyncpg://postgres:postgres@localhost:5433/math_reader"
     )

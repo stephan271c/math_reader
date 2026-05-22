@@ -41,6 +41,7 @@ class AlignmentIndexService:
         *,
         document: Document,
         session: AsyncSession,
+        commit_on_rebuild: bool = True,
     ) -> dict[str, Any] | None:
         artifact = document.artifact
         if (
@@ -73,7 +74,8 @@ class AlignmentIndexService:
                 document_id=document.id,
                 selection_alignment_json=alignment,
             )
-            await session.commit()
+            if commit_on_rebuild:
+                await session.commit()
             return alignment
         except Exception:
             logger.warning(

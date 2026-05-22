@@ -36,6 +36,15 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         column["name"] for column in inspector.get_columns("chat_threads")
     }
     assert "document_ids_json" not in chat_thread_columns
+    assert "metadata_json" in chat_thread_columns
+    chat_message_columns = {
+        column["name"] for column in inspector.get_columns("chat_messages")
+    }
+    assert "turn_id" in chat_message_columns
+    chat_message_indexes = {
+        index["name"] for index in inspector.get_indexes("chat_messages")
+    }
+    assert "ix_chat_messages_turn_id" in chat_message_indexes
     artifact_columns = {
         column["name"] for column in inspector.get_columns("document_artifacts")
     }

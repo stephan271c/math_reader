@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -10,6 +10,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_litellm import ChatLiteLLM
 from litellm import LITELLM_CHAT_PROVIDERS
 
+from app.chat.agent.types import PdfChatContext
 from app.core.config import Settings, get_settings
 
 
@@ -53,7 +54,7 @@ def create_chat_model(
     *,
     settings: Settings | None = None,
     model: str | BaseChatModel | None = None,
-    context: Mapping[str, Any] | None = None,
+    context: PdfChatContext | None = None,
 ) -> BaseChatModel:
     if isinstance(model, BaseChatModel):
         return model
@@ -62,14 +63,19 @@ def create_chat_model(
     if settings.pdf_chat_test_mode == "echo":
         return EchoChatModel()
 
-    context = context or {}
-    frontend_model = context.get("agentModel")
-    frontend_api_key = context.get("agentApiKey")
-    frontend_provider = context.get("agentProvider")
-    frontend_base_url = context.get("agentBaseUrl")
-    reasoning_effort = (
-        context.get("agentReasoningEffort") or settings.llm_reasoning_effort
-    )
+    if context is None:
+        frontend_model = None
+        frontend_api_key = None
+        frontend_provider = None
+        frontend_base_url = None
+        frontend_reasoning_effort = None
+    else:
+        frontend_model = context["agentModel"]
+        frontend_api_key = context["agentApiKey"]
+        frontend_provider = context.get("agentProvider")
+        frontend_base_url = context["agentBaseUrl"]
+        frontend_reasoning_effort = context.get("agentReasoningEffort")
+    reasoning_effort = frontend_reasoning_effort or settings.llm_reasoning_effort
 
     model_name, base_url, custom_llm_provider = _resolve_llm_route(
         frontend_model=frontend_model,
@@ -145,9 +151,9 @@ def _reasoning_kwargs(
 
 def _resolve_llm_route(
     *,
-    frontend_model: Any | None,
-    frontend_base_url: Any | None,
-    frontend_provider: Any | None,
+    frontend_model: str | None,
+    frontend_base_url: str | None,
+    frontend_provider: str | None,
     explicit_model: str | None,
     settings: Settings,
 ) -> tuple[str, str, str]:
@@ -179,7 +185,7 @@ def _resolve_llm_route(
     return model_name, base_url, _normalize_provider(provider)
 
 
-def _blank_to_none(value: Any | None) -> str | None:
+def _blank_to_none(value: object | None) -> str | None:
     if value is None:
         return None
     normalized = str(value).strip()

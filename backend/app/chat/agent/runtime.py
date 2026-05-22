@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from contextlib import AsyncExitStack
+from typing import cast
+
+from fastapi import FastAPI, Request
+
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpointer import generate_checkpointer
+from app.chat.agent.pdf_chat import PdfChatAgent, create_pdf_chat_agent
+from app.chat.agent.runtime_config import PDF_CHAT_CHECKPOINT_NS, pdf_chat_agent_config
+
+
+async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
+    existing_agent = getattr(app.state, "pdf_chat_agent", None)
+    if existing_agent is not None:
+        raise RuntimeError("PDF chat agent is already initialized.")
+
+    exit_stack = AsyncExitStack()
+    try:
+        checkpointer = await exit_stack.enter_async_context(generate_checkpointer())
+        agent = create_pdf_chat_agent(checkpointer=checkpointer)
+        checkpoint_history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    except Exception:
+        await exit_stack.aclose()
+        raise
+
+    app.state.pdf_chat_agent_exit_stack = exit_stack
+    app.state.pdf_chat_agent = agent
+    app.state.pdf_chat_checkpoint_history = checkpoint_history
+    return agent
+
+
+async def close_pdf_chat_agent(app: FastAPI) -> None:
+    exit_stack = getattr(app.state, "pdf_chat_agent_exit_stack", None)
+    app.state.pdf_chat_agent = None
+    app.state.pdf_chat_checkpoint_history = None
+    app.state.pdf_chat_agent_exit_stack = None
+    if exit_stack is not None:
+        await exit_stack.aclose()
+
+
+async def get_pdf_chat_agent(request: Request) -> PdfChatAgent:
+    agent = getattr(request.app.state, "pdf_chat_agent", None)
+    if agent is None:
+        raise RuntimeError(
+            "PDF chat agent is not initialized. Did FastAPI lifespan run?"
+        )
+    return cast(PdfChatAgent, agent)
+
+
+async def get_pdf_chat_checkpoint_history(request: Request) -> PdfChatCheckpointHistory:
+    checkpoint_history = getattr(request.app.state, "pdf_chat_checkpoint_history", None)
+    if checkpoint_history is None:
+        checkpoint_history = PdfChatCheckpointHistory(checkpointer=None)
+        request.app.state.pdf_chat_checkpoint_history = checkpoint_history
+    return cast(PdfChatCheckpointHistory, checkpoint_history)
+
+
+__all__ = [
+    "PDF_CHAT_CHECKPOINT_NS",
+    "close_pdf_chat_agent",
+    "get_pdf_chat_checkpoint_history",
+    "get_pdf_chat_agent",
+    "pdf_chat_agent_config",
+    "start_pdf_chat_agent",
+]

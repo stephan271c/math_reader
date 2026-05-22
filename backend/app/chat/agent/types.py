@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal, NotRequired, TypedDict
+
+
+class RectInput(TypedDict):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class SelectionPageInput(TypedDict):
+    page_index: int
+    rects: list[RectInput]
+
+
+class SelectionInput(TypedDict):
+    document_id: str
+    pages: list[SelectionPageInput]
+    text: str
+    raw_pdf_text: NotRequired[str | None]
+
+
+@dataclass(slots=True)
+class DocumentSummary:
+    id: str
+    title: str
+    status: str
+    has_ocr: bool
+
+
+class ProjectDocumentContextItem(TypedDict):
+    id: str
+    title: str
+    status: str
+    has_ocr: bool
+    is_current: bool
+
+
+class ProjectDocumentsContext(TypedDict):
+    total_count: int
+    rendered_count: int
+    truncated: bool
+    items: list[ProjectDocumentContextItem]
+
+
+class CurrentPdfPageContext(TypedDict):
+    document_id: str
+    page_index: int
+    page_number: int
+    markdown_start_line: NotRequired[int | None]
+    markdown_end_line: NotRequired[int | None]
+    mapping_method: NotRequired[str | None]
+    confidence: NotRequired[str | None]
+
+
+class PdfChatContextBaseline(TypedDict, total=False):
+    projectDocuments: ProjectDocumentsContext
+    projectDocumentIds: list[str]
+    initialCurrentPdfName: str | None
+    initialCurrentPdfPage: CurrentPdfPageContext | None
+
+
+class PdfChatContext(TypedDict):
+    project_id: str
+    selection: SelectionInput | None
+    currentPdfName: NotRequired[str | None]
+    currentPdfDocumentId: NotRequired[str | None]
+    currentPdfPage: NotRequired[CurrentPdfPageContext | None]
+    projectDocuments: NotRequired[ProjectDocumentsContext]
+    contextBaseline: NotRequired[PdfChatContextBaseline]
+    agentModel: str | None
+    agentApiKey: str | None
+    agentProvider: NotRequired[str | None]
+    agentBaseUrl: str | None
+    agentReasoningEffort: NotRequired[str | None]
+
+
+class ProjectDocumentToolResult(TypedDict):
+    id: str
+    title: str
+    status: str
+    has_ocr: bool
+
+
+class RetrievalContextResult(TypedDict):
+    document_id: str
+    chunk_id: str
+    score: float
+    text: str
+
+
+class ReadFileResult(TypedDict):
+    document_id: str
+    title: str
+    content_type: Literal["ocr_markdown"]
+    line_numbering: Literal["1-indexed"]
+    offset: int
+    limit: int
+    total_lines: int
+    start_line: int
+    end_line: int
+    has_more: bool
+    next_offset: int | None
+    truncated_by: Literal["line_limit", "total_chars"] | None
+    text: str
+
+
+class PersistedStepStartPart(TypedDict):
+    type: Literal["step-start"]
+
+
+class PersistedToolPart(TypedDict):
+    type: str
+    toolCallId: str
+    state: Literal["input-available", "output-available", "output-error"]
+    input: dict[str, Any]
+    title: str
+    output: NotRequired[Any]
+    errorText: NotRequired[str]
+
+
+type PersistedUiPart = PersistedStepStartPart | PersistedToolPart
+
+
+class ToolInputAvailableChunk(TypedDict):
+    type: Literal["tool-input-available"]
+    toolCallId: str
+    toolName: str
+    input: dict[str, Any]
+    title: str
+
+
+class ToolOutputAvailableChunk(TypedDict):
+    type: Literal["tool-output-available"]
+    toolCallId: str
+    output: Any
+
+
+class ToolOutputErrorChunk(TypedDict):
+    type: Literal["tool-output-error"]
+    toolCallId: str
+    errorText: str
+
+
+type ToolOutputChunk = ToolOutputAvailableChunk | ToolOutputErrorChunk
+
+
+class ChatMessageMetadata(TypedDict, total=False):
+    selection: SelectionInput | None
+    ui_parts: list[PersistedUiPart]
+    empty_response: bool
+    generated_context: bool
+    context_event: Literal[
+        "active_selection", "reading_position", "project_document_added"
+    ]
+    human_message_id: str
+    reading_position: dict[str, Any]
+    current_pdf_page: CurrentPdfPageContext | None
+    project_document: ProjectDocumentContextItem

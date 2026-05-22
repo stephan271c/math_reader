@@ -4,19 +4,27 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.core.config import get_settings
 
 
+def create_memory_checkpointer() -> BaseCheckpointSaver:
+    return MemorySaver()
+
+
 @asynccontextmanager
-async def generate_checkpointer() -> AsyncIterator[object]:
+async def generate_checkpointer() -> AsyncIterator[BaseCheckpointSaver]:
     settings = get_settings()
     database_url = settings.langgraph_checkpointer_url
     if database_url.startswith("sqlite"):
-        yield MemorySaver()
+        yield create_memory_checkpointer()
         return
 
     async with AsyncPostgresSaver.from_conn_string(database_url) as checkpointer:
         await checkpointer.setup()
         yield checkpointer
+
+
+__all__ = ["create_memory_checkpointer", "generate_checkpointer"]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Enum, ForeignKey, Index
+from sqlalchemy import Enum, ForeignKey, Index, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -22,6 +22,10 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     title: Mapped[str | None] = mapped_column(NulStrippingString(255), nullable=True)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
 
     project: Mapped["Project"] = relationship(back_populates="chat_threads")
     messages: Mapped[list["ChatMessage"]] = relationship(
@@ -36,6 +40,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("ix_chat_messages_thread_id", "thread_id"),
         Index("ix_chat_messages_thread_created_at", "thread_id", "created_at"),
+        Index("ix_chat_messages_turn_id", "turn_id"),
     )
 
     thread_id: Mapped[object] = mapped_column(
@@ -51,5 +56,6 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
+    turn_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
 
     thread: Mapped["ChatThread"] = relationship(back_populates="messages")

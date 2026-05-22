@@ -1,17 +1,31 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.graph.pdf_chat import create_pdf_chat_agent
-from app.chat.streaming import _step_events_from_updates
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.pdf_chat import create_pdf_chat_agent
+from app.chat.agent.runtime import pdf_chat_agent_config
+from app.chat.enums import ChatMessageRole
+from app.chat.repository import ChatRepository
+from app.chat.run_service import ChatRunService
+from app.chat.schemas import ChatEditRequest, ChatRerunRequest
+from app.chat.streaming import (
+    AGENT_RUNTIME_STEP_METADATA_KEY,
+    _content_parts_from_message_stream_part,
+    _persist_assistant_message,
+    _step_events_from_updates,
+)
 
 
 def _ui_chunks(body: str) -> list[dict | str]:
@@ -34,6 +48,108 @@ def _chunk_types(body: str) -> list[str]:
     ]
 
 
+def _install_test_pdf_chat_agent(app, *, model: BaseChatModel):
+    checkpointer = create_memory_checkpointer()
+    agent = create_pdf_chat_agent(
+        model=model,
+        checkpointer=checkpointer,
+    )
+    app.state.pdf_chat_agent = agent
+    app.state.pdf_chat_checkpoint_history = PdfChatCheckpointHistory(
+        checkpointer=checkpointer
+    )
+    return agent
+
+
+def _service_request(app) -> Any:
+    return type("Request", (), {"app": app})()
+
+
+class _FailingAgent:
+    async def astream(
+        self,
+        agent_input: dict,
+        *,
+        config: dict,
+        context: dict,
+        stream_mode: object,
+        version: str,
+    ) -> AsyncIterator[dict]:
+        del agent_input, config, context, stream_mode, version
+        raise RuntimeError("bad llm configuration")
+        yield {}
+
+
+class _EmptyAgent:
+    async def astream(
+        self,
+        agent_input: dict,
+        *,
+        config: dict,
+        context: dict,
+        stream_mode: object,
+        version: str,
+    ) -> AsyncIterator[dict]:
+        del agent_input, config, context, stream_mode, version
+        if False:
+            yield {}
+
+
+class _BlockingAgent:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def astream(
+        self,
+        agent_input: dict,
+        *,
+        config: dict,
+        context: dict,
+        stream_mode: object,
+        version: str,
+    ) -> AsyncIterator[dict]:
+        del agent_input, config, context, stream_mode, version
+        self.started.set()
+        await self.release.wait()
+        yield _message_stream_part("Released")
+
+
+async def _start_blocking_stream(
+    client, app, thread_id: str
+) -> tuple[_BlockingAgent, asyncio.Task]:
+    agent = _BlockingAgent()
+    app.state.pdf_chat_agent = agent
+    task = asyncio.create_task(
+        client.post(
+            f"/api/v1/chat/threads/{thread_id}/runs/stream",
+            json={"message": "Blocking turn"},
+        )
+    )
+    await asyncio.wait_for(agent.started.wait(), timeout=2)
+    return agent, task
+
+
+async def _finish_blocking_stream(
+    client,
+    app,
+    *,
+    thread_id: str,
+    agent: _BlockingAgent,
+    task: asyncio.Task,
+) -> None:
+    agent.release.set()
+    response = await asyncio.wait_for(task, timeout=2)
+    assert response.status_code == 200
+    assert "Released" in response.text
+
+    followup = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/runs/stream",
+        json={"message": "After lock release"},
+    )
+    assert followup.status_code == 200
+
+
 async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Chat"})).json()
     thread_response = await client.post(
@@ -45,7 +161,7 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
 
     first = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Hello graph"},
+        json={"message": "Hello agent"},
     )
     assert first.status_code == 200
     assert first.headers["x-vercel-ai-ui-message-stream"] == "v1"
@@ -58,14 +174,14 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
         "finish",
         "[DONE]",
     ]
-    assert "Echo: Hello graph" in first.text
+    assert "Echo: Hello agent" in first.text
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
     assert [message["role"] for message in messages] == ["human", "ai"]
-    assert messages[0]["content"] == "Hello graph"
-    assert messages[1]["content"] == "Echo: Hello graph"
+    assert messages[0]["content"] == "Hello agent"
+    assert messages[1]["content"] == "Echo: Hello agent"
 
     second = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
@@ -78,14 +194,14 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
     assert [message["content"] for message in messages] == [
-        "Hello graph",
-        "Echo: Hello graph",
+        "Hello agent",
+        "Echo: Hello agent",
         "Second turn",
         "Echo: Second turn",
     ]
 
-    state = await app.state.pdf_chat_graph.aget_state(
-        {"configurable": {"thread_id": thread["id"]}}
+    state = await app.state.pdf_chat_agent.aget_state(
+        pdf_chat_agent_config(thread["id"])
     )
     checkpoint_contents = [
         message.content
@@ -93,11 +209,116 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
         if getattr(message, "type", None) in {"human", "ai"}
     ]
     assert checkpoint_contents[-4:] == [
-        "Hello graph",
-        "Echo: Hello graph",
+        "Hello agent",
+        "Echo: Hello agent",
         "Second turn",
         "Echo: Second turn",
     ]
+
+
+async def test_concurrent_new_run_on_same_thread_returns_thread_busy(
+    client, app
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Busy new run"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    agent, task = await _start_blocking_stream(client, app, thread["id"])
+
+    try:
+        busy = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+            json={"message": "Concurrent turn"},
+        )
+        assert busy.status_code == 409
+        assert "busy" in busy.json()["detail"]
+    finally:
+        await _finish_blocking_stream(
+            client,
+            app,
+            thread_id=thread["id"],
+            agent=agent,
+            task=task,
+        )
+
+
+async def test_concurrent_rerun_on_same_thread_returns_thread_busy(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Busy rerun"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original rerun"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    agent, task = await _start_blocking_stream(client, app, thread["id"])
+
+    try:
+        busy = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/messages/{messages[-1]['id']}/rerun/stream",
+            json={},
+        )
+        assert busy.status_code == 409
+        assert "busy" in busy.json()["detail"]
+    finally:
+        await _finish_blocking_stream(
+            client,
+            app,
+            thread_id=thread["id"],
+            agent=agent,
+            task=task,
+        )
+
+
+async def test_concurrent_edit_on_same_thread_returns_thread_busy(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (await client.post("/api/v1/projects", json={"name": "Busy edit"})).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original edit"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    agent, task = await _start_blocking_stream(client, app, thread["id"])
+
+    try:
+        busy = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/edit/stream",
+            json={"message": "Concurrent edit"},
+        )
+        assert busy.status_code == 409
+        assert "busy" in busy.json()["detail"]
+    finally:
+        await _finish_blocking_stream(
+            client,
+            app,
+            thread_id=thread["id"],
+            agent=agent,
+            task=task,
+        )
 
 
 async def test_chat_threads_are_listed_by_project(client) -> None:
@@ -118,13 +339,13 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
     assert threads[0]["preview"] == "A thread"
 
 
-async def test_active_selection_payload_reaches_graph_context(client, app) -> None:
-    class CapturingGraph:
+async def test_active_selection_payload_reaches_agent_context(client, app) -> None:
+    class CapturingAgent:
         context: dict | None = None
 
         async def astream(
             self,
-            graph_input: dict,
+            agent_input: dict,
             *,
             config: dict,
             context: dict,
@@ -133,11 +354,11 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
         ) -> AsyncIterator[dict]:
             del config, stream_mode, version
             self.context = context
-            del graph_input
+            del agent_input
             yield _message_stream_part(f"Selection: {context['selection']['text']}")
 
-    graph = CapturingGraph()
-    app.state.pdf_chat_graph = graph
+    agent = CapturingAgent()
+    app.state.pdf_chat_agent = agent
     project = (await client.post("/api/v1/projects", json={"name": "Selection"})).json()
     thread = (
         await client.post(
@@ -163,29 +384,15 @@ async def test_active_selection_payload_reaches_graph_context(client, app) -> No
 
     assert response.status_code == 200
     assert "Selection: selected integral" in response.text
-    assert graph.context is not None
-    assert graph.context["project_id"] == project["id"]
-    assert graph.context["selection"] == selection
-    assert graph.context["currentPdfName"] == "Active Paper.pdf"
-    assert graph.context["currentPdfDocumentId"] is not None
+    assert agent.context is not None
+    assert agent.context["project_id"] == project["id"]
+    assert agent.context["selection"] == selection
+    assert agent.context["currentPdfName"] == "Active Paper.pdf"
+    assert agent.context["currentPdfDocumentId"] is not None
 
 
 async def test_stream_error_does_not_persist_assistant_message(client, app) -> None:
-    class FailingGraph:
-        async def astream(
-            self,
-            graph_input: dict,
-            *,
-            config: dict,
-            context: dict,
-            stream_mode: object,
-            version: str,
-        ) -> AsyncIterator[dict]:
-            del graph_input, config, context, stream_mode, version
-            raise RuntimeError("bad llm configuration")
-            yield {}
-
-    app.state.pdf_chat_graph = FailingGraph()
+    app.state.pdf_chat_agent = _FailingAgent()
     project = (await client.post("/api/v1/projects", json={"name": "Errors"})).json()
     thread = (
         await client.post(
@@ -215,18 +422,134 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     assert messages[0]["content"] == "This should fail"
 
 
+async def test_empty_successful_stream_persists_empty_assistant_marker(
+    client, app
+) -> None:
+    app.state.pdf_chat_agent = _EmptyAgent()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Empty output"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Return nothing"},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["role"] for message in messages] == ["human", "ai"]
+    assert messages[-1]["content"] == ""
+    assert messages[-1]["metadata_json"] == {"empty_response": True}
+
+
+async def test_rerun_stream_error_keeps_existing_turn(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Rerun failure"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "selected theorem",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original rerun text", "selection": selection},
+    )
+    original_messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    app.state.pdf_chat_agent = _FailingAgent()
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[-1]['id']}/rerun/stream",
+        json={"selection": None},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == ["start", "error", "finish", "[DONE]"]
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert messages == original_messages
+    assert messages[0]["metadata_json"] == {"selection": selection}
+
+
+async def test_edit_stream_error_keeps_existing_turn(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Edit failure"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "selected lemma",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original edit text", "selection": selection},
+    )
+    original_messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    app.state.pdf_chat_agent = _FailingAgent()
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[0]['id']}/edit/stream",
+        json={"message": "Edited text", "selection": None},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == ["start", "error", "finish", "[DONE]"]
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert messages == original_messages
+    assert messages[0]["metadata_json"] == {"selection": selection}
+
+
 async def test_stream_error_closes_open_tool_step(client, app) -> None:
-    class FailingAfterToolStartGraph:
+    class FailingAfterToolStartAgent:
         async def astream(
             self,
-            graph_input: dict,
+            agent_input: dict,
             *,
             config: dict,
             context: dict,
             stream_mode: object,
             version: str,
         ) -> AsyncIterator[dict]:
-            del graph_input, config, context, stream_mode, version
+            del agent_input, config, context, stream_mode, version
             yield {
                 "type": "updates",
                 "data": {
@@ -247,9 +570,9 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
                     }
                 },
             }
-            raise RuntimeError("tool node failed")
+            raise RuntimeError("tool step failed")
 
-    app.state.pdf_chat_graph = FailingAfterToolStartGraph()
+    app.state.pdf_chat_agent = FailingAfterToolStartAgent()
     project = (
         await client.post("/api/v1/projects", json={"name": "Step errors"})
     ).json()
@@ -275,7 +598,7 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
         "finish",
         "[DONE]",
     ]
-    assert "tool node failed" in response.text
+    assert "tool step failed" in response.text
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -284,23 +607,23 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
 
 
 async def test_chat_streams_multiple_text_deltas(client, app) -> None:
-    class ChunkedGraph:
+    class ChunkedAgent:
         async def astream(
             self,
-            graph_input: dict,
+            agent_input: dict,
             *,
             config: dict,
             context: dict,
             stream_mode: object,
             version: str,
         ) -> AsyncIterator[dict]:
-            del graph_input, config, context
+            del agent_input, config, context
             assert stream_mode == ["updates", "messages"]
             assert version == "v2"
             yield _message_stream_part("Hello ")
             yield _message_stream_part("stream")
 
-    app.state.pdf_chat_graph = ChunkedGraph()
+    app.state.pdf_chat_agent = ChunkedAgent()
     project = (await client.post("/api/v1/projects", json={"name": "Deltas"})).json()
     thread = (
         await client.post(
@@ -334,17 +657,17 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
 async def test_chat_streams_reasoning_without_persisting_reasoning_text(
     client, app
 ) -> None:
-    class ReasoningGraph:
+    class ReasoningAgent:
         async def astream(
             self,
-            graph_input: dict,
+            agent_input: dict,
             *,
             config: dict,
             context: dict,
             stream_mode: object,
             version: str,
         ) -> AsyncIterator[dict]:
-            del graph_input, config, context, stream_mode, version
+            del agent_input, config, context, stream_mode, version
             yield {
                 "type": "messages",
                 "data": (
@@ -354,11 +677,11 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(
                             {"type": "text", "text": "Public answer"},
                         ]
                     ),
-                    {"langgraph_node": "agent"},
+                    {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
                 ),
             }
 
-    app.state.pdf_chat_graph = ReasoningGraph()
+    app.state.pdf_chat_agent = ReasoningAgent()
     project = (await client.post("/api/v1/projects", json={"name": "Reasoning"})).json()
     thread = (
         await client.post(
@@ -393,26 +716,26 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(
 
 
 async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
-    class UnknownBlockGraph:
+    class UnknownBlockAgent:
         async def astream(
             self,
-            graph_input: dict,
+            agent_input: dict,
             *,
             config: dict,
             context: dict,
             stream_mode: object,
             version: str,
         ) -> AsyncIterator[dict]:
-            del graph_input, config, context, stream_mode, version
+            del agent_input, config, context, stream_mode, version
             yield {
                 "type": "messages",
                 "data": (
                     AIMessageChunk(content=[{"type": "code", "text": "x = 1"}]),
-                    {"langgraph_node": "agent"},
+                    {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
                 ),
             }
 
-    app.state.pdf_chat_graph = UnknownBlockGraph()
+    app.state.pdf_chat_agent = UnknownBlockAgent()
     project = (await client.post("/api/v1/projects", json={"name": "Blocks"})).json()
     thread = (
         await client.post(
@@ -450,17 +773,17 @@ async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
 
 
 async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
-    class ToolGraph:
+    class ToolAgent:
         async def astream(
             self,
-            graph_input: dict,
+            agent_input: dict,
             *,
             config: dict,
             context: dict,
             stream_mode: object,
             version: str,
         ) -> AsyncIterator[dict]:
-            del graph_input, config, context, stream_mode, version
+            del agent_input, config, context, stream_mode, version
             yield {
                 "type": "updates",
                 "data": {
@@ -497,7 +820,7 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
             }
             yield _message_stream_part("Done.")
 
-    app.state.pdf_chat_graph = ToolGraph()
+    app.state.pdf_chat_agent = ToolAgent()
     project = (await client.post("/api/v1/projects", json={"name": "Tools"})).json()
     thread = (
         await client.post(
@@ -607,12 +930,12 @@ async def test_step_events_title_read_file_tool() -> None:
     assert tool_input["title"] == "Reading PDF markdown"
 
 
-async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> None:
-    app.state.pdf_chat_graph = create_pdf_chat_agent(
-        model=_StreamingChatModel(["Hello ", "compiled stream"]),
-        checkpointer=InMemorySaver(),
+async def test_langchain_chat_agent_streams_model_token_deltas(client, app) -> None:
+    _install_test_pdf_chat_agent(
+        app,
+        model=_StreamingChatModel(["Hello ", "agent stream"]),
     )
-    project = (await client.post("/api/v1/projects", json={"name": "Compiled"})).json()
+    project = (await client.post("/api/v1/projects", json={"name": "Agent"})).json()
     thread = (
         await client.post(
             f"/api/v1/projects/{project['id']}/chat/threads",
@@ -622,7 +945,7 @@ async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> No
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Stream through graph"},
+        json={"message": "Stream through agent"},
     )
 
     assert response.status_code == 200
@@ -639,15 +962,12 @@ async def test_compiled_chat_graph_streams_model_token_deltas(client, app) -> No
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
-    assert messages[-1]["content"] == "Hello compiled stream"
+    assert messages[-1]["content"] == "Hello agent stream"
 
 
 async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
     model = _CountingStreamingChatModel()
-    app.state.pdf_chat_graph = create_pdf_chat_agent(
-        model=model,
-        checkpointer=InMemorySaver(),
-    )
+    _install_test_pdf_chat_agent(app, model=model)
     project = (await client.post("/api/v1/projects", json={"name": "Rerun"})).json()
     thread = (
         await client.post(
@@ -683,8 +1003,8 @@ async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
         "Answer 2: Explain reruns",
     ]
 
-    state = await app.state.pdf_chat_graph.aget_state(
-        {"configurable": {"thread_id": thread["id"]}}
+    state = await app.state.pdf_chat_agent.aget_state(
+        pdf_chat_agent_config(thread["id"])
     )
     checkpoint_contents = [
         message.content
@@ -694,12 +1014,168 @@ async def test_rerun_replaces_latest_assistant_response(client, app) -> None:
     assert checkpoint_contents == ["Explain reruns", "Answer 2: Explain reruns"]
 
 
+async def test_rerun_success_does_not_duplicate_generated_context(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Rerun context"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "selected theorem",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Explain selected text", "selection": selection},
+    )
+    visible_messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{visible_messages[-1]['id']}/rerun/stream",
+        json={},
+    )
+
+    assert response.status_code == 200
+    async with session_factory() as session:
+        stored_messages = await ChatRepository(session).list_messages(
+            UUID(thread["id"])
+        )
+    context_messages = [
+        message
+        for message in stored_messages
+        if message.role == ChatMessageRole.context
+    ]
+    assert len(context_messages) == 1
+    assert context_messages[0].metadata_json["context_event"] == "active_selection"
+    assert (
+        context_messages[0].metadata_json["human_message_id"]
+        == visible_messages[0]["id"]
+    )
+    assert "selected theorem" in context_messages[0].content
+
+
+async def test_rerun_empty_success_replaces_latest_assistant_with_marker(
+    client, app
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Empty rerun"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Explain empty reruns"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    app.state.pdf_chat_agent = _EmptyAgent()
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[-1]['id']}/rerun/stream",
+        json={},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["content"] for message in messages] == [
+        "Explain empty reruns",
+        "",
+    ]
+    assert messages[-1]["metadata_json"] == {"empty_response": True}
+
+
+async def test_rerun_replacement_fails_if_thread_tail_changes(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Stale rerun"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original stale rerun"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(session, _service_request(app)).prepare_rerun(
+            thread_id=UUID(thread["id"]),
+            assistant_message_id=UUID(messages[-1]["id"]),
+            payload=ChatRerunRequest(),
+        )
+    async with session_factory() as session:
+        await ChatRepository(session).create_message(
+            thread_id=UUID(thread["id"]),
+            role=ChatMessageRole.human,
+            content="Concurrent human",
+        )
+        await session.commit()
+
+    with pytest.raises(RuntimeError, match="thread messages changed"):
+        await _persist_assistant_message(
+            thread_id=UUID(thread["id"]),
+            assistant_message_id=uuid4(),
+            turn_id=prepared.turn_id,
+            emitted_text="Replacement",
+            persisted_ui_parts=[],
+            title_text=prepared.title_text,
+            replacement_plan=prepared.replacement_plan,
+        )
+
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["content"] for message in messages] == [
+        "Original stale rerun",
+        "Answer 1: Original stale rerun",
+        "Concurrent human",
+    ]
+
+
 async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
     model = _CountingStreamingChatModel()
-    app.state.pdf_chat_graph = create_pdf_chat_agent(
-        model=model,
-        checkpointer=InMemorySaver(),
-    )
+    _install_test_pdf_chat_agent(app, model=model)
     project = (await client.post("/api/v1/projects", json={"name": "Edit"})).json()
     thread = (
         await client.post(
@@ -731,8 +1207,8 @@ async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
         "Answer 2: Edited text",
     ]
 
-    state = await app.state.pdf_chat_graph.aget_state(
-        {"configurable": {"thread_id": thread["id"]}}
+    state = await app.state.pdf_chat_agent.aget_state(
+        pdf_chat_agent_config(thread["id"])
     )
     checkpoint_contents = [
         message.content
@@ -742,14 +1218,160 @@ async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
     assert checkpoint_contents == ["Edited text", "Answer 2: Edited text"]
 
 
+async def test_edit_success_deletes_cleared_generated_context(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Edit context"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "selected lemma",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original text", "selection": selection},
+    )
+    visible_messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{visible_messages[0]['id']}/edit/stream",
+        json={"message": "Edited text", "selection": None},
+    )
+
+    assert response.status_code == 200
+    async with session_factory() as session:
+        stored_messages = await ChatRepository(session).list_messages(
+            UUID(thread["id"])
+        )
+    assert [message.role for message in stored_messages] == [
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
+    ]
+    assert stored_messages[0].metadata_json is None
+
+
+async def test_edit_empty_success_rewrites_turn_with_empty_assistant_marker(
+    client, app
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Empty edit"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original empty edit"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    app.state.pdf_chat_agent = _EmptyAgent()
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/edit/stream",
+        json={"message": "Edited empty"},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["content"] for message in messages] == ["Edited empty", ""]
+    assert messages[-1]["metadata_json"] == {"empty_response": True}
+
+
+async def test_edit_replacement_fails_if_thread_tail_changes(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Stale edit"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original stale edit"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(session, _service_request(app)).prepare_edit(
+            thread_id=UUID(thread["id"]),
+            human_message_id=UUID(messages[0]["id"]),
+            payload=ChatEditRequest(message="Edited stale"),
+        )
+    async with session_factory() as session:
+        await ChatRepository(session).create_message(
+            thread_id=UUID(thread["id"]),
+            role=ChatMessageRole.ai,
+            content="Concurrent answer",
+        )
+        await session.commit()
+
+    with pytest.raises(RuntimeError, match="thread messages changed"):
+        await _persist_assistant_message(
+            thread_id=UUID(thread["id"]),
+            assistant_message_id=uuid4(),
+            turn_id=prepared.turn_id,
+            emitted_text="Replacement",
+            persisted_ui_parts=[],
+            title_text=prepared.title_text,
+            replacement_plan=prepared.replacement_plan,
+        )
+
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["content"] for message in messages] == [
+        "Original stale edit",
+        "Answer 1: Original stale edit",
+        "Concurrent answer",
+    ]
+
+
 async def test_edit_latest_user_message_uses_client_provided_run_message_id(
     client, app
 ) -> None:
     model = _CountingStreamingChatModel()
-    app.state.pdf_chat_graph = create_pdf_chat_agent(
-        model=model,
-        checkpointer=InMemorySaver(),
-    )
+    _install_test_pdf_chat_agent(app, model=model)
     project = (await client.post("/api/v1/projects", json={"name": "Client ID"})).json()
     thread = (
         await client.post(
@@ -823,8 +1445,26 @@ async def test_rerun_and_edit_reject_non_latest_or_wrong_role(client) -> None:
 def _message_stream_part(text: str) -> dict:
     return {
         "type": "messages",
-        "data": (AIMessage(content=text), {"langgraph_node": "agent"}),
+        "data": (AIMessage(content=text), {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"}),
     }
+
+
+def test_message_stream_adapter_ignores_tool_step_and_accepts_model_steps() -> None:
+    assert (
+        _content_parts_from_message_stream_part(
+            (
+                AIMessage(content="tool text"),
+                {AGENT_RUNTIME_STEP_METADATA_KEY: "tools"},
+            )
+        )
+        == []
+    )
+    assert _content_parts_from_message_stream_part(
+        (AIMessage(content="model text"), {AGENT_RUNTIME_STEP_METADATA_KEY: "model"})
+    ) == [{"type": "text", "text": "model text"}]
+    assert _content_parts_from_message_stream_part(
+        (AIMessage(content="agent text"), {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"})
+    ) == [{"type": "text", "text": "agent text"}]
 
 
 class _StreamingChatModel(BaseChatModel):

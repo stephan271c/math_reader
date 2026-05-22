@@ -138,6 +138,7 @@ interface PdfViewerContextType {
   viewerKey: string;
   viewerRef: RefObject<unknown | null>;
   viewerState: ViewerState;
+  currentPageByDocument: Record<string, number>;
   chatAnchorsByDocument: Record<string, DocumentChatAnchorRead[]>;
   isReady: boolean;
   onViewerReady: (registry: PluginRegistry) => void;
@@ -149,6 +150,7 @@ interface PdfViewerContextType {
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
   resolveDocumentId: (viewerId: string) => string;
+  setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
   highlightDocumentRegions: (
     documentId: string,
     regions: RegionGeometry[],
@@ -313,6 +315,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
   const [viewerState, setViewerStateBase] =
     useState<ViewerState>(createViewerState());
+  const [currentPageByDocument, setCurrentPageByDocument] = useState<
+    Record<string, number>
+  >({});
   const setViewerState = useCallback((update: SetStateAction<ViewerState>) => {
     setViewerStateBase((current) => {
       const next = typeof update === "function" ? update(current) : update;
@@ -351,6 +356,20 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     dirtyAnnotationsRef.current.delete(documentId);
     saveRequestedDuringInFlightRef.current.delete(documentId);
   }, []);
+
+  const setDocumentCurrentPage = useCallback(
+    (documentId: string, pageNumber: number) => {
+      if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+        return;
+      }
+      setCurrentPageByDocument((current) =>
+        current[documentId] === pageNumber
+          ? current
+          : { ...current, [documentId]: pageNumber },
+      );
+    },
+    [],
+  );
 
   const hasPendingAnnotationSave = useCallback(
     (documentId: string): boolean =>
@@ -799,6 +818,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           clearPendingSelectionForDocument(documentId);
           clearDocumentHighlights(documentId);
           clearAnnotationAutosaveState(documentId);
+          setCurrentPageByDocument((current) => {
+            const next = { ...current };
+            delete next[documentId];
+            return next;
+          });
           setViewerState((current) =>
             applyViewerClosedDocument(current, documentId),
           );
@@ -1297,6 +1321,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     fileCacheRef.current.clear();
     viewerDocumentsRef.current = {};
     setChatAnchorsByDocument({});
+    setCurrentPageByDocument({});
     setViewerState(createViewerState());
   }, [
     clearAutosaveTimers,
@@ -1357,6 +1382,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       viewerKey,
       viewerRef,
       viewerState,
+      currentPageByDocument,
       chatAnchorsByDocument,
       isReady,
       onViewerReady,
@@ -1368,6 +1394,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       closeDocument,
       isDocumentOpen,
       resolveDocumentId,
+      setDocumentCurrentPage,
       highlightDocumentRegions,
       clearDocumentHighlights,
     }),
@@ -1376,6 +1403,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       chatAnchorsByDocument,
       clearDocumentHighlights,
       closeDocument,
+      currentPageByDocument,
       highlightDocumentRegions,
       isDocumentOpen,
       isReady,
@@ -1385,6 +1413,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       refreshDocumentChatAnchors,
       retryUpload,
       resolveDocumentId,
+      setDocumentCurrentPage,
       viewerKey,
       viewerState,
     ],

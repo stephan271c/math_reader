@@ -216,6 +216,7 @@ function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
   return {
     currentPdfName: context.currentPdfName,
     currentPdfDocumentId: context.currentPdfDocumentId,
+    currentPdfPage: context.currentPdfPage,
     agentModel: context.agentModel,
     agentApiKey: context.agentApiKey,
     agentProvider: context.agentProvider,

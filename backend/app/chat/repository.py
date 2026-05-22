@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -9,6 +10,11 @@ from sqlalchemy.orm import selectinload
 
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.enums import ChatMessageRole
+from app.chat.agent.generated_context import (
+    GeneratedContextMessageDraft,
+    generated_context_human_message_id,
+    sort_chat_messages_with_context,
+)
 
 
 class ChatRepository:
@@ -65,7 +71,7 @@ class ChatRepository:
             .where(ChatMessage.thread_id == thread_id)
             .order_by(ChatMessage.created_at.asc())
         )
-        return list(result.all())
+        return sort_chat_messages_with_context(list(result.all()))
 
     async def get_message(
         self, thread_id: UUID, message_id: UUID
@@ -83,17 +89,26 @@ class ChatRepository:
         role: ChatMessageRole,
         content: str,
         message_id: UUID | None = None,
-        metadata_json: dict | None = None,
+        metadata_json: dict[str, Any] | None = None,
+        turn_id: UUID | None = None,
     ) -> ChatMessage:
-        values = {
-            "thread_id": thread_id,
-            "role": role,
-            "content": content,
-            "metadata_json": metadata_json,
-        }
         if message_id is not None:
-            values["id"] = message_id
-        message = ChatMessage(**values)
+            message = ChatMessage(
+                id=message_id,
+                thread_id=thread_id,
+                role=role,
+                content=content,
+                metadata_json=metadata_json,
+                turn_id=turn_id,
+            )
+        else:
+            message = ChatMessage(
+                thread_id=thread_id,
+                role=role,
+                content=content,
+                metadata_json=metadata_json,
+                turn_id=turn_id,
+            )
         self.session.add(message)
         await self.session.execute(
             update(ChatThread)
@@ -109,10 +124,25 @@ class ChatRepository:
         message: ChatMessage,
         *,
         content: str,
-        metadata_json: dict | None,
+        metadata_json: dict[str, Any] | None,
+        turn_id: UUID | None = None,
     ) -> ChatMessage:
         message.content = content
         message.metadata_json = metadata_json
+        if turn_id is not None:
+            message.turn_id = turn_id
+        await self._touch_thread(UUID(str(message.thread_id)))
+        await self.session.flush()
+        await self.session.refresh(message)
+        return message
+
+    async def assign_message_turn_id(
+        self,
+        message: ChatMessage,
+        *,
+        turn_id: UUID,
+    ) -> ChatMessage:
+        message.turn_id = turn_id
         await self._touch_thread(UUID(str(message.thread_id)))
         await self.session.flush()
         await self.session.refresh(message)
@@ -125,6 +155,31 @@ class ChatRepository:
         for thread_id in thread_ids:
             await self._touch_thread(thread_id)
         await self.session.flush()
+
+    async def replace_context_messages_for_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        context_messages: Sequence[GeneratedContextMessageDraft],
+    ) -> None:
+        messages = await self.list_messages(thread_id)
+        previous_context_messages = [
+            message
+            for message in messages
+            if generated_context_human_message_id(message) == str(human_message_id)
+        ]
+        if previous_context_messages:
+            await self.delete_messages(previous_context_messages)
+        for context_message in context_messages:
+            await self.create_message(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content=context_message.content,
+                metadata_json=context_message.metadata_json,
+                turn_id=turn_id,
+            )
 
     async def _touch_thread(self, thread_id: UUID) -> None:
         await self.session.execute(

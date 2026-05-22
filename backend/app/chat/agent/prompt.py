@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+from app.chat.agent.types import PdfChatContext
+from app.chat.agent.context_rendering import (
+    render_initial_reading_position_context,
+    render_project_documents_context,
+)
+
+
+PDF_CHAT_SYSTEM_PROMPT = (
+    "You are an expert assistant for answering questions about project PDF documents.\n\n"
+    "Ground every answer in the documents linked to the current project.\n"
+    "Use `retrieve_project_context` as the primary evidence-gathering tool. "
+    "Use scope='project' for broad questions, scope='current_pdf' for the "
+    "currently open PDF, and scope='document' with document_id only after "
+    "choosing a specific document.\n"
+    "Use `read_file` when you need a specific 1-indexed OCR markdown line window. "
+    "It defaults to the current open PDF when one is available.\n"
+    "Use `list_project_documents` when you need to understand which documents are available.\n"
+    "When the user asks about the current visible page, use the reading context "
+    "line window as the first read_file target. Page number is UI context only; "
+    "OCR markdown is the answer source."
+)
+
+
+def build_pdf_chat_system_prompt(context: PdfChatContext | None) -> str:
+    lines = [PDF_CHAT_SYSTEM_PROMPT]
+    baseline = context.get("contextBaseline") if context is not None else None
+    if baseline is None and context is not None:
+        baseline = {
+            "projectDocuments": context.get("projectDocuments"),
+            "initialCurrentPdfName": context.get("currentPdfName"),
+            "initialCurrentPdfPage": context.get("currentPdfPage"),
+        }
+    if baseline is not None:
+        project_documents = render_project_documents_context(
+            baseline.get("projectDocuments")
+        )
+        if project_documents:
+            lines.extend(["", project_documents])
+        initial_position = render_initial_reading_position_context(
+            current_pdf_name=baseline.get("initialCurrentPdfName"),
+            page=baseline.get("initialCurrentPdfPage"),
+        )
+        if initial_position:
+            lines.extend(["", initial_position])
+    return "\n".join(lines)
+
+
+__all__ = [
+    "PDF_CHAT_SYSTEM_PROMPT",
+    "build_pdf_chat_system_prompt",
+]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Sequence
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -8,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatThread
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.run_service import (
     ChatRunService,
@@ -25,6 +27,7 @@ from app.chat.schemas import (
     ChatThreadUpdate,
 )
 from app.chat.streaming import stream_chat_response, stream_headers
+from app.chat.turn_locks import get_thread_turn_lock_manager
 from app.projects.repository import ProjectsRepository
 
 router = APIRouter()
@@ -53,7 +56,7 @@ async def list_project_chat_threads(
 ) -> list[ChatThreadRead]:
     await _require_project(session, project_id)
     threads = await ChatRepository(session).list_project_threads(project_id)
-    return [_serialize_thread(thread) for thread in threads]
+    return [_serialize_thread(thread, messages=thread.messages) for thread in threads]
 
 
 @router.post(
@@ -73,7 +76,7 @@ async def create_project_chat_thread(
         title=payload.title,
     )
     await session.commit()
-    return _serialize_thread(thread)
+    return _serialize_thread(thread, messages=())
 
 
 @router.get(
@@ -86,7 +89,7 @@ async def get_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     thread = await require_thread(ChatRepository(session), thread_id)
-    return _serialize_thread(thread)
+    return _serialize_thread(thread, messages=thread.messages)
 
 
 @router.get(
@@ -101,7 +104,11 @@ async def list_chat_thread_messages(
     repository = ChatRepository(session)
     await require_thread(repository, thread_id)
     messages = await repository.list_messages(thread_id)
-    return [ChatMessageRead.model_validate(message) for message in messages]
+    return [
+        ChatMessageRead.model_validate(message)
+        for message in messages
+        if message.role != ChatMessageRole.context
+    ]
 
 
 @router.patch(
@@ -116,12 +123,13 @@ async def update_chat_thread(
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
     thread = await require_thread(repository, thread_id)
+    messages = tuple(thread.messages)
     thread = await repository.update_thread(
         thread,
         title=payload.title,
     )
     await session.commit()
-    return _serialize_thread(thread)
+    return _serialize_thread(thread, messages=messages)
 
 
 @router.post(
@@ -136,12 +144,17 @@ async def stream_chat_run(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    prepared = await ChatRunService(session, request).prepare_new_run(
-        thread_id=thread_id,
-        payload=payload,
-    )
+    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
+    try:
+        prepared = await ChatRunService(session, request).prepare_new_run(
+            thread_id=thread_id,
+            payload=payload,
+        )
+    except Exception:
+        await asyncio.shield(turn_lock.release())
+        raise
     return StreamingResponse(
-        stream_chat_response(request=request, prepared=prepared),
+        stream_chat_response(request=request, prepared=prepared, turn_lock=turn_lock),
         media_type="text/event-stream",
         headers=stream_headers(),
     )
@@ -160,13 +173,18 @@ async def rerun_chat_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    prepared = await ChatRunService(session, request).prepare_rerun(
-        thread_id=thread_id,
-        assistant_message_id=assistant_message_id,
-        payload=payload,
-    )
+    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
+    try:
+        prepared = await ChatRunService(session, request).prepare_rerun(
+            thread_id=thread_id,
+            assistant_message_id=assistant_message_id,
+            payload=payload,
+        )
+    except Exception:
+        await asyncio.shield(turn_lock.release())
+        raise
     return StreamingResponse(
-        stream_chat_response(request=request, prepared=prepared),
+        stream_chat_response(request=request, prepared=prepared, turn_lock=turn_lock),
         media_type="text/event-stream",
         headers=stream_headers(),
     )
@@ -185,13 +203,18 @@ async def edit_chat_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    prepared = await ChatRunService(session, request).prepare_edit(
-        thread_id=thread_id,
-        human_message_id=human_message_id,
-        payload=payload,
-    )
+    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
+    try:
+        prepared = await ChatRunService(session, request).prepare_edit(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            payload=payload,
+        )
+    except Exception:
+        await asyncio.shield(turn_lock.release())
+        raise
     return StreamingResponse(
-        stream_chat_response(request=request, prepared=prepared),
+        stream_chat_response(request=request, prepared=prepared, turn_lock=turn_lock),
         media_type="text/event-stream",
         headers=stream_headers(),
     )
@@ -207,21 +230,29 @@ async def _require_project(session: AsyncSession, project_id: UUID):
     return project
 
 
-def _serialize_thread(thread: ChatThread) -> ChatThreadRead:
+def _serialize_thread(
+    thread: ChatThread,
+    *,
+    messages: Sequence[ChatMessage],
+) -> ChatThreadRead:
     return ChatThreadRead(
         id=UUID(str(thread.id)),
         project_id=UUID(str(thread.project_id)),
         title=thread.title,
-        preview=_thread_preview(thread),
+        preview=_thread_preview(title=thread.title, messages=messages),
         created_at=thread.created_at,
         updated_at=thread.updated_at,
     )
 
 
-def _thread_preview(thread: ChatThread) -> str | None:
-    if thread.title:
-        return thread.title
-    for message in thread.__dict__.get("messages", []):
+def _thread_preview(
+    *,
+    title: str | None,
+    messages: Sequence[ChatMessage],
+) -> str | None:
+    if title:
+        return title
+    for message in messages:
         if message.role == ChatMessageRole.human and message.content:
             return default_thread_title(message.content)
     return None

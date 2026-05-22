@@ -93,7 +93,7 @@ export function ChatPanel() {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { viewerState, resolveDocumentId } = usePdfViewer();
+  const { viewerState, currentPageByDocument, resolveDocumentId } = usePdfViewer();
 
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -111,6 +111,17 @@ export function ChatPanel() {
     activeViewerDocument?.uploadStatus !== "uploading" &&
     activeViewerDocument?.uploadStatus !== "error"
       ? resolveDocumentId(viewerState.activeDocumentId)
+      : null;
+  const currentPdfPageNumber = viewerState.activeDocumentId
+    ? (currentPageByDocument[viewerState.activeDocumentId] ?? null)
+    : null;
+  const currentPdfPage =
+    currentPdfDocumentId && currentPdfPageNumber
+      ? {
+          document_id: currentPdfDocumentId,
+          page_index: currentPdfPageNumber - 1,
+          page_number: currentPdfPageNumber,
+        }
       : null;
 
   useEffect(() => {
@@ -201,6 +212,7 @@ export function ChatPanel() {
         agentBaseUrl,
         agentReasoningEffort,
       },
+      currentPdfPage,
     );
 
     stream.submit(buildSubmitPayload([newHumanMessage]), {
@@ -227,6 +239,7 @@ export function ChatPanel() {
         agentBaseUrl,
         agentReasoningEffort,
       },
+      currentPdfPage,
     );
 
   const handleRegenerate = () => {
