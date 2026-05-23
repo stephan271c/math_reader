@@ -115,7 +115,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert document is not None
         assert artifact.resolved_statements_json == result["resolved_statements"]
         assert artifact.statement_highlights_json is None
-        assert document.status == DocumentStatus.statements_ready
+        assert document.status == DocumentStatus.chunks_pending
         statement_row = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id
@@ -186,6 +186,91 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert statement_row.source_resolved_statements_sha256 == (
             _canonical_json_sha256(stored)
         )
+
+
+async def test_statement_rerun_marks_chunks_pending_and_preserves_existing_rag(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    old_payload = {
+        "statements": [{"index": 0, "statement": "Old statement."}],
+        "summary": {},
+    }
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nNew statement.",
+        blocks={"pages": [[{"index": 1, "content": "New statement."}]]},
+        resolved_statements=old_payload,
+    )
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Old chunk text.",
+                metadata_json={"statement_indices": [0]},
+            )
+        )
+        await session.commit()
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        return {
+            "chunking": {"chunk_count": 1},
+            "extraction": {"processed": 1},
+            "enrichment": {"statements_total": 1},
+            "resolved_statements": {
+                "statements": [{"index": 0, "statement": "New statement."}],
+                "summary": {},
+            },
+        }
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+
+    await StatementExtractionService(session_factory).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        statements = list(
+            (
+                await session.scalars(
+                    select(DocumentStatement).where(
+                        DocumentStatement.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+        chunks = list(
+            (
+                await session.scalars(
+                    select(DocumentChunk).where(
+                        DocumentChunk.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+
+        assert document is not None
+        assert artifact is not None
+        assert document.status == DocumentStatus.chunks_pending
+        assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
+        assert [statement.statement_text for statement in statements] == [
+            "New statement."
+        ]
+        assert [(chunk.chunk_id, chunk.text) for chunk in chunks] == [
+            ("chunk_001", "Old chunk text.")
+        ]
 
 
 async def test_document_pipeline_service_stores_rag_chunks(

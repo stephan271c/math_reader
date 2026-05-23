@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.core.config import Settings
 from app.core.config import get_settings
@@ -12,6 +13,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
 import app.ingestion.tasks as ingestion_tasks
 import app.rag.tasks as rag_tasks
+from app.rag.models import DocumentChunk
 from app.rag.tasks import (
     enqueue_document_rag,
     process_document_rag,
@@ -193,7 +195,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
                 captured["status_when_service_called"] = document.status
             async with self.session_factory() as session:
                 await DocumentsRepository(session).update_status(
-                    document_id, DocumentStatus.statements_ready
+                    document_id, DocumentStatus.chunks_pending
                 )
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
@@ -228,7 +230,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        assert document.status == DocumentStatus.statements_ready
+        assert document.status == DocumentStatus.chunks_pending
 
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(
@@ -334,6 +336,19 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
 ) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Old chunk text.",
+                metadata_json={"statement_indices": [0]},
+            )
+        )
+        await session.commit()
 
     class _FakeService:
         def __init__(self, session_factory_arg) -> None:
@@ -344,7 +359,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         ):
             async with self.session_factory() as session:
                 await DocumentsRepository(session).update_status(
-                    document_id, DocumentStatus.statements_ready
+                    document_id, DocumentStatus.chunks_pending
                 )
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
@@ -373,8 +388,16 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
         assert document is not None
+        assert artifact is not None
         assert document.status == DocumentStatus.indexing_failed
+        assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
+        assert chunk is not None
+        assert chunk.text == "Old chunk text."
 
 
 async def test_process_document_rag_task_marks_indexing_pending_before_delegating(

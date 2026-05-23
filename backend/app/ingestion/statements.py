@@ -46,7 +46,7 @@ class StatementExtractionService:
             await repository.store_statement_pipeline_result(
                 document_id=document_id,
                 resolved_statements_json=result["resolved_statements"],
-                status=DocumentStatus.statements_ready,
+                status=DocumentStatus.chunks_pending,
             )
             await session.commit()
             return result
