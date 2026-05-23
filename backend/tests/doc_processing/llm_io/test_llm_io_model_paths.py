@@ -77,6 +77,28 @@ class LlmIoModelPathsTests(unittest.TestCase):
                 find_llm_model_dir(bucket_dir, "2012.40009", "GLM-5"), model_dir
             )
 
+    def test_find_helpers_support_repeated_paper_id_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            processed_root = Path(tmpdir) / "processed_data"
+            paper_id = "2012.40009"
+            llm_output_dir = (
+                processed_root
+                / "201-300"
+                / paper_id
+                / paper_id
+                / paper_id
+                / "llm_output"
+            )
+            model_dir = llm_output_dir / "GLM-5"
+            model_dir.mkdir(parents=True, exist_ok=True)
+
+            self.assertEqual(
+                find_llm_output_dir(processed_root, paper_id), llm_output_dir
+            )
+            self.assertEqual(
+                find_llm_model_dir(processed_root, paper_id, "GLM-5"), model_dir
+            )
+
     def test_build_report_paths_support_processed_root_and_bucket_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

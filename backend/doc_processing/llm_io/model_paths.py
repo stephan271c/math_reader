@@ -37,10 +37,25 @@ def find_paper_dir(processed_dir: Path, paper_id: str) -> Path | None:
 def find_llm_output_dir(processed_dir: Path, paper_id: str) -> Path | None:
     """Find the llm_output directory for a paper from a processed root or bucket."""
     paper_dir = find_paper_dir(processed_dir, paper_id)
-    if paper_dir is None:
-        return None
-    llm_output_dir = paper_dir / "llm_output"
-    return llm_output_dir if llm_output_dir.is_dir() else None
+    if paper_dir is not None:
+        # Some OCR engine outputs repeated the paper id in nested directories.
+        # Our LLM scripts wrote outputs beside the OCR-produced paper directory.
+        candidates = (
+            paper_dir / "llm_output",
+            paper_dir / paper_id / "llm_output",
+            paper_dir / paper_id / paper_id / "llm_output",
+        )
+        for llm_output_dir in candidates:
+            if llm_output_dir.is_dir():
+                return llm_output_dir
+
+    # Fallback for OCR-created layouts that are deeper than the common cases above.
+    matches = sorted(
+        path
+        for path in processed_dir.rglob("llm_output")
+        if path.is_dir() and path.parent.name == paper_id
+    )
+    return matches[0] if matches else None
 
 
 def find_llm_model_dir(processed_dir: Path, paper_id: str, model: str) -> Path | None:
