@@ -105,7 +105,7 @@ class DocumentIngestService:
         *,
         extraction_config: ExtractionPipelineConfig | None = None,
     ) -> Document:
-        document = await self.documents.get(document_id)
+        document = await self.documents.get_for_pdf_read(document_id)
         if document is None:
             raise ValueError("Document not found.")
         if document.artifact is None or document.artifact.source_pdf is None:

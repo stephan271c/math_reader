@@ -4,6 +4,10 @@ import re
 from difflib import SequenceMatcher
 from typing import Any
 
+from doc_processing.markdown.parsing import (
+    MarkdownSentenceSpan,
+    split_markdown_sentences,
+)
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.matching.tokens import NormalizedToken, normalize_tokens_with_spans
 
@@ -276,6 +280,7 @@ def resolve_from_alignment_index(
     matched_sentence_seen: set[int] = set()
     mapped_line_count = 0
     raw_line_count = 0
+    sentence_spans = split_markdown_sentences(markdown_text) if markdown_text else []
 
     fragments_by_line_id: dict[int, list[dict[str, Any]]] = {}
 
@@ -286,7 +291,7 @@ def resolve_from_alignment_index(
         fragments = [
             fragment
             for fragment in line.get("markdown_fragments", [])
-            if isinstance(fragment, dict) and str(fragment.get("text") or "").strip()
+            if isinstance(fragment, dict) and fragment_text(fragment).strip()
         ]
         fragments.sort(
             key=lambda fragment: (
@@ -296,6 +301,18 @@ def resolve_from_alignment_index(
         )
         fragments_by_line_id[cache_key] = fragments
         return fragments
+
+    def fragment_text(fragment: dict[str, Any]) -> str:
+        text = fragment.get("text")
+        if isinstance(text, str) and text.strip():
+            return text
+        offsets = fragment_offsets(fragment)
+        if offsets is None or markdown_text is None:
+            return ""
+        start, end = offsets
+        if start < 0 or end > len(markdown_text):
+            return ""
+        return markdown_text[start:end]
 
     def fragment_offsets(fragment: dict[str, Any]) -> tuple[int, int] | None:
         offsets = fragment.get("markdown_offsets", {})
@@ -398,7 +415,6 @@ def resolve_from_alignment_index(
             "line_index": line.get("line_index"),
             "global_line_index": line.get("global_line_index"),
             "bbox_2d": line.get("bbox_2d"),
-            "polygon": line.get("polygon"),
             "text_excerpt": str(line.get("text") or line.get("text_excerpt") or "")[
                 :220
             ],
@@ -414,6 +430,16 @@ def resolve_from_alignment_index(
             if offsets is not None:
                 source_starts.append(offsets[0])
                 source_ends.append(offsets[1])
+                if sentence_spans:
+                    for sentence_id in _sentence_indices_for_span(
+                        sentence_spans,
+                        offsets[0],
+                        offsets[1],
+                    ):
+                        if sentence_id not in matched_sentence_seen:
+                            matched_sentence_seen.add(sentence_id)
+                            matched_sentence_indices.append(sentence_id)
+                    continue
 
             sentence_ids = fragment.get("sentence_indices", [])
             if isinstance(sentence_ids, list):
@@ -458,8 +484,7 @@ def resolve_from_alignment_index(
                 mapped_line_count += 1
                 result_parts.append(
                     " ".join(
-                        str(fragment.get("text") or "").strip()
-                        for fragment in fragments
+                        fragment_text(fragment).strip() for fragment in fragments
                     ).strip()
                 )
                 add_fragment_metadata(fragments)
@@ -528,3 +553,20 @@ def resolve_from_alignment_index(
         "text_match_score": round(best_text_score, 4),
         "resolution_method": resolution_method,
     }
+
+
+def _sentence_indices_for_span(
+    sentence_spans: list[MarkdownSentenceSpan],
+    start: int,
+    end: int,
+) -> list[int]:
+    if start >= end:
+        return []
+    indices: list[int] = []
+    for sentence in sentence_spans:
+        if sentence.end <= start:
+            continue
+        if sentence.start >= end:
+            break
+        indices.append(sentence.sentence_index)
+    return indices

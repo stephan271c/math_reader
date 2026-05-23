@@ -147,7 +147,7 @@ async def get_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_for_pdf_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
@@ -187,7 +187,7 @@ async def get_original_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_for_pdf_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
@@ -212,7 +212,7 @@ async def save_annotated_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_for_pdf_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
@@ -243,7 +243,7 @@ async def reset_annotated_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_for_pdf_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
@@ -306,7 +306,7 @@ async def resolve_document_selection(
 ) -> ResolvedSelectionResponse:
     """Resolve an EmbedPDF selection to OCR markdown sentence text."""
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_for_selection_resolution(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -314,11 +314,7 @@ async def resolve_document_selection(
         )
 
     artifact = document.artifact
-    if (
-        artifact is None
-        or artifact.ocr_markdown is None
-        or artifact.ocr_blocks_json is None
-    ):
+    if artifact is None or artifact.ocr_markdown is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Document OCR artifacts are not yet available.",

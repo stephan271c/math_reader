@@ -4,13 +4,20 @@ import hashlib
 import threading
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
+from app.alignment.service import AlignmentIndexService
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.enums import DocumentStatus
-from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.documents.repository import set_artifact_source_hashes
+from app.projects.models import Project, ProjectDocument
+from app.projects.repository import ProjectsRepository
+from doc_processing.selection.alignment import (
+    SELECTION_ALIGNMENT_VERSION,
+    _build_source_hashes,
+)
 
 
 async def test_upload_persists_document_and_artifact(
@@ -69,6 +76,57 @@ async def test_upload_persists_document_and_artifact(
             assert artifact.annotation_revision == 0
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_project_document_listing_does_not_load_large_artifact_fields(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        document = Document(
+            title="Large Artifact",
+            original_filename="large.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add_all([project, document])
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"%PDF-large",
+            ocr_markdown="line 1\nline 2",
+            ocr_blocks_json={"pages": [[{"content": "line 1"}]]},
+            selection_alignment_json={"legacy": True},
+        )
+        set_artifact_source_hashes(artifact)
+        session.add_all(
+            [
+                artifact,
+                ProjectDocument(project_id=project.id, document_id=document.id),
+            ]
+        )
+        await session.commit()
+        project_id = project.id
+
+    async with session_factory() as session:
+        documents = await ProjectsRepository(session).list_documents(project_id)
+
+    assert len(documents) == 1
+    artifact = documents[0].artifact
+    assert artifact is not None
+    unloaded = inspect(artifact).unloaded
+    assert "ocr_markdown_sha256" not in unloaded
+    assert {
+        "source_pdf",
+        "annotated_pdf",
+        "ocr_markdown",
+        "ocr_blocks_json",
+        "selection_alignment_json",
+        "resolved_statements_json",
+        "statement_highlights_json",
+    }.issubset(unloaded)
 
 
 async def test_upload_without_extraction_settings_enqueues_ocr_only(
@@ -796,8 +854,6 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
     client,
     session_factory,
 ) -> None:
-    import app.alignment.service as alignment_service_module
-
     async with session_factory() as session:
         document = Document(
             title="Ready Document",
@@ -816,38 +872,63 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             ocr_blocks_json={"pages": []},
             selection_alignment_json={"version": 2, "source_hashes": {}},
         )
+        set_artifact_source_hashes(artifact)
         session.add(artifact)
         await session.commit()
         document_id = document.id
 
     calls: list[str] = []
-    original_builder = alignment_service_module.build_selection_alignment_index
+    original_rebuild = AlignmentIndexService.rebuild_alignment_pages
 
-    def fake_builder(**kwargs):
-        calls.append(kwargs["document_id"])
-        return {
-            "version": SELECTION_ALIGNMENT_VERSION,
-            "source_hashes": {},
-            "lines": [
-                {
-                    "global_line_index": 0,
+    async def fake_rebuild(self, *, document, session, commit_on_rebuild=True):
+        del self
+        calls.append(str(document.id))
+        source_hashes = _build_source_hashes(
+            "Mapped markdown.",
+            {"pages": []},
+            b"pdf",
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document.id,
+                page_index=0,
+                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
+                source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
+                source_pdf_sha256=source_hashes["source_pdf_sha256"],
+                pdf_line_count=1,
+                mapped_line_count=1,
+                markdown_start_offset=0,
+                markdown_end_offset=16,
+                markdown_start_line=1,
+                markdown_end_line=1,
+                confidence="high",
+                alignment_json={
+                    "version": 2,
+                    "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
                     "page_index": 0,
-                    "block_index": 2,
-                    "line_index": 0,
-                    "bbox_2d": [0, 0, 100, 20],
-                    "text": "Mapped raw.",
-                    "markdown_fragments": [
+                    "lines": [
                         {
-                            "text": "Mapped markdown.",
-                            "markdown_offsets": {"start": 0, "end": 16},
-                            "sentence_indices": [0],
+                            "global_line_index": 0,
+                            "page_index": 0,
+                            "block_index": 2,
+                            "line_index": 0,
+                            "bbox_2d": [0, 0, 100, 20],
+                            "text": "Mapped raw.",
+                            "markdown_fragments": [
+                                {"markdown_offsets": {"start": 0, "end": 16}}
+                            ],
                         }
                     ],
-                }
-            ],
-        }
+                },
+            )
+        )
+        await session.flush()
+        if commit_on_rebuild:
+            await session.commit()
+        return True
 
-    alignment_service_module.build_selection_alignment_index = fake_builder
+    AlignmentIndexService.rebuild_alignment_pages = fake_rebuild
     try:
         response = await client.post(
             f"/api/v1/documents/{document_id}/selection/resolve",
@@ -862,7 +943,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             },
         )
     finally:
-        alignment_service_module.build_selection_alignment_index = original_builder
+        AlignmentIndexService.rebuild_alignment_pages = original_rebuild
 
     assert response.status_code == 200
     payload = response.json()
@@ -873,15 +954,12 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
-        assert artifact.selection_alignment_json is not None
-        assert artifact.selection_alignment_json["version"] == 2
+        assert artifact.selection_alignment_json == {"version": 2, "source_hashes": {}}
         alignment_page = await session.get(
             DocumentAlignmentPage,
             {"document_id": document_id, "page_index": 0},
         )
         assert alignment_page is not None
         assert alignment_page.alignment_version == SELECTION_ALIGNMENT_VERSION
-        assert (
-            alignment_page.alignment_json["lines"][0]["markdown_fragments"][0]["text"]
-            == "Mapped markdown."
-        )
+        fragment = alignment_page.alignment_json["lines"][0]["markdown_fragments"][0]
+        assert set(fragment) == {"markdown_offsets"}

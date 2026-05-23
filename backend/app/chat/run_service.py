@@ -37,6 +37,17 @@ from app.chat.repository import ChatRepository
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.projects.repository import ProjectsRepository
 
+OCR_READY_STATUSES = {
+    "ocr_ready",
+    "statements_pending",
+    "statements_ready",
+    "indexing_pending",
+    "chunks_pending",
+    "indexed",
+    "indexing_failed",
+    "statement_failed",
+}
+
 
 @dataclass(slots=True)
 class PreparedChatRun:
@@ -581,7 +592,10 @@ async def _project_documents_added(
                 "id": document_id,
                 "title": document.title,
                 "status": document.status.value,
-                "has_ocr": bool(document.artifact and document.artifact.ocr_markdown),
+                "has_ocr": bool(
+                    document.artifact and document.artifact.ocr_markdown_sha256
+                )
+                or document.status.value in OCR_READY_STATUSES,
                 "is_current": False,
             }
         )

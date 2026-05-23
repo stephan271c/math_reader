@@ -60,7 +60,7 @@ class ProjectsRepository:
             .options(
                 selectinload(Document.project_links),
                 selectinload(Document.artifact).load_only(
-                    DocumentArtifact.ocr_markdown
+                    DocumentArtifact.ocr_markdown_sha256
                 ),
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)

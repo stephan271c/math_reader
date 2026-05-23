@@ -5,9 +5,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from langchain.tools import ToolRuntime, tool
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
 
 from app.db.session import get_session_factory
 from app.chat.agent.scope import ChatScope
@@ -19,6 +17,7 @@ from app.chat.agent.types import (
     RetrievalContextResult,
 )
 from app.documents.models import Document
+from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.rag.retrieval import RetrievalResult, RetrievalService
 
@@ -27,6 +26,16 @@ DEFAULT_READ_FILE_LIMIT = 200
 MAX_READ_FILE_LIMIT = 2000
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
+OCR_READY_STATUSES = {
+    "ocr_ready",
+    "statements_pending",
+    "statements_ready",
+    "indexing_pending",
+    "chunks_pending",
+    "indexed",
+    "indexing_failed",
+    "statement_failed",
+}
 
 RetrievalScope = Literal["project", "current_pdf", "document"]
 
@@ -64,7 +73,8 @@ async def list_project_documents_impl(
             id=str(document.id),
             title=document.title,
             status=document.status.value,
-            has_ocr=bool(document.artifact and document.artifact.ocr_markdown),
+            has_ocr=bool(document.artifact and document.artifact.ocr_markdown_sha256)
+            or document.status.value in OCR_READY_STATUSES,
         )
         for document in documents
     ]
@@ -123,10 +133,8 @@ async def read_file_impl(
                 "Requested document is not linked to the configured project."
             )
 
-        document = await session.scalar(
-            select(Document)
-            .options(selectinload(Document.artifact))
-            .where(Document.id == requested_document_id)
+        document = await DocumentsRepository(session).get_for_markdown_read(
+            requested_document_id
         )
         if document is None:
             raise ValueError("Requested document does not exist.")

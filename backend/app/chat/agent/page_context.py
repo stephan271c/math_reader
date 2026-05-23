@@ -12,6 +12,16 @@ from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 
 PageConfidence = Literal["high", "medium", "unavailable"]
+OCR_READY_STATUSES = {
+    "ocr_ready",
+    "statements_pending",
+    "statements_ready",
+    "indexing_pending",
+    "chunks_pending",
+    "indexed",
+    "indexing_failed",
+    "statement_failed",
+}
 
 
 async def resolve_current_page_context(
@@ -43,11 +53,14 @@ async def resolve_current_page_context(
         "confidence": "unavailable",
     }
 
-    markdown = document.artifact.ocr_markdown if document.artifact else None
-    if not markdown:
+    has_ocr = (
+        bool(document.artifact and document.artifact.ocr_markdown_sha256)
+        or document.status.value in OCR_READY_STATUSES
+    )
+    if not has_ocr:
         return base
 
-    full_document = await DocumentsRepository(session).get(document.id)
+    full_document = await DocumentsRepository(session).get_for_page_summary(document.id)
     if full_document is None:
         return base
 
@@ -55,6 +68,7 @@ async def resolve_current_page_context(
         document=full_document,
         page_index=page.page_index,
         session=session,
+        commit_on_rebuild=False,
     )
     if summary is not None:
         return {
@@ -64,30 +78,7 @@ async def resolve_current_page_context(
             "mapping_method": "selection_alignment",
             "confidence": summary["confidence"],
         }
-
-    alignment = await AlignmentIndexService().get_current_index(
-        document=full_document,
-        session=session,
-        commit_on_rebuild=False,
-    )
-    if not isinstance(alignment, dict):
-        return base
-
-    window = page_markdown_window_from_alignment(
-        markdown=markdown,
-        alignment=alignment,
-        page_index=page.page_index,
-    )
-    if window is None:
-        return base
-
-    return {
-        **base,
-        "markdown_start_line": window["markdown_start_line"],
-        "markdown_end_line": window["markdown_end_line"],
-        "mapping_method": "selection_alignment",
-        "confidence": window["confidence"],
-    }
+    return base
 
 
 def page_markdown_window_from_alignment(

@@ -46,7 +46,7 @@ class DocumentOcrService:
     async def _load_source_pdf(self, document_id: UUID) -> bytes:
         async with self.session_factory() as session:
             repository = DocumentsRepository(session)
-            document = await repository.get(document_id)
+            document = await repository.get_for_pdf_read(document_id)
             if document is None:
                 raise ValueError(f"Document {document_id} was not found.")
             if document.artifact is None or document.artifact.source_pdf is None:
@@ -90,34 +90,25 @@ class DocumentOcrService:
         blocks: dict | list,
         source_pdf: bytes,
     ) -> None:
-        # Build selection alignment index defensively.
-        alignment_pages = []
-        try:
-            alignment_pages = await AlignmentIndexService().build_page_shards(
-                document_id=str(document_id),
-                markdown_text=markdown,
-                ocr_blocks=blocks,
-                source_pdf=source_pdf,
-            )
-        except Exception:
-            logger.warning(
-                "Failed to build selection alignment for document %s; storing OCR without alignment.",
-                document_id,
-                exc_info=True,
-            )
-
         async with self.session_factory() as session:
             repository = DocumentsRepository(session)
-            await repository.store_ocr_result(
+            document = await repository.store_ocr_result(
                 document_id=document_id,
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
                 status=DocumentStatus.ocr_ready,
             )
-            if alignment_pages:
-                await repository.replace_alignment_pages(
-                    document_id=document_id,
-                    shards=alignment_pages,
+            try:
+                await AlignmentIndexService().rebuild_alignment_pages(
+                    document=document,
+                    session=session,
+                    commit_on_rebuild=False,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to build selection alignment for document %s; storing OCR without alignment.",
+                    document_id,
+                    exc_info=True,
                 )
             await session.commit()
 

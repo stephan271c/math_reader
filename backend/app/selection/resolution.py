@@ -20,32 +20,27 @@ class SelectionResolutionService:
         raw_text: str,
         session: AsyncSession,
     ) -> dict[str, Any]:
-        """Resolve selection geometry using cached ``selection_alignment_json``."""
+        """Resolve selection geometry using cached page alignment shards."""
         artifact = document.artifact
-        if (
-            artifact is None
-            or artifact.ocr_markdown is None
-            or artifact.ocr_blocks_json is None
-        ):
+        if artifact is None or artifact.ocr_markdown is None:
+            return self._raw_fallback(document.id, raw_text)
+        if session is None:
             return self._raw_fallback(document.id, raw_text)
 
-        if session is None:
-            alignment = artifact.selection_alignment_json
-        else:
-            page_indices = {page.page_index for page in pages}
-            alignment_pages = await AlignmentIndexService().get_current_page_shards(
-                document=document,
-                page_indices=page_indices,
-                session=session,
-            )
-            alignment = {
-                "lines": [
-                    line
-                    for page in alignment_pages
-                    for line in page.get("lines", [])
-                    if isinstance(line, dict)
-                ]
-            }
+        page_indices = {page.page_index for page in pages}
+        alignment_pages = await AlignmentIndexService().get_current_page_shards(
+            document=document,
+            page_indices=page_indices,
+            session=session,
+        )
+        alignment = {
+            "lines": [
+                line
+                for page in alignment_pages
+                for line in page.get("lines", [])
+                if isinstance(line, dict)
+            ]
+        }
 
         if alignment is not None:
             result = resolve_from_alignment_index(

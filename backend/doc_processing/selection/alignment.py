@@ -1,10 +1,10 @@
 """Selection alignment index builder.
 
 Builds and validates a cached JSON index that maps rendered PDF line geometry
-to OCR markdown fragments. The index is stored on
-``DocumentArtifact.selection_alignment_json`` and used by the selection
-resolution endpoint to convert raw EmbedPDF selection rects to OCR markdown
-where alignment exists, while preserving raw PDF line text for unmapped lines.
+to OCR markdown fragments. New runtime caches are stored as per-page
+``DocumentAlignmentPage`` shards and used by the selection resolution endpoint
+to convert raw EmbedPDF selection rects to OCR markdown where alignment exists,
+while preserving raw PDF line text for unmapped lines.
 """
 
 from __future__ import annotations
@@ -33,17 +33,14 @@ from doc_processing.layout.pdf_line_index import (
     iter_pdf_line_index_pages,
     normalize_geometry_match_text,
 )
-from doc_processing.markdown.parsing import (
-    MarkdownSentenceSpan,
-    split_markdown_sentences,
-)
+from doc_processing.markdown.parsing import split_markdown_sentences  # noqa: F401
 from doc_processing.matching.tokens import (
     NormalizedToken,
     normalize_tokens_with_spans,
     raw_span_for_token_range,
     token_values,
 )
-from doc_processing.text_spans import TextSpan, spans_overlap, trim_text_span
+from doc_processing.text_spans import trim_text_span
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +48,8 @@ logger = logging.getLogger(__name__)
 # Hashing helpers
 # ---------------------------------------------------------------------------
 
-SELECTION_ALIGNMENT_VERSION = 6
-SELECTION_ALIGNMENT_SHARD_VERSION = 1
+SELECTION_ALIGNMENT_VERSION = 7
+SELECTION_ALIGNMENT_SHARD_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,18 +210,6 @@ def _trimmed_markdown_slice(
         return None
     span, text = trimmed
     return span.start, span.end, text
-
-
-def _sentence_indices_for_span(
-    sentence_spans: list[MarkdownSentenceSpan],
-    start: int,
-    end: int,
-) -> list[int]:
-    return [
-        sentence.sentence_index
-        for sentence in sentence_spans
-        if spans_overlap(TextSpan(sentence.start, sentence.end), TextSpan(start, end))
-    ]
 
 
 def _line_key_from_region(region: dict[str, Any]) -> int | None:
@@ -555,9 +540,7 @@ def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
         "block_index": line.get("block_index"),
         "line_index": line.get("line_index"),
         "bbox_2d": line.get("bbox_2d"),
-        "polygon": line.get("polygon"),
         "text": line.get("text", ""),
-        "text_excerpt": str(line.get("text") or "")[:220],
         "markdown_fragments": [],
         "match_modes": [],
     }
@@ -566,7 +549,6 @@ def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
 def _apply_fragment_spans_to_line_records(
     *,
     markdown_text: str,
-    sentence_spans: list[MarkdownSentenceSpan],
     fragment_spans: list[DocumentFragmentSpan],
     line_records_by_index: dict[int, dict[str, Any]],
 ) -> None:
@@ -603,9 +585,7 @@ def _apply_fragment_spans_to_line_records(
                     "block_index": lr.get("block_index"),
                     "line_index": lr.get("line_index"),
                     "bbox_2d": lr.get("bbox_2d"),
-                    "polygon": lr.get("polygon"),
                     "text": lr.get("text_excerpt", ""),
-                    "text_excerpt": lr.get("text_excerpt", ""),
                     "markdown_fragments": [],
                     "match_modes": [],
                 }
@@ -631,25 +611,10 @@ def _apply_fragment_spans_to_line_records(
 
             line_record["markdown_fragments"].append(
                 {
-                    "text": line_fragment_text,
                     "markdown_offsets": {
                         "start": line_fragment_start,
                         "end": line_fragment_end,
                     },
-                    "sentence_indices": _sentence_indices_for_span(
-                        sentence_spans,
-                        line_fragment_start,
-                        line_fragment_end,
-                    ),
-                    "page_index": lr.get("page_index"),
-                    "block_index": lr.get("block_index"),
-                    "line_index": lr.get("line_index"),
-                    "global_line_index": global_line_index,
-                    "match_mode": match_mode,
-                    "geometry_relation": lr.get("geometry_relation"),
-                    "block_region": frag.block_region
-                    if isinstance(frag.block_region, dict)
-                    else {},
                 }
             )
 
@@ -767,7 +732,6 @@ def iter_selection_alignment_page_shards(
     document index, scoped to one physical PDF page.
     """
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    sentences_spans = split_markdown_sentences(markdown_text)
     raw_pages = _raw_ocr_pages(ocr_blocks)
     page_block_counts = _ocr_page_block_counts(raw_pages)
     page_block_starts: list[int] = []
@@ -807,7 +771,6 @@ def iter_selection_alignment_page_shards(
             page_index=page_index,
             source_hashes=source_hashes,
             markdown_text=markdown_text,
-            sentence_spans=sentences_spans,
             pdf_line_index=pdf_line_index,
             fragment_spans=fragment_spans,
         )
@@ -833,7 +796,6 @@ def iter_selection_alignment_page_shards(
                 page_index=page_index,
                 source_hashes=source_hashes,
                 markdown_text=markdown_text,
-                sentence_spans=sentences_spans,
                 pdf_line_index=None,
                 fragment_spans=fragment_spans,
             )
@@ -859,7 +821,6 @@ def iter_selection_alignment_page_shards(
             page_index=page_index,
             source_hashes=source_hashes,
             markdown_text=markdown_text,
-            sentence_spans=sentences_spans,
             pdf_line_index=None,
             fragment_spans=fragment_spans,
         )
@@ -871,7 +832,6 @@ def _build_page_shard_from_parts(
     page_index: int,
     source_hashes: dict[str, str | None],
     markdown_text: str,
-    sentence_spans: list[MarkdownSentenceSpan],
     pdf_line_index: dict[str, Any] | None,
     fragment_spans: list[DocumentFragmentSpan],
 ) -> SelectionAlignmentPageShard:
@@ -887,7 +847,6 @@ def _build_page_shard_from_parts(
 
     _apply_fragment_spans_to_line_records(
         markdown_text=markdown_text,
-        sentence_spans=sentence_spans,
         fragment_spans=fragment_spans,
         line_records_by_index=line_records_by_index,
     )
@@ -934,7 +893,6 @@ def _build_selection_alignment_index_from_layout_context(
     source_pdf: bytes | None,
 ) -> dict[str, Any]:
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    sentences_spans = split_markdown_sentences(markdown_text)
     layout_context = build_document_layout_context(
         document_id=document_id,
         markdown_text=markdown_text,
@@ -956,7 +914,6 @@ def _build_selection_alignment_index_from_layout_context(
 
     _apply_fragment_spans_to_line_records(
         markdown_text=markdown_text,
-        sentence_spans=sentences_spans,
         fragment_spans=fragment_spans,
         line_records_by_index=line_records_by_index,
     )

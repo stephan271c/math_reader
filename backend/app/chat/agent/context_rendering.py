@@ -12,6 +12,16 @@ from app.documents.models import Document
 
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
+OCR_READY_STATUSES = {
+    "ocr_ready",
+    "statements_pending",
+    "statements_ready",
+    "indexing_pending",
+    "chunks_pending",
+    "indexed",
+    "indexing_failed",
+    "statement_failed",
+}
 
 
 def build_project_documents_context(
@@ -203,7 +213,8 @@ def _project_document_item(
         "id": document_id,
         "title": document.title,
         "status": document.status.value,
-        "has_ocr": bool(document.artifact and document.artifact.ocr_markdown),
+        "has_ocr": bool(document.artifact and document.artifact.ocr_markdown_sha256)
+        or document.status.value in OCR_READY_STATUSES,
         "is_current": bool(current_document_id and document_id == current_document_id),
     }
 
@@ -219,7 +230,13 @@ def _ordered_documents(
     indexed.sort(
         key=lambda item: (
             0 if current_document_id and str(item[1].id) == current_document_id else 1,
-            0 if item[1].artifact and item[1].artifact.ocr_markdown else 1,
+            0
+            if (
+                item[1].artifact
+                and item[1].artifact.ocr_markdown_sha256
+                or item[1].status.value in OCR_READY_STATUSES
+            )
+            else 1,
             item[0],
         )
     )

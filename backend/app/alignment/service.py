@@ -2,156 +2,93 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
+import threading
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.models import Document
-from app.documents.repository import DocumentsRepository
+from app.documents.repository import (
+    DocumentsRepository,
+    artifact_source_hashes,
+    set_artifact_source_hashes,
+)
 from app.utils.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     SelectionAlignmentPageShard,
-    _build_source_hashes,
-    build_selection_alignment_index,
     iter_selection_alignment_page_shards,
-    page_shards_from_selection_alignment_index,
-    selection_alignment_is_current,
 )
 
 logger = logging.getLogger(__name__)
 
 
 class AlignmentIndexService:
-    async def build_index(
-        self,
-        *,
-        document_id: object,
-        markdown_text: str,
-        ocr_blocks: dict[str, Any] | list[Any],
-        source_pdf: bytes | None,
-    ) -> dict[str, Any]:
-        alignment = await asyncio.to_thread(
-            build_selection_alignment_index,
-            document_id=str(document_id),
-            markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
-        )
-        return strip_nul_chars(alignment)
-
-    async def build_page_shards(
-        self,
-        *,
-        document_id: object,
-        markdown_text: str,
-        ocr_blocks: dict[str, Any] | list[Any],
-        source_pdf: bytes | None,
-    ) -> list[SelectionAlignmentPageShard]:
-        if (
-            build_selection_alignment_index.__module__
-            != "doc_processing.selection.alignment"
-        ):
-            alignment = await self.build_index(
-                document_id=document_id,
-                markdown_text=markdown_text,
-                ocr_blocks=ocr_blocks,
-                source_pdf=source_pdf,
-            )
-            return page_shards_from_selection_alignment_index(
-                document_id=str(document_id),
-                markdown_text=markdown_text,
-                alignment=alignment,
-            )
-
-        shards = await asyncio.to_thread(
-            lambda: list(
-                iter_selection_alignment_page_shards(
-                    document_id=str(document_id),
-                    markdown_text=markdown_text,
-                    ocr_blocks=ocr_blocks,
-                    source_pdf=source_pdf,
-                )
-            )
-        )
-        if not shards:
-            alignment = await self.build_index(
-                document_id=document_id,
-                markdown_text=markdown_text,
-                ocr_blocks=ocr_blocks,
-                source_pdf=source_pdf,
-            )
-            return page_shards_from_selection_alignment_index(
-                document_id=str(document_id),
-                markdown_text=markdown_text,
-                alignment=alignment,
-            )
-        return strip_nul_chars(shards)
-
-    async def get_current_index(
+    async def rebuild_alignment_pages(
         self,
         *,
         document: Document,
         session: AsyncSession,
         commit_on_rebuild: bool = True,
-    ) -> dict[str, Any] | None:
-        artifact = document.artifact
+    ) -> bool:
+        repository = DocumentsRepository(session)
+        full_document = await repository.get_for_alignment_rebuild(document.id)
+        artifact = full_document.artifact if full_document else None
         if (
             artifact is None
             or artifact.ocr_markdown is None
             or artifact.ocr_blocks_json is None
         ):
-            return None
+            return False
 
-        alignment = artifact.selection_alignment_json
-        if (
-            selection_alignment_is_current(
-                alignment,
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
-                source_pdf=artifact.source_pdf,
-            )
-            and alignment.get("version") == SELECTION_ALIGNMENT_VERSION
-        ):
-            return alignment
-
-        repository = DocumentsRepository(session)
-        current_hashes = _build_source_hashes(
-            artifact.ocr_markdown,
-            artifact.ocr_blocks_json,
-            artifact.source_pdf,
+        set_artifact_source_hashes(artifact)
+        artifact.selection_alignment_json = None
+        produced_any = False
+        producer = _PageShardProducer(
+            document_id=str(document.id),
+            markdown_text=artifact.ocr_markdown,
+            ocr_blocks=artifact.ocr_blocks_json,
+            source_pdf=artifact.source_pdf,
         )
-        stored_pages = await repository.list_alignment_pages(document_id=document.id)
-        if self._pages_are_current(stored_pages, current_hashes):
-            return self._full_index_from_page_json(
-                source_hashes=current_hashes,
-                page_json=[page.alignment_json for page in stored_pages],
-            )
 
         try:
-            shards = await self.build_page_shards(
-                document_id=document.id,
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
-                source_pdf=artifact.source_pdf,
-            )
-            await repository.replace_alignment_pages(
-                document_id=document.id,
-                shards=shards,
-            )
+            async with session.begin_nested():
+                await repository.delete_alignment_pages(document_id=document.id)
+                producer.start()
+                pending_pages = 0
+                while True:
+                    item = await producer.next()
+                    if item is None:
+                        break
+                    await repository.add_alignment_page(
+                        document_id=document.id,
+                        shard=item,
+                    )
+                    produced_any = True
+                    pending_pages += 1
+                    if pending_pages >= 10:
+                        await session.flush()
+                        pending_pages = 0
+                if pending_pages:
+                    await session.flush()
+
             if commit_on_rebuild:
                 await session.commit()
-            return self._full_index_from_page_json(
-                source_hashes=current_hashes,
-                page_json=[shard.alignment_json for shard in shards],
-            )
+            return produced_any
         except Exception:
+            producer.stop()
             logger.warning(
-                "Failed to rebuild selection alignment for document %s",
+                "Failed to rebuild selection alignment pages for document %s",
                 document.id,
                 exc_info=True,
             )
-            return None
+            if commit_on_rebuild:
+                await session.rollback()
+            return False
+        finally:
+            producer.stop()
+            await producer.join()
 
     async def get_current_page_shards(
         self,
@@ -161,83 +98,50 @@ class AlignmentIndexService:
         session: AsyncSession,
         commit_on_rebuild: bool = True,
     ) -> list[dict[str, Any]]:
-        artifact = document.artifact
-        if (
-            artifact is None
-            or artifact.ocr_markdown is None
-            or artifact.ocr_blocks_json is None
-        ):
-            return []
         if not page_indices:
             return []
 
         repository = DocumentsRepository(session)
-        current_hashes = _build_source_hashes(
-            artifact.ocr_markdown,
-            artifact.ocr_blocks_json,
-            artifact.source_pdf,
+        artifact = document.artifact
+        if artifact is None:
+            document = await repository.get_for_selection_resolution(document.id)
+            artifact = document.artifact if document else None
+        if artifact is None or artifact.ocr_markdown is None:
+            return []
+
+        current_hashes = artifact_source_hashes(artifact)
+        stored_pages = await repository.list_alignment_pages(
+            document_id=document.id,
+            page_indices=sorted(page_indices),
+        )
+        if len(stored_pages) == len(page_indices) and self._pages_are_current(
+            stored_pages,
+            current_hashes,
+        ):
+            return [page.alignment_json for page in stored_pages]
+
+        rebuilt = await self.rebuild_alignment_pages(
+            document=document,
+            session=session,
+            commit_on_rebuild=commit_on_rebuild,
+        )
+        if not rebuilt:
+            return []
+
+        refreshed_document = await repository.get_for_selection_resolution(document.id)
+        refreshed_hashes = artifact_source_hashes(
+            refreshed_document.artifact if refreshed_document else None
         )
         stored_pages = await repository.list_alignment_pages(
             document_id=document.id,
             page_indices=sorted(page_indices),
         )
         if len(stored_pages) == len(page_indices) and self._pages_are_current(
-            stored_pages, current_hashes
+            stored_pages,
+            refreshed_hashes,
         ):
             return [page.alignment_json for page in stored_pages]
-
-        legacy_alignment = artifact.selection_alignment_json
-        if (
-            selection_alignment_is_current(
-                legacy_alignment,
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
-                source_pdf=artifact.source_pdf,
-            )
-            and legacy_alignment.get("version") == SELECTION_ALIGNMENT_VERSION
-        ):
-            shards = page_shards_from_selection_alignment_index(
-                document_id=str(document.id),
-                markdown_text=artifact.ocr_markdown,
-                alignment=legacy_alignment,
-            )
-            await repository.replace_alignment_pages(
-                document_id=document.id,
-                shards=shards,
-            )
-            if commit_on_rebuild:
-                await session.commit()
-            return [
-                shard.alignment_json
-                for shard in shards
-                if shard.page_index in page_indices
-            ]
-
-        try:
-            shards = await self.build_page_shards(
-                document_id=document.id,
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
-                source_pdf=artifact.source_pdf,
-            )
-            await repository.replace_alignment_pages(
-                document_id=document.id,
-                shards=shards,
-            )
-            if commit_on_rebuild:
-                await session.commit()
-            return [
-                shard.alignment_json
-                for shard in shards
-                if shard.page_index in page_indices
-            ]
-        except Exception:
-            logger.warning(
-                "Failed to rebuild selection alignment pages for document %s",
-                document.id,
-                exc_info=True,
-            )
-            return []
+        return []
 
     async def get_current_page_summary(
         self,
@@ -245,28 +149,59 @@ class AlignmentIndexService:
         document: Document,
         page_index: int,
         session: AsyncSession,
+        commit_on_rebuild: bool = True,
     ) -> dict[str, Any] | None:
+        repository = DocumentsRepository(session)
         artifact = document.artifact
-        if (
-            artifact is None
-            or artifact.ocr_markdown is None
-            or artifact.ocr_blocks_json is None
-        ):
+        if artifact is None:
+            document = await repository.get_for_page_summary(document.id)
+            artifact = document.artifact if document else None
+        if artifact is None:
             return None
 
+        summary = await self._fresh_page_summary(
+            document=document,
+            page_index=page_index,
+            session=session,
+            source_hashes=artifact_source_hashes(artifact),
+        )
+        if summary is not None:
+            return summary
+
+        rebuilt = await self.rebuild_alignment_pages(
+            document=document,
+            session=session,
+            commit_on_rebuild=commit_on_rebuild,
+        )
+        if not rebuilt:
+            return None
+
+        refreshed_document = await repository.get_for_page_summary(document.id)
+        refreshed_hashes = artifact_source_hashes(
+            refreshed_document.artifact if refreshed_document else None
+        )
+        return await self._fresh_page_summary(
+            document=document,
+            page_index=page_index,
+            session=session,
+            source_hashes=refreshed_hashes,
+        )
+
+    async def _fresh_page_summary(
+        self,
+        *,
+        document: Document,
+        page_index: int,
+        session: AsyncSession,
+        source_hashes: dict[str, str | None],
+    ) -> dict[str, Any] | None:
         page = await DocumentsRepository(session).get_alignment_page(
             document_id=document.id,
             page_index=page_index,
         )
         if page is None:
             return None
-
-        current_hashes = _build_source_hashes(
-            artifact.ocr_markdown,
-            artifact.ocr_blocks_json,
-            artifact.source_pdf,
-        )
-        if not self._pages_are_current([page], current_hashes):
+        if not self._pages_are_current([page], source_hashes):
             return None
         if page.markdown_start_line is None or page.markdown_end_line is None:
             return None
@@ -284,7 +219,11 @@ class AlignmentIndexService:
         pages: list[Any],
         source_hashes: dict[str, str | None],
     ) -> bool:
-        if not pages:
+        if (
+            not pages
+            or source_hashes.get("ocr_markdown_sha256") is None
+            or source_hashes.get("ocr_blocks_sha256") is None
+        ):
             return False
         return all(
             page.alignment_version == SELECTION_ALIGNMENT_VERSION
@@ -294,26 +233,66 @@ class AlignmentIndexService:
             for page in pages
         )
 
-    def _full_index_from_page_json(
+
+class _PageShardProducer:
+    def __init__(
         self,
         *,
-        source_hashes: dict[str, str | None],
-        page_json: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        lines = [
-            line
-            for page in sorted(page_json, key=lambda item: item.get("page_index", -1))
-            for line in page.get("lines", [])
-            if isinstance(line, dict)
-        ]
-        return {
-            "version": SELECTION_ALIGNMENT_VERSION,
-            "source_hashes": source_hashes,
-            "lines": lines,
-            "build_summary": {
-                "line_count": len(lines),
-                "mapped_line_count": sum(
-                    1 for line in lines if line.get("markdown_fragments")
-                ),
-            },
-        }
+        document_id: str,
+        markdown_text: str,
+        ocr_blocks: dict[str, Any] | list[Any],
+        source_pdf: bytes | None,
+    ) -> None:
+        self._document_id = document_id
+        self._markdown_text = markdown_text
+        self._ocr_blocks = ocr_blocks
+        self._source_pdf = source_pdf
+        self._queue: queue.Queue[SelectionAlignmentPageShard | BaseException | None] = (
+            queue.Queue(maxsize=2)
+        )
+        self._stop = threading.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(asyncio.to_thread(self._produce))
+
+    async def next(self) -> SelectionAlignmentPageShard | None:
+        item = await asyncio.to_thread(self._queue.get)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    async def join(self) -> None:
+        if self._task is not None:
+            await self._task
+
+    def _produce(self) -> None:
+        try:
+            for shard in iter_selection_alignment_page_shards(
+                document_id=self._document_id,
+                markdown_text=self._markdown_text,
+                ocr_blocks=self._ocr_blocks,
+                source_pdf=self._source_pdf,
+            ):
+                if self._stop.is_set():
+                    break
+                self._put(strip_nul_chars(shard))
+        except BaseException as exc:  # pragma: no cover - defensive producer bridge
+            self._put(exc)
+        finally:
+            self._put(None)
+
+    def _put(self, item: SelectionAlignmentPageShard | BaseException | None) -> None:
+        while True:
+            if self._stop.is_set() and item is not None:
+                return
+            try:
+                self._queue.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                if self._stop.is_set():
+                    return
+                continue

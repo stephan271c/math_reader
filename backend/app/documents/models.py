@@ -74,9 +74,18 @@ class DocumentArtifact(TimestampMixin, Base):
         NulStrippingString(64), nullable=True
     )
     ocr_markdown: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    ocr_markdown_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
     ocr_blocks_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
+    )
+    ocr_blocks_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    source_pdf_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
     )
     resolved_statements_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),

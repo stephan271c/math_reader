@@ -18,6 +18,7 @@ from app.chat.run_service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.documents.repository import set_artifact_source_hashes
 from app.projects.models import Project, ProjectDocument
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
@@ -117,14 +118,14 @@ async def _seed_project_with_ocr_document(
         )
         session.add_all([project, document])
         await session.flush()
-        session.add(
-            DocumentArtifact(
-                document_id=document.id,
-                ocr_markdown="line 1\nline 2\nline 3\nline 4\n",
-                ocr_blocks_json={"pages": []},
-                selection_alignment_json=selection_alignment_json,
-            )
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            ocr_markdown="line 1\nline 2\nline 3\nline 4\n",
+            ocr_blocks_json={"pages": []},
+            selection_alignment_json=selection_alignment_json,
         )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
         session.add(
             ProjectDocument(
                 project_id=project.id,
@@ -222,6 +223,46 @@ def _rebuilt_page_alignment() -> dict[str, Any]:
             }
         ],
     }
+
+
+async def _fake_rebuild_alignment_pages(
+    self: AlignmentIndexService,
+    *,
+    document: Document,
+    session: AsyncSession,
+    commit_on_rebuild: bool = True,
+) -> bool:
+    del self, commit_on_rebuild
+    source_hashes = _build_source_hashes(
+        "line 1\nline 2\nline 3\nline 4\n",
+        {"pages": []},
+        None,
+    )
+    await session.execute(
+        DocumentAlignmentPage.__table__.delete().where(
+            DocumentAlignmentPage.document_id == document.id
+        )
+    )
+    session.add(
+        DocumentAlignmentPage(
+            document_id=document.id,
+            page_index=2,
+            alignment_version=SELECTION_ALIGNMENT_VERSION,
+            source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
+            source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
+            source_pdf_sha256=source_hashes["source_pdf_sha256"],
+            pdf_line_count=1,
+            mapped_line_count=1,
+            markdown_start_offset=7,
+            markdown_end_offset=20,
+            markdown_start_line=2,
+            markdown_end_line=3,
+            confidence="high",
+            alignment_json=_rebuilt_page_alignment(),
+        )
+    )
+    await session.flush()
+    return True
 
 
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
@@ -341,18 +382,11 @@ async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_build_index(
-        self: AlignmentIndexService,
-        *,
-        document_id: object,
-        markdown_text: str,
-        ocr_blocks: dict[str, Any] | list[Any],
-        source_pdf: bytes | None,
-    ) -> dict[str, Any]:
-        del self, document_id, markdown_text, ocr_blocks, source_pdf
-        return _rebuilt_page_alignment()
-
-    monkeypatch.setattr(AlignmentIndexService, "build_index", fake_build_index)
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_alignment_pages",
+        _fake_rebuild_alignment_pages,
+    )
     stale_alignment = {"version": -1}
     project_id, document_id = await _seed_project_with_ocr_document(
         session_factory,
@@ -402,11 +436,11 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_build_index(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
         raise AssertionError("page summary should avoid alignment rebuild")
 
-    monkeypatch.setattr(AlignmentIndexService, "build_index", fail_build_index)
+    monkeypatch.setattr(AlignmentIndexService, "rebuild_alignment_pages", fail_rebuild)
     project_id, document_id = await _seed_project_with_ocr_document(
         session_factory,
         selection_alignment_json={"version": -1},
@@ -468,18 +502,11 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_build_index(
-        self: AlignmentIndexService,
-        *,
-        document_id: object,
-        markdown_text: str,
-        ocr_blocks: dict[str, Any] | list[Any],
-        source_pdf: bytes | None,
-    ) -> dict[str, Any]:
-        del self, document_id, markdown_text, ocr_blocks, source_pdf
-        return _rebuilt_page_alignment()
-
-    monkeypatch.setattr(AlignmentIndexService, "build_index", fake_build_index)
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_alignment_pages",
+        _fake_rebuild_alignment_pages,
+    )
     project_id, document_id = await _seed_project_with_ocr_document(
         session_factory,
         selection_alignment_json={"version": -1},
@@ -536,22 +563,15 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_build_index(
-        self: AlignmentIndexService,
-        *,
-        document_id: object,
-        markdown_text: str,
-        ocr_blocks: dict[str, Any] | list[Any],
-        source_pdf: bytes | None,
-    ) -> dict[str, Any]:
-        del self, document_id, markdown_text, ocr_blocks, source_pdf
-        return _rebuilt_page_alignment()
-
     async def fail_project_documents_added(**kwargs: Any) -> None:
         del kwargs
         raise RuntimeError("forced failure after page context")
 
-    monkeypatch.setattr(AlignmentIndexService, "build_index", fake_build_index)
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_alignment_pages",
+        _fake_rebuild_alignment_pages,
+    )
     monkeypatch.setattr(
         chat_run_service_module,
         "_project_documents_added",

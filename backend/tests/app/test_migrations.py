@@ -53,6 +53,9 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "annotated_pdf",
         "annotated_pdf_sha256",
         "annotation_revision",
+        "ocr_markdown_sha256",
+        "ocr_blocks_sha256",
+        "source_pdf_sha256",
     }.issubset(artifact_columns)
     anchor_indexes = {
         index["name"] for index in inspector.get_indexes("document_chat_anchors")
@@ -95,6 +98,15 @@ def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:
     assert "CREATE INDEX CONCURRENTLY" in migration
     assert "ix_document_chunks_embedding_hnsw_ip" in migration
     assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+
+
+def test_artifact_source_hash_migration_clears_legacy_alignment_caches() -> None:
+    migration = Path("alembic/versions/0014_add_artifact_source_hashes.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "DELETE FROM document_alignment_pages" in migration
+    assert "selection_alignment_json = NULL" in migration
 
 
 def test_document_chunks_text_search_migration_uses_simple_gin_index() -> None:

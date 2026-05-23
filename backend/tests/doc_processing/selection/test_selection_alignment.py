@@ -501,9 +501,8 @@ class TestBuildSelectionAlignmentIndex:
 
         fragments = index["lines"][0]["markdown_fragments"]
         assert fragments
-        assert fragments[0]["text"] == md
         assert fragments[0]["markdown_offsets"] == {"start": 0, "end": len(md)}
-        assert fragments[0]["sentence_indices"] == [0]
+        assert set(fragments[0]) == {"markdown_offsets"}
 
     def test_ocr_1000_unit_bboxes_are_scaled_to_pdf_page_space(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
@@ -530,7 +529,8 @@ class TestBuildSelectionAlignmentIndex:
             source_pdf=pdf_bytes,
         )
 
-        assert index["lines"][0]["markdown_fragments"][0]["text"] == md
+        offsets = index["lines"][0]["markdown_fragments"][0]["markdown_offsets"]
+        assert md[offsets["start"] : offsets["end"]] == md
         assert index["lines"][1]["markdown_fragments"] == []
 
     def test_multiline_fragment_is_split_into_per_line_markdown(
@@ -545,18 +545,13 @@ class TestBuildSelectionAlignmentIndex:
 
         first_fragment = index["lines"][0]["markdown_fragments"][0]
         second_fragment = index["lines"][1]["markdown_fragments"][0]
-        assert first_fragment["text"] == "Alpha $x + y$"
-        assert second_fragment["text"] == "Beta $z$ conclusion."
         first_offsets = first_fragment["markdown_offsets"]
         second_offsets = second_fragment["markdown_offsets"]
-        assert (
-            md[first_offsets["start"] : first_offsets["end"]] == first_fragment["text"]
-        )
-        assert (
-            md[second_offsets["start"] : second_offsets["end"]]
-            == second_fragment["text"]
-        )
-        assert first_fragment["text"] not in second_fragment["text"]
+        first_text = md[first_offsets["start"] : first_offsets["end"]]
+        second_text = md[second_offsets["start"] : second_offsets["end"]]
+        assert first_text == "Alpha $x + y$"
+        assert second_text == "Beta $z$ conclusion."
+        assert first_text not in second_text
 
     def test_compact_pdf_line_maps_to_spaced_markdown_span(self, monkeypatch) -> None:
         md = (
@@ -573,10 +568,11 @@ class TestBuildSelectionAlignmentIndex:
         )
 
         first_fragment = index["lines"][0]["markdown_fragments"][0]
-        assert first_fragment["text"].startswith(
+        first_offsets = first_fragment["markdown_offsets"]
+        assert md[first_offsets["start"] : first_offsets["end"]].startswith(
             "of those violet widgets display stable behavior on unseen trays. Thus,"
         )
-        assert first_fragment["match_mode"] == "direct"
+        assert "direct" in index["lines"][0]["match_modes"]
         assert first_fragment["markdown_offsets"]["start"] == 0
 
     def test_primary_alignment_finds_compact_pdf_line_span(self) -> None:
@@ -629,9 +625,13 @@ class TestBuildSelectionAlignmentIndex:
 
         first_fragment = index["lines"][0]["markdown_fragments"][0]
         second_fragment = index["lines"][1]["markdown_fragments"][0]
-        assert first_fragment["text"] == "$a+b+c+d$"
-        assert second_fragment["text"] == "Next line after math."
-        assert "Next line" not in first_fragment["text"]
+        first_offsets = first_fragment["markdown_offsets"]
+        second_offsets = second_fragment["markdown_offsets"]
+        first_text = md[first_offsets["start"] : first_offsets["end"]]
+        second_text = md[second_offsets["start"] : second_offsets["end"]]
+        assert first_text == "$a+b+c+d$"
+        assert second_text == "Next line after math."
+        assert "Next line" not in first_text
 
     def test_bounded_unmatched_middle_line_uses_markdown_between_anchors(
         self,
@@ -649,7 +649,11 @@ class TestBuildSelectionAlignmentIndex:
         )
 
         fragments = [
-            line["markdown_fragments"][0]["text"]
+            md[
+                line["markdown_fragments"][0]["markdown_offsets"]["start"] : line[
+                    "markdown_fragments"
+                ][0]["markdown_offsets"]["end"]
+            ]
             if line["markdown_fragments"]
             else None
             for line in index["lines"]
@@ -672,7 +676,8 @@ class TestBuildSelectionAlignmentIndex:
         )
 
         assert index["lines"][0]["markdown_fragments"] == []
-        assert index["lines"][1]["markdown_fragments"][0]["text"] == "End anchor."
+        offsets = index["lines"][1]["markdown_fragments"][0]["markdown_offsets"]
+        assert md[offsets["start"] : offsets["end"]] == "End anchor."
 
     def test_unmapped_pdf_lines_remain_present(self) -> None:
         pdf_bytes = _build_pdf_bytes(["A raw PDF line."])

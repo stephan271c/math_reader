@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import hashlib
+import json
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +20,42 @@ from app.documents.models import (
 from app.documents.enums import DocumentStatus
 from app.projects.models import ProjectDocument
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
+
+
+def _sha256(data: bytes | str | None) -> str | None:
+    if data is None:
+        return None
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canonical_json_sha256(payload: Any) -> str | None:
+    if payload is None:
+        return None
+    return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+
+
+def artifact_source_hashes(
+    artifact: DocumentArtifact | None,
+) -> dict[str, str | None]:
+    if artifact is None:
+        return {
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+            "source_pdf_sha256": None,
+        }
+    return {
+        "ocr_markdown_sha256": getattr(artifact, "ocr_markdown_sha256", None),
+        "ocr_blocks_sha256": getattr(artifact, "ocr_blocks_sha256", None),
+        "source_pdf_sha256": getattr(artifact, "source_pdf_sha256", None),
+    }
+
+
+def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
+    artifact.ocr_markdown_sha256 = _sha256(artifact.ocr_markdown)
+    artifact.ocr_blocks_sha256 = _canonical_json_sha256(artifact.ocr_blocks_json)
+    artifact.source_pdf_sha256 = _sha256(artifact.source_pdf)
 
 
 async def update_document_status(
@@ -79,6 +116,7 @@ class DocumentsRepository:
             statement_highlights_json=statement_highlights_json,
             rag_manifest_json=rag_manifest_json,
         )
+        set_artifact_source_hashes(artifact)
         self.session.add(artifact)
         await self.session.flush()
         await self.session.refresh(artifact)
@@ -116,6 +154,7 @@ class DocumentsRepository:
         status: DocumentStatus,
         selection_alignment_json: dict[str, Any] | None = None,
     ) -> Document:
+        del selection_alignment_json
         document = await self.session.get(Document, document_id)
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
@@ -123,8 +162,8 @@ class DocumentsRepository:
         artifact = await self.get_or_create_artifact(document_id)
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
-        if selection_alignment_json is not None:
-            artifact.selection_alignment_json = selection_alignment_json
+        artifact.selection_alignment_json = None
+        set_artifact_source_hashes(artifact)
         artifact.artifact_version += 1
         document.status = status
         await self.delete_alignment_pages(document_id=document_id)
@@ -138,11 +177,24 @@ class DocumentsRepository:
         document_id: UUID,
         selection_alignment_json: dict[str, Any],
     ) -> DocumentArtifact:
+        del selection_alignment_json
         artifact = await self.get_or_create_artifact(document_id)
-        artifact.selection_alignment_json = selection_alignment_json
+        artifact.selection_alignment_json = None
         artifact.artifact_version += 1
         await self.session.flush()
         await self.session.refresh(artifact)
+        return artifact
+
+    async def refresh_artifact_source_hashes(
+        self,
+        *,
+        document_id: UUID,
+    ) -> DocumentArtifact | None:
+        artifact = await self.get_artifact(document_id)
+        if artifact is None:
+            return None
+        set_artifact_source_hashes(artifact)
+        await self.session.flush()
         return artifact
 
     async def replace_alignment_pages(
@@ -177,6 +229,34 @@ class DocumentsRepository:
             pages.append(page)
         await self.session.flush()
         return pages
+
+    async def add_alignment_page(
+        self,
+        *,
+        document_id: UUID,
+        shard: SelectionAlignmentPageShard,
+    ) -> DocumentAlignmentPage:
+        source_hashes = shard.source_hashes
+        page = DocumentAlignmentPage(
+            document_id=document_id,
+            page_index=shard.page_index,
+            alignment_version=int(
+                shard.alignment_json.get("source_alignment_version", 0)
+            ),
+            source_ocr_markdown_sha256=source_hashes.get("ocr_markdown_sha256"),
+            source_ocr_blocks_sha256=source_hashes.get("ocr_blocks_sha256"),
+            source_pdf_sha256=source_hashes.get("source_pdf_sha256"),
+            pdf_line_count=shard.pdf_line_count,
+            mapped_line_count=shard.mapped_line_count,
+            markdown_start_offset=shard.markdown_start_offset,
+            markdown_end_offset=shard.markdown_end_offset,
+            markdown_start_line=shard.markdown_start_line,
+            markdown_end_line=shard.markdown_end_line,
+            confidence=shard.confidence,
+            alignment_json=shard.alignment_json,
+        )
+        self.session.add(page)
+        return page
 
     async def delete_alignment_pages(self, *, document_id: UUID) -> None:
         await self.session.execute(
@@ -268,6 +348,63 @@ class DocumentsRepository:
             .where(Document.id == document_id)
         )
         return result
+
+    async def get_with_artifact_fields(
+        self,
+        document_id: UUID,
+        *artifact_fields: Any,
+    ) -> Document | None:
+        options = [selectinload(Document.project_links)]
+        if artifact_fields:
+            options.append(selectinload(Document.artifact).load_only(*artifact_fields))
+        else:
+            options.append(selectinload(Document.artifact))
+        return await self.session.scalar(
+            select(Document).options(*options).where(Document.id == document_id)
+        )
+
+    async def get_for_selection_resolution(self, document_id: UUID) -> Document | None:
+        return await self.get_with_artifact_fields(
+            document_id,
+            DocumentArtifact.ocr_markdown,
+            DocumentArtifact.ocr_markdown_sha256,
+            DocumentArtifact.ocr_blocks_sha256,
+            DocumentArtifact.source_pdf_sha256,
+        )
+
+    async def get_for_alignment_rebuild(self, document_id: UUID) -> Document | None:
+        return await self.get_with_artifact_fields(
+            document_id,
+            DocumentArtifact.ocr_markdown,
+            DocumentArtifact.ocr_blocks_json,
+            DocumentArtifact.source_pdf,
+            DocumentArtifact.ocr_markdown_sha256,
+            DocumentArtifact.ocr_blocks_sha256,
+            DocumentArtifact.source_pdf_sha256,
+        )
+
+    async def get_for_page_summary(self, document_id: UUID) -> Document | None:
+        return await self.get_with_artifact_fields(
+            document_id,
+            DocumentArtifact.ocr_markdown_sha256,
+            DocumentArtifact.ocr_blocks_sha256,
+            DocumentArtifact.source_pdf_sha256,
+        )
+
+    async def get_for_markdown_read(self, document_id: UUID) -> Document | None:
+        return await self.get_with_artifact_fields(
+            document_id,
+            DocumentArtifact.ocr_markdown,
+        )
+
+    async def get_for_pdf_read(self, document_id: UUID) -> Document | None:
+        return await self.get_with_artifact_fields(
+            document_id,
+            DocumentArtifact.source_pdf,
+            DocumentArtifact.annotated_pdf,
+            DocumentArtifact.annotated_pdf_sha256,
+            DocumentArtifact.annotation_revision,
+        )
 
     async def list(self) -> list[Document]:
         result = await self.session.scalars(
