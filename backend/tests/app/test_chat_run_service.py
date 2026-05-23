@@ -17,8 +17,12 @@ from app.chat.repository import ChatRepository
 from app.chat.run_service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
+from doc_processing.selection.alignment import (
+    SELECTION_ALIGNMENT_VERSION,
+    _build_source_hashes,
+)
 
 
 class _FakeCheckpointHistory:
@@ -383,8 +387,149 @@ async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
     }
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
+        alignment_page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 2},
+        )
     assert artifact is not None
-    assert artifact.selection_alignment_json == _rebuilt_page_alignment()
+    assert artifact.selection_alignment_json == stale_alignment
+    assert alignment_page is not None
+    assert alignment_page.markdown_start_line == 2
+    assert alignment_page.markdown_end_line == 3
+
+
+async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_build_index(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        del args, kwargs
+        raise AssertionError("page summary should avoid alignment rebuild")
+
+    monkeypatch.setattr(AlignmentIndexService, "build_index", fail_build_index)
+    project_id, document_id = await _seed_project_with_ocr_document(
+        session_factory,
+        selection_alignment_json={"version": -1},
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    source_hashes = _build_source_hashes(
+        "line 1\nline 2\nline 3\nline 4\n",
+        {"pages": []},
+        None,
+    )
+    async with session_factory() as session:
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=2,
+                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
+                source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
+                source_pdf_sha256=source_hashes["source_pdf_sha256"],
+                pdf_line_count=2,
+                mapped_line_count=2,
+                markdown_start_offset=7,
+                markdown_end_offset=20,
+                markdown_start_line=2,
+                markdown_end_line=3,
+                confidence="high",
+                alignment_json={"lines": []},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 2,
+                    "page_number": 3,
+                },
+            ),
+        )
+
+    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
+        "document_id": str(document_id),
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": 2,
+        "markdown_end_line": 3,
+        "mapping_method": "selection_alignment",
+        "confidence": "high",
+    }
+
+
+async def test_prepare_new_run_ignores_stale_alignment_page_summary(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_build_index(
+        self: AlignmentIndexService,
+        *,
+        document_id: object,
+        markdown_text: str,
+        ocr_blocks: dict[str, Any] | list[Any],
+        source_pdf: bytes | None,
+    ) -> dict[str, Any]:
+        del self, document_id, markdown_text, ocr_blocks, source_pdf
+        return _rebuilt_page_alignment()
+
+    monkeypatch.setattr(AlignmentIndexService, "build_index", fake_build_index)
+    project_id, document_id = await _seed_project_with_ocr_document(
+        session_factory,
+        selection_alignment_json={"version": -1},
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    async with session_factory() as session:
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=2,
+                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                source_ocr_markdown_sha256="stale",
+                source_ocr_blocks_sha256="stale",
+                source_pdf_sha256="stale",
+                pdf_line_count=2,
+                mapped_line_count=2,
+                markdown_start_offset=0,
+                markdown_end_offset=6,
+                markdown_start_line=99,
+                markdown_end_line=100,
+                confidence="high",
+                alignment_json={"lines": []},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 2,
+                    "page_number": 3,
+                },
+            ),
+        )
+
+    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
+        "document_id": str(document_id),
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": 2,
+        "markdown_end_line": 3,
+        "mapping_method": "selection_alignment",
+        "confidence": "high",
+    }
 
 
 async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(

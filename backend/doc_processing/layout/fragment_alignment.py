@@ -892,7 +892,176 @@ def _build_document_fragment_spans(
     return fragments
 
 
+def _block_spans_for_page(
+    *,
+    document_markdown: str,
+    bbox_index: dict[str, Any],
+    page_index: int,
+    start_cursor: int,
+) -> tuple[list[MarkdownBlockSpan], int]:
+    block_spans: list[MarkdownBlockSpan] = []
+    cursor = start_cursor
+
+    page_block_indices = bbox_index.get("page_to_blocks", {}).get(page_index, [])
+    for local_block_index in page_block_indices:
+        try:
+            block = bbox_index["blocks"][local_block_index]
+        except (IndexError, KeyError, TypeError):
+            continue
+        if not isinstance(block, dict):
+            continue
+        content = block.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+
+        block_span = find_statement_span_near(
+            document_markdown,
+            content,
+            start_at=cursor,
+        )
+        if block_span is None:
+            continue
+
+        start, end = block_span
+        cursor = max(cursor, end)
+        block_spans.append(MarkdownBlockSpan(block=block, start=start, end=end))
+
+    return block_spans, cursor
+
+
+def _build_page_fragment_spans_from_block_spans(
+    *,
+    document_markdown: str,
+    block_spans: list[MarkdownBlockSpan],
+    pdf_line_index: dict[str, Any] | None,
+    line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
+    | None = None,
+) -> list[DocumentFragmentSpan]:
+    fragments: list[DocumentFragmentSpan] = []
+    consumed_positions: set[int] = set()
+    local_index = 0
+    position_to_local = {position: position for position in range(len(block_spans))}
+
+    while local_index < len(block_spans):
+        position = local_index
+        if position in consumed_positions:
+            local_index += 1
+            continue
+
+        single_window = [block_spans[position]]
+        best_window = single_window
+        best_fragments = _align_block_line_fragments(
+            document_markdown=document_markdown,
+            block_spans=single_window,
+            pdf_line_index=pdf_line_index,
+        )
+        best_score = _window_alignment_score(best_fragments)
+        single_score = best_score
+
+        if _window_alignment_is_weak(best_fragments):
+            candidate_windows: list[list[MarkdownBlockSpan]] = []
+            for size in (2, 3):
+                for start_local in range(
+                    max(0, local_index - size + 1),
+                    min(local_index + 1, len(block_spans) - size + 1),
+                ):
+                    end_local = start_local + size
+                    if not (start_local <= local_index < end_local):
+                        continue
+                    window_positions = list(range(start_local, end_local))
+                    if any(
+                        window_position in consumed_positions
+                        for window_position in window_positions
+                    ):
+                        continue
+                    candidate_windows.append(
+                        [
+                            block_spans[window_position]
+                            for window_position in window_positions
+                        ]
+                    )
+
+            for candidate_window in candidate_windows:
+                candidate_fragments = _align_block_line_fragments(
+                    document_markdown=document_markdown,
+                    block_spans=candidate_window,
+                    pdf_line_index=pdf_line_index,
+                )
+                candidate_score = _window_alignment_score(candidate_fragments)
+                if candidate_score > best_score:
+                    best_window = candidate_window
+                    best_fragments = candidate_fragments
+                    best_score = candidate_score
+
+        use_expanded_window = len(best_window) > 1 and best_score > single_score
+        if best_fragments and (
+            not _window_alignment_is_weak(best_fragments) or use_expanded_window
+        ):
+            fragments.extend(best_fragments)
+            for block_span in best_window:
+                consumed_positions.add(block_spans.index(block_span))
+            local_index = max(
+                local_index + 1,
+                position_to_local[block_spans.index(best_window[-1])] + 1,
+            )
+            continue
+
+        block_span = block_spans[position]
+        block_region = block_to_region(block_span.block)
+        content = block_span.block.get("content", "")
+        fragments.append(
+            DocumentFragmentSpan(
+                start=block_span.start,
+                end=block_span.end,
+                block_region=block_region,
+                line_regions=tuple(
+                    line_region_matcher(str(content), [block_region])
+                    if line_region_matcher is not None
+                    else ()
+                ),
+            )
+        )
+        consumed_positions.add(position)
+        local_index += 1
+
+    return fragments
+
+
+def build_document_fragment_spans_for_page(
+    *,
+    document_markdown: str,
+    bbox_index: dict[str, Any] | None,
+    pdf_line_index: dict[str, Any] | None,
+    page_index: int,
+    start_cursor: int,
+    line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
+    | None = None,
+) -> tuple[list[DocumentFragmentSpan], int]:
+    if not document_markdown or not bbox_index:
+        return [], start_cursor
+
+    block_spans, next_cursor = _block_spans_for_page(
+        document_markdown=document_markdown,
+        bbox_index=bbox_index,
+        page_index=page_index,
+        start_cursor=start_cursor,
+    )
+    if not block_spans:
+        return [], next_cursor
+
+    return (
+        _build_page_fragment_spans_from_block_spans(
+            document_markdown=document_markdown,
+            block_spans=block_spans,
+            pdf_line_index=pdf_line_index,
+            line_region_matcher=line_region_matcher,
+        ),
+        next_cursor,
+    )
+
+
 build_document_fragment_spans = _build_document_fragment_spans
+build_page_fragment_spans = build_document_fragment_spans_for_page
 compact_line_span_candidates = _compact_line_span_candidates
 gapped_edge_line_span_candidates = _gapped_edge_line_span_candidates
 line_region_from_candidate = _line_region_from_candidate

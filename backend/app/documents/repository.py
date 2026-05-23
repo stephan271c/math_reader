@@ -10,9 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.chat.models import ChatMessage, ChatThread
-from app.documents.models import Document, DocumentArtifact, DocumentChatAnchor
+from app.documents.models import (
+    Document,
+    DocumentAlignmentPage,
+    DocumentArtifact,
+    DocumentChatAnchor,
+)
 from app.documents.enums import DocumentStatus
 from app.projects.models import ProjectDocument
+from doc_processing.selection.alignment import SelectionAlignmentPageShard
 
 
 async def update_document_status(
@@ -121,6 +127,7 @@ class DocumentsRepository:
             artifact.selection_alignment_json = selection_alignment_json
         artifact.artifact_version += 1
         document.status = status
+        await self.delete_alignment_pages(document_id=document_id)
         await self.session.flush()
         await self.session.refresh(document)
         return document
@@ -137,6 +144,77 @@ class DocumentsRepository:
         await self.session.flush()
         await self.session.refresh(artifact)
         return artifact
+
+    async def replace_alignment_pages(
+        self,
+        *,
+        document_id: UUID,
+        shards: Sequence[SelectionAlignmentPageShard],
+    ) -> list[DocumentAlignmentPage]:
+        await self.delete_alignment_pages(document_id=document_id)
+        pages: list[DocumentAlignmentPage] = []
+        for shard in shards:
+            source_hashes = shard.source_hashes
+            page = DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=shard.page_index,
+                alignment_version=int(
+                    shard.alignment_json.get("source_alignment_version", 0)
+                ),
+                source_ocr_markdown_sha256=source_hashes.get("ocr_markdown_sha256"),
+                source_ocr_blocks_sha256=source_hashes.get("ocr_blocks_sha256"),
+                source_pdf_sha256=source_hashes.get("source_pdf_sha256"),
+                pdf_line_count=shard.pdf_line_count,
+                mapped_line_count=shard.mapped_line_count,
+                markdown_start_offset=shard.markdown_start_offset,
+                markdown_end_offset=shard.markdown_end_offset,
+                markdown_start_line=shard.markdown_start_line,
+                markdown_end_line=shard.markdown_end_line,
+                confidence=shard.confidence,
+                alignment_json=shard.alignment_json,
+            )
+            self.session.add(page)
+            pages.append(page)
+        await self.session.flush()
+        return pages
+
+    async def delete_alignment_pages(self, *, document_id: UUID) -> None:
+        await self.session.execute(
+            delete(DocumentAlignmentPage).where(
+                DocumentAlignmentPage.document_id == document_id
+            )
+        )
+
+    async def list_alignment_pages(
+        self,
+        *,
+        document_id: UUID,
+        page_indices: Sequence[int] | None = None,
+    ) -> list[DocumentAlignmentPage]:
+        statement = select(DocumentAlignmentPage).where(
+            DocumentAlignmentPage.document_id == document_id
+        )
+        if page_indices is not None:
+            if not page_indices:
+                return []
+            statement = statement.where(
+                DocumentAlignmentPage.page_index.in_(list(page_indices))
+            )
+        result = await self.session.scalars(
+            statement.order_by(DocumentAlignmentPage.page_index.asc())
+        )
+        return list(result.all())
+
+    async def get_alignment_page(
+        self,
+        *,
+        document_id: UUID,
+        page_index: int,
+    ) -> DocumentAlignmentPage | None:
+        return await self.session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": page_index},
+        )
 
     async def store_annotated_pdf(
         self,
@@ -194,9 +272,7 @@ class DocumentsRepository:
     async def list(self) -> list[Document]:
         result = await self.session.scalars(
             select(Document)
-            .options(
-                selectinload(Document.project_links), selectinload(Document.artifact)
-            )
+            .options(selectinload(Document.project_links))
             .order_by(Document.created_at.desc())
         )
         return list(result.all())

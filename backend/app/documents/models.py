@@ -48,6 +48,10 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
         uselist=False,
     )
+    alignment_pages: Mapped[list["DocumentAlignmentPage"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
     chunks: Mapped[list["DocumentChunk"]] = relationship(
         back_populates="document",
         cascade="all, delete-orphan",
@@ -94,6 +98,45 @@ class DocumentArtifact(TimestampMixin, Base):
     annotation_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")
+
+
+class DocumentAlignmentPage(TimestampMixin, Base):
+    __tablename__ = "document_alignment_pages"
+    __table_args__ = (
+        Index("ix_document_alignment_pages_document_id", "document_id"),
+        Index("ix_document_alignment_pages_document_page", "document_id", "page_index"),
+    )
+
+    document_id: Mapped[object] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    page_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    alignment_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_ocr_markdown_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    source_ocr_blocks_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    source_pdf_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    pdf_line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    mapped_line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confidence: Mapped[str | None] = mapped_column(
+        NulStrippingString(32), nullable=True
+    )
+    alignment_json: Mapped[dict[str, Any]] = mapped_column(
+        NulStrippingJSON(),
+        nullable=False,
+    )
+
+    document: Mapped["Document"] = relationship(back_populates="alignment_pages")
 
 
 class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -208,6 +209,93 @@ def _line_polygon(line: dict[str, Any]) -> list[list[float]] | None:
     return None
 
 
+def _pdf_page_line_index(
+    *,
+    page_index: int,
+    page: Any,
+    global_line_start: int,
+) -> tuple[dict[str, Any], int]:
+    page_rect = page.rect
+    page_meta = PdfPageMeta(
+        page_index=page_index,
+        width=float(page_rect.width),
+        height=float(page_rect.height),
+    )
+    lines: list[PdfLine] = []
+    page_to_lines: dict[int, list[int]] = {page_index: []}
+    global_line_index = global_line_start
+
+    page_dict = page.get_text("dict", sort=True)
+    for block_seq, block in enumerate(page_dict.get("blocks", [])):
+        if not isinstance(block, dict) or block.get("type") != 0:
+            continue
+
+        block_number = int(block.get("number", block_seq))
+        for line_seq, line in enumerate(block.get("lines", [])):
+            if not isinstance(line, dict):
+                continue
+
+            raw_spans = [
+                span for span in line.get("spans", []) if isinstance(span, dict)
+            ]
+            spans = [span for span in raw_spans if str(span.get("text") or "").strip()]
+            if not spans:
+                continue
+
+            line_text = "".join(str(span.get("text") or "") for span in raw_spans)
+            line_text = line_text.strip()
+            if not line_text:
+                continue
+
+            bbox = _line_bbox(line, spans)
+            line_record = PdfLine(
+                page_index=page_index,
+                block_index=block_number,
+                line_index=int(line.get("number", line_seq)),
+                global_line_index=global_line_index,
+                bbox_2d=bbox,
+                polygon=_line_polygon(line),
+                text=line_text,
+                norm=normalize_geometry_match_text(line_text),
+            )
+            page_to_lines[page_index].append(len(lines))
+            lines.append(line_record)
+            global_line_index += 1
+
+    return (
+        {
+            "pages": [page_meta.to_dict()],
+            "lines": [line.to_dict() for line in lines],
+            "page_to_lines": page_to_lines,
+        },
+        global_line_index,
+    )
+
+
+def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[dict[str, Any]]:
+    """Yield page-local line indexes while preserving global line ids."""
+    if not source_pdf:
+        return
+
+    try:
+        document = pymupdf.open(stream=source_pdf, filetype="pdf")
+    except Exception:  # pragma: no cover - defensive guard around malformed PDFs
+        logger.warning("Could not open source PDF for line indexing.", exc_info=True)
+        return
+
+    global_line_index = 0
+    try:
+        for page_index, page in enumerate(document):
+            page_index_payload, global_line_index = _pdf_page_line_index(
+                page_index=page_index,
+                page=page,
+                global_line_start=global_line_index,
+            )
+            yield page_index_payload
+    finally:
+        document.close()
+
+
 def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
     if not source_pdf:
         return None
@@ -224,57 +312,18 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
 
     try:
         for page_index, page in enumerate(document):
-            page_rect = page.rect
-            pages.append(
-                PdfPageMeta(
-                    page_index=page_index,
-                    width=float(page_rect.width),
-                    height=float(page_rect.height),
-                )
+            page_index_payload, _next_global_line_index = _pdf_page_line_index(
+                page_index=page_index,
+                page=page,
+                global_line_start=len(lines),
+            )
+            pages.extend(
+                PdfPageMeta.from_mapping(page) for page in page_index_payload["pages"]
             )
             page_to_lines[page_index] = []
-
-            page_dict = page.get_text("dict", sort=True)
-            for block_seq, block in enumerate(page_dict.get("blocks", [])):
-                if not isinstance(block, dict) or block.get("type") != 0:
-                    continue
-
-                block_number = int(block.get("number", block_seq))
-                for line_seq, line in enumerate(block.get("lines", [])):
-                    if not isinstance(line, dict):
-                        continue
-
-                    raw_spans = [
-                        span for span in line.get("spans", []) if isinstance(span, dict)
-                    ]
-                    spans = [
-                        span
-                        for span in raw_spans
-                        if str(span.get("text") or "").strip()
-                    ]
-                    if not spans:
-                        continue
-
-                    line_text = "".join(
-                        str(span.get("text") or "") for span in raw_spans
-                    ).strip()
-                    if not line_text:
-                        continue
-
-                    bbox = _line_bbox(line, spans)
-                    global_line_index = len(lines)
-                    line_record = PdfLine(
-                        page_index=page_index,
-                        block_index=block_number,
-                        line_index=int(line.get("number", line_seq)),
-                        global_line_index=global_line_index,
-                        bbox_2d=bbox,
-                        polygon=_line_polygon(line),
-                        text=line_text,
-                        norm=normalize_geometry_match_text(line_text),
-                    )
-                    lines.append(line_record)
-                    page_to_lines[page_index].append(global_line_index)
+            for line in page_index_payload["lines"]:
+                page_to_lines[page_index].append(len(lines))
+                lines.append(PdfLine.from_mapping(line))
     finally:
         document.close()
 
@@ -289,5 +338,6 @@ __all__ = [
     "PdfLine",
     "PdfPageMeta",
     "build_pdf_line_index",
+    "iter_pdf_line_index_pages",
     "normalize_geometry_match_text",
 ]

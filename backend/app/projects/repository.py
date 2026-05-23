@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.documents.models import Document
+from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
 
 
@@ -58,7 +58,10 @@ class ProjectsRepository:
         result = await self.session.scalars(
             select(Document)
             .options(
-                selectinload(Document.project_links), selectinload(Document.artifact)
+                selectinload(Document.project_links),
+                selectinload(Document.artifact).load_only(
+                    DocumentArtifact.ocr_markdown
+                ),
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .where(ProjectDocument.project_id == project_id)

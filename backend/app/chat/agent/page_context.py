@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.alignment.service import AlignmentIndexService
 from app.chat.agent.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
+from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 
 PageConfidence = Literal["high", "medium", "unavailable"]
@@ -46,8 +47,26 @@ async def resolve_current_page_context(
     if not markdown:
         return base
 
+    full_document = await DocumentsRepository(session).get(document.id)
+    if full_document is None:
+        return base
+
+    summary = await AlignmentIndexService().get_current_page_summary(
+        document=full_document,
+        page_index=page.page_index,
+        session=session,
+    )
+    if summary is not None:
+        return {
+            **base,
+            "markdown_start_line": summary["markdown_start_line"],
+            "markdown_end_line": summary["markdown_end_line"],
+            "mapping_method": "selection_alignment",
+            "confidence": summary["confidence"],
+        }
+
     alignment = await AlignmentIndexService().get_current_index(
-        document=document,
+        document=full_document,
         session=session,
         commit_on_rebuild=False,
     )

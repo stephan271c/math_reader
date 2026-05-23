@@ -29,6 +29,7 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "chat_threads",
         "chat_messages",
         "document_chat_anchors",
+        "document_alignment_pages",
     }.issubset(tables)
     project_columns = {column["name"] for column in inspector.get_columns("projects")}
     assert "description" not in project_columns
@@ -64,6 +65,24 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         column["name"] for column in inspector.get_columns("document_chat_anchors")
     }
     assert "project_id" not in anchor_columns
+    alignment_page_columns = {
+        column["name"] for column in inspector.get_columns("document_alignment_pages")
+    }
+    assert {
+        "document_id",
+        "page_index",
+        "alignment_version",
+        "alignment_json",
+        "markdown_start_line",
+        "markdown_end_line",
+    }.issubset(alignment_page_columns)
+    alignment_page_indexes = {
+        index["name"] for index in inspector.get_indexes("document_alignment_pages")
+    }
+    assert {
+        "ix_document_alignment_pages_document_id",
+        "ix_document_alignment_pages_document_page",
+    }.issubset(alignment_page_indexes)
 
 
 def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:

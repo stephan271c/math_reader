@@ -29,10 +29,23 @@ class SelectionResolutionService:
         ):
             return self._raw_fallback(document.id, raw_text)
 
-        alignment = await AlignmentIndexService().get_current_index(
-            document=document,
-            session=session,
-        )
+        if session is None:
+            alignment = artifact.selection_alignment_json
+        else:
+            page_indices = {page.page_index for page in pages}
+            alignment_pages = await AlignmentIndexService().get_current_page_shards(
+                document=document,
+                page_indices=page_indices,
+                session=session,
+            )
+            alignment = {
+                "lines": [
+                    line
+                    for page in alignment_pages
+                    for line in page.get("lines", [])
+                    if isinstance(line, dict)
+                ]
+            }
 
         if alignment is not None:
             result = resolve_from_alignment_index(

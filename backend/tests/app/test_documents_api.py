@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
 
@@ -874,6 +874,14 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.selection_alignment_json is not None
+        assert artifact.selection_alignment_json["version"] == 2
+        alignment_page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 0},
+        )
+        assert alignment_page is not None
+        assert alignment_page.alignment_version == SELECTION_ALIGNMENT_VERSION
         assert (
-            artifact.selection_alignment_json["version"] == SELECTION_ALIGNMENT_VERSION
+            alignment_page.alignment_json["lines"][0]["markdown_fragments"][0]["text"]
+            == "Mapped markdown."
         )

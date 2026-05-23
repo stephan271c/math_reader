@@ -91,9 +91,9 @@ class DocumentOcrService:
         source_pdf: bytes,
     ) -> None:
         # Build selection alignment index defensively.
-        alignment: dict | None = None
+        alignment_pages = []
         try:
-            alignment = await AlignmentIndexService().build_index(
+            alignment_pages = await AlignmentIndexService().build_page_shards(
                 document_id=str(document_id),
                 markdown_text=markdown,
                 ocr_blocks=blocks,
@@ -113,8 +113,12 @@ class DocumentOcrService:
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
                 status=DocumentStatus.ocr_ready,
-                selection_alignment_json=alignment,
             )
+            if alignment_pages:
+                await repository.replace_alignment_pages(
+                    document_id=document_id,
+                    shards=alignment_pages,
+                )
             await session.commit()
 
     async def _mark_failed(self, document_id: UUID) -> None:

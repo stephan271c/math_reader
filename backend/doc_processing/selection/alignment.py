@@ -12,9 +12,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
+from doc_processing.layout.fragment_alignment import build_page_fragment_spans
 from doc_processing.layout.document_layout import build_document_layout_context
+from doc_processing.layout.geometry import _bbox_index_with_pdf_page_bboxes
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
@@ -25,7 +29,10 @@ from doc_processing.layout.fragment_alignment import (
     line_span_candidates_for_window,
     select_monotonic_line_candidates,
 )
-from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
+from doc_processing.layout.pdf_line_index import (
+    iter_pdf_line_index_pages,
+    normalize_geometry_match_text,
+)
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
     split_markdown_sentences,
@@ -45,6 +52,21 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 SELECTION_ALIGNMENT_VERSION = 6
+SELECTION_ALIGNMENT_SHARD_VERSION = 1
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionAlignmentPageShard:
+    page_index: int
+    alignment_json: dict[str, Any]
+    source_hashes: dict[str, str | None]
+    pdf_line_count: int
+    mapped_line_count: int
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    confidence: str | None
 
 
 def _sha256(data: bytes | str | None) -> str | None:
@@ -71,6 +93,111 @@ def _build_source_hashes(
         "ocr_blocks_sha256": _canonical_json_sha256(ocr_blocks),
         "source_pdf_sha256": _sha256(source_pdf),
     }
+
+
+def _raw_ocr_pages(payload: dict[str, Any] | list[Any]) -> list[Any]:
+    if isinstance(payload, dict):
+        raw_pages = payload.get("pages")
+    else:
+        raw_pages = payload
+    return raw_pages if isinstance(raw_pages, list) else []
+
+
+def _ocr_page_block_counts(raw_pages: list[Any]) -> list[int]:
+    counts: list[int] = []
+    for page in raw_pages:
+        if not isinstance(page, list):
+            counts.append(0)
+            continue
+        count = 0
+        for raw_block in page:
+            if not isinstance(raw_block, dict):
+                continue
+            content = raw_block.get("content")
+            if isinstance(content, str) and content.strip():
+                count += 1
+        counts.append(count)
+    return counts
+
+
+def _bbox_index_for_page(
+    *,
+    document_id: str,
+    raw_pages: list[Any],
+    page_index: int,
+    global_block_start: int,
+) -> dict[str, Any] | None:
+    if page_index >= len(raw_pages):
+        return {
+            "paper_id": document_id,
+            "bbox_file": None,
+            "blocks": [],
+            "tag_to_blocks": {},
+            "paren_eq_to_blocks": {},
+            "page_to_blocks": {page_index: []},
+            "block_position_in_page": {},
+        }
+
+    page = raw_pages[page_index]
+    if not isinstance(page, list):
+        return None
+
+    blocks: list[dict[str, Any]] = []
+    page_to_blocks: dict[int, list[int]] = {page_index: []}
+    block_position_in_page: dict[int, int] = {}
+    global_block_index = global_block_start
+
+    for page_seq, raw_block in enumerate(page):
+        if not isinstance(raw_block, dict):
+            continue
+        content = raw_block.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+
+        block = {
+            "paper_id": document_id,
+            "page_index": page_index,
+            "page_block_seq": page_seq,
+            "block_index": raw_block.get("index", page_seq),
+            "global_block_index": global_block_index,
+            "label": raw_block.get("label"),
+            "native_label": raw_block.get("native_label"),
+            "bbox_2d": raw_block.get("bbox_2d"),
+            "polygon": raw_block.get("polygon"),
+            "content": content,
+            "norm": normalize_geometry_match_text(content),
+        }
+        page_to_blocks[page_index].append(len(blocks))
+        block_position_in_page[global_block_index] = len(blocks)
+        blocks.append(block)
+        global_block_index += 1
+
+    return {
+        "paper_id": document_id,
+        "bbox_file": None,
+        "blocks": blocks,
+        "tag_to_blocks": {},
+        "paren_eq_to_blocks": {},
+        "page_to_blocks": page_to_blocks,
+        "block_position_in_page": block_position_in_page,
+    }
+
+
+def _markdown_line_number_for_char_offset(
+    markdown_text: str,
+    offset: int,
+    *,
+    is_end_offset: bool = False,
+) -> int:
+    if not markdown_text:
+        return 1
+
+    clamped = max(0, min(offset, len(markdown_text)))
+    if is_end_offset and clamped > 0:
+        clamped -= 1
+        while clamped > 0 and markdown_text[clamped] == "\n":
+            clamped -= 1
+    return markdown_text.count("\n", 0, clamped) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -436,44 +563,13 @@ def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_selection_alignment_index(
+def _apply_fragment_spans_to_line_records(
     *,
-    document_id: str,
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
-    source_pdf: bytes | None,
-) -> dict[str, Any]:
-    """Build the selection alignment JSON index.
-
-    Uses existing ``build_document_layout_context`` to get the region resolver
-    and its ``document_fragment_spans``, then maps each physical PDF line to
-    the markdown fragments aligned to that line.
-    """
-    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    sentences_spans = split_markdown_sentences(markdown_text)
-
-    # Build layout context (reuses existing alignment primitives).
-    layout_context = build_document_layout_context(
-        document_id=document_id,
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
-    )
-    fragment_spans: list[DocumentFragmentSpan] = (
-        layout_context.region_resolver.document_fragment_spans
-    )
-
-    # Build line records first so unmapped lines are preserved.
-    line_records_by_index: dict[int, dict[str, Any]] = {}
-    if layout_context.region_resolver.pdf_line_index:
-        for line in layout_context.region_resolver.pdf_line_index.get("lines", []):
-            if not isinstance(line, dict):
-                continue
-            global_line_index = line.get("global_line_index")
-            if not isinstance(global_line_index, int):
-                continue
-            line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
-
+    sentence_spans: list[MarkdownSentenceSpan],
+    fragment_spans: list[DocumentFragmentSpan],
+    line_records_by_index: dict[int, dict[str, Any]],
+) -> None:
     fragment_seen_by_line: dict[int, set[tuple[int, int, str]]] = {
         line_index: set() for line_index in line_records_by_index
     }
@@ -541,7 +637,7 @@ def build_selection_alignment_index(
                         "end": line_fragment_end,
                     },
                     "sentence_indices": _sentence_indices_for_span(
-                        sentences_spans,
+                        sentence_spans,
                         line_fragment_start,
                         line_fragment_end,
                     ),
@@ -557,6 +653,10 @@ def build_selection_alignment_index(
                 }
             )
 
+
+def _finalize_line_records(
+    line_records_by_index: dict[int, dict[str, Any]],
+) -> list[dict[str, Any]]:
     lines = []
     for line_index in sorted(line_records_by_index):
         record = line_records_by_index[line_index]
@@ -568,8 +668,346 @@ def build_selection_alignment_index(
         )
         record["match_modes"] = sorted(record.get("match_modes", []))
         lines.append(record)
+    return lines
 
-    # Count mapped lines.
+
+def _page_window_from_lines(
+    *,
+    markdown_text: str,
+    lines: list[dict[str, Any]],
+) -> tuple[int | None, int | None, int | None, int | None, str | None, int]:
+    starts: list[int] = []
+    ends: list[int] = []
+    mapped_line_count = 0
+
+    for line in lines:
+        fragments = line.get("markdown_fragments")
+        if not isinstance(fragments, list):
+            continue
+        line_had_mapping = False
+        for fragment in fragments:
+            if not isinstance(fragment, dict):
+                continue
+            offsets = fragment.get("markdown_offsets")
+            if not isinstance(offsets, dict):
+                continue
+            start = offsets.get("start")
+            end = offsets.get("end")
+            if isinstance(start, int) and isinstance(end, int) and end >= start:
+                starts.append(start)
+                ends.append(end)
+                line_had_mapping = True
+        if line_had_mapping:
+            mapped_line_count += 1
+
+    if not starts or not ends:
+        return None, None, None, None, None, mapped_line_count
+
+    confidence = (
+        "high"
+        if mapped_line_count >= 5 or mapped_line_count / max(len(lines), 1) >= 0.5
+        else "medium"
+    )
+    start_offset = min(starts)
+    end_offset = max(ends)
+    return (
+        start_offset,
+        end_offset,
+        _markdown_line_number_for_char_offset(
+            markdown_text,
+            start_offset,
+            is_end_offset=False,
+        ),
+        _markdown_line_number_for_char_offset(
+            markdown_text,
+            end_offset,
+            is_end_offset=True,
+        ),
+        confidence,
+        mapped_line_count,
+    )
+
+
+def _line_region_matcher(
+    pdf_line_index: dict[str, Any] | None,
+):
+    return lambda text, bbox_regions: line_span_matcher(
+        text,
+        pdf_line_index,
+        bbox_regions=bbox_regions,
+    )
+
+
+def line_span_matcher(
+    text: str,
+    pdf_line_index: dict[str, Any] | None,
+    *,
+    bbox_regions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    from doc_processing.layout.layout_regions import match_text_to_line_regions
+
+    return match_text_to_line_regions(
+        text,
+        pdf_line_index,
+        bbox_regions=bbox_regions,
+        topk=1,
+    )
+
+
+def iter_selection_alignment_page_shards(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: dict[str, Any] | list[Any],
+    source_pdf: bytes | None,
+) -> Iterator[SelectionAlignmentPageShard]:
+    """Yield page-sharded selection alignment JSON payloads.
+
+    Each yielded shard stores the same line shape used by the legacy full
+    document index, scoped to one physical PDF page.
+    """
+    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
+    sentences_spans = split_markdown_sentences(markdown_text)
+    raw_pages = _raw_ocr_pages(ocr_blocks)
+    page_block_counts = _ocr_page_block_counts(raw_pages)
+    page_block_starts: list[int] = []
+    running_block_count = 0
+    for count in page_block_counts:
+        page_block_starts.append(running_block_count)
+        running_block_count += count
+
+    pdf_page_indexes: set[int] = set()
+    markdown_cursor = 0
+    yielded_pages: set[int] = set()
+
+    for pdf_line_index in iter_pdf_line_index_pages(source_pdf):
+        page_meta = pdf_line_index.get("pages", [{}])[0]
+        page_index = int(page_meta.get("page_index", 0))
+        pdf_page_indexes.add(page_index)
+        yielded_pages.add(page_index)
+        bbox_index = _bbox_index_for_page(
+            document_id=document_id,
+            raw_pages=raw_pages,
+            page_index=page_index,
+            global_block_start=page_block_starts[page_index]
+            if page_index < len(page_block_starts)
+            else running_block_count,
+        )
+        bbox_index = _bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
+        fragment_spans, markdown_cursor = build_page_fragment_spans(
+            document_markdown=markdown_text,
+            bbox_index=bbox_index,
+            pdf_line_index=pdf_line_index,
+            page_index=page_index,
+            start_cursor=markdown_cursor,
+            line_region_matcher=_line_region_matcher(pdf_line_index),
+        )
+        yield _build_page_shard_from_parts(
+            document_id=document_id,
+            page_index=page_index,
+            source_hashes=source_hashes,
+            markdown_text=markdown_text,
+            sentence_spans=sentences_spans,
+            pdf_line_index=pdf_line_index,
+            fragment_spans=fragment_spans,
+        )
+
+    if not pdf_page_indexes and raw_pages:
+        for page_index in range(len(raw_pages)):
+            yielded_pages.add(page_index)
+            bbox_index = _bbox_index_for_page(
+                document_id=document_id,
+                raw_pages=raw_pages,
+                page_index=page_index,
+                global_block_start=page_block_starts[page_index],
+            )
+            fragment_spans, markdown_cursor = build_page_fragment_spans(
+                document_markdown=markdown_text,
+                bbox_index=bbox_index,
+                pdf_line_index=None,
+                page_index=page_index,
+                start_cursor=markdown_cursor,
+            )
+            yield _build_page_shard_from_parts(
+                document_id=document_id,
+                page_index=page_index,
+                source_hashes=source_hashes,
+                markdown_text=markdown_text,
+                sentence_spans=sentences_spans,
+                pdf_line_index=None,
+                fragment_spans=fragment_spans,
+            )
+
+    for page_index in range(len(raw_pages)):
+        if page_index in yielded_pages:
+            continue
+        bbox_index = _bbox_index_for_page(
+            document_id=document_id,
+            raw_pages=raw_pages,
+            page_index=page_index,
+            global_block_start=page_block_starts[page_index],
+        )
+        fragment_spans, markdown_cursor = build_page_fragment_spans(
+            document_markdown=markdown_text,
+            bbox_index=bbox_index,
+            pdf_line_index=None,
+            page_index=page_index,
+            start_cursor=markdown_cursor,
+        )
+        yield _build_page_shard_from_parts(
+            document_id=document_id,
+            page_index=page_index,
+            source_hashes=source_hashes,
+            markdown_text=markdown_text,
+            sentence_spans=sentences_spans,
+            pdf_line_index=None,
+            fragment_spans=fragment_spans,
+        )
+
+
+def _build_page_shard_from_parts(
+    *,
+    document_id: str,
+    page_index: int,
+    source_hashes: dict[str, str | None],
+    markdown_text: str,
+    sentence_spans: list[MarkdownSentenceSpan],
+    pdf_line_index: dict[str, Any] | None,
+    fragment_spans: list[DocumentFragmentSpan],
+) -> SelectionAlignmentPageShard:
+    line_records_by_index: dict[int, dict[str, Any]] = {}
+    if pdf_line_index:
+        for line in pdf_line_index.get("lines", []):
+            if not isinstance(line, dict):
+                continue
+            global_line_index = line.get("global_line_index")
+            if not isinstance(global_line_index, int):
+                continue
+            line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
+
+    _apply_fragment_spans_to_line_records(
+        markdown_text=markdown_text,
+        sentence_spans=sentence_spans,
+        fragment_spans=fragment_spans,
+        line_records_by_index=line_records_by_index,
+    )
+    lines = _finalize_line_records(line_records_by_index)
+    (
+        markdown_start_offset,
+        markdown_end_offset,
+        markdown_start_line,
+        markdown_end_line,
+        confidence,
+        mapped_line_count,
+    ) = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
+
+    return SelectionAlignmentPageShard(
+        page_index=page_index,
+        alignment_json={
+            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
+            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+            "document_id": document_id,
+            "page_index": page_index,
+            "source_hashes": source_hashes,
+            "lines": lines,
+            "build_summary": {
+                "line_count": len(lines),
+                "mapped_line_count": mapped_line_count,
+            },
+        },
+        source_hashes=source_hashes,
+        pdf_line_count=len(lines),
+        mapped_line_count=mapped_line_count,
+        markdown_start_offset=markdown_start_offset,
+        markdown_end_offset=markdown_end_offset,
+        markdown_start_line=markdown_start_line,
+        markdown_end_line=markdown_end_line,
+        confidence=confidence,
+    )
+
+
+def _build_selection_alignment_index_from_layout_context(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: dict[str, Any] | list[Any],
+    source_pdf: bytes | None,
+) -> dict[str, Any]:
+    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
+    sentences_spans = split_markdown_sentences(markdown_text)
+    layout_context = build_document_layout_context(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+    )
+    fragment_spans: list[DocumentFragmentSpan] = (
+        layout_context.region_resolver.document_fragment_spans
+    )
+    line_records_by_index: dict[int, dict[str, Any]] = {}
+    if layout_context.region_resolver.pdf_line_index:
+        for line in layout_context.region_resolver.pdf_line_index.get("lines", []):
+            if not isinstance(line, dict):
+                continue
+            global_line_index = line.get("global_line_index")
+            if not isinstance(global_line_index, int):
+                continue
+            line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
+
+    _apply_fragment_spans_to_line_records(
+        markdown_text=markdown_text,
+        sentence_spans=sentences_spans,
+        fragment_spans=fragment_spans,
+        line_records_by_index=line_records_by_index,
+    )
+    lines = _finalize_line_records(line_records_by_index)
+    return {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "source_hashes": source_hashes,
+        "lines": lines,
+        "build_summary": {
+            "line_count": len(lines),
+            "mapped_line_count": sum(
+                1 for line in lines if line.get("markdown_fragments")
+            ),
+        },
+    }
+
+
+def build_selection_alignment_index(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: dict[str, Any] | list[Any],
+    source_pdf: bytes | None,
+) -> dict[str, Any]:
+    """Build a legacy full-document selection alignment JSON index."""
+    if (
+        build_document_layout_context.__module__
+        != "doc_processing.layout.document_layout"
+    ):
+        return _build_selection_alignment_index_from_layout_context(
+            document_id=document_id,
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+        )
+
+    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
+    shards = list(
+        iter_selection_alignment_page_shards(
+            document_id=document_id,
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+        )
+    )
+    lines = [
+        line
+        for shard in sorted(shards, key=lambda item: item.page_index)
+        for line in shard.alignment_json.get("lines", [])
+        if isinstance(line, dict)
+    ]
     mapped_line_count = sum(1 for line in lines if line.get("markdown_fragments"))
     total_line_count = len(lines)
 
@@ -582,6 +1020,76 @@ def build_selection_alignment_index(
             "mapped_line_count": mapped_line_count,
         },
     }
+
+
+def page_shards_from_selection_alignment_index(
+    *,
+    document_id: str,
+    markdown_text: str,
+    alignment: dict[str, Any],
+) -> list[SelectionAlignmentPageShard]:
+    source_hashes = alignment.get("source_hashes")
+    if not isinstance(source_hashes, dict):
+        source_hashes = {}
+    lines = alignment.get("lines")
+    if not isinstance(lines, list):
+        return []
+
+    lines_by_page: dict[int, list[dict[str, Any]]] = {}
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        page_index = line.get("page_index")
+        if not isinstance(page_index, int):
+            continue
+        lines_by_page.setdefault(page_index, []).append(line)
+
+    shards: list[SelectionAlignmentPageShard] = []
+    for page_index, page_lines in sorted(lines_by_page.items()):
+        page_lines = sorted(
+            page_lines,
+            key=lambda line: (
+                line.get("global_line_index", -1),
+                line.get("line_index", -1),
+            ),
+        )
+        (
+            markdown_start_offset,
+            markdown_end_offset,
+            markdown_start_line,
+            markdown_end_line,
+            confidence,
+            mapped_line_count,
+        ) = _page_window_from_lines(markdown_text=markdown_text, lines=page_lines)
+        shard_json = {
+            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
+            "source_alignment_version": int(
+                alignment.get("version") or SELECTION_ALIGNMENT_VERSION
+            ),
+            "document_id": document_id,
+            "page_index": page_index,
+            "source_hashes": source_hashes,
+            "lines": page_lines,
+            "build_summary": {
+                "line_count": len(page_lines),
+                "mapped_line_count": mapped_line_count,
+            },
+        }
+        shards.append(
+            SelectionAlignmentPageShard(
+                page_index=page_index,
+                alignment_json=shard_json,
+                source_hashes=source_hashes,
+                pdf_line_count=len(page_lines),
+                mapped_line_count=mapped_line_count,
+                markdown_start_offset=markdown_start_offset,
+                markdown_end_offset=markdown_end_offset,
+                markdown_start_line=markdown_start_line,
+                markdown_end_line=markdown_end_line,
+                confidence=confidence,
+            )
+        )
+    return shards
 
 
 # ---------------------------------------------------------------------------

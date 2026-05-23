@@ -26,6 +26,7 @@ from doc_processing.matching.tokens import normalize_tokens_with_spans, token_va
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     build_selection_alignment_index,
+    iter_selection_alignment_page_shards,
     selection_alignment_is_current,
     split_markdown_sentences,
 )
@@ -49,6 +50,19 @@ def _build_pdf_bytes(lines: list[str]) -> bytes:
     for line in lines:
         page.insert_text((48, y), line, fontsize=12)
         y += 18.0
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
+def _build_multi_page_pdf_bytes(pages: list[list[str]]) -> bytes:
+    document = pymupdf.open()
+    for page_lines in pages:
+        page = document.new_page(width=360, height=400)
+        y = 72.0
+        for line in page_lines:
+            page.insert_text((48, y), line, fontsize=12)
+            y += 18.0
     pdf_bytes = document.tobytes()
     document.close()
     return pdf_bytes
@@ -431,6 +445,47 @@ class TestBuildSelectionAlignmentIndex:
         assert index["lines"][0]["global_line_index"] == 0
         assert index["lines"][0]["text"] == "First line."
         assert "markdown_fragments" in index["lines"][0]
+
+    def test_page_shards_preserve_global_line_indices_for_multi_page_pdf(self) -> None:
+        pdf_bytes = _build_multi_page_pdf_bytes(
+            [["Page one first.", "Page one second."], ["Page two first."]]
+        )
+        md = "Page one first.\nPage one second.\nPage two first."
+        blocks = {
+            "pages": [
+                [{"index": 0, "content": "Page one first.\nPage one second."}],
+                [{"index": 0, "content": "Page two first."}],
+            ]
+        }
+
+        shards = list(
+            iter_selection_alignment_page_shards(
+                document_id="test-doc",
+                markdown_text=md,
+                ocr_blocks=blocks,
+                source_pdf=pdf_bytes,
+            )
+        )
+        full_index = build_selection_alignment_index(
+            document_id="test-doc",
+            markdown_text=md,
+            ocr_blocks=blocks,
+            source_pdf=pdf_bytes,
+        )
+
+        assert [shard.page_index for shard in shards] == [0, 1]
+        assert [
+            line["global_line_index"] for line in shards[0].alignment_json["lines"]
+        ] == [
+            0,
+            1,
+        ]
+        assert [
+            line["global_line_index"] for line in shards[1].alignment_json["lines"]
+        ] == [2]
+        assert [
+            line for shard in shards for line in shard.alignment_json["lines"]
+        ] == full_index["lines"]
 
     def test_mapped_lines_contain_markdown_fragments_with_offsets(self) -> None:
         pdf_bytes = _build_pdf_bytes(["For every n the sequence converges."])
