@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
-from doc_processing.research_pipeline.s06_analysis.sweep_statement_fuzzy_params import (
+from .sweep_statement_fuzzy_params import (
     DEFAULT_MIN_COMPOSITE_VALUES,
     DEFAULT_MIN_LEN_RATIO_VALUES,
     DEFAULT_MIN_PARTIAL_VALUES,

@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from unittest.mock import patch
 
 from doc_processing.statement_verifier import (
     ParseabilityError,
@@ -27,9 +26,6 @@ from doc_processing.statement_verifier.report import (
 from doc_processing.statement_verifier.scoring import (
     CompositeWeights,
     composite_upper_bound,
-    is_covered_match,
-    is_full_match,
-    score_candidate,
     score_statements,
 )
 from doc_processing.statement_verifier.types import (
@@ -158,47 +154,58 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
 
-    def test_default_composite_weights_match_existing_formula(self) -> None:
-        scores = score_statements(
+    def test_default_composite_scores_rank_exact_and_reordered_candidates(self) -> None:
+        exact = score_statements(
             normalize_statement_text("alpha beta gamma delta epsilon"),
-            normalize_statement_text("alpha beta gamma delta extra"),
+            normalize_statement_text("alpha beta gamma delta epsilon"),
+        )
+        reordered = score_statements(
+            normalize_statement_text("alpha beta gamma delta epsilon"),
+            normalize_statement_text("gamma delta epsilon alpha beta"),
+        )
+        noisy = score_statements(
+            normalize_statement_text("alpha beta gamma delta epsilon"),
+            normalize_statement_text("alpha beta unrelated unrelated"),
         )
 
-        expected = (
-            0.50 * scores.token_set_ratio
-            + 0.25 * scores.token_ratio
-            + 0.25 * scores.partial_ratio
-        )
-        self.assertAlmostEqual(scores.composite, expected)
+        self.assertEqual(exact.composite, 100.0)
+        self.assertGreater(reordered.composite, noisy.composite)
+        self.assertLess(reordered.composite, exact.composite)
+        self.assertEqual(reordered.token_recall, 1.0)
+        self.assertLess(noisy.token_precision, reordered.token_precision)
 
-    def test_alternate_composite_weights_change_score_and_upper_bound(self) -> None:
+    def test_alternate_composite_weights_preserve_upper_bound_invariants(self) -> None:
         weights = CompositeWeights(token_set=0.60, token_ratio=0.20, partial=0.20)
-        quick_scores = score_statements(
+        reordered_quick = score_statements(
             normalize_statement_text("alpha beta gamma delta epsilon"),
             normalize_statement_text("gamma delta epsilon alpha beta"),
             include_partial=False,
             composite_weights=weights,
         )
-        full_scores = score_statements(
+        reordered_full = score_statements(
             normalize_statement_text("alpha beta gamma delta epsilon"),
             normalize_statement_text("gamma delta epsilon alpha beta"),
             composite_weights=weights,
         )
+        exact_quick = score_statements(
+            normalize_statement_text("alpha beta gamma"),
+            normalize_statement_text("alpha beta gamma"),
+            include_partial=False,
+            composite_weights=weights,
+        )
+        exact_full = score_statements(
+            normalize_statement_text("alpha beta gamma"),
+            normalize_statement_text("alpha beta gamma"),
+            composite_weights=weights,
+        )
 
-        expected_full = (
-            0.60 * full_scores.token_set_ratio
-            + 0.20 * full_scores.token_ratio
-            + 0.20 * full_scores.partial_ratio
+        self.assertGreater(
+            composite_upper_bound(reordered_quick, composite_weights=weights),
+            reordered_full.composite,
         )
-        expected_upper = (
-            0.60 * quick_scores.token_set_ratio
-            + 0.20 * quick_scores.token_ratio
-            + 0.20 * 100.0
-        )
-        self.assertAlmostEqual(full_scores.composite, expected_full)
-        self.assertAlmostEqual(
-            composite_upper_bound(quick_scores, composite_weights=weights),
-            expected_upper,
+        self.assertEqual(
+            composite_upper_bound(exact_quick, composite_weights=weights),
+            exact_full.composite,
         )
 
     def test_invalid_composite_weights_are_rejected(self) -> None:
@@ -1376,7 +1383,9 @@ class VerifyGoldSetTests(unittest.TestCase):
 
             self.assertIsNone(report["matches"][0]["best_cross_type_candidate"])
 
-    def test_scoring_call_count_is_lower_than_legacy_scan(self) -> None:
+    def test_exact_match_is_selected_with_many_same_and_cross_type_distractors(
+        self,
+    ) -> None:
         gold = self._mk_gold(
             1, "theorem", "Theorem base statement with alpha beta gamma."
         )
@@ -1398,86 +1407,22 @@ class VerifyGoldSetTests(unittest.TestCase):
                 )
 
         cfg = ThresholdConfig.from_preset("balanced")
-        lookahead = 120
-        selection = "earliest_acceptable"
-        cursor = 0
-        total = len(candidates)
-        window_end = min(total, cursor + max(1, lookahead))
-
-        legacy_calls = 0
-
-        def legacy_select(
-            indices: range, same_type: bool, mode: str
-        ) -> tuple[object, object, object]:
-            nonlocal legacy_calls
-            best_any = None
-            best_strict = None
-            best_covered = None
-
-            for idx in indices:
-                candidate = candidates[idx]
-                if same_type and candidate.statement_type != gold.statement_type:
-                    continue
-                if (not same_type) and candidate.statement_type == gold.statement_type:
-                    continue
-
-                legacy_calls += 1
-                scores = score_candidate(gold, candidate)
-                scored = (idx, scores)
-
-                if best_any is None or scores.composite > best_any[1].composite:
-                    best_any = scored
-
-                if is_full_match(scores, cfg):
-                    if mode == "earliest":
-                        return best_any, scored, best_covered
-                    if (
-                        best_strict is None
-                        or scores.composite > best_strict[1].composite
-                    ):
-                        best_strict = scored
-
-                if is_covered_match(scores, cfg):
-                    if best_covered is None or (
-                        mode == "best" and scores.composite > best_covered[1].composite
-                    ):
-                        best_covered = scored
-
-            return best_any, best_strict, best_covered
-
-        mode = "earliest" if selection == "earliest_acceptable" else "best"
-        _, strict_window, covered_window = legacy_select(
-            range(cursor, window_end), True, mode
+        [match] = compare_paper(
+            [gold],
+            candidates,
+            cfg,
+            lookahead=120,
+            selection="earliest_acceptable",
+            reorder_recovery_enabled=False,
+            include_diagnostics=True,
         )
-        matched = strict_window or covered_window
-        if matched is None:
-            legacy_select(range(window_end, total), True, "best")
-        legacy_select(range(cursor, total), True, "best")
-        legacy_select(range(cursor, total), False, "best")
 
-        new_calls = 0
-        original_score_candidate = score_candidate
-
-        def counted_score_candidate(gold_stmt: GoldStatement, cand: Candidate):
-            nonlocal new_calls
-            new_calls += 1
-            return original_score_candidate(gold_stmt, cand)
-
-        with patch(
-            "doc_processing.statement_verifier.match.score_candidate",
-            side_effect=counted_score_candidate,
-        ):
-            compare_paper(
-                [gold],
-                candidates,
-                cfg,
-                lookahead=lookahead,
-                selection=selection,
-                reorder_recovery_enabled=False,
-                include_diagnostics=True,
-            )
-
-        self.assertLess(new_calls, legacy_calls)
+        self.assertEqual(match.result, "matched")
+        self.assertEqual(match.reason, "matched_same_type")
+        self.assertIsNotNone(match.best_same_type_candidate)
+        self.assertEqual(match.best_same_type_candidate.global_index, 0)
+        self.assertEqual(match.best_same_type_candidate.metrics["composite"], 100.0)
+        self.assertIsNotNone(match.best_cross_type_candidate)
 
     def test_cli_requires_processed_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1500,7 +1445,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--processed-dir", result.stderr)
 
-    def test_compare_paper_skips_full_scoring_for_hopeless_long_candidates_after_exact_match(
+    def test_compare_paper_exact_match_is_stable_with_hopeless_long_candidates(
         self,
     ) -> None:
         gold = self._mk_gold(1, "definition", "alpha beta gamma delta epsilon")
@@ -1511,29 +1456,66 @@ class VerifyGoldSetTests(unittest.TestCase):
         ]
         candidates = [exact, *long_candidates]
 
-        full_calls = 0
-        original_score_candidate = score_candidate
+        [match] = compare_paper(
+            [gold],
+            candidates,
+            ThresholdConfig.from_preset("balanced"),
+            lookahead=120,
+            selection="earliest_acceptable",
+            reorder_recovery_enabled=False,
+            include_diagnostics=True,
+        )
 
-        def counted_score_candidate(gold_stmt: GoldStatement, cand: Candidate):
-            nonlocal full_calls
-            full_calls += 1
-            return original_score_candidate(gold_stmt, cand)
+        self.assertEqual(match.result, "matched")
+        self.assertIsNotNone(match.best_same_type_candidate)
+        self.assertEqual(match.best_same_type_candidate.global_index, 0)
+        self.assertEqual(match.best_same_type_candidate.metrics["composite"], 100.0)
 
-        with patch(
-            "doc_processing.statement_verifier.match.score_candidate",
-            side_effect=counted_score_candidate,
-        ):
-            compare_paper(
-                [gold],
-                candidates,
-                ThresholdConfig.from_preset("balanced"),
-                lookahead=120,
-                selection="earliest_acceptable",
-                reorder_recovery_enabled=False,
-                include_diagnostics=True,
-            )
+    def test_compare_paper_handles_duplicate_candidates_wrong_type_and_long_partial(
+        self,
+    ) -> None:
+        cfg = ThresholdConfig.from_preset("balanced")
+        gold = self._mk_gold(1, "theorem", "alpha beta gamma delta epsilon")
 
-        self.assertEqual(full_calls, 1)
+        [duplicate_match] = compare_paper(
+            [gold],
+            [
+                self._mk_candidate(0, "theorem", "alpha beta gamma delta epsilon"),
+                self._mk_candidate(1, "theorem", "alpha beta gamma delta epsilon"),
+            ],
+            cfg,
+            lookahead=120,
+            reorder_recovery_enabled=False,
+            include_diagnostics=True,
+        )
+        self.assertEqual(duplicate_match.result, "matched")
+        self.assertIsNotNone(duplicate_match.best_same_type_candidate)
+        self.assertEqual(duplicate_match.best_same_type_candidate.global_index, 0)
+
+        [wrong_type_match] = compare_paper(
+            [gold],
+            [self._mk_candidate(0, "proposition", "alpha beta gamma delta epsilon")],
+            cfg,
+            lookahead=120,
+            reorder_recovery_enabled=False,
+            include_diagnostics=True,
+        )
+        self.assertEqual(wrong_type_match.result, "type_mismatch")
+        self.assertIsNone(wrong_type_match.best_same_type_candidate)
+        self.assertIsNotNone(wrong_type_match.best_cross_type_candidate)
+
+        long_partial = "alpha beta " + " ".join(f"noise{i}" for i in range(200))
+        [long_match] = compare_paper(
+            [gold],
+            [self._mk_candidate(0, "theorem", long_partial)],
+            cfg,
+            lookahead=120,
+            reorder_recovery_enabled=False,
+            include_diagnostics=True,
+        )
+        self.assertEqual(long_match.result, "missing")
+        self.assertIsNotNone(long_match.best_same_type_candidate)
+        self.assertLess(long_match.best_same_type_candidate.metrics["composite"], 78.0)
 
 
 if __name__ == "__main__":

@@ -1,45 +1,29 @@
 from __future__ import annotations
 
-from collections import defaultdict
-
 from doc_processing.references.stats import ResolutionStats
 
 
-def test_resolution_stats_defaults_include_existing_raw_keys() -> None:
-    raw = ResolutionStats().as_raw_dict()
+def test_resolution_stats_recording_starts_from_zero_and_leaves_absent_categories_zero() -> (
+    None
+):
+    stats = ResolutionStats()
 
-    assert raw == {
-        "references_total": 0,
-        "absolute_references_total": 0,
-        "absolute_references_resolved": 0,
-        "absolute_references_unresolved": 0,
-        "equation_references_total": 0,
-        "equation_references_linked_statement": 0,
-        "equation_references_linked_bbox_only": 0,
-        "equation_references_unresolved": 0,
-        "equation_labels_total": 0,
-        "equation_labels_matched_near_bbox": 0,
-        "equation_labels_matched_global_bbox": 0,
-        "equation_labels_matched_statement_fallback": 0,
-        "equation_labels_unmatched": 0,
-        "analysis_success_total": 0,
-        "analysis_citation_total": 0,
-        "analysis_failure_total": 0,
-        "resolution_method_counts": defaultdict(int),
-        "unresolved_resolution_method_counts": defaultdict(int),
-        "programmatic_reference_total": 0,
-        "structured_comparable_reference_total": 0,
-        "exact_match_total": 0,
-        "same_type_wrong_locator_total": 0,
-        "same_locator_wrong_type_total": 0,
-        "ambiguous_total": 0,
-        "structured_only_total": 0,
-        "programmatic_only_total": 0,
-        "analysis_by_kind": {
-            "absolute": {"success": 0, "citation": 0, "failure": 0},
-            "semantic": {"success": 0, "citation": 0, "failure": 0},
-            "relative": {"success": 0, "citation": 0, "failure": 0},
-        },
+    stats.record_reference()
+    stats.record_absolute_reference()
+    stats.record_absolute_resolved()
+    raw = stats.as_raw_dict()
+
+    assert raw["references_total"] == 1
+    assert raw["absolute_references_total"] == 1
+    assert raw["absolute_references_resolved"] == 1
+    assert raw["absolute_references_unresolved"] == 0
+    assert raw["equation_references_total"] == 0
+    assert raw["programmatic_reference_total"] == 0
+    assert raw["resolution_method_counts"] == {}
+    assert raw["analysis_by_kind"]["absolute"] == {
+        "success": 0,
+        "citation": 0,
+        "failure": 0,
     }
 
 

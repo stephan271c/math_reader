@@ -188,6 +188,48 @@ class RagChunkingTests(unittest.TestCase):
             markdown.index(display_math) + len(display_math),
         )
 
+    def test_build_rag_chunks_marks_oversized_atomic_statement_and_math(self) -> None:
+        statement = (
+            "Theorem. "
+            "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+            "nu xi omicron pi rho sigma tau upsilon phi chi psi omega."
+        )
+        display_math = (
+            "$$\na_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_10 = b\n$$"
+        )
+        markdown = f"{statement}\n\n{display_math}"
+        resolved = {
+            "statements": [
+                {
+                    "index": 42,
+                    "statement": statement,
+                    "document_offsets": {"start": 0, "end": len(statement)},
+                    "highlight_regions": [],
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            markdown,
+            resolved,
+            max_chars=40,
+            min_chunk_chars=0,
+        )
+
+        statement_chunk = next(
+            chunk for chunk in chunks if 42 in chunk["statement_indices"]
+        )
+        self.assertTrue(statement_chunk["oversized"])
+        self.assertEqual(statement_chunk["text"], statement)
+        self.assertEqual(statement_chunk["metadata_json"]["oversized"], True)
+
+        math_chunk = next(
+            chunk for chunk in chunks if "display_math" in chunk["math_spans"]
+        )
+        self.assertTrue(math_chunk["oversized"])
+        self.assertEqual(math_chunk["text"], display_math)
+        self.assertEqual(math_chunk["metadata_json"]["math_spans"], ["display_math"])
+
     def test_build_rag_chunks_prefers_heading_boundaries_before_lower_level_splits(
         self,
     ) -> None:

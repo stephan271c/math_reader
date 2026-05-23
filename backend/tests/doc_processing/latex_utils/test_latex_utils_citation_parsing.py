@@ -79,3 +79,20 @@ def test_extract_citation_items_combines_bracket_and_command_sources() -> None:
         "AB12",
         "CD34",
     ]
+
+
+def test_malformed_bracket_citation_groups_are_ignored_or_best_effort() -> None:
+    assert parse_citation_groups("[AB12, Thm. 1.6") == []
+    assert parse_citation_groups("[]") == []
+    assert parse_citation_groups("[, ]") == []
+    assert parse_citation_groups("[[AB12], Thm. 1.6]") == [
+        {"payload": "[AB12", "citation_items": [], "locator_text": "[AB12"}
+    ]
+
+
+def test_citation_commands_ignore_empty_keys_and_optional_notes() -> None:
+    assert parse_citation_command_items(r"\cite{}") == []
+    assert parse_citation_command_items(r"\cite{AB12,}") == ["AB12"]
+    assert parse_citation_command_items(r"\cite[see][Thm. 1]{AB12}") == ["AB12"]
+    assert parse_citation_command_items(r"\notcite{AB12}") == []
+    assert extract_citation_items(r"\cite[see][Thm. 1]{AB12}") == ["AB12"]

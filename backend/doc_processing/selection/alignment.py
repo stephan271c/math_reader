@@ -1064,6 +1064,8 @@ def selection_alignment_is_current(
     """Return True if *alignment* was built from the same source artifacts."""
     if alignment is None:
         return False
+    if alignment.get("version") != SELECTION_ALIGNMENT_VERSION:
+        return False
     stored = alignment.get("source_hashes")
     if not isinstance(stored, dict):
         return False

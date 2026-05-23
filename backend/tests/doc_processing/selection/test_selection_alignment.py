@@ -246,9 +246,15 @@ class TestSplitMarkdownSentences:
     def test_multiple_sentences_and_paragraphs(self) -> None:
         text = "A. B. C.\n\nD! E?"
         spans = split_markdown_sentences(text)
-        texts = [s.text for s in spans]
-        assert "A." in texts[0]
-        assert len(spans) >= 4  # At least A, B, C/D, E groupings
+        assert [
+            (span.text, span.start, span.end, span.sentence_index) for span in spans
+        ] == [
+            ("A.", 0, 2, 0),
+            ("B.", 3, 5, 1),
+            ("C.", 6, 8, 2),
+            ("D!", 10, 12, 3),
+            ("E?", 13, 15, 4),
+        ]
 
     def test_fenced_code_not_split(self) -> None:
         text = "Before.\n\n```python\nprint('hello. world.')\n```\n\nAfter."
@@ -303,6 +309,23 @@ class TestSplitMarkdownSentences:
 
 
 class TestSelectionAlignmentIsCurrent:
+    def _current_alignment(self) -> dict[str, Any]:
+        return {
+            "version": SELECTION_ALIGNMENT_VERSION,
+            "source_hashes": {
+                "ocr_markdown_sha256": (
+                    "0591ab7f7f862cedebaa81141c976e116e27f7a2e5fe3ba30c10b91a302b049b"
+                ),
+                "ocr_blocks_sha256": (
+                    "c17412ca99e15f83b085916c9b4034a957c41f56ba565a072b1aac6d65edd1bd"
+                ),
+                "source_pdf_sha256": (
+                    "50af8d443ccf8b2777b72a9169cd0665ef4be5335b8f53543556fa0d320b135b"
+                ),
+            },
+            "lines": [],
+        }
+
     def test_none_returns_false(self) -> None:
         assert not selection_alignment_is_current(
             None,
@@ -312,68 +335,56 @@ class TestSelectionAlignmentIsCurrent:
         )
 
     def test_matching_hashes_return_true(self) -> None:
-        md = "Test markdown."
-        blocks: dict[str, Any] = {"pages": []}
-        pdf = b"fake-pdf-bytes"
-
-        # Build an index to get correct hashes.
-        # We'll manually construct a minimal alignment dict.
-        from doc_processing.selection.alignment import _build_source_hashes
-
-        hashes = _build_source_hashes(md, blocks, pdf)
-        alignment = {
-            "version": SELECTION_ALIGNMENT_VERSION,
-            "source_hashes": hashes,
-            "sentences": [],
-            "lines": [],
-        }
-
         assert selection_alignment_is_current(
-            alignment,
-            markdown_text=md,
-            ocr_blocks=blocks,
-            source_pdf=pdf,
+            self._current_alignment(),
+            markdown_text="Test markdown.",
+            ocr_blocks={"pages": []},
+            source_pdf=b"fake-pdf-bytes",
         )
 
     def test_changed_markdown_returns_false(self) -> None:
-        md = "Original."
-        blocks: dict[str, Any] = {"pages": []}
-        from doc_processing.selection.alignment import _build_source_hashes
-
-        hashes = _build_source_hashes(md, blocks, None)
-        alignment = {
-            "version": SELECTION_ALIGNMENT_VERSION,
-            "source_hashes": hashes,
-            "sentences": [],
-            "lines": [],
-        }
-
         assert not selection_alignment_is_current(
-            alignment,
+            self._current_alignment(),
             markdown_text="Changed.",
-            ocr_blocks=blocks,
-            source_pdf=None,
+            ocr_blocks={"pages": []},
+            source_pdf=b"fake-pdf-bytes",
         )
 
     def test_changed_blocks_returns_false(self) -> None:
-        md = "Test."
-        blocks1: dict[str, Any] = {"pages": []}
-        blocks2: dict[str, Any] = {"pages": [{"content": "x"}]}
-        from doc_processing.selection.alignment import _build_source_hashes
+        assert not selection_alignment_is_current(
+            self._current_alignment(),
+            markdown_text="Test markdown.",
+            ocr_blocks={"pages": [{"content": "x"}]},
+            source_pdf=b"fake-pdf-bytes",
+        )
 
-        hashes = _build_source_hashes(md, blocks1, None)
-        alignment = {
-            "version": SELECTION_ALIGNMENT_VERSION,
-            "source_hashes": hashes,
-            "sentences": [],
-            "lines": [],
-        }
-
+    @pytest.mark.parametrize(
+        "alignment",
+        [
+            {"version": SELECTION_ALIGNMENT_VERSION, "source_hashes": "not-a-dict"},
+            {"source_hashes": {}},
+            {"version": SELECTION_ALIGNMENT_VERSION - 1, "source_hashes": {}},
+            {
+                "version": SELECTION_ALIGNMENT_VERSION,
+                "source_hashes": {
+                    "ocr_markdown_sha256": (
+                        "0591ab7f7f862cedebaa81141c976e116e27f7a2e5fe3ba30c10b91a302b049b"
+                    ),
+                    "ocr_blocks_sha256": (
+                        "c17412ca99e15f83b085916c9b4034a957c41f56ba565a072b1aac6d65edd1bd"
+                    ),
+                },
+            },
+        ],
+    )
+    def test_malformed_or_stale_metadata_returns_false(
+        self, alignment: dict[str, Any]
+    ) -> None:
         assert not selection_alignment_is_current(
             alignment,
-            markdown_text=md,
-            ocr_blocks=blocks2,
-            source_pdf=None,
+            markdown_text="Test markdown.",
+            ocr_blocks={"pages": []},
+            source_pdf=b"fake-pdf-bytes",
         )
 
 

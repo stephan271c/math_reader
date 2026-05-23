@@ -117,6 +117,69 @@ class BibliographyRegistryTests(unittest.TestCase):
             self.assertIn("smith24", registry)
             self.assertIn("doe25", registry)
 
+    def test_comma_separated_bibliography_paths_are_registered_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "refs.bib").write_text(
+                "@article{smith24, title={A}}\n",
+                encoding="utf-8",
+            )
+            (source_dir / "extra.bib").write_text(
+                "@article{doe25, title={B}}\n",
+                encoding="utf-8",
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\\bibliography{refs,extra}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), ["smith24", "doe25"])
+            self.assertEqual(registry["smith24"]["source_file_rel"], "refs.bib")
+            self.assertEqual(registry["doe25"]["source_file_rel"], "extra.bib")
+
+    def test_duplicate_bib_keys_keep_first_registered_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "refs.bib").write_text(
+                "@article{same, title={First}}\n",
+                encoding="utf-8",
+            )
+            (source_dir / "extra.bib").write_text(
+                "@book{same, title={Second}}\n",
+                encoding="utf-8",
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\\bibliography{refs,extra}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), ["same"])
+            self.assertEqual(registry["same"]["source_file_rel"], "refs.bib")
+
+    def test_malformed_bibtex_entries_are_ignored_without_blocking_valid_keys(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = Path(tmpdir)
+            (source_dir / "refs.bib").write_text(
+                "@article{valid24, title={A}}\n"
+                "@article{missing-comma title={Broken}}\n"
+                "not bibtex\n",
+                encoding="utf-8",
+            )
+
+            registry = extract_bibliography_registry(
+                source_dir,
+                tex_contents={"main.tex": r"\\bibliography{refs}"},
+                aux_bib_key_to_marker={},
+            )
+
+            self.assertEqual(list(registry), ["valid24"])
+
 
 if __name__ == "__main__":
     unittest.main()

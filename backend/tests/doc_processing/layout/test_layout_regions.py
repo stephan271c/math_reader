@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import pymupdf
+import pytest
 
 from doc_processing.layout.fragment_alignment import (
     build_document_fragment_spans,
     gapped_edge_line_span_candidates,
+    line_region_from_candidate,
     line_span_candidates_for_window,
 )
 from doc_processing.layout.layout_region_types import (
@@ -51,8 +53,9 @@ def _build_pdf(lines: list[str]) -> dict:
     return line_index
 
 
-def test_candidate_line_derives_tokens_from_normalized_line_text() -> None:
-    raw_text = "Alpha-\nBeta  <=  gamma"
+def test_candidate_line_matches_markdown_using_normalized_pdf_text() -> None:
+    raw_text = "α-\nBeta ≤ gamma"
+    markdown = "\\alpha Beta <= \\gamma"
     candidate_line = CandidateLine(
         line={
             "page_index": 0,
@@ -66,10 +69,20 @@ def test_candidate_line_derives_tokens_from_normalized_line_text() -> None:
         spatial_score=1.0,
         geometry_relation="contained",
     )
+    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
+    block_values = token_values(block_tokens)
 
-    assert candidate_line.line_norm == normalize_geometry_match_text(raw_text)
-    assert candidate_line.line_tokens == tuple(candidate_line.line_norm.split())
-    assert candidate_line.line_tokens != tuple(raw_text.split())
+    candidates = line_span_candidates_for_window(
+        candidate_line,
+        line_offset=0,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=0,
+        end_token=len(block_tokens),
+    )
+
+    assert candidates[0].mode == "full"
+    assert markdown[candidates[0].raw_start : candidates[0].raw_end] == markdown
 
 
 def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
@@ -141,6 +154,60 @@ def test_pdf_line_round_trips_current_json_shape() -> None:
         "text": "α + β ≤ γ",
         "norm": normalize_geometry_match_text("α + β ≤ γ"),
     }
+
+
+def test_pdf_line_defaults_norm_and_optional_geometry() -> None:
+    payload = {
+        "page_index": "0",
+        "block_index": "1",
+        "line_index": "2",
+        "global_line_index": "3",
+        "text": "α + β ≤ γ",
+    }
+
+    line = PdfLine.from_mapping(payload)
+
+    assert line.to_dict() == {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": None,
+        "polygon": None,
+        "text": "α + β ≤ γ",
+        "norm": normalize_geometry_match_text("α + β ≤ γ"),
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "text": "missing page index",
+        },
+        {
+            "page_index": "not-int",
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "text": "bad page index",
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, "bad", 3, 4],
+            "text": "bad bbox",
+        },
+    ],
+)
+def test_pdf_line_rejects_missing_or_malformed_required_fields(payload) -> None:
+    with pytest.raises((KeyError, ValueError)):
+        PdfLine.from_mapping(payload)
 
 
 def test_query_units_preserve_closing_quote_and_bracket() -> None:
@@ -363,7 +430,7 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
     assert line_regions[0]["inference_reason"] == "anchor_interpolation"
 
 
-def test_line_regions_allow_fuzzy_anchor_when_ocr_has_extra_math_tokens() -> None:
+def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -> None:
     pdf_line = "For every n the sequence converges."
     markdown = "For every $n > 0$ the sequence converges."
     line_index = _build_pdf([pdf_line])
@@ -397,7 +464,46 @@ def test_line_regions_allow_fuzzy_anchor_when_ocr_has_extra_math_tokens() -> Non
     )
 
     assert [region["global_line_index"] for region in line_regions] == [0]
-    assert line_regions[0]["match_mode"] in {"direct", "inferred"}
+    assert line_regions[0]["match_mode"] == "direct"
+    assert line_regions[0]["geometry_relation"] == "contained"
+
+
+def test_fuzzy_line_span_candidate_records_fuzzy_anchor_reason() -> None:
+    markdown = "For every $n > 0$ the sequence converges."
+    candidate_line = CandidateLine(
+        line={
+            "page_index": 0,
+            "block_index": 0,
+            "line_index": 0,
+            "global_line_index": 0,
+            "text": "For evry n the seqence converges.",
+        },
+        group_index=0,
+        line_index_in_group=0,
+        spatial_score=1.0,
+        geometry_relation="contained",
+    )
+    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
+    block_values = token_values(block_tokens)
+
+    fuzzy_candidate = next(
+        candidate
+        for candidate in line_span_candidates_for_window(
+            candidate_line,
+            line_offset=0,
+            block_tokens=block_tokens,
+            block_values=block_values,
+            start_token=0,
+            end_token=len(block_tokens),
+        )
+        if candidate.mode == "fuzzy_full"
+        and markdown[candidate.raw_start : candidate.raw_end] == markdown
+    )
+
+    region = line_region_from_candidate(candidate_line, mode=fuzzy_candidate.mode)
+    assert region["match_mode"] == "inferred"
+    assert region["inference_reason"] == "fuzzy_anchor"
+    assert region["text_excerpt"] == "For evry n the seqence converges."
 
 
 def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:

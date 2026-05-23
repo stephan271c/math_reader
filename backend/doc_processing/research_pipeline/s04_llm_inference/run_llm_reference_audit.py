@@ -29,7 +29,7 @@ from doc_processing.llm_io.litellm_client import (
 )
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
-from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+from .runner_helpers import (
     collect_source_part_files,
     configure_cli_logging,
     find_source_part_files,  # noqa: F401 - re-exported for existing imports

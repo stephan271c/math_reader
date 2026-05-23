@@ -38,16 +38,15 @@ class DiscoveryTests(unittest.TestCase):
     def test_iter_llm_part_json_files_from_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            model_a, _, _, _ = self._setup_tree(root)
+            self._setup_tree(root)
             files = list(iter_llm_part_json_files(root))
-            self.assertTrue(any(path.parent == model_a for path in files))
-            self.assertTrue(all(path.name.endswith(".json") for path in files))
-            self.assertTrue(all("_part_" in path.name for path in files))
-            self.assertFalse(
-                any(path.name == "verification_report.json" for path in files)
-            )
-            self.assertFalse(
-                any(path.name == "resolved_statements.json" for path in files)
+            self.assertEqual(
+                {path.relative_to(root).as_posix() for path in files},
+                {
+                    "processed_output/1-100/1234.56789/llm_output/A/1234.56789_part_001.json",
+                    "processed_output/1-100/1234.56789/llm_output/A/1234.56789_part_002.json",
+                    "processed_output/1-100/9999.00001/llm_output/B/9999.00001_part_001.json",
+                },
             )
 
     def test_iter_llm_part_json_files_from_model_dir(self) -> None:
@@ -65,8 +64,10 @@ class DiscoveryTests(unittest.TestCase):
             root = Path(tmpdir)
             _, _, llm_output, _ = self._setup_tree(root)
             files = list(iter_llm_part_json_files(llm_output))
-            self.assertEqual(len(files), 2)
-            self.assertTrue(all("_part_" in path.name for path in files))
+            self.assertEqual(
+                [path.relative_to(llm_output).as_posix() for path in files],
+                ["A/1234.56789_part_001.json", "A/1234.56789_part_002.json"],
+            )
 
     def test_iter_llm_part_json_files_from_explicit_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -75,15 +76,29 @@ class DiscoveryTests(unittest.TestCase):
             files = list(iter_llm_part_json_files(part_a1))
             self.assertEqual(files, [part_a1])
 
+    def test_iter_llm_part_json_files_from_explicit_non_part_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            report_file = Path(tmpdir) / "verification_report.json"
+            report_file.write_text("{}", encoding="utf-8")
+
+            files = list(iter_llm_part_json_files(report_file))
+
+            self.assertEqual(files, [report_file])
+
     def test_iter_llm_part_json_files_include_reports_option(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _, _, llm_output, _ = self._setup_tree(root)
             files = list(iter_llm_part_json_files(llm_output, include_reports=True))
-            report_names = [
-                path.name for path in files if path.name == "verification_report.json"
-            ]
-            self.assertGreaterEqual(len(report_names), 1)
+            self.assertEqual(
+                [path.relative_to(llm_output).as_posix() for path in files],
+                [
+                    "A/1234.56789_part_001.json",
+                    "A/1234.56789_part_002.json",
+                    "A/verification_report.json",
+                    "verification_report.json",
+                ],
+            )
 
     def test_discover_paper_ids_from_parts(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

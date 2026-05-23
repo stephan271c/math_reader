@@ -419,7 +419,17 @@ class StatementFuzzySweepTests(unittest.TestCase):
         weights = iter_simplex_weights(step=0.05, min_weight=0.05)
 
         self.assertEqual(len(weights), 171)
+        self.assertEqual(weights[0].token_set, 0.05)
+        self.assertEqual(weights[0].token_ratio, 0.05)
+        self.assertEqual(weights[0].partial, 0.90)
+        self.assertEqual(weights[85].token_set, 0.30)
+        self.assertEqual(weights[85].token_ratio, 0.30)
+        self.assertEqual(weights[85].partial, 0.40)
+        self.assertEqual(weights[-1].token_set, 0.90)
+        self.assertEqual(weights[-1].token_ratio, 0.05)
+        self.assertEqual(weights[-1].partial, 0.05)
         self.assertIn(CURRENT_BASELINE_WEIGHTS, weights)
+        self.assertEqual(weights.index(CURRENT_BASELINE_WEIGHTS), 130)
         self.assertTrue(
             all(
                 abs(weight.token_set + weight.token_ratio + weight.partial - 1.0) < 1e-9
@@ -467,6 +477,31 @@ class StatementFuzzySweepTests(unittest.TestCase):
         )
 
         self.assertEqual(len(profiles), 85500)
+        first = profiles[0]
+        middle = profiles[len(profiles) // 2]
+        last = profiles[-1]
+
+        self.assertEqual(first.config_id, "wts0p05_wtr0p05_wp0p9_mc72_ts64_mp75_lr0p5")
+        self.assertEqual(first.min_composite, 72.0)
+        self.assertEqual(first.min_token_set, 64.0)
+        self.assertEqual(first.min_partial, 75.0)
+        self.assertEqual(first.min_len_ratio, 0.50)
+
+        self.assertEqual(middle.config_id, "wts0p3_wtr0p3_wp0p4_mc78_ts72_mp86_lr0p5")
+        self.assertEqual(middle.min_composite, 78.0)
+        self.assertEqual(middle.min_token_set, 72.0)
+        self.assertEqual(middle.min_partial, 86.0)
+        self.assertEqual(middle.min_len_ratio, 0.50)
+
+        self.assertEqual(last.config_id, "wts0p9_wtr0p05_wp0p05_mc84_ts80_mp90_lr0p7")
+        self.assertEqual(last.min_composite, 84.0)
+        self.assertEqual(last.min_token_set, 80.0)
+        self.assertEqual(last.min_partial, 90.0)
+        self.assertEqual(last.min_len_ratio, 0.70)
+        self.assertTrue(all(profile.lookahead == 120 for profile in profiles))
+        self.assertTrue(
+            all(profile.selection == "earliest_acceptable" for profile in profiles)
+        )
 
     def test_large_grid_requires_explicit_allow_flag(self) -> None:
         with self.assertRaises(ValueError):

@@ -26,6 +26,8 @@ def _reference_kind_key(ref_copy: dict[str, Any]) -> str:
 def iter_materialized_references(
     ref: dict[str, Any],
 ) -> Iterator[MaterializedReference]:
+    if not isinstance(ref, dict):
+        return
     for variant in expand_reference_variants(ref):
         for materialized_ref in expand_grouped_reference(variant):
             ref_copy = dict(materialized_ref)

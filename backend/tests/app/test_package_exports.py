@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 from pathlib import Path
 
 
@@ -74,28 +75,40 @@ def test_domain_package_roots_do_not_reexport_symbols() -> None:
 
 
 def test_key_services_are_importable_from_concrete_modules() -> None:
-    from app.alignment.service import AlignmentIndexService
-    from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
-    from app.ingestion.ocr import DocumentOcrService
-    from app.ingestion.runtime import OcrRuntimeError, OcrRuntimeManager
-    from app.ingestion.statements import StatementExtractionService
-    from app.rag.embeddings import embed_query, embed_texts
-    from app.rag.indexing import RAGIndexingService
-    from app.rag.models import DocumentChunk
-    from app.rag.retrieval import RetrievalResult, RetrievalService
-    from app.selection.resolution import SelectionResolutionService
+    expected_classes = {
+        "app.alignment.service": {"AlignmentIndexService"},
+        "app.ingestion.ingest": {"DocumentIngestService"},
+        "app.ingestion.ocr": {"DocumentOcrService"},
+        "app.ingestion.runtime": {"OcrRuntimeManager"},
+        "app.ingestion.statements": {"StatementExtractionService"},
+        "app.rag.indexing": {"RAGIndexingService"},
+        "app.rag.models": {"DocumentChunk"},
+        "app.rag.retrieval": {"RetrievalResult", "RetrievalService"},
+        "app.selection.resolution": {"SelectionResolutionService"},
+    }
+    expected_exceptions = {
+        "app.ingestion.ingest": {"DocumentOcrEnqueueError"},
+        "app.ingestion.runtime": {"OcrRuntimeError"},
+    }
+    expected_functions = {
+        "app.rag.embeddings": {"embed_query", "embed_texts"},
+    }
 
-    assert AlignmentIndexService is not None
-    assert DocumentIngestService is not None
-    assert DocumentOcrEnqueueError is not None
-    assert DocumentOcrService is not None
-    assert OcrRuntimeError is not None
-    assert OcrRuntimeManager is not None
-    assert StatementExtractionService is not None
-    assert DocumentChunk is not None
-    assert RAGIndexingService is not None
-    assert RetrievalResult is not None
-    assert RetrievalService is not None
-    assert embed_query is not None
-    assert embed_texts is not None
-    assert SelectionResolutionService is not None
+    for module_name, class_names in expected_classes.items():
+        module = importlib.import_module(module_name)
+        for class_name in class_names:
+            value = getattr(module, class_name)
+            assert inspect.isclass(value), f"{module_name}.{class_name} is not a class"
+
+    for module_name, exception_names in expected_exceptions.items():
+        module = importlib.import_module(module_name)
+        for exception_name in exception_names:
+            value = getattr(module, exception_name)
+            assert inspect.isclass(value)
+            assert issubclass(value, Exception)
+
+    for module_name, function_names in expected_functions.items():
+        module = importlib.import_module(module_name)
+        for function_name in function_names:
+            value = getattr(module, function_name)
+            assert inspect.isfunction(value)

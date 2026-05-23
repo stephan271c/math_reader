@@ -23,7 +23,7 @@ from doc_processing.llm_io.model_paths import (
     llm_output_path_for_reference_audit,
     sanitize_model_name,
 )
-from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
+from ..s04_llm_inference.runner_helpers import (
     collect_source_part_files,
 )
 
