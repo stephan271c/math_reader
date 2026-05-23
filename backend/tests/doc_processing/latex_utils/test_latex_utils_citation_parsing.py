@@ -81,6 +81,20 @@ def test_extract_citation_items_combines_bracket_and_command_sources() -> None:
     ]
 
 
+def test_extract_citation_items_combines_brackets_and_commands_in_one_source() -> None:
+    assert extract_citation_items(r"See [AB12] and \cite{CD34}") == [
+        "AB12",
+        "CD34",
+    ]
+
+
+def test_extract_citation_items_ignores_cite_optional_note_brackets() -> None:
+    assert extract_citation_items(r"See [AB12] and \cite[see][Thm. 1]{CD34}") == [
+        "AB12",
+        "CD34",
+    ]
+
+
 def test_malformed_bracket_citation_groups_are_ignored_or_best_effort() -> None:
     assert parse_citation_groups("[AB12, Thm. 1.6") == []
     assert parse_citation_groups("[]") == []

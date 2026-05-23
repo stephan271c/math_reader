@@ -359,18 +359,16 @@ def extract_citation_items(raw_text: Any, citation: Any = None) -> list[str]:
     for source in (raw_text, citation):
         if not isinstance(source, str) or not source.strip():
             continue
-        command_items = parse_citation_command_items(source)
-        if command_items:
-            for raw_item in command_items:
-                _append_unique(items, seen, raw_item)
-            continue
-        groups = parse_citation_groups(source)
+        group_source = CITE_COMMAND_RE.sub("", source)
+        groups = parse_citation_groups(group_source)
         for group in groups:
             for raw_item in group.get("citation_items", []):
                 _append_unique(items, seen, raw_item)
         if not groups:
-            for raw_item in parse_pure_citation(source):
+            for raw_item in parse_pure_citation(group_source):
                 _append_unique(items, seen, raw_item)
+        for raw_item in parse_citation_command_items(source):
+            _append_unique(items, seen, raw_item)
 
     return items
 
