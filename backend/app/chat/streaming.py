@@ -36,6 +36,13 @@ AGENT_RUNTIME_STEP_METADATA_KEY = "langgraph_node"
 AGENT_RUNTIME_TOOLS_STEP = "tools"
 
 
+@dataclass(frozen=True, slots=True)
+class _ToolOutputResult:
+    status: str
+    output: Any
+    error_text: str | None = None
+
+
 @dataclass(slots=True)
 class _PersistedUiParts:
     parts: list[PersistedUiPart] = field(default_factory=list)
@@ -61,14 +68,18 @@ class _PersistedUiParts:
         )
         self.tool_part_indexes[tool_call_id] = tool_part_index
 
-    def apply_tool_output(self, tool_call_id: str, message: ToolMessage) -> None:
+    def apply_tool_output(
+        self,
+        tool_call_id: str,
+        output_result: _ToolOutputResult,
+    ) -> None:
         tool_part_index = self.tool_part_indexes.get(tool_call_id)
         matching_part = (
             self.parts[tool_part_index]
             if tool_part_index is not None and 0 <= tool_part_index < len(self.parts)
             else None
         )
-        updated_part = _persisted_tool_output_part(message, matching_part)
+        updated_part = _persisted_tool_output_part(output_result, matching_part)
         if tool_part_index is not None and updated_part is not None:
             self.parts[tool_part_index] = updated_part
 
@@ -271,9 +282,10 @@ def _handle_tool_update_message(
         return []
 
     state.completed_steps.add(tool_call_id)
-    state.persisted_ui_parts.apply_tool_output(tool_call_id, message)
+    output_result = _tool_output_result(message)
+    state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
     return [
-        _ui_sse(_stream_tool_output_chunk(tool_call_id, message)),
+        _ui_sse(_stream_tool_output_chunk(tool_call_id, output_result)),
         _ui_sse({"type": "finish-step"}),
     ]
 
@@ -595,57 +607,62 @@ def _persisted_tool_input_part(
 
 def _stream_tool_output_chunk(
     tool_call_id: str,
-    message: ToolMessage,
+    output_result: _ToolOutputResult,
 ) -> ToolOutputChunk:
-    output = _parse_tool_output(message.content)
-    tool_status = getattr(message, "status", "success")
-    if tool_status == "error":
-        error_text = (
-            output if isinstance(output, str) else _content_to_text(message.content)
-        )
+    if output_result.status == "error":
         return {
             "type": "tool-output-error",
             "toolCallId": tool_call_id,
-            "errorText": error_text,
+            "errorText": output_result.error_text or "",
         }
     return {
         "type": "tool-output-available",
         "toolCallId": tool_call_id,
-        "output": output,
+        "output": output_result.output,
     }
 
 
 def _persisted_tool_output_part(
-    message: ToolMessage,
+    output_result: _ToolOutputResult,
     matching_part: PersistedUiPart | None,
 ) -> PersistedUiPart | None:
     if matching_part is None or "toolCallId" not in matching_part:
         return None
-    return _updated_persisted_tool_part(message, matching_part)
+    return _updated_persisted_tool_part(output_result, matching_part)
 
 
 def _updated_persisted_tool_part(
-    message: ToolMessage,
+    output_result: _ToolOutputResult,
     matching_part: PersistedToolPart,
 ) -> PersistedToolPart:
-    output = _parse_tool_output(message.content)
-    tool_status = getattr(message, "status", "success")
-    if tool_status == "error":
-        error_text = (
-            output if isinstance(output, str) else _content_to_text(message.content)
-        )
+    if output_result.status == "error":
         updated_part = {
             key: value for key, value in matching_part.items() if key != "output"
         }
         updated_part["state"] = "output-error"
-        updated_part["errorText"] = error_text
+        updated_part["errorText"] = output_result.error_text or ""
     else:
         updated_part = {
             key: value for key, value in matching_part.items() if key != "errorText"
         }
         updated_part["state"] = "output-available"
-        updated_part["output"] = output
+        updated_part["output"] = output_result.output
     return cast(PersistedToolPart, updated_part)
+
+
+def _tool_output_result(message: ToolMessage) -> _ToolOutputResult:
+    output = _parse_tool_output(message.content)
+    tool_status = getattr(message, "status", "success")
+    if tool_status == "error":
+        error_text = (
+            output if isinstance(output, str) else _content_to_text(message.content)
+        )
+        return _ToolOutputResult(
+            status="error",
+            output=output,
+            error_text=error_text,
+        )
+    return _ToolOutputResult(status="success", output=output)
 
 
 def _parse_tool_output(content: object) -> Any:
@@ -662,5 +679,6 @@ def _tool_step_title(tool_name: str) -> str:
         "retrieve_project_context": "Retrieving context",
         "read_file": "Reading PDF markdown",
         "list_project_documents": "Listing documents",
+        "invalid_tool": "Tool error",
     }
     return titles.get(tool_name, f"Using {tool_name.replace('_', ' ')}")

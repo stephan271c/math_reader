@@ -4,9 +4,11 @@ import warnings
 from uuid import UUID, uuid4
 
 import pytest
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
+from langchain.tools import tool
 from langchain_litellm import ChatLiteLLM
 from litellm.utils import get_optional_params
 from sqlalchemy import select
@@ -385,10 +387,38 @@ def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) 
         "list_project_documents",
         "retrieve_project_context",
         "read_file",
+        "invalid_tool",
     }
-    assert len(captured["middleware"]) == 2
+    middleware_names = {item.__class__.__name__ for item in captured["middleware"]}
+    assert "ModelCallLimitMiddleware" in middleware_names
+    assert "ToolCallLimitMiddleware" in middleware_names
+    assert "HideSafetyToolsMiddleware" in middleware_names
+    assert "PatchToolCallsMiddleware" in middleware_names
+    assert "RepeatedToolCallMiddleware" in middleware_names
+    assert "ToolCallNameRepairMiddleware" in middleware_names
     assert captured["context_schema"] is PdfChatContext
     assert captured["name"] == "pdf_chat"
+
+
+def test_registered_tool_names_includes_middleware_tool_shapes() -> None:
+    @tool
+    def regular_tool() -> str:
+        """Return a regular tool result."""
+        return "ok"
+
+    class DictToolMiddleware(AgentMiddleware):
+        tools = [
+            {"name": "flat_dict_tool"},
+            {"function": {"name": "openai_dict_tool"}},
+            {"function": {}},
+        ]
+
+    names = pdf_chat_module._registered_tool_names(
+        tools=[regular_tool],
+        middleware=[DictToolMiddleware()],
+    )
+
+    assert names == {"regular_tool", "flat_dict_tool", "openai_dict_tool"}
 
 
 async def test_pdf_chat_agent_config_ignores_legacy_unnamespaced_thread_state() -> None:
@@ -1399,6 +1429,117 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
         for warning in caught
         if "PydanticSerializationUnexpectedValue" in str(warning.message)
     ]
+
+
+async def test_agent_allows_tool_from_custom_middleware() -> None:
+    @tool
+    def custom_lookup(query: str) -> str:
+        """Look up custom middleware data."""
+        return f"custom lookup result for {query}"
+
+    class CustomToolMiddleware(AgentMiddleware):
+        tools = [custom_lookup]
+
+    class ObservingToolChatModel(ScriptedToolChatModel):
+        def _generate(
+            self,
+            messages,
+            stop=None,
+            run_manager=None,
+            **kwargs,
+        ):
+            if self.i == 1:
+                assert any(
+                    isinstance(message, ToolMessage)
+                    and "custom lookup result for theorem" in str(message.content)
+                    for message in messages
+                )
+            return super()._generate(
+                messages,
+                stop=stop,
+                run_manager=run_manager,
+                **kwargs,
+            )
+
+    fake_model = ObservingToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "custom_lookup",
+                        "args": {"query": "theorem"},
+                        "id": "call-custom",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Observed custom lookup result."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CustomToolMiddleware()],
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use the custom lookup")]},
+        config={"configurable": {"thread_id": "custom-tool-thread"}},
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert result["messages"][-1].content == "Observed custom lookup result."
+    assert any(
+        "custom lookup result for theorem" in str(message.content)
+        for message in tool_messages
+    )
+    assert not any(message.name == "invalid_tool" for message in tool_messages)
+
+
+async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
+    @tool
+    def custom_lookup(query: str) -> str:
+        """Look up custom middleware data."""
+        return f"custom lookup result for {query}"
+
+    class CustomToolMiddleware(AgentMiddleware):
+        tools = [custom_lookup]
+
+    bound_tool_names: set[str] = set()
+
+    class RecordingToolChatModel(ScriptedToolChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs) -> Runnable:
+            del tool_choice, kwargs
+            bound_tool_names.update(
+                name
+                for tool_like in tools
+                if (name := pdf_chat_module._tool_name(tool_like)) is not None
+            )
+            return self
+
+    agent = create_pdf_chat_agent(
+        model=RecordingToolChatModel(responses=[AIMessage(content="Done.")]),
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CustomToolMiddleware()],
+    )
+
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Answer without tools")]},
+        config={"configurable": {"thread_id": "hidden-invalid-tool-thread"}},
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    assert "invalid_tool" not in bound_tool_names
+    assert {
+        "list_project_documents",
+        "retrieve_project_context",
+        "read_file",
+        "custom_lookup",
+    } <= bound_tool_names
 
 
 async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(

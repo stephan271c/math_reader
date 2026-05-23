@@ -861,6 +861,101 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     assert messages[-1]["metadata_json"]["ui_parts"][1]["state"] == "output-available"
 
 
+async def test_chat_streams_tool_error_and_persists_error_state(client, app) -> None:
+    class ToolAgent:
+        async def astream(
+            self,
+            agent_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del agent_input, config, context, stream_mode, version
+            yield {
+                "type": "updates",
+                "data": {
+                    "agent": {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "read_file",
+                                        "args": {"document_id": "doc-missing"},
+                                        "id": "call-read",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+                        ]
+                    }
+                },
+            }
+            yield {
+                "type": "updates",
+                "data": {
+                    "tools": {
+                        "messages": [
+                            ToolMessage(
+                                content="Document OCR unavailable",
+                                name="read_file",
+                                tool_call_id="call-read",
+                                status="error",
+                            )
+                        ]
+                    }
+                },
+            }
+            yield _message_stream_part("Done.")
+
+    app.state.pdf_chat_agent = ToolAgent()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Tool errors"})
+    ).json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Use a broken tool"},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "start-step",
+        "tool-input-available",
+        "tool-output-error",
+        "finish-step",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    chunks = _ui_chunks(response.text)
+    tool_output = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "tool-output-error"
+    )
+    assert tool_output["errorText"] == "Document OCR unavailable"
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    tool_part = messages[-1]["metadata_json"]["ui_parts"][1]
+    assert tool_part["state"] == "output-error"
+    assert tool_part["errorText"] == "Document OCR unavailable"
+    assert "output" not in tool_part
+
+
 async def test_step_events_ignore_stale_tool_part_index() -> None:
     persisted_ui_parts = [{"type": "step-start"}]
     events = [
@@ -928,6 +1023,47 @@ async def test_step_events_title_read_file_tool() -> None:
     )
     assert tool_input["toolName"] == "read_file"
     assert tool_input["title"] == "Reading PDF markdown"
+
+
+async def test_step_events_title_invalid_tool() -> None:
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "invalid_tool",
+                                    "args": {
+                                        "tool": "bad_tool",
+                                        "error": "Unknown tool",
+                                    },
+                                    "id": "call-invalid",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+            },
+            active_steps={},
+            active_tool_part_indexes={},
+            completed_steps=set(),
+            persisted_ui_parts=[],
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    tool_input = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
+    )
+    assert tool_input["toolName"] == "invalid_tool"
+    assert tool_input["title"] == "Tool error"
 
 
 async def test_langchain_chat_agent_streams_model_token_deltas(client, app) -> None:
