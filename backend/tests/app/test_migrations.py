@@ -30,6 +30,8 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "chat_messages",
         "document_chat_anchors",
         "document_alignment_pages",
+        "document_statements",
+        "document_statement_labels",
     }.issubset(tables)
     project_columns = {column["name"] for column in inspector.get_columns("projects")}
     assert "description" not in project_columns
@@ -86,6 +88,54 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "ix_document_alignment_pages_document_id",
         "ix_document_alignment_pages_document_page",
     }.issubset(alignment_page_indexes)
+    statement_columns = {
+        column["name"] for column in inspector.get_columns("document_statements")
+    }
+    assert {
+        "document_id",
+        "statement_index",
+        "statement_text",
+        "document_start_offset",
+        "document_end_offset",
+        "references_json",
+        "used_by_json",
+        "source_resolved_statements_sha256",
+    }.issubset(statement_columns)
+    statement_indexes = {
+        index["name"] for index in inspector.get_indexes("document_statements")
+    }
+    assert {
+        "ix_document_statements_document_id",
+        "ix_document_statements_document_statement_index",
+        "ix_document_statements_author_label",
+        "ix_document_statements_system_number",
+        "ix_document_statements_document_offsets",
+    }.issubset(statement_indexes)
+    statement_unique_constraints = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints("document_statements")
+    }
+    assert (
+        "uq_document_statements_document_statement_index"
+        in statement_unique_constraints
+    )
+    label_columns = {
+        column["name"] for column in inspector.get_columns("document_statement_labels")
+    }
+    assert {
+        "document_statement_id",
+        "document_id",
+        "label_kind",
+        "normalized_type",
+        "normalized_label",
+    }.issubset(label_columns)
+    label_indexes = {
+        index["name"] for index in inspector.get_indexes("document_statement_labels")
+    }
+    assert {
+        "ix_document_statement_labels_lookup",
+        "ix_document_statement_labels_statement_id",
+    }.issubset(label_indexes)
 
 
 def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:

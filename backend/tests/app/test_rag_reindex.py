@@ -7,6 +7,7 @@ import pytest
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag import reindex
+from app.statement_index.repository import StatementIndexRepository
 
 
 def test_reindex_parser_requires_target(capsys) -> None:
@@ -44,7 +45,7 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
     monkeypatch,
 ) -> None:
     indexable_id = uuid4()
-    missing_resolved_id = uuid4()
+    stale_artifact_only_id = uuid4()
     no_artifact_id = uuid4()
     enqueued = []
 
@@ -61,9 +62,9 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                     status=DocumentStatus.indexed,
                 ),
                 Document(
-                    id=missing_resolved_id,
-                    title="Missing resolved",
-                    original_filename="missing.pdf",
+                    id=stale_artifact_only_id,
+                    title="Stale artifact only",
+                    original_filename="stale.pdf",
                     content_type="application/pdf",
                     file_size=10,
                     checksum_sha256="b" * 64,
@@ -82,15 +83,24 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                     document_id=indexable_id,
                     ocr_markdown="markdown",
                     ocr_blocks_json={"pages": []},
-                    resolved_statements_json={"statements": []},
-                ),
-                DocumentArtifact(
-                    document_id=missing_resolved_id,
-                    ocr_markdown="markdown",
-                    ocr_blocks_json={"pages": []},
                     resolved_statements_json=None,
                 ),
+                DocumentArtifact(
+                    document_id=stale_artifact_only_id,
+                    ocr_markdown="markdown",
+                    ocr_blocks_json={"pages": []},
+                    resolved_statements_json={
+                        "statements": [{"index": 0, "statement": "Stale."}]
+                    },
+                ),
             ]
+        )
+        await session.flush()
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=indexable_id,
+            resolved_statements_json={
+                "statements": [{"index": 0, "statement": "Current row."}]
+            },
         )
         await session.commit()
 

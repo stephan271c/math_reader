@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import hashlib
 import json
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -19,6 +19,9 @@ from app.documents.models import (
 )
 from app.documents.enums import DocumentStatus
 from app.projects.models import ProjectDocument
+from app.rag.models import DocumentChunk
+from app.statement_index.repository import StatementIndexRepository
+from app.utils.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
 
 
@@ -162,10 +165,19 @@ class DocumentsRepository:
         artifact = await self.get_or_create_artifact(document_id)
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
+        artifact.resolved_statements_json = None
+        artifact.statement_highlights_json = None
+        artifact.rag_manifest_json = None
         artifact.selection_alignment_json = None
         set_artifact_source_hashes(artifact)
         artifact.artifact_version += 1
         document.status = status
+        await StatementIndexRepository(self.session).delete_for_document(
+            document_id=document_id
+        )
+        await self.session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
         await self.delete_alignment_pages(document_id=document_id)
         await self.session.flush()
         await self.session.refresh(document)
@@ -330,10 +342,22 @@ class DocumentsRepository:
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
 
+        sanitized_resolved_statements_json = strip_nul_chars(resolved_statements_json)
+        if not isinstance(sanitized_resolved_statements_json, dict):
+            raise ValueError("Resolved statements JSON must be a dictionary.")
+        sanitized_resolved_statements_json = cast(
+            dict[str, Any],
+            sanitized_resolved_statements_json,
+        )
+
         artifact = await self.get_or_create_artifact(document_id)
-        artifact.resolved_statements_json = resolved_statements_json
+        artifact.resolved_statements_json = sanitized_resolved_statements_json
         artifact.statement_highlights_json = None
         artifact.artifact_version += 1
+        await StatementIndexRepository(self.session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=sanitized_resolved_statements_json,
+        )
         document.status = status
         await self.session.flush()
         await self.session.refresh(document)

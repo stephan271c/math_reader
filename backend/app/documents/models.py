@@ -16,6 +16,7 @@ from app.documents.enums import DocumentStatus
 if TYPE_CHECKING:
     from app.projects.models import ProjectDocument
     from app.rag.models import DocumentChunk
+    from app.statement_index.models import DocumentStatement
 
 
 class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -53,6 +54,10 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
     )
     chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
+    statements: Mapped[list["DocumentStatement"]] = relationship(
         back_populates="document",
         cascade="all, delete-orphan",
     )

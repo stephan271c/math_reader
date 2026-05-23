@@ -9,6 +9,7 @@ from app.documents.enums import DocumentStatus
 from app.rag.embeddings import embed_texts
 from app.rag.repository import RAGRepository
 from app.documents.repository import DocumentsRepository
+from app.statement_index.service import StatementIndexService
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
@@ -31,7 +32,10 @@ class RAGIndexingService:
                 raise ValueError(
                     f"Document {document_id} does not have OCR markdown available."
                 )
-            if document.artifact.resolved_statements_json is None:
+            resolved_payload = await StatementIndexService(
+                session
+            ).get_resolved_payload(document_id=document_id)
+            if not resolved_payload["statements"]:
                 raise ValueError(
                     f"Document {document_id} does not have resolved statements available."
                 )
@@ -43,7 +47,7 @@ class RAGIndexingService:
             result = run_rag_chunking(
                 document_id=str(document_id),
                 markdown_text=document.artifact.ocr_markdown,
-                resolved_payload=document.artifact.resolved_statements_json,
+                resolved_payload=resolved_payload,
                 ocr_blocks=document.artifact.ocr_blocks_json,
                 source_pdf=document.artifact.source_pdf,
                 config=config,

@@ -12,6 +12,7 @@ from app.db.session import get_session_factory
 from app.documents.models import Document, DocumentArtifact
 from app.rag.indexing import RAGIndexingService
 from app.rag.tasks import enqueue_document_rag
+from app.statement_index.models import DocumentStatement
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 
 
@@ -30,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Regenerate RAG data for documents with OCR markdown, OCR blocks, "
-            "and resolved statements."
+            "and statement index rows."
         ),
     )
     parser.add_argument(
@@ -46,27 +47,17 @@ async def list_indexable_document_ids(
 ) -> list[UUID]:
     async with session_factory() as session:
         rows = await session.execute(
-            select(
-                Document.id,
-                DocumentArtifact.ocr_markdown,
-                DocumentArtifact.ocr_blocks_json,
-                DocumentArtifact.resolved_statements_json,
-            )
+            select(Document.id)
             .join(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .join(DocumentStatement, DocumentStatement.document_id == Document.id)
+            .where(
+                DocumentArtifact.ocr_markdown.is_not(None),
+                DocumentArtifact.ocr_blocks_json.is_not(None),
+            )
+            .group_by(Document.id, Document.created_at)
             .order_by(Document.created_at.asc())
         )
-        return [
-            UUID(str(document_id))
-            for (
-                document_id,
-                ocr_markdown,
-                ocr_blocks_json,
-                resolved_statements_json,
-            ) in rows.all()
-            if ocr_markdown is not None
-            and ocr_blocks_json is not None
-            and resolved_statements_json is not None
-        ]
+        return [UUID(str(document_id)) for document_id in rows.scalars().all()]
 
 
 async def reindex_documents(

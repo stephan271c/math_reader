@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+from argparse import Namespace
+import hashlib
+import json
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import func, select
+
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.reindex import (
+    list_legacy_artifact_json_document_ids,
+    run as run_statement_reindex,
+)
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.service import StatementIndexService
+from app.utils.sanitization import strip_nul_chars
+
+
+def _canonical_json_sha256(payload: Any) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+async def _seed_document(
+    session_factory,
+    *,
+    document_id,
+    resolved_statements: dict | None = None,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            id=document_id,
+            title="Doc",
+            original_filename="doc.pdf",
+            content_type="application/pdf",
+            file_size=15,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            ocr_markdown="Lemma 1. A.\n\nTheorem 2. By Lemma 1, B.",
+            ocr_blocks_json={"pages": []},
+            resolved_statements_json=resolved_statements,
+        )
+        session.add(document)
+        session.add(artifact)
+        await session.commit()
+
+
+def _resolved_payload() -> dict:
+    return {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "system_number": "1",
+                "statement": "Lemma 1. A.",
+                "proof": "Proof of Lemma 1.",
+                "part_file": "chunk_001.json",
+                "part_statement_index": 0,
+                "source_chunk": "chunk_001",
+                "source_offsets": {"start": 0, "end": 11},
+                "document_offsets": {"start": 0, "end": 11},
+                "highlight_regions": [{"page": 0}],
+                "line_regions": [{"page": 0, "line": 1}],
+                "equations": ["1.1"],
+                "references": [],
+                "used_by": [
+                    {
+                        "statement_index": 1,
+                        "references": [{"raw": "Lemma 1", "kind": "absolute"}],
+                    }
+                ],
+                "programmatic_references": [],
+                "reference_audit": {"structured_reference_total": 0},
+            },
+            {
+                "index": 1,
+                "type": "Theorem",
+                "author_label": "2",
+                "system_number": "2",
+                "statement": "Theorem 2. By Lemma 1, B.",
+                "document_offsets": {"start": 13, "end": 39},
+                "references": [
+                    {
+                        "raw": "Lemma 1",
+                        "kind": "absolute",
+                        "resolved_index": 0,
+                        "resolved_type": "Lemma",
+                    }
+                ],
+                "used_by": [],
+            },
+        ],
+        "summary": {"statements_total": 2},
+    }
+
+
+async def test_statement_index_replace_and_query_methods(session_factory) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=_resolved_payload(),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        lemma = await service.get_statement(document_id=document_id, statement_index=0)
+        assert lemma is not None
+        assert lemma.statement_text == "Lemma 1. A."
+        assert lemma.proof_text == "Proof of Lemma 1."
+        assert lemma.document_offsets == {"start": 0, "end": 11}
+        assert lemma.highlight_regions == [{"page": 0}]
+        assert lemma.line_regions == [{"page": 0, "line": 1}]
+        assert lemma.equations == ["1.1"]
+        assert lemma.used_by[0]["statement_index"] == 1
+
+        by_label = await service.find_by_label(
+            document_id=document_id,
+            statement_type="lemma",
+            label="1",
+        )
+        assert [item.statement_index for item in by_label] == [0]
+
+        overlapping = await service.find_overlapping_offsets(
+            document_id=document_id,
+            start=5,
+            end=20,
+        )
+        assert [item.statement_index for item in overlapping] == [0, 1]
+
+        listed = await service.list_by_document(document_id=document_id)
+        assert [item.statement_index for item in listed] == [0, 1]
+
+        resolved_payload = await service.get_resolved_payload(document_id=document_id)
+        assert resolved_payload["statements"][0] == {
+            "index": 0,
+            "type": "Lemma",
+            "author_label": "1",
+            "system_number": "1",
+            "statement": "Lemma 1. A.",
+            "proof": "Proof of Lemma 1.",
+            "part_file": "chunk_001.json",
+            "part_statement_index": 0,
+            "source_chunk": "chunk_001",
+            "source_offsets": {"start": 0, "end": 11},
+            "document_offsets": {"start": 0, "end": 11},
+            "highlight_regions": [{"page": 0}],
+            "line_regions": [{"page": 0, "line": 1}],
+            "equations": ["1.1"],
+            "references": [],
+            "used_by": [
+                {
+                    "statement_index": 1,
+                    "references": [{"raw": "Lemma 1", "kind": "absolute"}],
+                }
+            ],
+            "programmatic_references": [],
+            "reference_audit": {"structured_reference_total": 0},
+        }
+
+
+async def test_statement_index_replacement_is_idempotent_and_dedupes_label_results(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        payload = _resolved_payload()
+        await repository.replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=payload,
+        )
+        await repository.replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=payload,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
+        label_count = await session.scalar(
+            select(func.count()).select_from(DocumentStatementLabel)
+        )
+        assert statement_count == 2
+        assert label_count == 4
+
+        by_label = await StatementIndexService(session).find_by_label(
+            document_id=document_id,
+            statement_type="Lemma",
+            label="1",
+        )
+        assert [item.statement_index for item in by_label] == [0]
+
+
+async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1\x00",
+                "statement": "A\x00 statement.",
+                "references": [{"raw": "Bad\x00 ref"}],
+            }
+        ]
+    }
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=payload,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        row = await session.scalar(select(DocumentStatement))
+        assert row is not None
+        assert row.author_label == "1"
+        assert row.statement_text == "A statement."
+        assert row.references_json == [{"raw": "Bad ref"}]
+
+
+async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "A\x00 statement.",
+                "references": [{"raw": "Bad\x00 ref"}],
+                "used_by": [{"note": "Used\x00 later"}],
+            }
+        ],
+        "summary": {"note": "bad\x00char"},
+    }
+    sanitized_payload = strip_nul_chars(payload)
+    assert isinstance(sanitized_payload, dict)
+    expected_hash = _canonical_json_sha256(sanitized_payload)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=payload,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        assert row is not None
+        original_hash = row.source_resolved_statements_sha256
+        assert original_hash == expected_hash
+        assert row.statement_text == "A statement."
+        assert row.references_json == [{"raw": "Bad ref"}]
+        assert row.used_by_json == [{"note": "Used later"}]
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=sanitized_payload,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        assert row is not None
+        assert row.source_resolved_statements_sha256 == original_hash
+        assert row.source_resolved_statements_sha256 == expected_hash
+
+
+async def test_statement_index_rows_are_deleted_with_document(session_factory) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=_resolved_payload(),
+        )
+        document = await session.get(Document, document_id)
+        assert document is not None
+        await session.delete(document)
+        await session.commit()
+
+    async with session_factory() as session:
+        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
+        label_count = await session.scalar(
+            select(func.count()).select_from(DocumentStatementLabel)
+        )
+        assert statement_count == 0
+        assert label_count == 0
+
+
+async def test_statement_index_legacy_import_cli_requires_explicit_flag(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        resolved_statements=_resolved_payload(),
+    )
+
+    args = Namespace(
+        document_id=document_id,
+        all_with_legacy_artifact_json=False,
+        import_legacy_artifact_json=False,
+    )
+    assert await run_statement_reindex(args, session_factory=session_factory) == 2
+
+    async with session_factory() as session:
+        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
+        assert statement_count == 0
+
+
+async def test_statement_index_legacy_import_cli_is_idempotent(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    ignored_document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        resolved_statements=_resolved_payload(),
+    )
+    await _seed_document(
+        session_factory,
+        document_id=ignored_document_id,
+        resolved_statements=None,
+    )
+
+    indexable = await list_legacy_artifact_json_document_ids(session_factory)
+    assert indexable == [document_id]
+
+    args = Namespace(
+        document_id=None,
+        all_with_legacy_artifact_json=True,
+        import_legacy_artifact_json=True,
+    )
+    assert await run_statement_reindex(args, session_factory=session_factory) == 0
+    assert await run_statement_reindex(args, session_factory=session_factory) == 0
+
+    async with session_factory() as session:
+        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
+        assert statement_count == 2
+
+    single_args = Namespace(
+        document_id=document_id,
+        all_with_legacy_artifact_json=False,
+        import_legacy_artifact_json=True,
+    )
+    assert (
+        await run_statement_reindex(single_args, session_factory=session_factory) == 0
+    )
+
+    async with session_factory() as session:
+        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
+        assert statement_count == 2

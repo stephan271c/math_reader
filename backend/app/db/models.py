@@ -9,6 +9,7 @@ from app.documents.models import (
 )
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 
 __all__ = [
     "ChatMessage",
@@ -18,6 +19,8 @@ __all__ = [
     "DocumentArtifact",
     "DocumentChatAnchor",
     "DocumentChunk",
+    "DocumentStatement",
+    "DocumentStatementLabel",
     "Project",
     "ProjectDocument",
 ]

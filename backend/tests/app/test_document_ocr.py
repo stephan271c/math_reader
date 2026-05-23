@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from argparse import Namespace
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -8,6 +9,10 @@ from sqlalchemy import select
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from app.ingestion.ocr import DocumentOcrService
+from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement
+from app.statement_index.reindex import run as run_statement_reindex
+from app.statement_index.repository import StatementIndexRepository
 
 
 class _FakeRuntimeManager:
@@ -96,6 +101,74 @@ async def test_document_ocr_service_persists_results(
         }
 
     assert runtime_manager.calls == 1
+
+
+async def test_document_ocr_service_clears_stale_statement_index(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.resolved_statements_json = {
+            "statements": [{"index": 0, "statement": "Stale statement."}]
+        }
+        artifact.statement_highlights_json = [{"text": "stale highlight"}]
+        artifact.rag_manifest_json = {"chunk_count": 1}
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Stale chunk.",
+            )
+        )
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=artifact.resolved_statements_json,
+        )
+        await session.commit()
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    await service.process_document(document_id)
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.resolved_statements_json is None
+        assert artifact.statement_highlights_json is None
+        assert artifact.rag_manifest_json is None
+        statement = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        assert statement is None
+        assert chunk is None
+
+    args = Namespace(
+        document_id=document_id,
+        all_with_legacy_artifact_json=False,
+        import_legacy_artifact_json=True,
+    )
+    assert await run_statement_reindex(args, session_factory=session_factory) == 0
+
+    async with session_factory() as session:
+        statement = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        assert statement is None
 
 
 async def test_document_ocr_service_marks_document_failed_on_exception(
