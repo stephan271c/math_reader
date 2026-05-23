@@ -20,6 +20,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.repository import set_artifact_source_hashes
 from app.projects.models import Project, ProjectDocument
+from app.projects.repository import ProjectsRepository
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
@@ -376,6 +377,59 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
     assert [message.role for message in messages] == [ChatMessageRole.human]
+
+
+async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    list_document_calls = 0
+    original_list_documents = ProjectsRepository.list_documents
+
+    async def counted_list_documents(
+        self: ProjectsRepository,
+        project_id: UUID,
+    ) -> list[Document]:
+        nonlocal list_document_calls
+        list_document_calls += 1
+        return await original_list_documents(self, project_id)
+
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_documents",
+        counted_list_documents,
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 6,
+                    "page_number": 7,
+                },
+            ),
+        )
+
+    assert list_document_calls == 1
+    assert prepared.context["contextBaseline"]["projectDocumentIds"] == [
+        str(document_id)
+    ]
+    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
+        "document_id": str(document_id),
+        "page_index": 6,
+        "page_number": 7,
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
+    }
 
 
 async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(

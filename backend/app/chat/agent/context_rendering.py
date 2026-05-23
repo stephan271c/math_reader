@@ -30,7 +30,9 @@ def build_project_documents_context(
     current_document_id: str | None,
 ) -> ProjectDocumentsContext:
     items = [
-        _project_document_item(document, current_document_id=current_document_id)
+        build_project_document_context_item(
+            document, current_document_id=current_document_id
+        )
         for document in _ordered_documents(
             documents,
             current_document_id=current_document_id,
@@ -203,7 +205,7 @@ def _clean_text(value: str | None) -> str | None:
     return stripped or None
 
 
-def _project_document_item(
+def build_project_document_context_item(
     document: Document,
     *,
     current_document_id: str | None,
@@ -246,6 +248,7 @@ def _ordered_documents(
 __all__ = [
     "MAX_PROJECT_DOCUMENT_CONTEXT_CHARS",
     "MAX_PROJECT_DOCUMENT_ENTRIES",
+    "build_project_document_context_item",
     "build_project_documents_context",
     "render_initial_reading_position_context",
     "render_project_document_added_context",

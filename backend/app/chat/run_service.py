@@ -17,7 +17,10 @@ from app.chat.agent.generated_context import (
     current_pdf_page_from_context_message,
     current_pdf_from_context_message,
 )
-from app.chat.agent.context_rendering import build_project_documents_context
+from app.chat.agent.context_rendering import (
+    build_project_document_context_item,
+    build_project_documents_context,
+)
 from app.chat.agent.page_context import (
     current_page_context_key,
     resolve_current_page_context,
@@ -35,18 +38,8 @@ from app.chat.agent.types import (
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.documents.models import Document
 from app.projects.repository import ProjectsRepository
-
-OCR_READY_STATUSES = {
-    "ocr_ready",
-    "statements_pending",
-    "statements_ready",
-    "indexing_pending",
-    "chunks_pending",
-    "indexed",
-    "indexing_failed",
-    "statement_failed",
-}
 
 
 @dataclass(slots=True)
@@ -85,6 +78,20 @@ class _LoadedThread:
     project_id: UUID
 
 
+@dataclass(slots=True)
+class _ProjectDocumentLoader:
+    session: AsyncSession
+    project_id: UUID
+    _documents: list[Document] | None = None
+
+    async def list(self) -> list[Document]:
+        if self._documents is None:
+            self._documents = await ProjectsRepository(self.session).list_documents(
+                self.project_id
+            )
+        return self._documents
+
+
 class ChatRunService:
     """Prepare chat runs before streaming starts.
 
@@ -105,6 +112,10 @@ class ChatRunService:
         payload: ChatRunRequest,
     ) -> PreparedChatRun:
         loaded = await _load_thread(self.repository, thread_id)
+        document_loader = _ProjectDocumentLoader(
+            session=self.session,
+            project_id=loaded.project_id,
+        )
         _ensure_thread_title(loaded.thread, payload.message)
 
         human_message_id = payload.message_id or uuid4()
@@ -115,22 +126,21 @@ class ChatRunService:
             session=self.session,
             project_id=loaded.project_id,
             payload=payload,
+            document_loader=document_loader,
         )
         current_pdf = _current_pdf_with_page(current_pdf, current_page)
         baseline = await _ensure_context_baseline(
-            session=self.session,
             thread=loaded.thread,
-            project_id=loaded.project_id,
             current_pdf=current_pdf,
             current_page=current_page,
+            document_loader=document_loader,
         )
         project_documents = baseline.get("projectDocuments")
         project_documents_added = await _project_documents_added(
-            session=self.session,
-            project_id=loaded.project_id,
             baseline=baseline,
             messages=messages,
             human_message_id=human_message_id,
+            document_loader=document_loader,
         )
         context_messages = build_turn_generated_context(
             human_message_id=human_message_id,
@@ -148,6 +158,7 @@ class ChatRunService:
             human_message_id=human_message_id,
             turn_id=turn_id,
             context_messages=context_messages,
+            existing_messages=messages,
         )
         await self.repository.create_message(
             thread_id=thread_id,
@@ -190,6 +201,10 @@ class ChatRunService:
         payload: ChatRerunRequest,
     ) -> PreparedChatRun:
         loaded = await _load_thread(self.repository, thread_id)
+        document_loader = _ProjectDocumentLoader(
+            session=self.session,
+            project_id=loaded.project_id,
+        )
         messages = await self.repository.list_messages(thread_id)
         assistant_message = _require_latest_assistant_message(
             messages, assistant_message_id
@@ -233,14 +248,14 @@ class ChatRunService:
             payload=payload,
             messages=messages,
             human_message_id=human_message_id,
+            document_loader=document_loader,
         )
         current_pdf = _current_pdf_with_page(current_pdf, current_page)
         baseline = await _ensure_context_baseline(
-            session=self.session,
             thread=loaded.thread,
-            project_id=loaded.project_id,
             current_pdf=current_pdf,
             current_page=current_page,
+            document_loader=document_loader,
         )
         project_documents = baseline.get("projectDocuments")
         await self.session.commit()
@@ -297,6 +312,10 @@ class ChatRunService:
         payload: ChatEditRequest,
     ) -> PreparedChatRun:
         loaded = await _load_thread(self.repository, thread_id)
+        document_loader = _ProjectDocumentLoader(
+            session=self.session,
+            project_id=loaded.project_id,
+        )
         messages = await self.repository.list_messages(thread_id)
         human_message = _require_latest_human_message(messages, human_message_id)
 
@@ -332,14 +351,14 @@ class ChatRunService:
             payload=payload,
             messages=messages,
             human_message_id=human_message_id,
+            document_loader=document_loader,
         )
         current_pdf = _current_pdf_with_page(current_pdf, current_page)
         baseline = await _ensure_context_baseline(
-            session=self.session,
             thread=loaded.thread,
-            project_id=loaded.project_id,
             current_pdf=current_pdf,
             current_page=current_page,
+            document_loader=document_loader,
         )
         project_documents = baseline.get("projectDocuments")
         await self.session.commit()
@@ -420,7 +439,12 @@ async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThr
 
 
 async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedThread:
-    thread = await require_thread(repository, thread_id)
+    thread = await repository.get_thread_basic(thread_id)
+    if thread is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Thread not found.",
+        )
     return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
 
 
@@ -488,18 +512,17 @@ def _chat_context(
 
 async def _ensure_context_baseline(
     *,
-    session: AsyncSession,
     thread: ChatThread,
-    project_id: UUID,
     current_pdf: CurrentPdfContext,
     current_page: CurrentPdfPageContext | None,
+    document_loader: _ProjectDocumentLoader,
 ) -> PdfChatContextBaseline:
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     existing = metadata.get("context_baseline")
     if isinstance(existing, dict):
         return cast(PdfChatContextBaseline, existing)
 
-    documents = await ProjectsRepository(session).list_documents(project_id)
+    documents = await document_loader.list()
     baseline: PdfChatContextBaseline = {
         "projectDocuments": build_project_documents_context(
             documents=documents,
@@ -510,7 +533,7 @@ async def _ensure_context_baseline(
         "initialCurrentPdfPage": current_page,
     }
     thread.metadata_json = {**metadata, "context_baseline": baseline}
-    await session.flush()
+    await document_loader.session.flush()
     return baseline
 
 
@@ -519,6 +542,7 @@ async def _current_page_from_payload(
     session: AsyncSession,
     project_id: UUID,
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+    document_loader: _ProjectDocumentLoader,
 ) -> CurrentPdfPageContext | None:
     if payload.currentPdfPage is None:
         return None
@@ -527,6 +551,7 @@ async def _current_page_from_payload(
             session=session,
             project_id=project_id,
             page=payload.currentPdfPage,
+            project_documents=await document_loader.list(),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -542,12 +567,14 @@ async def _current_page_for_turn(
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
     messages: list[ChatMessage],
     human_message_id: UUID,
+    document_loader: _ProjectDocumentLoader,
 ) -> CurrentPdfPageContext | None:
     if "currentPdfPage" in payload.model_fields_set:
         return await _current_page_from_payload(
             session=session,
             project_id=project_id,
             payload=payload,
+            document_loader=document_loader,
         )
     return _current_page_from_existing_context(messages, human_message_id)
 
@@ -566,11 +593,10 @@ def _current_pdf_with_page(
 
 async def _project_documents_added(
     *,
-    session: AsyncSession,
-    project_id: UUID,
     baseline: PdfChatContextBaseline,
     messages: list[ChatMessage],
     human_message_id: UUID,
+    document_loader: _ProjectDocumentLoader,
 ) -> tuple[ProjectDocumentContextItem, ...]:
     baseline_ids = set(baseline.get("projectDocumentIds") or [])
     if not baseline_ids:
@@ -581,23 +607,14 @@ async def _project_documents_added(
             else set()
         )
     added_ids = _project_document_added_ids(messages, exclude_human_id=human_message_id)
-    documents = await ProjectsRepository(session).list_documents(project_id)
+    documents = await document_loader.list()
     drafts: list[ProjectDocumentContextItem] = []
     for document in documents:
         document_id = str(document.id)
         if document_id in baseline_ids or document_id in added_ids:
             continue
         drafts.append(
-            {
-                "id": document_id,
-                "title": document.title,
-                "status": document.status.value,
-                "has_ocr": bool(
-                    document.artifact and document.artifact.ocr_markdown_sha256
-                )
-                or document.status.value in OCR_READY_STATUSES,
-                "is_current": False,
-            }
+            build_project_document_context_item(document, current_document_id=None)
         )
     return tuple(drafts)
 

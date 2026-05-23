@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Literal
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.agent.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
+from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 
@@ -29,11 +31,16 @@ async def resolve_current_page_context(
     session: AsyncSession,
     project_id: UUID,
     page: CurrentPdfPageInput | None,
+    project_documents: Sequence[Document] | None = None,
 ) -> CurrentPdfPageContext | None:
     if page is None:
         return None
 
-    documents = await ProjectsRepository(session).list_documents(project_id)
+    documents = (
+        project_documents
+        if project_documents is not None
+        else await ProjectsRepository(session).list_documents(project_id)
+    )
     document = next(
         (item for item in documents if UUID(str(item.id)) == page.document_id),
         None,

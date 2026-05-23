@@ -53,6 +53,9 @@ class ChatRepository:
         )
         return result
 
+    async def get_thread_basic(self, thread_id: UUID) -> ChatThread | None:
+        return await self.session.get(ChatThread, thread_id)
+
     async def update_thread(
         self,
         thread: ChatThread,
@@ -163,8 +166,13 @@ class ChatRepository:
         human_message_id: UUID,
         turn_id: UUID,
         context_messages: Sequence[GeneratedContextMessageDraft],
+        existing_messages: Sequence[ChatMessage] | None = None,
     ) -> None:
-        messages = await self.list_messages(thread_id)
+        messages = (
+            existing_messages
+            if existing_messages is not None
+            else await self.list_messages(thread_id)
+        )
         previous_context_messages = [
             message
             for message in messages
