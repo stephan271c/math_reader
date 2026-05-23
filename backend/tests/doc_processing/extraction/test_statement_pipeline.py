@@ -51,6 +51,8 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
         [
             "# Section",
             "Lemma 1. Every compact space is bounded.",
+            "Lemma 1. Every compact Hausdorff space is normal.",
+            "Lemma 3. Every finite cover has a subcover.",
             "Theorem 2. By Lemma 1, the claim follows.",
         ]
     )
@@ -71,8 +73,39 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
                     "system_number": "2",
                     "statement": "Theorem 2. By Lemma 1, the claim follows.",
                     "references": [
-                        {"raw": "Lemma 1", "kind": "absolute", "target": "1"}
+                        {"raw": "Lemma 1", "kind": "absolute", "target": "1"},
+                        {
+                            "raw": "Lemma 3",
+                            "kind": "absolute",
+                            "target": "3",
+                        },
+                        {
+                            "raw": "Lemma 99",
+                            "kind": "absolute",
+                            "target": "99",
+                        },
+                        {
+                            "raw": "Injected out-of-range",
+                            "kind": "semantic",
+                            "resolved_index": 99,
+                        },
                     ],
+                    "equations": [],
+                },
+                {
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "system_number": "1b",
+                    "statement": "Lemma 1. Every compact Hausdorff space is normal.",
+                    "references": [],
+                    "equations": [],
+                },
+                {
+                    "type": "Lemma",
+                    "author_label": "3",
+                    "system_number": "3",
+                    "statement": "Lemma 3. Every finite cover has a subcover.",
+                    "references": [],
                     "equations": [],
                 },
             ]
@@ -88,6 +121,34 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     )
 
     statements = result["resolved_statements"]["statements"]
-    assert statements[0]["used_by"][0]["statement_index"] == 1
-    assert statements[0]["used_by"][0]["references"][0]["raw"] == "Lemma 1"
-    assert statements[1]["used_by"] == []
+    lemma_one, theorem, duplicate_lemma_one, lemma_three = statements
+
+    assert lemma_one["used_by"] == []
+    assert duplicate_lemma_one["used_by"] == []
+    assert theorem["used_by"] == []
+    assert lemma_three["used_by"] == [
+        {
+            "statement_index": 1,
+            "part_file": "chunk_001.json",
+            "part_statement_index": 1,
+            "references": [
+                {
+                    "raw": "Lemma 3",
+                    "kind": "absolute",
+                    "resolved_type": "Lemma",
+                    "resolution_method": "absolute_target_registry",
+                    "resolution_confidence": "high",
+                }
+            ],
+        }
+    ]
+    assert [ref["raw"] for ref in theorem["references"]] == [
+        "Lemma 1",
+        "Lemma 3",
+        "Lemma 99",
+        "Injected out-of-range",
+    ]
+    assert (
+        theorem["references"][0]["resolution_method"] == "absolute_ambiguous_candidates"
+    )
+    assert theorem["references"][2]["resolution_method"] == "absolute_not_found"

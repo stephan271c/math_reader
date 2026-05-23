@@ -16,18 +16,104 @@ from pathlib import Path
 
 from project_paths import DATA_ROOT
 
-# Import parsing helpers from extract_statements
-from .extract_statements_from_tex import parse_statements
+from .extract_statements_from_tex import (
+    _dedupe_statement_rows,
+    discover_statement_environments,
+    normalize_latex_structure_aliases,
+    parse_statements,
+)
 
 
-def count_environments_in_tex(tex_content: str, tex_file: Path) -> dict[str, int]:
+def count_environments_in_tex(
+    tex_content: str,
+    tex_file: Path,
+    *,
+    normalized_content: str | None = None,
+    source_file_rel: str | None = None,
+    statement_env_names: list[str] | None = None,
+    statement_env_to_type: dict[str, str] | None = None,
+) -> dict[str, int]:
     """Count parser-extractable statement environments in TeX content."""
     counts: dict[str, int] = {}
-    for statement in parse_statements(tex_content, tex_file):
+    for statement in parse_statements(
+        tex_content,
+        tex_file,
+        normalized_content=normalized_content,
+        source_file_rel=source_file_rel,
+        statement_env_names=statement_env_names,
+        statement_env_to_type=statement_env_to_type,
+    ):
         env_name = statement["type"]
         counts[env_name] = counts.get(env_name, 0) + 1
 
     return counts
+
+
+def count_source_statements(source_dir: Path) -> dict[str, int]:
+    """Count statements from a source tree using the extractor's environment setup."""
+    statements = extract_source_statements(source_dir)
+
+    counts: dict[str, int] = {}
+    for statement in statements:
+        env_name = statement["type"]
+        counts[env_name] = counts.get(env_name, 0) + 1
+    return counts
+
+
+def extract_source_statements(source_dir: Path) -> list[dict]:
+    """Extract statement records from a source tree using production setup."""
+    tex_files = sorted(source_dir.rglob("*.tex"))
+    raw_tex_contents: dict[Path, str] = {}
+    tex_contents_by_rel_path: dict[str, str] = {}
+
+    for tex_file in tex_files:
+        raw_content = tex_file.read_text(encoding="utf-8", errors="replace")
+        source_file_rel = tex_file.relative_to(source_dir).as_posix()
+        raw_tex_contents[tex_file] = raw_content
+        tex_contents_by_rel_path[source_file_rel] = raw_content
+
+    statement_env_names, statement_env_to_type = discover_statement_environments(
+        tex_contents_by_rel_path
+    )
+
+    statements: list[dict] = []
+    for tex_file in tex_files:
+        source_file_rel = tex_file.relative_to(source_dir).as_posix()
+        raw_content = raw_tex_contents[tex_file]
+        normalized_content = normalize_latex_structure_aliases(
+            raw_content,
+            statement_env_names,
+        )
+        statements.extend(
+            parse_statements(
+                raw_content,
+                tex_file,
+                normalized_content=normalized_content,
+                source_file_rel=source_file_rel,
+                statement_env_names=statement_env_names,
+                statement_env_to_type=statement_env_to_type,
+            )
+        )
+
+    if len(tex_files) > 1:
+        statements, _ = _dedupe_statement_rows(statements)
+    return statements
+
+
+def _statement_diagnostic(statement: dict) -> dict:
+    return {
+        "type": statement.get("type"),
+        "label": statement.get("label"),
+        "statement": statement.get("statement"),
+        "source_file_rel": statement.get("source_file_rel"),
+        "line_number": statement.get("line_number"),
+        "statement_span": list(statement["_statement_span"])
+        if isinstance(statement.get("_statement_span"), tuple)
+        else None,
+        "statement_line_span": list(statement["_statement_line_span"])
+        if isinstance(statement.get("_statement_line_span"), tuple)
+        else None,
+    }
 
 
 def load_statements_json(paper_dir: Path) -> dict | None:
@@ -110,6 +196,8 @@ def verify_paper(
         "status": "unknown",
         "raw_counts": {},
         "extracted_counts": {},
+        "source_statements": [],
+        "extracted_statements": [],
         "discrepancies": [],
     }
 
@@ -139,24 +227,37 @@ def verify_paper(
             print(f"{paper_id}: Source not extracted")
         return result
 
-    # Count parser-extractable environments in raw TeX files
-    tex_files = list(source_dir.rglob("*.tex"))
-    raw_counts = {}
-    for tex_file in tex_files:
-        try:
-            content = tex_file.read_text(encoding="utf-8", errors="replace")
-            file_counts = count_environments_in_tex(content, tex_file)
-            for env, count in file_counts.items():
-                raw_counts[env] = raw_counts.get(env, 0) + count
-        except Exception as e:
-            if verbose:
-                print(f"  Warning: Error reading {tex_file}: {e}")
+    # Count parser-extractable environments in raw TeX files using the same
+    # discovered environment map and alias normalization as the extractor.
+    try:
+        source_statements = extract_source_statements(source_dir)
+    except Exception as e:
+        result["status"] = "source_parse_error"
+        if verbose:
+            print(f"{paper_id}: Source parse error: {e}")
+        return result
 
+    raw_counts: dict[str, int] = {}
+    for statement in source_statements:
+        statement_type = statement["type"]
+        raw_counts[statement_type] = raw_counts.get(statement_type, 0) + 1
     result["raw_counts"] = raw_counts
+    result["source_statements"] = [
+        _statement_diagnostic(statement) for statement in source_statements
+    ]
 
     # Get extracted counts
     extracted_counts = count_extracted_statements(statements_data)
     result["extracted_counts"] = extracted_counts
+    result["extracted_statements"] = [
+        {
+            "type": statement.get("type"),
+            "label": statement.get("label"),
+            "statement": statement.get("statement"),
+        }
+        for statement in statements_data.get("statements", [])
+        if isinstance(statement, dict)
+    ]
 
     # Compare counts
     all_types = set(raw_counts.keys()) | set(extracted_counts.keys())

@@ -15,6 +15,7 @@ from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit import (
     build_statement_name,
     build_statement_request_payload,
+    parse_reference_response,
     process_files_async,
 )
 
@@ -247,7 +248,10 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 part_file, "reference-audit-GLM-5"
             )
             audit_path.parent.mkdir(parents=True, exist_ok=True)
-            audit_path.write_text("{}", encoding="utf-8")
+            audit_path.write_text(
+                json.dumps({"old": True, "results": [{"stale": True}]}),
+                encoding="utf-8",
+            )
 
             skipped_stats = asyncio.run(
                 process_files_async(
@@ -259,6 +263,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     delay=0,
                     delay_after_request=0,
                     concurrency=1,
+                    batch_char_limit=None,
                     dry_run=False,
                     skip_existing=True,
                 )
@@ -275,6 +280,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 },
                 "choices": [{"finish_reason": "stop", "message": {"content": "[]"}}],
             }
+            send_mock = AsyncMock(return_value=completion)
             with (
                 patch(
                     "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
@@ -282,7 +288,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 ),
                 patch(
                     "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
-                    new=AsyncMock(return_value=completion),
+                    new=send_mock,
                 ),
             ):
                 forced_stats = asyncio.run(
@@ -295,6 +301,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         delay=0,
                         delay_after_request=0,
                         concurrency=1,
+                        batch_char_limit=None,
                         dry_run=False,
                         skip_existing=False,
                     )
@@ -302,6 +309,45 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             self.assertEqual(forced_stats.parts_processed, 1)
             self.assertEqual(forced_stats.parts_skipped, 0)
+            self.assertEqual(send_mock.await_count, 1)
+
+            rewritten = json.loads(audit_path.read_text(encoding="utf-8"))
+            self.assertNotIn("old", rewritten)
+            self.assertEqual(rewritten["source_model"], "GLM-5")
+            self.assertEqual(rewritten["api_model"], "GLM-5")
+            self.assertEqual(rewritten["total_statements"], 1)
+            self.assertEqual(rewritten["attempted_statements"], 1)
+            self.assertEqual(rewritten["success_count"], 1)
+            self.assertEqual(rewritten["error_count"], 0)
+            self.assertEqual(rewritten["results"][0]["statement_index"], 0)
+            self.assertEqual(rewritten["results"][0]["response"], [])
+            self.assertEqual(rewritten["results"][0]["audited_references"], [])
+            self.assertEqual(rewritten["results"][0]["usage"]["total_tokens"], 2)
+
+    def test_parse_reference_response_rejects_malformed_completion_envelopes(
+        self,
+    ) -> None:
+        cases = {
+            "missing_choices": {},
+            "empty_choices": {"choices": []},
+            "missing_message_content": {"choices": [{"message": {}}]},
+            "non_string_message_content": {
+                "choices": [{"message": {"content": {"text": "[]"}}}]
+            },
+        }
+
+        for name, completion in cases.items():
+            with self.subTest(name=name):
+                response, normalized, error = parse_reference_response(
+                    "paper_part_001.json", completion
+                )
+
+                self.assertIsNone(response)
+                self.assertIsNone(normalized)
+                self.assertEqual(
+                    error,
+                    "Could not extract valid JSON from completion message content",
+                )
 
     def test_process_files_async_batches_multiple_statements_by_character_limit(
         self,

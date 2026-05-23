@@ -16,7 +16,6 @@ class StatementOffsetsTests(unittest.TestCase):
 
         span = find_statement_span(markdown, statement)
         self.assertEqual(span, (8, 28))
-        assert span is not None
         self.assertEqual(markdown[span[0] : span[1]], "If f is smooth,\nthen")
 
     def test_find_statement_start_offset_matches_case_insensitively(self) -> None:

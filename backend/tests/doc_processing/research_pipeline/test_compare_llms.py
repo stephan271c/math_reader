@@ -228,17 +228,31 @@ class TestCompareLlmsForPaper(unittest.TestCase):
                     cfg=ThresholdConfig.from_preset("balanced"),
                 )
 
-    def test_to_dict_serializes(self):
-        """ComparisonResult.to_dict() produces a JSON-serializable dict."""
+    def test_to_dict_exposes_downstream_report_schema(self):
+        """ComparisonResult.to_dict() preserves fields consumed by reports."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            statements = [
+            llm1_statements = [
                 {
                     "type": "theorem",
                     "statement": "Every finite group has a composition series.",
                 },
+                {
+                    "type": "lemma",
+                    "statement": "The center of a p-group is non-trivial.",
+                },
             ]
-            self._setup_paper(tmpdir, "0005.00005", "LLM_A", statements)
-            self._setup_paper(tmpdir, "0005.00005", "LLM_B", statements)
+            llm2_statements = [
+                {
+                    "type": "theorem",
+                    "statement": "Every finite group has a composition series.",
+                },
+                {
+                    "type": "definition",
+                    "statement": "A group is abelian if its operation is commutative.",
+                },
+            ]
+            self._setup_paper(tmpdir, "0005.00005", "LLM_A", llm1_statements)
+            self._setup_paper(tmpdir, "0005.00005", "LLM_B", llm2_statements)
 
             result = compare_llms_for_paper(
                 paper_id="0005.00005",
@@ -249,9 +263,23 @@ class TestCompareLlmsForPaper(unittest.TestCase):
             )
 
             d = result.to_dict()
-            serialized = json.dumps(d)
-            self.assertIsInstance(serialized, str)
+            json.dumps(d)
+            self.assertEqual(d["paper_id"], "0005.00005")
+            self.assertEqual(d["llm1"], "LLM_A")
+            self.assertEqual(d["llm2"], "LLM_B")
+            self.assertEqual(d["llm1_total"], 2)
+            self.assertEqual(d["llm2_total"], 2)
             self.assertEqual(d["captured"], 1)
+            self.assertEqual(d["missed"], 1)
+            self.assertEqual(d["extra_in_llm2"], 1)
+            self.assertEqual(len(d["match_details"]), 2)
+            self.assertEqual(d["match_details"][0]["gold_index"], 1)
+            self.assertEqual(d["match_details"][0]["result"], "matched")
+            self.assertEqual(
+                d["match_details"][0]["best_same_type_candidate"]["type"], "theorem"
+            )
+            self.assertEqual(d["match_details"][1]["gold_type"], "lemma")
+            self.assertEqual(d["match_details"][1]["result"], "missing")
 
 
 if __name__ == "__main__":
