@@ -13,7 +13,9 @@ from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
 import app.ingestion.tasks as ingestion_tasks
 import app.rag.tasks as rag_tasks
+from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
+from app.rag.retrieval import RetrievalService
 from app.rag.tasks import (
     enqueue_document_rag,
     process_document_rag,
@@ -403,10 +405,27 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
 async def test_process_document_rag_task_marks_indexing_pending_before_delegating(
     session_factory, monkeypatch
 ) -> None:
+    project_id = uuid4()
     document_id = uuid4()
     await _seed_document(
         session_factory, document_id, status=DocumentStatus.statements_ready
     )
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        session.add(Project(id=project_id, name="Project"))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Old chunk text.",
+                metadata_json={"statement_indices": [0]},
+                embedding=[1.0, 0.0],
+            )
+        )
+        await session.commit()
 
     class _FakeService:
         def __init__(self, session_factory_arg) -> None:
@@ -419,11 +438,21 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 captured["document_id"] = document_id
                 captured["config_type"] = type(config).__name__
                 captured["status_when_service_called"] = document.status
+                retrieval_results = await RetrievalService(session).retrieve(
+                    query="old chunk",
+                    project_id=project_id,
+                    document_id=document_id,
+                    limit=1,
+                )
+                captured["retrieved_chunk_ids"] = [
+                    item.chunk_id for item in retrieval_results
+                ]
             return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
 
     captured: dict[str, object] = {}
     monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
     monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
 
     await process_document_rag(str(document_id))
 
@@ -431,11 +460,20 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         "document_id": document_id,
         "config_type": "RAGChunkingConfig",
         "status_when_service_called": DocumentStatus.indexing_pending,
+        "retrieved_chunk_ids": ["chunk_001"],
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
         assert document is not None
+        assert artifact is not None
         assert document.status == DocumentStatus.indexing_pending
+        assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
+        assert chunk is not None
+        assert chunk.text == "Old chunk text."
 
 
 async def test_process_document_rag_task_marks_failed_on_exception(

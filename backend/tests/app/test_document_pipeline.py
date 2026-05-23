@@ -11,10 +11,12 @@ from sqlalchemy import select
 
 from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
+from app.rag.retrieval import RetrievalService
 from app.statement_index.models import DocumentStatement
 from app.documents.enums import DocumentStatus
 from app.rag.indexing import RAGIndexingService
 from app.ingestion.statements import StatementExtractionService
+from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
@@ -188,10 +190,11 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         )
 
 
-async def test_statement_rerun_marks_chunks_pending_and_preserves_existing_rag(
+async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
     session_factory,
     monkeypatch,
 ) -> None:
+    project_id = uuid4()
     document_id = uuid4()
     old_payload = {
         "statements": [{"index": 0, "statement": "Old statement."}],
@@ -208,12 +211,15 @@ async def test_statement_rerun_marks_chunks_pending_and_preserves_existing_rag(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        session.add(Project(id=project_id, name="Project"))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
         session.add(
             DocumentChunk(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
                 metadata_json={"statement_indices": [0]},
+                embedding=[1.0, 0.0],
             )
         )
         await session.commit()
@@ -233,6 +239,7 @@ async def test_statement_rerun_marks_chunks_pending_and_preserves_existing_rag(
         "app.ingestion.statements.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
     )
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
 
     await StatementExtractionService(session_factory).run_statement_extraction(
         document_id=document_id,
@@ -269,6 +276,16 @@ async def test_statement_rerun_marks_chunks_pending_and_preserves_existing_rag(
             "New statement."
         ]
         assert [(chunk.chunk_id, chunk.text) for chunk in chunks] == [
+            ("chunk_001", "Old chunk text.")
+        ]
+
+        retrieval_results = await RetrievalService(session).retrieve(
+            query="old chunk",
+            project_id=project_id,
+            document_id=document_id,
+            limit=1,
+        )
+        assert [(item.chunk_id, item.text) for item in retrieval_results] == [
             ("chunk_001", "Old chunk text.")
         ]
 
