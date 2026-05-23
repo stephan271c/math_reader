@@ -6,9 +6,9 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import inspect, select
 
-from app.alignment.service import AlignmentIndexService
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
+from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.repository import set_artifact_source_hashes

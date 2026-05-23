@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.alignment.service as alignment_service_module
-from app.alignment.service import AlignmentIndexService
+import app.documents.alignment as document_alignment_module
+from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repository import set_artifact_source_hashes
@@ -61,7 +61,7 @@ async def test_rebuild_alignment_pages_stops_producer_on_cancellation(
                 await asyncio.wait_for(self.stopped.wait(), timeout=1)
 
         monkeypatch.setattr(
-            alignment_service_module,
+            document_alignment_module,
             "_PageShardProducer",
             BlockingProducer,
         )

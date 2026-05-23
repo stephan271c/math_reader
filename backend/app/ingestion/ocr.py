@@ -9,8 +9,8 @@ from uuid import UUID
 from glmocr import GlmOcr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.alignment.service import AlignmentIndexService
 from app.core.config import Settings, get_settings
+from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
 from app.ingestion.runtime import OcrRuntimeManager

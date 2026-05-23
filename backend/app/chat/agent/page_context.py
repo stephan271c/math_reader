@@ -5,9 +5,9 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.alignment.service import AlignmentIndexService
 from app.chat.agent.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
+from app.documents.alignment import AlignmentIndexService
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 

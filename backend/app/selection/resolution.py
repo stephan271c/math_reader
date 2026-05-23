@@ -5,7 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.alignment.service import AlignmentIndexService
+from app.documents.alignment import AlignmentIndexService
 from app.documents.models import Document
 from app.selection.schemas import SelectionPageRequest
 from doc_processing.selection.resolution import resolve_from_alignment_index

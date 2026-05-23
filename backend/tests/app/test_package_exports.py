@@ -16,7 +16,6 @@ DELETED_PACKAGE_SUFFIXES = (
 )
 
 DOMAIN_ROOTS = (
-    "app.alignment",
     "app.chat",
     "app.documents",
     "app.ingestion",
@@ -26,7 +25,6 @@ DOMAIN_ROOTS = (
 )
 
 PACKAGE_ROOT_EXPORTS = {
-    "app.alignment": {"AlignmentIndexService"},
     "app.ingestion": {
         "DocumentIngestService",
         "DocumentOcrEnqueueError",
@@ -76,7 +74,7 @@ def test_domain_package_roots_do_not_reexport_symbols() -> None:
 
 def test_key_services_are_importable_from_concrete_modules() -> None:
     expected_classes = {
-        "app.alignment.service": {"AlignmentIndexService"},
+        "app.documents.alignment": {"AlignmentIndexService"},
         "app.ingestion.ingest": {"DocumentIngestService"},
         "app.ingestion.ocr": {"DocumentOcrService"},
         "app.ingestion.runtime": {"OcrRuntimeManager"},
