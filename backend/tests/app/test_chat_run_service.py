@@ -424,6 +424,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.replacement_plan is None
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "You are an expert assistant" in prepared.agent_input["messages"][0].content
     assert "<active_selection>" in prepared.agent_input["messages"][0].content
     agent_message = prepared.agent_input["messages"][1]
     assert isinstance(agent_message, HumanMessage)
@@ -485,8 +486,9 @@ async def test_prepare_new_run_does_not_load_full_message_list(
         )
 
     assert prepared.human_message_id is not None
-    assert len(prepared.agent_input["messages"]) == 1
-    assert isinstance(prepared.agent_input["messages"][0], HumanMessage)
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
 
 
 async def test_replace_context_messages_for_human_batches_context_creation(
@@ -641,7 +643,9 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
             ),
         )
 
-    assert len(prepared.agent_input["messages"]) == 1
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "<reading_position>" not in prepared.agent_input["messages"][0].content
     baseline_page = prepared.context["contextBaseline"]["initialCurrentPdfPage"]
     assert baseline_page == {
         "document_id": str(document_id),
@@ -990,6 +994,10 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
     assert len(same_page.agent_input["messages"]) == 1
     assert len(next_page.agent_input["messages"]) == 2
     assert isinstance(next_page.agent_input["messages"][0], SystemMessage)
+    assert (
+        "You are an expert assistant"
+        not in next_page.agent_input["messages"][0].content
+    )
     assert "<reading_position>" in next_page.agent_input["messages"][0].content
     assert "Current visible page: 2" in next_page.agent_input["messages"][0].content
 
@@ -1370,13 +1378,11 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
             payload=ChatRunRequest(message="What changed?"),
         )
 
-    assert len(prepared.agent_input["messages"]) == 3
-    context_messages = prepared.agent_input["messages"][:2]
-    assert all(isinstance(message, SystemMessage) for message in context_messages)
-    assert all(
-        "<project_document_added>" in message.content for message in context_messages
-    )
-    contents = "\n".join(message.content for message in context_messages)
+    assert len(prepared.agent_input["messages"]) == 2
+    context_message = prepared.agent_input["messages"][0]
+    assert isinstance(context_message, SystemMessage)
+    assert context_message.content.count("<project_document_added>") == 2
+    contents = context_message.content
     assert str(document_id) in contents
     assert str(added_id) in contents
 
@@ -1472,9 +1478,11 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
 
     assert prepared.human_message_id == human_id
     assert prepared.turn_id is not None
-    assert len(prepared.agent_input["messages"]) == 1
-    assert isinstance(prepared.agent_input["messages"][0], HumanMessage)
-    assert prepared.agent_input["messages"][0].content == "question"
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "You are an expert assistant" in prepared.agent_input["messages"][0].content
+    assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
+    assert prepared.agent_input["messages"][1].content == "question"
     assert prepared.checkpoint_id == "cp-rerun-before-human"
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.expected_tail_message_ids == (assistant_id,)
@@ -1491,6 +1499,43 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
         (human_id, ChatMessageRole.human, "question"),
         (assistant_id, ChatMessageRole.ai, "answer"),
     ]
+
+
+async def test_prepare_rerun_later_turn_does_not_rebuild_initial_prompt(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    (
+        _first_human_id,
+        _first_assistant_id,
+        second_human_id,
+        second_assistant_id,
+    ) = await _seed_messages(
+        session_factory,
+        thread_id,
+        [
+            (ChatMessageRole.human, "first question"),
+            (ChatMessageRole.ai, "first answer"),
+            (ChatMessageRole.human, "follow-up question"),
+            (ChatMessageRole.ai, "follow-up answer"),
+        ],
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_rerun(
+            thread_id=thread_id,
+            assistant_message_id=second_assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.human_message_id == second_human_id
+    assert len(prepared.agent_input["messages"]) == 1
+    replay_message = prepared.agent_input["messages"][0]
+    assert isinstance(replay_message, HumanMessage)
+    assert replay_message.content == "follow-up question"
 
 
 async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
@@ -1689,8 +1734,9 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
     assert cleared.context["selection"] is None
     assert cleared.replacement_plan is not None
     assert cleared.replacement_plan.context_messages == ()
-    assert len(cleared.agent_input["messages"]) == 1
-    assert isinstance(cleared.agent_input["messages"][0], HumanMessage)
+    assert len(cleared.agent_input["messages"]) == 2
+    assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
+    assert isinstance(cleared.agent_input["messages"][1], HumanMessage)
 
 
 async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
@@ -1737,8 +1783,9 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     assert prepared.replacement_plan.update_human_message.metadata_json is None
     assert prepared.replacement_plan.update_human_message.turn_id == prepared.turn_id
     assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
-    assert len(prepared.agent_input["messages"]) == 1
-    replacement = prepared.agent_input["messages"][0]
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    replacement = prepared.agent_input["messages"][1]
     assert isinstance(replacement, HumanMessage)
     assert replacement.id == str(human_id)
     assert replacement.content == "new question"
@@ -1749,6 +1796,44 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
     ]
+
+
+async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    (
+        _first_human_id,
+        _first_assistant_id,
+        second_human_id,
+        second_assistant_id,
+    ) = await _seed_messages(
+        session_factory,
+        thread_id,
+        [
+            (ChatMessageRole.human, "first question"),
+            (ChatMessageRole.ai, "first answer"),
+            (ChatMessageRole.human, "old follow-up"),
+            (ChatMessageRole.ai, "old follow-up answer"),
+        ],
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_edit(
+            thread_id=thread_id,
+            human_message_id=second_human_id,
+            payload=ChatEditRequest(message="new follow-up"),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert prepared.replacement_plan.delete_message_ids == (second_assistant_id,)
+    assert len(prepared.agent_input["messages"]) == 1
+    replacement = prepared.agent_input["messages"][0]
+    assert isinstance(replacement, HumanMessage)
+    assert replacement.content == "new follow-up"
 
 
 async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
@@ -1964,8 +2049,9 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert cleared.replacement_plan.update_human_message is not None
     assert cleared.replacement_plan.update_human_message.metadata_json is None
     assert cleared.replacement_plan.context_messages == ()
-    assert len(cleared.agent_input["messages"]) == 1
-    assert isinstance(cleared.agent_input["messages"][0], HumanMessage)
+    assert len(cleared.agent_input["messages"]) == 2
+    assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
+    assert isinstance(cleared.agent_input["messages"][1], HumanMessage)
     async with session_factory() as session:
         cleared_messages = await ChatRepository(session).list_messages(
             cleared_thread_id

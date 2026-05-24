@@ -258,9 +258,8 @@ def sort_chat_messages_with_context(
 def chat_messages_to_langchain_messages(
     messages: Sequence["ChatMessage"],
 ) -> list[BaseMessage]:
-    # Multiple SystemMessages are useful for generated context placement but can
-    # be provider-sensitive. Keep this conversion local so a future normalizer
-    # can flatten or merge provider-specific system blocks before model calls.
+    # Multiple SystemMessages preserve generated context placement for turns
+    # after the initial prompt has already been constructed.
     converted: list[BaseMessage] = []
     for message in sort_chat_messages_with_context(messages):
         if message.role == ChatMessageRole.context:

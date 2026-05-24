@@ -179,6 +179,21 @@ class ChatRepository:
             .limit(1)
         )
 
+    async def get_visible_message_before(
+        self,
+        *,
+        thread_id: UUID,
+        message: ChatMessage,
+    ) -> ChatMessage | None:
+        return await self.session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            .where(ChatMessage.created_at < message.created_at)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+
     async def list_visible_messages_after(
         self,
         *,

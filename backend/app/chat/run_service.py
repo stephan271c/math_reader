@@ -6,6 +6,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request, status
+from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
@@ -26,6 +27,7 @@ from app.chat.agent.page_context import (
     current_page_context_key,
     resolve_current_page_context,
 )
+from app.chat.agent.prompt import build_pdf_chat_system_prompt
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
 from app.chat.agent.types import (
     ChatMessageMetadata,
@@ -135,6 +137,9 @@ class ChatRunService:
             document_loader=document_loader,
         )
         project_documents = baseline.get("projectDocuments")
+        is_initial_turn = (
+            await self.repository.get_latest_visible_message(thread_id)
+        ) is None
         prior_document_context_messages = (
             await self.repository.list_prior_generated_document_context_messages(
                 thread_id=thread_id,
@@ -183,27 +188,28 @@ class ChatRunService:
         )
         await self._commit_and_close()
 
+        chat_context = _chat_context(
+            project_id=loaded.project_id,
+            selection=payload.selection,
+            current_pdf=current_pdf,
+            current_page=current_page,
+            project_documents=project_documents,
+            baseline=baseline,
+            payload=payload,
+        )
         return _prepared_run(
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,
             title_text=payload.message,
-            context=_chat_context(
-                project_id=loaded.project_id,
-                selection=payload.selection,
-                current_pdf=current_pdf,
-                current_page=current_page,
-                project_documents=project_documents,
-                baseline=baseline,
-                payload=payload,
+            context=chat_context,
+            agent_input=_build_agent_input(
+                human_message_id=human_message_id,
+                human_content=payload.message,
+                generated_context=context_messages,
+                context=chat_context,
+                is_initial_turn=is_initial_turn,
             ),
-            agent_input={
-                "messages": build_turn_agent_messages(
-                    human_message_id=human_message_id,
-                    human_content=payload.message,
-                    generated_context=context_messages,
-                )
-            },
         )
 
     async def prepare_rerun(
@@ -252,6 +258,12 @@ class ChatRunService:
             )
         human_message_id = UUID(str(human_message.id))
         assistant_id = UUID(str(assistant_message.id))
+        is_initial_turn = (
+            await self.repository.get_visible_message_before(
+                thread_id=thread_id,
+                message=human_message,
+            )
+        ) is None
         existing_context_messages = (
             await self.repository.list_generated_context_messages_for_human(
                 thread_id=thread_id,
@@ -301,27 +313,28 @@ class ChatRunService:
                 event="project_document_changed",
             ),
         )
+        chat_context = _chat_context(
+            project_id=loaded.project_id,
+            selection=selection,
+            current_pdf=current_pdf,
+            current_page=current_page,
+            project_documents=project_documents,
+            baseline=baseline,
+            payload=payload,
+        )
         return _prepared_run(
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,
             title_text=human_message.content,
-            context=_chat_context(
-                project_id=loaded.project_id,
-                selection=selection,
-                current_pdf=current_pdf,
-                current_page=current_page,
-                project_documents=project_documents,
-                baseline=baseline,
-                payload=payload,
+            context=chat_context,
+            agent_input=_build_agent_input(
+                human_message_id=human_message_id,
+                human_content=human_message.content,
+                generated_context=context_messages,
+                context=chat_context,
+                is_initial_turn=is_initial_turn,
             ),
-            agent_input={
-                "messages": build_turn_agent_messages(
-                    human_message_id=human_message_id,
-                    human_content=human_message.content,
-                    generated_context=context_messages,
-                )
-            },
             checkpoint_id=checkpoint_id,
             replacement_plan=ChatReplacementPlan(
                 expected_tail_message_ids=(assistant_id,),
@@ -361,6 +374,12 @@ class ChatRunService:
             thread_id=thread_id,
             message=human_message,
         )
+        is_initial_turn = (
+            await self.repository.get_visible_message_before(
+                thread_id=thread_id,
+                message=human_message,
+            )
+        ) is None
         turn_id = _message_turn_id(human_message)
         if turn_id is None:
             await self.session.close()
@@ -427,13 +446,22 @@ class ChatRunService:
                 event="project_document_changed",
             ),
         )
-        agent_input = {
-            "messages": build_turn_agent_messages(
-                human_message_id=human_message_id,
-                human_content=payload.message,
-                generated_context=context_messages,
-            )
-        }
+        chat_context = _chat_context(
+            project_id=loaded.project_id,
+            selection=_metadata_selection(next_metadata),
+            current_pdf=current_pdf,
+            current_page=current_page,
+            project_documents=project_documents,
+            baseline=baseline,
+            payload=payload,
+        )
+        agent_input = _build_agent_input(
+            human_message_id=human_message_id,
+            human_content=payload.message,
+            generated_context=context_messages,
+            context=chat_context,
+            is_initial_turn=is_initial_turn,
+        )
         await self.session.close()
 
         following_message_ids = tuple(
@@ -444,15 +472,7 @@ class ChatRunService:
             human_message_id=human_message_id,
             turn_id=turn_id,
             title_text=payload.message,
-            context=_chat_context(
-                project_id=loaded.project_id,
-                selection=_metadata_selection(next_metadata),
-                current_pdf=current_pdf,
-                current_page=current_page,
-                project_documents=project_documents,
-                baseline=baseline,
-                payload=payload,
-            ),
+            context=chat_context,
             agent_input=agent_input,
             checkpoint_id=checkpoint_id,
             replacement_plan=ChatReplacementPlan(
@@ -499,6 +519,35 @@ def _message_metadata_from_selection(
     selection: SelectionInput | None,
 ) -> ChatMessageMetadata | None:
     return {"selection": selection} if selection is not None else None
+
+
+def _build_agent_input(
+    *,
+    human_message_id: UUID,
+    human_content: str,
+    generated_context: Sequence[GeneratedContextMessageDraft],
+    context: PdfChatContext,
+    is_initial_turn: bool,
+) -> dict[str, Any]:
+    # Not backward compatible with checkpoints created when the base prompt was
+    # injected by middleware instead of persisted in initial turn state.
+    if not is_initial_turn:
+        return {
+            "messages": build_turn_agent_messages(
+                human_message_id=human_message_id,
+                human_content=human_content,
+                generated_context=generated_context,
+            )
+        }
+
+    chunks = [build_pdf_chat_system_prompt(context)]
+    chunks.extend(draft.content for draft in generated_context)
+    return {
+        "messages": [
+            SystemMessage(content="\n\n".join(chunks)),
+            HumanMessage(content=human_content, id=str(human_message_id)),
+        ]
+    }
 
 
 def _prepared_run(
