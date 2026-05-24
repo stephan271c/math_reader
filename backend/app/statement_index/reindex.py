@@ -12,6 +12,7 @@ from app.db.session import get_session_factory
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 
 
 LEGACY_IMPORT_STATUSES = {
@@ -89,6 +90,9 @@ async def import_legacy_artifact_json_document(
             or artifact.resolved_statements_json is None
         ):
             return False
+        artifact.resolved_statements_json = sanitize_resolved_statements_for_app(
+            artifact.resolved_statements_json
+        )
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             resolved_statements_json=artifact.resolved_statements_json,

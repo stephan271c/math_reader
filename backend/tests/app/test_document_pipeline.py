@@ -88,8 +88,18 @@ async def test_document_pipeline_service_stores_statement_outputs(
             "extraction": {"processed": 1},
             "enrichment": {"statements_total": 1},
             "resolved_statements": {
-                "statements": [{"index": 0, "statement": "Statement text."}],
-                "summary": {},
+                "statements": [
+                    {
+                        "index": 0,
+                        "statement": "Statement text.",
+                        "programmatic_references": [{"raw": "Theorem 1"}],
+                        "reference_audit": {"programmatic_only_total": 1},
+                    }
+                ],
+                "summary": {
+                    "statements_total": 1,
+                    "programmatic_reference_total": 1,
+                },
             },
         }
 
@@ -107,6 +117,11 @@ async def test_document_pipeline_service_stores_statement_outputs(
     assert (
         result["resolved_statements"]["statements"][0]["statement"] == "Statement text."
     )
+    assert (
+        "programmatic_references" not in result["resolved_statements"]["statements"][0]
+    )
+    assert "reference_audit" not in result["resolved_statements"]["statements"][0]
+    assert result["resolved_statements"]["summary"] == {"statements_total": 1}
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -151,9 +166,11 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                         "statement": "Statement\x00 text.",
                         "references": [{"raw": "Bad\x00 ref"}],
                         "used_by": [{"note": "Used\x00 later"}],
+                        "programmatic_references": [{"raw": "Bad\x00 programmatic"}],
+                        "reference_audit": {"programmatic_only_total": 1},
                     }
                 ],
-                "summary": {"note": "bad\x00char"},
+                "summary": {"note": "bad\x00char", "programmatic_reference_total": 1},
             },
         }
 
@@ -177,7 +194,10 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert stored["statements"][0]["statement"] == "Statement text."
         assert stored["statements"][0]["references"] == [{"raw": "Bad ref"}]
         assert stored["statements"][0]["used_by"] == [{"note": "Used later"}]
+        assert "programmatic_references" not in stored["statements"][0]
+        assert "reference_audit" not in stored["statements"][0]
         assert stored["summary"]["note"] == "badchar"
+        assert "programmatic_reference_total" not in stored["summary"]
         statement_row = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id

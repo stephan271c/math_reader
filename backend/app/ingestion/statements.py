@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
+from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 
@@ -42,6 +43,10 @@ class StatementExtractionService:
                 source_pdf=document.artifact.source_pdf,
                 config=config,
                 extraction_payloads=extraction_payloads,
+            )
+            result = dict(result)
+            result["resolved_statements"] = sanitize_resolved_statements_for_app(
+                result["resolved_statements"]
             )
             await repository.store_statement_pipeline_result(
                 document_id=document_id,

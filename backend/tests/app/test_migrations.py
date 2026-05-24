@@ -168,6 +168,8 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "proof_document_start_offset",
         "proof_document_end_offset",
         "proof_highlight_regions_json",
+        "programmatic_references_json",
+        "reference_audit_json",
     }.isdisjoint(statement_columns)
     statement_indexes = {
         index["name"] for index in inspector.get_indexes("document_statements")

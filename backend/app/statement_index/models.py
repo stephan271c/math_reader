@@ -90,12 +90,6 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     used_by_json: Mapped[list[Any] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    programmatic_references_json: Mapped[list[Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    reference_audit_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
     source_resolved_statements_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )

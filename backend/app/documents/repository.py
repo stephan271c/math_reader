@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import hashlib
 import json
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -21,7 +21,7 @@ from app.documents.enums import DocumentStatus
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
-from app.db.sanitization import strip_nul_chars
+from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
 
 
@@ -109,12 +109,17 @@ class DocumentsRepository:
         resolved_statements_json: dict[str, Any] | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
+        app_resolved_statements_json = (
+            sanitize_resolved_statements_for_app(resolved_statements_json)
+            if resolved_statements_json is not None
+            else None
+        )
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=source_pdf,
             ocr_markdown=ocr_markdown,
             ocr_blocks_json=ocr_blocks_json,
-            resolved_statements_json=resolved_statements_json,
+            resolved_statements_json=app_resolved_statements_json,
             rag_manifest_json=rag_manifest_json,
         )
         set_artifact_source_hashes(artifact)
@@ -321,12 +326,8 @@ class DocumentsRepository:
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
 
-        sanitized_resolved_statements_json = strip_nul_chars(resolved_statements_json)
-        if not isinstance(sanitized_resolved_statements_json, dict):
-            raise ValueError("Resolved statements JSON must be a dictionary.")
-        sanitized_resolved_statements_json = cast(
-            dict[str, Any],
-            sanitized_resolved_statements_json,
+        sanitized_resolved_statements_json = sanitize_resolved_statements_for_app(
+            resolved_statements_json
         )
 
         artifact = await self.get_or_create_artifact(document_id)

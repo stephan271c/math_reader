@@ -16,8 +16,8 @@ from app.statement_index.reindex import (
     run as run_statement_reindex,
 )
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from app.statement_index.service import StatementIndexService
-from app.db.sanitization import strip_nul_chars
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
 
@@ -108,8 +108,60 @@ def _resolved_payload() -> dict:
                 "used_by": [],
             },
         ],
-        "summary": {"statements_total": 2},
+        "summary": {
+            "statements_total": 2,
+            "programmatic_reference_total": 1,
+            "structured_comparable_reference_total": 1,
+            "exact_match_total": 0,
+            "same_type_wrong_locator_total": 0,
+            "same_locator_wrong_type_total": 0,
+            "ambiguous_total": 0,
+            "structured_only_total": 0,
+            "programmatic_only_total": 1,
+        },
     }
+
+
+def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "statement": "A\x00 statement.",
+                "references": [{"raw": "Lemma\x00 1"}],
+                "used_by": [{"statement_index": 2}],
+                "equations": ["1.1"],
+                "markdown_start_offset": 10,
+                "pdf_regions": [{"page_index": 0}],
+                "programmatic_references": [{"raw": "Theorem 1"}],
+                "reference_audit": {"programmatic_only_total": 1},
+            }
+        ],
+        "summary": {
+            "statements_total": 1,
+            "note": "keep\x00 me",
+            "programmatic_reference_total": 1,
+            "structured_comparable_reference_total": 1,
+            "exact_match_total": 0,
+            "same_type_wrong_locator_total": 0,
+            "same_locator_wrong_type_total": 0,
+            "ambiguous_total": 0,
+            "structured_only_total": 0,
+            "programmatic_only_total": 1,
+        },
+    }
+
+    sanitized = sanitize_resolved_statements_for_app(payload)
+    statement = sanitized["statements"][0]
+    assert statement["statement"] == "A statement."
+    assert statement["references"] == [{"raw": "Lemma 1"}]
+    assert statement["used_by"] == [{"statement_index": 2}]
+    assert statement["equations"] == ["1.1"]
+    assert statement["markdown_start_offset"] == 10
+    assert statement["pdf_regions"] == [{"page_index": 0}]
+    assert "programmatic_references" not in statement
+    assert "reference_audit" not in statement
+    assert sanitized["summary"] == {"statements_total": 1, "note": "keep me"}
 
 
 async def test_statement_index_replace_and_query_methods(session_factory) -> None:
@@ -176,6 +228,8 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
 
         resolved_payload = await service.get_resolved_payload(document_id=document_id)
         payload_statement = resolved_payload["statements"][0]
+        assert not hasattr(DocumentStatement, "programmatic_references_json")
+        assert not hasattr(DocumentStatement, "reference_audit_json")
         assert payload_statement["markdown_start_offset"] == 0
         assert payload_statement["markdown_start_line"] == 1
         assert payload_statement["page_indices"] == [0]
@@ -191,6 +245,8 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert "proof_source_offsets" not in payload_statement
         assert "proof_document_offsets" not in payload_statement
         assert "proof_highlight_regions" not in payload_statement
+        assert "programmatic_references" not in payload_statement
+        assert "reference_audit" not in payload_statement
         assert payload_statement["equations"] == ["1.1"]
         assert payload_statement["used_by"][0]["statement_index"] == 1
 
@@ -276,12 +332,13 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
                 "statement": "A\x00 statement.",
                 "references": [{"raw": "Bad\x00 ref"}],
                 "used_by": [{"note": "Used\x00 later"}],
+                "programmatic_references": [{"raw": "Bad\x00 programmatic"}],
+                "reference_audit": {"programmatic_only_total": 1},
             }
         ],
-        "summary": {"note": "bad\x00char"},
+        "summary": {"note": "bad\x00char", "programmatic_reference_total": 1},
     }
-    sanitized_payload = strip_nul_chars(payload)
-    assert isinstance(sanitized_payload, dict)
+    sanitized_payload = sanitize_resolved_statements_for_app(payload)
     expected_hash = _canonical_json_sha256(sanitized_payload)
 
     async with session_factory() as session:
@@ -397,6 +454,13 @@ async def test_statement_index_legacy_import_cli_is_idempotent(
     async with session_factory() as session:
         statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
         assert statement_count == 2
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        stored_payload = artifact.resolved_statements_json
+        assert stored_payload is not None
+        assert "programmatic_references" not in stored_payload["statements"][0]
+        assert "reference_audit" not in stored_payload["statements"][0]
+        assert "programmatic_reference_total" not in stored_payload["summary"]
 
     single_args = Namespace(
         document_id=document_id,

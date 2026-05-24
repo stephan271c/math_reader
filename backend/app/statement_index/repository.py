@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import hashlib
 import json
 import re
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, delete, func, or_, select
@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from app.statement_index.schemas import StatementIndexRecord
-from app.db.sanitization import strip_nul_chars
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
@@ -54,10 +54,6 @@ def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, dict)]
-
-
-def _dict_or_none(value: Any) -> dict[str, Any] | None:
-    return value if isinstance(value, dict) else None
 
 
 def _offset_value(payload: Any, field_name: str) -> int | None:
@@ -160,12 +156,8 @@ class StatementIndexRepository:
         resolved_statements_json: dict[str, Any],
         ocr_markdown: str | None = None,
     ) -> list[DocumentStatement]:
-        sanitized_resolved_statements_json = strip_nul_chars(resolved_statements_json)
-        if not isinstance(sanitized_resolved_statements_json, dict):
-            raise ValueError("Resolved statements JSON must be a dictionary.")
-        resolved_statements_json = cast(
-            dict[str, Any],
-            sanitized_resolved_statements_json,
+        resolved_statements_json = sanitize_resolved_statements_for_app(
+            resolved_statements_json
         )
 
         await self.session.execute(
@@ -311,12 +303,6 @@ class StatementIndexRepository:
                 equations_json=_list_or_none(raw_statement.get("equations")),
                 references_json=_list_or_none(raw_statement.get("references")),
                 used_by_json=_list_or_none(raw_statement.get("used_by")),
-                programmatic_references_json=_list_or_none(
-                    raw_statement.get("programmatic_references")
-                ),
-                reference_audit_json=_dict_or_none(
-                    raw_statement.get("reference_audit")
-                ),
                 source_resolved_statements_sha256=source_hash,
             )
             row.labels = _build_label_rows(document_id=document_id, statement=row)
@@ -525,8 +511,6 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "equations": statement.equations_json or [],
         "references": statement.references_json or [],
         "used_by": statement.used_by_json or [],
-        "programmatic_references": statement.programmatic_references_json or [],
-        "reference_audit": statement.reference_audit_json or {},
     }
 
 
