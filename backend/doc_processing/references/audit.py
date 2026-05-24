@@ -7,7 +7,6 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from doc_processing.latex_utils.references.expansion import expand_grouped_reference
 from doc_processing.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
     extract_references_from_text,
@@ -19,7 +18,6 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.references.parsing import (
     BRACKET_GROUP_RE,
     extract_citation_token,
-    parse_absolute_reference,
     parse_citation_groups,
 )
 from doc_processing.latex_utils.references.policy import ReferencePolicy
@@ -29,6 +27,11 @@ from doc_processing.latex_utils.references.semantics import (
     parse_citation_statement_details,
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
+from doc_processing.references.identity import (
+    comparable_reference_identities,
+    parsed_statement_identity,
+    reference_identity_to_dict,
+)
 
 TYPE_TRAILING_SEGMENT_RE = re.compile(
     rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",
@@ -177,16 +180,9 @@ def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, 
 
 
 def _annotate_programmatic_reference_identity(ref_copy: dict[str, Any]) -> None:
-    parsed_type = normalize_type(ref_copy.get("_parsed_type"))
-    parsed_number = normalize_reference_label(ref_copy.get("_parsed_label"))
-    if not parsed_type or not parsed_number:
-        parsed_type, parsed_number = parse_absolute_reference(
-            ref_copy.get("raw"),
-            normalize_type_fn=normalize_type,
-            normalize_reference_label_fn=normalize_reference_label,
-        )
-
-    if parsed_type and parsed_number:
+    parsed = parsed_statement_identity(ref_copy)
+    if parsed is not None:
+        parsed_type, parsed_number = parsed
         ref_copy["parsed_statement_type"] = parsed_type
         ref_copy["parsed_statement_number"] = parsed_number
 
@@ -214,90 +210,9 @@ def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
 
 
 def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
-    expanded_refs = expand_grouped_reference(ref)
-    if len(expanded_refs) > 1:
-        identities: list[dict[str, Any]] = []
-        for atomic_ref in expanded_refs:
-            atomic_copy = dict(atomic_ref)
-            if atomic_copy.get("equation_reference") and isinstance(
-                atomic_copy.get("target"), str
-            ):
-                atomic_copy["equation_labels"] = [atomic_copy["target"]]
-            _annotate_programmatic_reference_identity(atomic_copy)
-            identities.extend(_ref_programmatic_identities(atomic_copy))
-        return identities
-
-    citation_items = ref.get("citation_items")
-    normalized_citation_items: list[str] = []
-    if isinstance(citation_items, list):
-        normalized_citation_items = sorted(
-            {str(item).strip() for item in citation_items if str(item).strip()}
-        )
-
-    citation_type = normalize_type(ref.get("citation_statement_type"))
-    citation_locator = normalize_reference_label(
-        ref.get("citation_statement_number") or ref.get("citation_locator")
-    )
-    if citation_type and citation_locator and normalized_citation_items:
-        citation_joined = ",".join(normalized_citation_items)
-        return [
-            {
-                "category": "semantic_locator",
-                "signature": f"semantic_locator:{citation_type}|{citation_locator}|{citation_joined}",
-                "statement_type": citation_type,
-                "locator": citation_locator,
-                "citation_items": normalized_citation_items,
-            }
-        ]
-
-    equation_labels = ref.get("equation_labels")
-    identities: list[dict[str, Any]] = []
-    if isinstance(equation_labels, list):
-        for label in equation_labels:
-            normalized = normalize_reference_label(label)
-            if normalized:
-                identities.append(
-                    {
-                        "category": "equation",
-                        "signature": f"equation:{normalized}",
-                        "locator": normalized,
-                    }
-                )
-    if identities:
-        return identities
-
-    statement_type = normalize_type(
-        ref.get("parsed_statement_type")
-        or ref.get("_parsed_type")
-        or ref.get("citation_statement_type")
-    )
-    locator_candidates: list[str] = []
-    target_locator = normalize_reference_label(
-        ref.get("target")
-        or ref.get("parsed_statement_number")
-        or ref.get("_parsed_label")
-    )
-    if target_locator:
-        locator_candidates.insert(0, target_locator)
-
-    deduped_locators: list[str] = []
-    seen_locators: set[str] = set()
-    for locator in locator_candidates:
-        if locator and locator not in seen_locators:
-            seen_locators.add(locator)
-            deduped_locators.append(locator)
-
-    if not statement_type or not deduped_locators:
-        return []
-
     return [
-        {
-            "category": "statement",
-            "signature": f"statement:{statement_type}|{locator}",
-            "statement_type": statement_type,
-            "locator": locator,
-        }
-        for locator in deduped_locators
+        reference_identity_to_dict(identity)
+        for identity in comparable_reference_identities(ref)
     ]
 
 

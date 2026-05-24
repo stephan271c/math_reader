@@ -8,14 +8,16 @@ from typing import Any
 from doc_processing.latex_utils.references.commands import REF_COMMAND_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
-    normalize_type,
 )
 from doc_processing.latex_utils.references.parsing import (
     extract_citation_items,
     extract_locator_from_citation_group,
-    parse_absolute_reference,
     parse_citation_groups,
     parse_equation_labels,
+)
+from doc_processing.references.identity import (
+    absolute_reference_identity,
+    equation_identities,
 )
 
 from .types import (
@@ -115,8 +117,8 @@ def _equation_display_labels(ref: dict[str, Any]) -> list[str]:
 
     for source in (ref.get("equation_labels"),):
         if isinstance(source, list):
-            for item in source:
-                normalized = normalize_reference_label_canonical(item)
+            for identity in equation_identities({"equation_labels": source}):
+                normalized = identity.locator
                 if normalized and normalized not in seen:
                     seen.add(normalized)
                     labels.append(normalized)
@@ -146,16 +148,16 @@ def _equation_display_labels(ref: dict[str, Any]) -> list[str]:
 def _statement_surface_signature(
     ref: dict[str, Any], kind: str
 ) -> ReferenceSignature | None:
-    parsed_type, parsed_label = parse_absolute_reference(
-        ref.get("raw"),
-        normalize_type_fn=normalize_type,
-        normalize_reference_label_fn=normalize_reference_label_canonical,
+    identity = absolute_reference_identity(
+        {"raw": ref.get("raw"), "target": ref.get("target")}
     )
-    locator = normalize_reference_label_canonical(ref.get("target")) or parsed_label
-    if not parsed_type or not locator:
+    locator = identity.target_label or identity.parsed_label
+    if not identity.statement_type or not locator:
         return None
     return ReferenceSignature(
-        category="target_statement", key=f"{parsed_type}|{locator}", kind=kind
+        category="target_statement",
+        key=f"{identity.statement_type}|{locator}",
+        kind=kind,
     )
 
 

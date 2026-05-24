@@ -6,14 +6,13 @@ from typing import Any
 from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
-    normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
 from doc_processing.latex_utils.references.parsing import (
-    parse_absolute_reference,
     parse_assumption_labels,
     parse_sub_locator,
 )
+from doc_processing.references.identity import absolute_reference_identity
 
 from .context import ResolutionContext
 from .equations import _link_equation_reference
@@ -239,15 +238,10 @@ def _resolve_primary_absolute_reference(
     statement: dict[str, Any],
     context: ResolutionContext,
 ) -> None:
-    parsed_type = normalize_type(ref_copy.get("_parsed_type"))
-    parsed_label_from_raw = normalize_reference_label(ref_copy.get("_parsed_label"))
-    if not parsed_type or not parsed_label_from_raw:
-        parsed_type, parsed_label_from_raw = parse_absolute_reference(
-            ref_copy.get("raw"),
-            normalize_type_fn=normalize_type,
-            normalize_reference_label_fn=normalize_reference_label,
-        )
-    target_label = normalize_reference_label(ref_copy.get("target"))
+    reference_identity = absolute_reference_identity(ref_copy)
+    parsed_type = reference_identity.statement_type
+    parsed_label_from_raw = reference_identity.parsed_label
+    target_label = reference_identity.target_label
     sub_locator = parse_sub_locator(ref_copy.get("raw"))
 
     selected_labels: list[str] = []
@@ -364,17 +358,14 @@ def resolve_single_absolute_reference(
     )
 
     if ref_copy.get("equation_reference") and link_equation_bboxes:
-        parsed_type = normalize_type(ref_copy.get("_parsed_type"))
-        if not parsed_type:
-            parsed_type, _ = parse_absolute_reference(
-                ref_copy.get("raw"),
-                normalize_type_fn=normalize_type,
-                normalize_reference_label_fn=normalize_reference_label,
-            )
+        reference_identity = absolute_reference_identity(ref_copy)
+        parsed_type = reference_identity.statement_type or normalize_type(
+            ref_copy.get("_parsed_type")
+        )
         prefer_statement_target = bool(
             parsed_type
             or (
-                normalize_reference_label(ref_copy.get("target"))
+                reference_identity.target_label
                 and not ref_copy.get("equation_reference")
             )
         )

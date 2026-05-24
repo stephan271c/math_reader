@@ -9,7 +9,6 @@ from typing import Any
 from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
-    normalize_reference_label_canonical as normalize_reference_label,
     normalize_type,
 )
 from doc_processing.latex_utils.references.parsing import parse_sub_locator
@@ -20,6 +19,7 @@ from .audit import audit_references_for_statement
 from .classification import assign_analysis_status
 from .context import ResolutionContext
 from .equations import load_bbox_index
+from .identity import semantic_locator_parts
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
 from .summary import build_reference_resolution_summary
@@ -145,13 +145,10 @@ def _resolve_semantic_reference(
     context: ResolutionContext,
 ) -> None:
     _ = (statement, context)
-    parsed_type = normalize_type(ref_copy.get("citation_statement_type"))
-    parsed_label = normalize_reference_label(
-        ref_copy.get("citation_statement_number") or ref_copy.get("citation_locator")
-    )
+    semantic_parts = semantic_locator_parts(ref_copy)
     sub_locator = parse_sub_locator(ref_copy.get("raw"))
 
-    if not parsed_type or not parsed_label:
+    if semantic_parts is None:
         _set_resolution_metadata(
             ref_copy,
             method="semantic_locator_unavailable",
