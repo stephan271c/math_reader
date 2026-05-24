@@ -139,7 +139,24 @@ async def _seed_ready_document(
                 chunk_id="chunk-1",
                 text="This theorem statement is stored for retrieval.",
                 source_offsets={"start": 0, "end": 41},
-                metadata_json={"page": 0},
+                markdown_start_offset=0,
+                markdown_end_offset=41,
+                markdown_start_line=1,
+                markdown_end_line=2,
+                page_indices_json=[0],
+                pdf_regions_json=[
+                    {
+                        "page_index": 0,
+                        "page_number": 1,
+                        "bbox_2d": [0, 0, 50, 10],
+                        "x0": 0,
+                        "y0": 0,
+                        "x1": 50,
+                        "y1": 10,
+                        "source": "ocr_block",
+                        "confidence": None,
+                    }
+                ],
                 embedding=embed_query(
                     "This theorem statement is stored for retrieval."
                 ),
@@ -1137,6 +1154,37 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     document_id=UUID(second_document["id"]),
                     chunk_id="second-chunk",
                     text="Second document context.",
+                    markdown_start_offset=5,
+                    markdown_end_offset=28,
+                    markdown_start_line=2,
+                    markdown_end_line=3,
+                    page_indices_json=[0],
+                    pdf_regions_json=[
+                        {
+                            "page_index": 0,
+                            "page_number": 1,
+                            "bbox_2d": [1, 2, 3, 4],
+                            "x0": 1,
+                            "y0": 2,
+                            "x1": 3,
+                            "y1": 4,
+                            "source": "ocr_block",
+                        }
+                    ],
+                    line_regions_json=[
+                        {
+                            "page_index": 0,
+                            "page_number": 1,
+                            "bbox_2d": [2, 3, 4, 5],
+                            "x0": 2,
+                            "y0": 3,
+                            "x1": 4,
+                            "y1": 5,
+                            "source": "alignment",
+                        }
+                    ],
+                    statement_indices_json=[9],
+                    math_spans_json=["inline_math"],
                     embedding=[2.0, 0.0],
                 ),
             ]
@@ -1170,6 +1218,14 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         "first-chunk",
     ]
     assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
+    assert project_results[0]["markdown_start_line"] == 2
+    assert project_results[0]["markdown_end_line"] == 3
+    assert project_results[0]["page_indices"] == [0]
+    assert project_results[0]["pdf_regions"][0]["source"] == "ocr_block"
+    assert project_results[0]["line_regions"][0]["source"] == "alignment"
+    assert project_results[0]["statement_indices"] == [9]
+    assert project_results[0]["math_spans"] == ["inline_math"]
+    assert "metadata" not in project_results[0]
 
     with pytest.raises(ValueError, match="not linked"):
         await retrieve_project_context_impl(

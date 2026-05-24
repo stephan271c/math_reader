@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import re
+from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -27,6 +28,15 @@ class RetrievalResult:
     chunk_id: str
     score: float
     text: str
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    page_indices: list[int]
+    pdf_regions: list[dict[str, Any]]
+    line_regions: list[dict[str, Any]]
+    statement_indices: list[int]
+    math_spans: list[str]
 
 
 class RetrievalService:
@@ -159,12 +169,7 @@ class RetrievalService:
         )
         rows = (await self.session.execute(stmt)).all()
         return [
-            RetrievalResult(
-                document_id=chunk.document_id,
-                chunk_id=chunk.chunk_id,
-                score=float(score),
-                text=chunk.text,
-            )
+            _retrieval_result_from_chunk(chunk, score=float(score))
             for chunk, score in rows
         ]
 
@@ -239,12 +244,7 @@ class RetrievalService:
             )
         )
         return [
-            RetrievalResult(
-                document_id=chunk.document_id,
-                chunk_id=chunk.chunk_id,
-                score=score,
-                text=chunk.text,
-            )
+            _retrieval_result_from_chunk(chunk, score=score)
             for score, _semantic_rank, _keyword_rank, chunk in fused_ranked[:limit]
         ]
 
@@ -288,6 +288,46 @@ def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:
     if keyword_rank is not None:
         score += 1.0 / (RRF_K + keyword_rank)
     return score
+
+
+def _list_of_dicts(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _list_of_ints(value: object) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, int)]
+
+
+def _list_of_strings(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _retrieval_result_from_chunk(
+    chunk: DocumentChunk,
+    *,
+    score: float,
+) -> RetrievalResult:
+    return RetrievalResult(
+        document_id=chunk.document_id,
+        chunk_id=chunk.chunk_id,
+        score=score,
+        text=chunk.text,
+        markdown_start_offset=chunk.markdown_start_offset,
+        markdown_end_offset=chunk.markdown_end_offset,
+        markdown_start_line=chunk.markdown_start_line,
+        markdown_end_line=chunk.markdown_end_line,
+        page_indices=_list_of_ints(chunk.page_indices_json),
+        pdf_regions=_list_of_dicts(chunk.pdf_regions_json),
+        line_regions=_list_of_dicts(chunk.line_regions_json),
+        statement_indices=_list_of_ints(chunk.statement_indices_json),
+        math_spans=_list_of_strings(chunk.math_spans_json),
+    )
 
 
 def _token_counts(text_value: str) -> dict[str, int]:

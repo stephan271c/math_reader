@@ -114,42 +114,25 @@ class RagChunkingTests(unittest.TestCase):
         statement_chunk = next(
             chunk for chunk in chunks if 7 in chunk["statement_indices"]
         )
+        self.assertEqual(statement_chunk["page_indices"], [2])
+        self.assertEqual(statement_chunk["page_start_index"], 2)
+        self.assertEqual(statement_chunk["page_end_index"], 2)
+        self.assertEqual(len(statement_chunk["pdf_regions"]), 1)
+        self.assertEqual(statement_chunk["pdf_regions"][0]["page_index"], 2)
+        self.assertEqual(statement_chunk["pdf_regions"][0]["page_number"], 3)
         self.assertEqual(
-            statement_chunk["bbox_regions"],
-            [
-                {
-                    "page_index": 2,
-                    "block_index": 4,
-                    "global_block_index": 0,
-                    "bbox_2d": statement_line["bbox_2d"],
-                    "polygon": None,
-                    "text_excerpt": statement[:220],
-                }
-            ],
+            statement_chunk["pdf_regions"][0]["bbox_2d"], statement_line["bbox_2d"]
         )
+        self.assertEqual(statement_chunk["pdf_regions"][0]["source"], "ocr_block")
+        self.assertEqual(len(statement_chunk["line_regions"]), 1)
         self.assertEqual(
-            statement_chunk["line_regions"],
-            [
-                {
-                    "page_index": statement_line["page_index"],
-                    "block_index": statement_line["block_index"],
-                    "line_index": statement_line["line_index"],
-                    "global_line_index": statement_line["global_line_index"],
-                    "bbox_2d": statement_line["bbox_2d"],
-                    "polygon": statement_line["polygon"],
-                    "text_excerpt": statement[:220],
-                    "match_mode": "direct",
-                    "geometry_relation": "contained",
-                }
-            ],
+            statement_chunk["line_regions"][0]["global_line_index"],
+            statement_line["global_line_index"],
         )
+        self.assertEqual(statement_chunk["line_regions"][0]["page_number"], 3)
+        self.assertEqual(statement_chunk["line_regions"][0]["source"], "alignment")
         self.assertEqual(
-            statement_chunk["metadata_json"]["bbox_regions"],
-            statement_chunk["bbox_regions"],
-        )
-        self.assertEqual(
-            statement_chunk["metadata_json"]["line_regions"],
-            statement_chunk["line_regions"],
+            statement_chunk["line_regions"][0]["geometry_relation"], "contained"
         )
 
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
@@ -221,14 +204,12 @@ class RagChunkingTests(unittest.TestCase):
         )
         self.assertTrue(statement_chunk["oversized"])
         self.assertEqual(statement_chunk["text"], statement)
-        self.assertEqual(statement_chunk["metadata_json"]["oversized"], True)
 
         math_chunk = next(
             chunk for chunk in chunks if "display_math" in chunk["math_spans"]
         )
         self.assertTrue(math_chunk["oversized"])
         self.assertEqual(math_chunk["text"], display_math)
-        self.assertEqual(math_chunk["metadata_json"]["math_spans"], ["display_math"])
 
     def test_build_rag_chunks_prefers_heading_boundaries_before_lower_level_splits(
         self,
@@ -256,6 +237,25 @@ class RagChunkingTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(chunks), 2)
         self.assertTrue(any(chunk["text"].startswith("## Second") for chunk in chunks))
+
+    def test_build_rag_chunks_emits_markdown_offsets_and_one_based_lines(self) -> None:
+        markdown = "alpha\nbeta gamma\nthird"
+
+        chunks = build_rag_chunks(
+            markdown,
+            {"statements": []},
+            max_chars=100,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["markdown_start_offset"], 0)
+        self.assertEqual(chunks[0]["markdown_end_offset"], len(markdown))
+        self.assertEqual(chunks[0]["markdown_start_line"], 1)
+        self.assertEqual(chunks[0]["markdown_end_line"], 3)
+        self.assertEqual(chunks[0]["page_indices"], [])
+        self.assertEqual(chunks[0]["pdf_regions"], [])
+        self.assertEqual(chunks[0]["line_regions"], [])
 
 
 if __name__ == "__main__":

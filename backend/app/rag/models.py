@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -32,7 +32,54 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
-    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
+    markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_start_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_end_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_indices_json: Mapped[list[int] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+    pdf_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+    line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+    statement_indices_json: Mapped[list[int] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+    math_spans_json: Mapped[list[str] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+    is_oversized: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    source_ocr_markdown_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64),
+        nullable=True,
+    )
+    source_ocr_blocks_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64),
+        nullable=True,
+    )
+    source_pdf_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64),
+        nullable=True,
+    )
+    chunker_version: Mapped[str | None] = mapped_column(
+        NulStrippingString(32),
+        nullable=True,
+    )
+    chunker_config_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )

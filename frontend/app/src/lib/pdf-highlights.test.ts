@@ -9,19 +9,17 @@ import {
 test("preferRegions chooses line regions before bbox regions", () => {
   const regions = preferRegions({
     line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-    bbox_regions: [{ page_index: 2, bbox_2d: [9, 9, 9, 9] }],
+    pdf_regions: [{ page_index: 2, bbox_2d: [9, 9, 9, 9] }],
   });
 
   assert.deepEqual(regions, [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }]);
 });
 
-test("extractHighlightTargetsFromToolPayload supports chunk metadata and previews", () => {
+test("extractHighlightTargetsFromToolPayload supports direct chunk regions and previews", () => {
   const direct = extractHighlightTargetsFromToolPayload({
     document_id: "doc-1",
     chunk_id: "chunk_001",
-    metadata: {
-      line_regions: [{ page_index: 0, bbox_2d: [10, 20, 30, 40] }],
-    },
+    line_regions: [{ page_index: 0, bbox_2d: [10, 20, 30, 40] }],
   });
   assert.deepEqual(direct, [
     {
@@ -37,15 +35,11 @@ test("extractHighlightTargetsFromToolPayload supports chunk metadata and preview
     chunks: [
       {
         chunk_id: "chunk_002",
-        metadata: {
-          bbox_regions: [{ page_index: 1, bbox_2d: [4, 5, 6, 7] }],
-        },
+        pdf_regions: [{ page_index: 1, bbox_2d: [4, 5, 6, 7] }],
       },
       {
         chunk_id: "chunk_003",
-        metadata: {
-          line_regions: [{ page_index: 2, bbox_2d: [8, 9, 10, 11] }],
-        },
+        line_regions: [{ page_index: 2, bbox_2d: [8, 9, 10, 11] }],
       },
     ],
   });

@@ -217,7 +217,7 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
-                metadata_json={"statement_indices": [0]},
+                statement_indices_json=[0],
                 embedding=[1.0, 0.0],
             )
         )
@@ -379,14 +379,9 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert artifact.rag_manifest_json is not None
         assert artifact.rag_manifest_json["chunk_count"] == len(chunk_rows)
         assert chunk_rows
-        assert any(
-            row.metadata_json and row.metadata_json.get("bbox_regions")
-            for row in chunk_rows
-        )
-        assert any(
-            row.metadata_json and row.metadata_json.get("line_regions")
-            for row in chunk_rows
-        )
+        assert any(row.pdf_regions_json for row in chunk_rows)
+        assert any(row.line_regions_json for row in chunk_rows)
+        assert all(row.chunker_config_json for row in chunk_rows)
 
 
 async def test_rag_chunking_fails_without_statement_rows_even_with_stale_artifact_json(

@@ -12,10 +12,8 @@ export interface DocumentHighlightTarget {
 
 interface ChunkLikePayload {
   chunk_id?: unknown;
-  metadata?: {
-    line_regions?: unknown;
-    bbox_regions?: unknown;
-  } | null;
+  line_regions?: unknown;
+  pdf_regions?: unknown;
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -54,19 +52,15 @@ export function normalizeRegions(value: unknown): RegionGeometry[] {
   });
 }
 
-export function preferRegions(metadata: {
+export function preferRegions(payload: {
   line_regions?: unknown;
-  bbox_regions?: unknown;
-} | null | undefined): RegionGeometry[] {
-  if (!metadata) {
-    return [];
-  }
-
-  const lineRegions = normalizeRegions(metadata.line_regions);
+  pdf_regions?: unknown;
+}): RegionGeometry[] {
+  const lineRegions = normalizeRegions(payload.line_regions);
   if (lineRegions.length > 0) {
     return lineRegions;
   }
-  return normalizeRegions(metadata.bbox_regions);
+  return normalizeRegions(payload.pdf_regions);
 }
 
 function buildChunkHighlightTarget(
@@ -78,7 +72,7 @@ function buildChunkHighlightTarget(
     typeof payload.chunk_id === "string" && payload.chunk_id.trim()
       ? payload.chunk_id
       : undefined;
-  const regions = preferRegions(payload.metadata);
+  const regions = preferRegions(payload);
   if (!regions.length) {
     return null;
   }

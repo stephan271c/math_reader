@@ -25,6 +25,7 @@ from doc_processing.text_spans import TextSpan, spans_overlap, trim_text_span
 
 logger = logging.getLogger(__name__)
 
+CHUNKER_VERSION = "1"
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
 _SETEXT_H1_RE = re.compile(r"^=+\s*$")
 _SETEXT_H2_RE = re.compile(r"^-+\s*$")
@@ -244,6 +245,107 @@ def _statement_index(statement: dict[str, Any], fallback: int) -> int:
     return index if isinstance(index, int) else fallback
 
 
+def _line_starts(text: str) -> list[int]:
+    # Markdown citation line numbers are 1-based. Offsets remain 0-based.
+    return [0] + [match.end() for match in re.finditer(r"\n", text)]
+
+
+def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
+    return bisect_right(line_starts, max(0, offset)) or 1
+
+
+def _span_line_numbers(line_starts: list[int], span: TextSpan) -> tuple[int, int]:
+    start_line = _line_number_for_offset(line_starts, span.start)
+    end_line = _line_number_for_offset(line_starts, max(span.start, span.end - 1))
+    return start_line, end_line
+
+
+def _number_list(value: Any) -> list[float] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    numbers: list[float] = []
+    for item in value:
+        if not isinstance(item, (int, float)):
+            return None
+        numbers.append(float(item))
+    return numbers
+
+
+def _normalize_region(
+    region: dict[str, Any],
+    *,
+    source: str,
+) -> dict[str, Any] | None:
+    page_index = region.get("page_index")
+    if not isinstance(page_index, int):
+        return None
+
+    bbox = _number_list(region.get("bbox_2d"))
+    x0 = y0 = x1 = y1 = None
+    if bbox is not None:
+        x0, y0, x1, y1 = bbox
+
+    normalized: dict[str, Any] = {
+        "page_index": page_index,
+        "page_number": page_index + 1,
+        "bbox_2d": bbox,
+        "x0": x0,
+        "y0": y0,
+        "x1": x1,
+        "y1": y1,
+        "source": source,
+        "confidence": region.get("confidence"),
+    }
+    for key in (
+        "block_index",
+        "global_block_index",
+        "line_index",
+        "global_line_index",
+        "polygon",
+        "text_excerpt",
+        "match_mode",
+        "inference_reason",
+        "geometry_relation",
+    ):
+        if key in region:
+            normalized[key] = region.get(key)
+    return normalized
+
+
+def _normalize_regions(
+    regions: list[dict[str, Any]],
+    *,
+    source: str,
+) -> list[dict[str, Any]]:
+    normalized = [
+        normalized_region
+        for region in regions
+        if isinstance(region, dict)
+        and (normalized_region := _normalize_region(region, source=source)) is not None
+    ]
+    return normalized
+
+
+def _page_indices_from_regions(
+    *region_groups: list[dict[str, Any]],
+) -> list[int]:
+    page_indices: set[int] = set()
+    for regions in region_groups:
+        for region in regions:
+            page_index = region.get("page_index")
+            if isinstance(page_index, int):
+                page_indices.add(page_index)
+    return sorted(page_indices)
+
+
+def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
+    return {
+        "model": config.model,
+        "max_chars": config.max_chars,
+        "min_chunk_chars": config.min_chunk_chars,
+    }
+
+
 def _statement_intervals(text: str, resolved_payload: dict[str, Any]) -> list[Interval]:
     intervals: list[Interval] = []
     cursor = 0
@@ -423,6 +525,11 @@ def build_rag_chunks(
     ocr_blocks: dict[str, Any] | list[Any] | None = None,
     source_pdf: bytes | None = None,
     layout_context: DocumentLayoutContext | None = None,
+    source_ocr_markdown_sha256: str | None = None,
+    source_ocr_blocks_sha256: str | None = None,
+    source_pdf_sha256: str | None = None,
+    chunker_version: str = CHUNKER_VERSION,
+    chunker_config: dict[str, Any] | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
@@ -456,6 +563,7 @@ def build_rag_chunks(
         max_chars=max_chars,
         min_chunk_chars=min_chunk_chars,
     )
+    line_starts = _line_starts(text)
 
     if layout_context is None:
         layout_context = build_document_layout_context(
@@ -479,6 +587,7 @@ def build_rag_chunks(
         ]
 
     for idx, span in enumerate(spans, start=1):
+        markdown_start_line, markdown_end_line = _span_line_numbers(line_starts, span)
         overlapping_statements = [
             interval.payload["statement_index"]
             for interval in statement_intervals
@@ -498,11 +607,13 @@ def build_rag_chunks(
             max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
         )
+        pdf_region_source = "ocr_block"
         if not bbox_regions:
             bbox_regions = merge_regions(
                 statement_regions_by_index.get(statement_index, [])
                 for statement_index in statement_indices
             )
+            pdf_region_source = "statement_highlight"
         bbox_regions, line_regions = resolve_span_regions(
             layout_context,
             start=span.start,
@@ -512,24 +623,32 @@ def build_rag_chunks(
             topk=1,
             bbox_regions=bbox_regions,
         )
-        metadata = {
-            "statement_indices": statement_indices,
-            "math_spans": overlapping_math,
-            "oversized": (span.end - span.start) > max_chars,
-            "bbox_regions": bbox_regions,
-            "line_regions": line_regions,
-        }
+        pdf_regions = _normalize_regions(bbox_regions, source=pdf_region_source)
+        normalized_line_regions = _normalize_regions(line_regions, source="alignment")
+        page_indices = _page_indices_from_regions(pdf_regions, normalized_line_regions)
+        oversized = (span.end - span.start) > max_chars
         chunks.append(
             {
                 "chunk_id": f"chunk_{idx:03d}",
                 "source_offsets": {"start": span.start, "end": span.end},
                 "text": text[span.start : span.end],
+                "markdown_start_offset": span.start,
+                "markdown_end_offset": span.end,
+                "markdown_start_line": markdown_start_line,
+                "markdown_end_line": markdown_end_line,
+                "page_start_index": page_indices[0] if page_indices else None,
+                "page_end_index": page_indices[-1] if page_indices else None,
+                "page_indices": page_indices,
+                "pdf_regions": pdf_regions,
+                "line_regions": normalized_line_regions,
                 "statement_indices": statement_indices,
                 "math_spans": overlapping_math,
-                "oversized": metadata["oversized"],
-                "bbox_regions": bbox_regions,
-                "line_regions": line_regions,
-                "metadata_json": metadata,
+                "oversized": oversized,
+                "source_ocr_markdown_sha256": source_ocr_markdown_sha256,
+                "source_ocr_blocks_sha256": source_ocr_blocks_sha256,
+                "source_pdf_sha256": source_pdf_sha256,
+                "chunker_version": chunker_version,
+                "chunker_config": chunker_config,
             }
         )
     return chunks
@@ -542,6 +661,9 @@ def run_rag_chunking(
     resolved_payload: dict[str, Any],
     ocr_blocks: dict[str, Any] | list[Any] | None = None,
     source_pdf: bytes | None = None,
+    source_ocr_markdown_sha256: str | None = None,
+    source_ocr_blocks_sha256: str | None = None,
+    source_pdf_sha256: str | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
     layout_context = build_document_layout_context(
@@ -557,29 +679,27 @@ def run_rag_chunking(
         ocr_blocks=ocr_blocks,
         source_pdf=source_pdf,
         layout_context=layout_context,
+        source_ocr_markdown_sha256=source_ocr_markdown_sha256,
+        source_ocr_blocks_sha256=source_ocr_blocks_sha256,
+        source_pdf_sha256=source_pdf_sha256,
+        chunker_version=CHUNKER_VERSION,
+        chunker_config=_chunker_config(config),
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )
 
     manifest = {
         "document_id": document_id,
+        "chunker_version": CHUNKER_VERSION,
+        "chunker_config": _chunker_config(config),
         "model": config.model,
-        "max_chars": config.max_chars,
-        "min_chunk_chars": config.min_chunk_chars,
         "chunk_count": len(chunks),
         "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
-        "chunks": [
-            {
-                "chunk_id": chunk["chunk_id"],
-                "source_offsets": chunk["source_offsets"],
-                "statement_indices": chunk["statement_indices"],
-                "math_spans": chunk["math_spans"],
-                "oversized": chunk["oversized"],
-                "bbox_regions": chunk["bbox_regions"],
-                "line_regions": chunk["line_regions"],
-            }
-            for chunk in chunks
-        ],
+        "source_hashes": {
+            "ocr_markdown_sha256": source_ocr_markdown_sha256,
+            "ocr_blocks_sha256": source_ocr_blocks_sha256,
+            "source_pdf_sha256": source_pdf_sha256,
+        },
     }
     return {
         "model": config.model,

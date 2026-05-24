@@ -390,4 +390,13 @@ def _serialize_retrieval_result(item: RetrievalResult) -> RetrievalContextResult
         "chunk_id": item.chunk_id,
         "score": item.score,
         "text": item.text,
+        "markdown_start_offset": item.markdown_start_offset,
+        "markdown_end_offset": item.markdown_end_offset,
+        "markdown_start_line": item.markdown_start_line,
+        "markdown_end_line": item.markdown_end_line,
+        "page_indices": item.page_indices,
+        "pdf_regions": item.pdf_regions,
+        "line_regions": item.line_regions,
+        "statement_indices": item.statement_indices,
+        "math_spans": item.math_spans,
     }

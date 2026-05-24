@@ -73,6 +73,29 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         index["name"] for index in inspector.get_indexes("document_chunks")
     }
     assert "ix_document_chunks_document_id" not in chunk_indexes
+    chunk_columns = {
+        column["name"] for column in inspector.get_columns("document_chunks")
+    }
+    assert {
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "markdown_start_line",
+        "markdown_end_line",
+        "page_start_index",
+        "page_end_index",
+        "page_indices_json",
+        "pdf_regions_json",
+        "line_regions_json",
+        "statement_indices_json",
+        "math_spans_json",
+        "is_oversized",
+        "source_ocr_markdown_sha256",
+        "source_ocr_blocks_sha256",
+        "source_pdf_sha256",
+        "chunker_version",
+        "chunker_config_json",
+    }.issubset(chunk_columns)
+    assert "metadata_json" not in chunk_columns
     anchor_indexes = {
         index["name"] for index in inspector.get_indexes("document_chat_anchors")
     }

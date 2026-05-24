@@ -172,6 +172,78 @@ async def test_retrieval_fallback_can_restrict_to_one_project_document(
     assert [result.score for result in results] == [pytest.approx(1.0 / 61.0)]
 
 
+async def test_retrieval_fallback_returns_explicit_citation_fields(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Citation Retrieval Project"))
+        session.add(_document(document_id, checksum_char="m"))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            _chunk(
+                document_id,
+                "chunk-cited",
+                [1.0, 0.0],
+                markdown_start_offset=10,
+                markdown_end_offset=40,
+                markdown_start_line=3,
+                markdown_end_line=5,
+                page_indices_json=[1],
+                pdf_regions_json=[
+                    {
+                        "page_index": 1,
+                        "page_number": 2,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "x0": 1,
+                        "y0": 2,
+                        "x1": 3,
+                        "y1": 4,
+                        "source": "ocr_block",
+                    }
+                ],
+                line_regions_json=[
+                    {
+                        "page_index": 1,
+                        "page_number": 2,
+                        "bbox_2d": [5, 6, 7, 8],
+                        "x0": 5,
+                        "y0": 6,
+                        "x1": 7,
+                        "y1": 8,
+                        "source": "alignment",
+                    }
+                ],
+                statement_indices_json=[7],
+                math_spans_json=["inline_math"],
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        results = await RetrievalService(session).retrieve(
+            query="citation",
+            project_id=project_id,
+            limit=1,
+        )
+
+    assert len(results) == 1
+    result = results[0]
+    assert result.markdown_start_offset == 10
+    assert result.markdown_end_offset == 40
+    assert result.markdown_start_line == 3
+    assert result.markdown_end_line == 5
+    assert result.page_indices == [1]
+    assert result.pdf_regions[0]["source"] == "ocr_block"
+    assert result.line_regions[0]["source"] == "alignment"
+    assert result.statement_indices == [7]
+    assert result.math_spans == ["inline_math"]
+
+
 async def test_retrieval_returns_no_results_for_blank_query(
     session_factory,
 ) -> None:
@@ -253,10 +325,12 @@ def _chunk(
     embedding: list[float],
     *,
     text: str | None = None,
+    **kwargs,
 ) -> DocumentChunk:
     return DocumentChunk(
         document_id=document_id,
         chunk_id=chunk_id,
         text=text or f"Text for {chunk_id}.",
         embedding=embedding,
+        **kwargs,
     )

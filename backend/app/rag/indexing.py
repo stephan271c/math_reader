@@ -50,6 +50,9 @@ class RAGIndexingService:
                 resolved_payload=resolved_payload,
                 ocr_blocks=document.artifact.ocr_blocks_json,
                 source_pdf=document.artifact.source_pdf,
+                source_ocr_markdown_sha256=document.artifact.ocr_markdown_sha256,
+                source_ocr_blocks_sha256=document.artifact.ocr_blocks_sha256,
+                source_pdf_sha256=document.artifact.source_pdf_sha256,
                 config=config,
             )
             texts = [str(chunk["text"]) for chunk in result["chunks"]]

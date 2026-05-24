@@ -60,7 +60,7 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             chunk_id="chunk\x00-1",
             text="Chunk\x00 text",
             source_offsets={"sta\x00rt": "0\x00"},
-            metadata_json={"meta": ["bad\x00value"]},
+            pdf_regions_json=[{"text\x00_excerpt": "bad\x00value"}],
         )
         session.add_all([document, artifact, chunk])
         await session.commit()
@@ -87,7 +87,7 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         assert chunk.chunk_id == "chunk-1"
         assert chunk.text == "Chunk text"
         assert chunk.source_offsets == {"start": "0"}
-        assert chunk.metadata_json == {"meta": ["badvalue"]}
+        assert chunk.pdf_regions_json == [{"text_excerpt": "badvalue"}]
 
 
 async def test_project_and_chat_models_strip_nul_chars_on_persist(

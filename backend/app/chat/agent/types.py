@@ -106,6 +106,15 @@ class RetrievalContextResult(TypedDict):
     chunk_id: str
     score: float
     text: str
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    page_indices: list[int]
+    pdf_regions: list[dict[str, Any]]
+    line_regions: list[dict[str, Any]]
+    statement_indices: list[int]
+    math_spans: list[str]
 
 
 class ReadFileResult(TypedDict):
