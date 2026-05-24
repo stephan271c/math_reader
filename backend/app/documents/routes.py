@@ -21,14 +21,12 @@ from app.documents.schemas import (
     DocumentChatAnchorCreate,
     DocumentChatAnchorRead,
     DocumentRead,
-)
-from app.ingestion.schemas import ExtractionPipelineConfig
-from app.selection.schemas import (
     ResolvedSelectionResponse,
     SelectionResolveRequest,
 )
+from app.documents.selection_resolution import SelectionResolutionService
 from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
-from app.selection.resolution import SelectionResolutionService
+from app.ingestion.schemas import ExtractionPipelineConfig
 
 router = APIRouter()
 

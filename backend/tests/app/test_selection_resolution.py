@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.selection.schemas import Rect, SelectionPageRequest
-from app.selection.resolution import SelectionResolutionService
+from app.documents.schemas import Rect, SelectionPageRequest
+from app.documents.selection_resolution import SelectionResolutionService
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,

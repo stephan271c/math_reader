@@ -12,6 +12,7 @@ DELETED_PACKAGE_SUFFIXES = (
     "langgraph",
     "tasks",
     "statements",
+    "selection",
     "api.routes",
 )
 
@@ -21,7 +22,6 @@ DOMAIN_ROOTS = (
     "app.ingestion",
     "app.projects",
     "app.rag",
-    "app.selection",
 )
 
 PACKAGE_ROOT_EXPORTS = {
@@ -41,7 +41,6 @@ PACKAGE_ROOT_EXPORTS = {
         "embed_query",
         "embed_texts",
     },
-    "app.selection": {"SelectionResolutionService"},
 }
 
 
@@ -79,10 +78,10 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
         "app.ingestion.ocr": {"DocumentOcrService"},
         "app.ingestion.runtime": {"OcrRuntimeManager"},
         "app.ingestion.statements": {"StatementExtractionService"},
+        "app.documents.selection_resolution": {"SelectionResolutionService"},
         "app.rag.indexing": {"RAGIndexingService"},
         "app.rag.models": {"DocumentChunk"},
         "app.rag.retrieval": {"RetrievalResult", "RetrievalService"},
-        "app.selection.resolution": {"SelectionResolutionService"},
     }
     expected_exceptions = {
         "app.ingestion.ingest": {"DocumentOcrEnqueueError"},
