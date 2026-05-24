@@ -91,11 +91,9 @@ async def retrieve_project_context_impl(
     scoped_document_id = UUID(document_id) if document_id else None
     async with session_factory() as session:
         if scoped_document_id is not None:
-            documents = await load_project_documents(
-                session=session, project_id=scope.project_id
-            )
-            available_ids = {document.id for document in documents}
-            if scoped_document_id not in available_ids:
+            if not await ProjectsRepository(session).has_document(
+                scope.project_id, scoped_document_id
+            ):
                 raise ValueError(
                     "Requested retrieval document is not linked to the configured project."
                 )
@@ -124,11 +122,9 @@ async def read_file_impl(
 
     effective_limit = min(limit, MAX_READ_FILE_LIMIT)
     async with session_factory() as session:
-        documents = await load_project_documents(
-            session=session, project_id=scope.project_id
-        )
-        available_ids = {document.id for document in documents}
-        if requested_document_id not in available_ids:
+        if not await ProjectsRepository(session).has_document(
+            scope.project_id, requested_document_id
+        ):
             raise ValueError(
                 "Requested document is not linked to the configured project."
             )

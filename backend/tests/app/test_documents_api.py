@@ -537,13 +537,13 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
         thread = (
             await client.post(
                 f"/api/v1/projects/{first_project['id']}/chat/threads",
-                json={},
+                json={"title": "First project chat"},
             )
         ).json()
         other_thread = (
             await client.post(
                 f"/api/v1/projects/{second_project['id']}/chat/threads",
-                json={},
+                json={"title": "Second project chat"},
             )
         ).json()
         message_id = uuid4()
@@ -653,7 +653,7 @@ async def test_document_chat_anchor_delete_requires_matching_document(
         thread = (
             await client.post(
                 f"/api/v1/projects/{project['id']}/chat/threads",
-                json={},
+                json={"title": "Document chat"},
             )
         ).json()
 

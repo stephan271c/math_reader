@@ -183,17 +183,23 @@ export async function listProjectChatThreadsForApi(
 export async function createProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
+  title: string,
 ): Promise<ChatThread> {
   try {
     return await createProjectChatThread({
       baseUrl: apiUrl,
-      body: {},
+      body: { title: defaultThreadTitle(title) },
       path: { project_id: projectId },
       throwOnError: true,
     });
   } catch (error) {
     throw asError(error, "Failed to create thread");
   }
+}
+
+function defaultThreadTitle(text: string): string {
+  const title = text.trim().replace(/\s+/g, " ");
+  return title ? title.slice(0, 80) : "New chat";
 }
 
 export async function listChatThreadMessagesForApi(

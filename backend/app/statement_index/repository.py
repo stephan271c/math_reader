@@ -317,12 +317,12 @@ class StatementIndexRepository:
         *,
         document_id: UUID,
     ) -> list[dict[str, Any]]:
-        statements = await self.list_by_document(
-            document_id=document_id,
-            limit=100_000,
-            offset=0,
+        result = await self.session.scalars(
+            select(DocumentStatement)
+            .where(DocumentStatement.document_id == document_id)
+            .order_by(DocumentStatement.statement_index.asc())
         )
-        return serialize_statement_payload_records(statements)
+        return serialize_statement_payload_records(result.all())
 
 
 def serialize_statement_index_record(

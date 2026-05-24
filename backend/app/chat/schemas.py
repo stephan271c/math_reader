@@ -1,28 +1,44 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.chat.agent.types import SelectionInput
 from app.chat.enums import ChatMessageRole
 from app.core.schemas import ORMModel
 
+ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
+
 
 class ChatThreadCreate(BaseModel):
-    title: str | None = None
+    title: ThreadTitle
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def normalize_title(cls, value: object) -> object:
+        if isinstance(value, str):
+            return " ".join(value.strip().split())
+        return value
 
 
 class ChatThreadUpdate(BaseModel):
-    title: str | None = None
+    title: ThreadTitle
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def normalize_title(cls, value: object) -> object:
+        if isinstance(value, str):
+            return " ".join(value.strip().split())
+        return value
 
 
 class ChatThreadRead(ORMModel):
     id: UUID
     project_id: UUID
-    title: str | None
+    title: str
     preview: str | None = None
     created_at: datetime
     updated_at: datetime

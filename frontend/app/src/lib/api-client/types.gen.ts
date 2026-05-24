@@ -213,7 +213,7 @@ export type ChatThreadCreate = {
     /**
      * Title
      */
-    title?: string | null;
+    title: string;
 };
 
 /**
@@ -239,7 +239,7 @@ export type ChatThreadRead = {
     /**
      * Title
      */
-    title: string | null;
+    title: string;
     /**
      * Updated At
      */
@@ -253,7 +253,7 @@ export type ChatThreadUpdate = {
     /**
      * Title
      */
-    title?: string | null;
+    title: string;
 };
 
 /**

@@ -66,6 +66,7 @@ async def _seed_thread(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     project_id: UUID | None = None,
+    title: str = "New chat",
 ) -> tuple[UUID, UUID]:
     async with session_factory() as session:
         if project_id is None:
@@ -75,7 +76,7 @@ async def _seed_thread(
             project_id = UUID(str(project.id))
         thread = await ChatRepository(session).create_thread(
             project_id=project_id,
-            title=None,
+            title=title,
         )
         await session.commit()
         return project_id, UUID(str(thread.id))
@@ -433,7 +434,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         messages = await ChatRepository(session).list_messages(thread_id)
 
     assert thread is not None
-    assert thread.title == "Explain the proof"
+    assert thread.title == "New chat"
     assert thread.metadata_json is not None
     baseline = thread.metadata_json["context_baseline"]
     assert baseline["initialCurrentPdfName"] == "paper.pdf"
@@ -872,7 +873,7 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
         )
 
     assert thread is not None
-    assert thread.title is None
+    assert thread.title == "New chat"
     assert thread.metadata_json is None
     assert alignment_page is None
 

@@ -350,6 +350,16 @@ class DocumentsRepository:
         )
         return result
 
+    async def get_basic(self, document_id: UUID) -> Document | None:
+        return await self.session.get(Document, document_id)
+
+    async def get_for_read(self, document_id: UUID) -> Document | None:
+        return await self.session.scalar(
+            select(Document)
+            .options(selectinload(Document.project_links))
+            .where(Document.id == document_id)
+        )
+
     async def get_with_artifact_fields(
         self,
         document_id: UUID,

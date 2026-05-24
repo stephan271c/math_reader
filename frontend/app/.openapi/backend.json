@@ -490,17 +490,15 @@
       "ChatThreadCreate": {
         "properties": {
           "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
           }
         },
+        "required": [
+          "title"
+        ],
         "title": "ChatThreadCreate",
         "type": "object"
       },
@@ -533,15 +531,8 @@
             "type": "string"
           },
           "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
+            "title": "Title",
+            "type": "string"
           },
           "updated_at": {
             "format": "date-time",
@@ -562,17 +553,15 @@
       "ChatThreadUpdate": {
         "properties": {
           "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
           }
         },
+        "required": [
+          "title"
+        ],
         "title": "ChatThreadUpdate",
         "type": "object"
       },

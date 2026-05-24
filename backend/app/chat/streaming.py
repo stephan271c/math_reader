@@ -20,12 +20,10 @@ from app.chat.agent.types import (
     ToolInputAvailableChunk,
     ToolOutputChunk,
 )
-from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.run_service import (
     ChatReplacementPlan,
     PreparedChatRun,
-    default_thread_title,
 )
 from app.chat.turn_locks import ThreadTurnLock
 from app.db.session import get_session_factory
@@ -376,9 +374,6 @@ async def _persist_assistant_message(
             ),
             turn_id=turn_id,
         )
-        thread = await session.get(ChatThread, thread_id)
-        if thread is not None:
-            thread.title = thread.title or default_thread_title(title_text)
         await session.commit()
 
 

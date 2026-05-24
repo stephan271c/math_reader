@@ -118,8 +118,6 @@ class ChatRunService:
             session=self.session,
             project_id=loaded.project_id,
         )
-        _ensure_thread_title(loaded.thread, payload.message)
-
         human_message_id = payload.message_id or uuid4()
         turn_id = uuid4()
         current_pdf = _current_pdf_from_payload(payload)
@@ -477,13 +475,8 @@ class ChatRunService:
         await self.session.close()
 
 
-def default_thread_title(text: str) -> str:
-    title = " ".join(text.strip().split())
-    return title[:80] if title else "New chat"
-
-
 async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThread:
-    thread = await repository.get_thread(thread_id)
+    thread = await repository.get_thread_basic(thread_id)
     if thread is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -500,11 +493,6 @@ async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedTh
             detail="Thread not found.",
         )
     return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
-
-
-def _ensure_thread_title(thread: ChatThread, text: str) -> None:
-    if thread.title is None:
-        thread.title = default_thread_title(text)
 
 
 def _message_metadata_from_selection(

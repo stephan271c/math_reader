@@ -8,7 +8,7 @@ function thread(overrides: Partial<ChatThread>): ChatThread {
   return {
     id: "thread-123",
     project_id: "project-1",
-    title: null,
+    title: "Named thread",
     preview: null,
     created_at: "2026-04-25T00:00:00.000Z",
     updated_at: "2026-04-25T00:00:00.000Z",
@@ -21,9 +21,9 @@ test("threadPreview prefers backend preview text", () => {
 });
 
 test("threadPreview falls back to title", () => {
-  assert.equal(threadPreview(thread({ title: "Named thread" })), "Named thread");
+  assert.equal(threadPreview(thread({})), "Named thread");
 });
 
 test("threadPreview falls back to thread id", () => {
-  assert.equal(threadPreview(thread({})), "thread-123");
+  assert.equal(threadPreview(thread({ title: "" })), "thread-123");
 });

@@ -21,7 +21,7 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("projects.id", ondelete="CASCADE"),
         nullable=False,
     )
-    title: Mapped[str | None] = mapped_column(NulStrippingString(255), nullable=True)
+    title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,

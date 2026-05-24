@@ -141,6 +141,17 @@ class ProjectsRepository:
             )
         return snapshots
 
+    async def has_document(self, project_id: UUID, document_id: UUID) -> bool:
+        result = await self.session.scalar(
+            select(ProjectDocument.document_id)
+            .where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id == document_id,
+            )
+            .limit(1)
+        )
+        return result is not None
+
     async def add_documents(
         self, project_id: UUID, document_ids: Sequence[UUID]
     ) -> None:

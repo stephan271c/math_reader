@@ -192,6 +192,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           const thread = await createProjectChatThreadForApi(
             apiUrl,
             projectId,
+            userText,
           );
           activeThreadId = thread.id;
           skipInitialFetchForThreadId.current = thread.id;

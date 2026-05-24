@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -10,11 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.run_service import (
     ChatRunService,
-    default_thread_title,
     require_thread,
 )
 from app.chat.schemas import (
@@ -55,8 +53,12 @@ async def list_project_chat_threads(
     session: AsyncSession = Depends(get_session),
 ) -> list[ChatThreadRead]:
     await _require_project(session, project_id)
-    threads = await ChatRepository(session).list_project_threads(project_id)
-    return [_serialize_thread(thread, messages=thread.messages) for thread in threads]
+    thread_previews = await ChatRepository(session).list_project_thread_previews(
+        project_id
+    )
+    return [
+        _serialize_thread(item.thread, preview=item.preview) for item in thread_previews
+    ]
 
 
 @router.post(
@@ -76,7 +78,7 @@ async def create_project_chat_thread(
         title=payload.title,
     )
     await session.commit()
-    return _serialize_thread(thread, messages=())
+    return _serialize_thread(thread, preview=thread.title)
 
 
 @router.get(
@@ -88,8 +90,12 @@ async def get_chat_thread(
     thread_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
-    thread = await require_thread(ChatRepository(session), thread_id)
-    return _serialize_thread(thread, messages=thread.messages)
+    repository = ChatRepository(session)
+    thread = await require_thread(repository, thread_id)
+    return _serialize_thread(
+        thread,
+        preview=await repository.resolve_thread_preview(thread),
+    )
 
 
 @router.get(
@@ -123,13 +129,15 @@ async def update_chat_thread(
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
     thread = await require_thread(repository, thread_id)
-    messages = tuple(thread.messages)
     thread = await repository.update_thread(
         thread,
         title=payload.title,
     )
     await session.commit()
-    return _serialize_thread(thread, messages=messages)
+    return _serialize_thread(
+        thread,
+        preview=await repository.resolve_thread_preview(thread),
+    )
 
 
 @router.post(
@@ -233,26 +241,13 @@ async def _require_project(session: AsyncSession, project_id: UUID):
 def _serialize_thread(
     thread: ChatThread,
     *,
-    messages: Sequence[ChatMessage],
+    preview: str,
 ) -> ChatThreadRead:
     return ChatThreadRead(
         id=UUID(str(thread.id)),
         project_id=UUID(str(thread.project_id)),
         title=thread.title,
-        preview=_thread_preview(title=thread.title, messages=messages),
+        preview=preview,
         created_at=thread.created_at,
         updated_at=thread.updated_at,
     )
-
-
-def _thread_preview(
-    *,
-    title: str | None,
-    messages: Sequence[ChatMessage],
-) -> str | None:
-    if title:
-        return title
-    for message in messages:
-        if message.role == ChatMessageRole.human and message.content:
-            return default_thread_title(message.content)
-    return None

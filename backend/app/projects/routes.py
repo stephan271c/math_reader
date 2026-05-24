@@ -60,12 +60,12 @@ def _extraction_config_from_form(
 
 async def _serialize_document(session: AsyncSession, document_id: UUID) -> DocumentRead:
     documents = DocumentsRepository(session)
-    document = await documents.get(document_id)
+    document = await documents.get_for_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
         )
-    project_ids = await documents.list_project_ids(document.id)
+    project_ids = [link.project_id for link in document.project_links]
     return DocumentRead.model_validate(document).model_copy(
         update={"project_ids": project_ids}
     )
@@ -172,10 +172,6 @@ async def list_project_documents(
     result: list[DocumentRead] = []
     for document in documents:
         project_ids = [link.project_id for link in document.project_links]
-        if not project_ids:
-            project_ids = await DocumentsRepository(session).list_project_ids(
-                document.id
-            )
         result.append(
             DocumentRead.model_validate(document).model_copy(
                 update={"project_ids": project_ids}
@@ -270,7 +266,7 @@ async def remove_project_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
         )
-    document = await DocumentsRepository(session).get(document_id)
+    document = await DocumentsRepository(session).get_basic(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."

@@ -210,8 +210,8 @@ test("createProjectChatThreadForApi creates thread without document scope", asyn
       JSON.stringify({
         id: "thread-1",
         project_id: "project-1",
-        title: null,
-        preview: null,
+        title: "First question",
+        preview: "First question",
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       }),
@@ -223,6 +223,7 @@ test("createProjectChatThreadForApi creates thread without document scope", asyn
     const thread = await createProjectChatThreadForApi(
       "http://api.test",
       "project-1",
+      "  First   question  ",
     );
 
     assert.equal(thread.id, "thread-1");
@@ -230,7 +231,7 @@ test("createProjectChatThreadForApi creates thread without document scope", asyn
       calls[0].url,
       "http://api.test/api/v1/projects/project-1/chat/threads",
     );
-    assert.deepEqual(calls[0].body, {});
+    assert.deepEqual(calls[0].body, { title: "First question" });
   } finally {
     globalThis.fetch = originalFetch;
   }

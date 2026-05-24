@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -26,6 +27,12 @@ VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # the stricter model if multi-writer ordering matters.
 
 
+@dataclass(frozen=True, slots=True)
+class ChatThreadPreview:
+    thread: ChatThread
+    preview: str
+
+
 class ChatRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -34,11 +41,11 @@ class ChatRepository:
         self,
         *,
         project_id: UUID,
-        title: str | None,
+        title: str,
     ) -> ChatThread:
         thread = ChatThread(
             project_id=project_id,
-            title=title,
+            title=_normalize_thread_title(title),
         )
         self.session.add(thread)
         await self.session.flush()
@@ -54,6 +61,23 @@ class ChatRepository:
         )
         return list(result.all())
 
+    async def list_project_thread_previews(
+        self, project_id: UUID
+    ) -> list[ChatThreadPreview]:
+        result = await self.session.scalars(
+            select(ChatThread)
+            .where(ChatThread.project_id == project_id)
+            .order_by(ChatThread.updated_at.desc())
+        )
+        threads = list(result.all())
+        return [
+            ChatThreadPreview(
+                thread=thread,
+                preview=thread.title,
+            )
+            for thread in threads
+        ]
+
     async def get_thread(self, thread_id: UUID) -> ChatThread | None:
         result = await self.session.scalar(
             select(ChatThread)
@@ -65,14 +89,16 @@ class ChatRepository:
     async def get_thread_basic(self, thread_id: UUID) -> ChatThread | None:
         return await self.session.get(ChatThread, thread_id)
 
+    async def resolve_thread_preview(self, thread: ChatThread) -> str:
+        return thread.title
+
     async def update_thread(
         self,
         thread: ChatThread,
         *,
-        title: str | None = None,
+        title: str,
     ) -> ChatThread:
-        if title is not None:
-            thread.title = title
+        thread.title = _normalize_thread_title(title)
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
@@ -368,15 +394,20 @@ class ChatRepository:
         turn_id: UUID,
         context_messages: Sequence[GeneratedContextMessageDraft],
     ) -> None:
-        previous_context_messages = (
-            await self.list_generated_context_messages_for_human(
-                thread_id=thread_id,
-                human_message_id=human_message_id,
+        result = await self.session.execute(
+            delete(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.context)
+            .where(
+                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
             )
+            .where(
+                ChatMessage.metadata_json["human_message_id"].as_string()
+                == str(human_message_id)
+            )
+            .execution_options(synchronize_session=False)
         )
-        if previous_context_messages:
-            for message in previous_context_messages:
-                await self.session.delete(message)
+        deleted_count = result.rowcount or 0
         for context_message in context_messages:
             now = datetime.now(UTC)
             self.session.add(
@@ -390,7 +421,7 @@ class ChatRepository:
                     updated_at=now,
                 )
             )
-        if previous_context_messages or context_messages:
+        if deleted_count or context_messages:
             await self._touch_thread(thread_id)
         await self.session.flush()
 
@@ -415,3 +446,14 @@ def _visible_after_message_filter(message: ChatMessage) -> object:
         ChatMessage.created_at > message.created_at,
         (ChatMessage.turn_id == turn_id) & (ChatMessage.id != message.id),
     )
+
+
+def _normalize_thread_title(text: str) -> str:
+    if not isinstance(text, str):
+        raise ValueError("Chat thread title must be a string.")
+    title = " ".join(text.strip().split())
+    if not title:
+        raise ValueError("Chat thread title must not be blank.")
+    if len(title) > 255:
+        raise ValueError("Chat thread title must be 255 characters or fewer.")
+    return title

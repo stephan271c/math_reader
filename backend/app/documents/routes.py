@@ -103,8 +103,6 @@ async def list_documents(
     serialized: list[DocumentRead] = []
     for document in documents:
         project_ids = [link.project_id for link in document.project_links]
-        if not project_ids:
-            project_ids = await repository.list_project_ids(document.id)
         serialized.append(_serialize_document(document, project_ids))
     return serialized
 
@@ -118,12 +116,12 @@ async def get_document(
     document_id: UUID, session: AsyncSession = Depends(get_session)
 ) -> DocumentRead:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_for_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
         )
-    project_ids = await repository.list_project_ids(document.id)
+    project_ids = [link.project_id for link in document.project_links]
     return _serialize_document(document, project_ids)
 
 
@@ -344,7 +342,7 @@ async def _validate_chat_anchor_scope(
     thread_id: UUID,
     message_id: UUID | None = None,
 ) -> None:
-    document = await repository.get(document_id)
+    document = await repository.get_basic(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -375,7 +373,7 @@ async def list_document_chat_anchors(
     session: AsyncSession = Depends(get_session),
 ) -> list[DocumentChatAnchorRead]:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_basic(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -427,7 +425,7 @@ async def delete_document_chat_anchor(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     repository = DocumentsRepository(session)
-    document = await repository.get(document_id)
+    document = await repository.get_basic(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
