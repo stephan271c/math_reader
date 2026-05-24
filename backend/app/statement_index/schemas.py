@@ -22,6 +22,10 @@ class StatementIndexRecord:
     document_offsets: dict[str, int | None]
     highlight_regions: list[dict[str, Any]]
     line_regions: list[dict[str, Any]]
+    proof_source_offsets: dict[str, int | None] | None
+    proof_document_offsets: dict[str, int | None] | None
+    proof_highlight_regions: list[dict[str, Any]]
+    proof_line_regions: list[dict[str, Any]]
     equations: list[Any]
     references: list[Any]
     used_by: list[Any]

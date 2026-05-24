@@ -32,7 +32,7 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
     resolve_span_regions,
 )
-from .statement_offsets import find_statement_span
+from .statement_offsets import find_text_span
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,12 @@ class ExtractionPart:
     source_start: int
     source_end: int
     payload: dict[str, Any]
+
+
+@dataclass(slots=True, frozen=True)
+class LocatedSpan:
+    source_span: tuple[int, int] | None
+    document_span: tuple[int, int] | None
 
 
 def _build_markdown_chunks(
@@ -222,6 +228,143 @@ def _flatten_extraction_parts(
     return flattened.statements, part_sources, flattened.skipped
 
 
+def _offset_dict(span: tuple[int, int] | None) -> dict[str, int | None]:
+    if span is None:
+        return {"start": None, "end": None}
+    return {"start": span[0], "end": span[1]}
+
+
+def _optional_offset_dict(span: tuple[int, int] | None) -> dict[str, int] | None:
+    if span is None:
+        return None
+    return {"start": span[0], "end": span[1]}
+
+
+def _locate_text_span(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    text: str,
+    source_start_at: int = 0,
+    document_start_at: int = 0,
+) -> LocatedSpan:
+    if not text.strip():
+        return LocatedSpan(source_span=None, document_span=None)
+
+    source_span = (
+        find_text_span(
+            extraction_part.source_text,
+            text,
+            start_at=source_start_at,
+        )
+        if extraction_part is not None
+        else None
+    )
+    if extraction_part is not None and source_span is not None:
+        return LocatedSpan(
+            source_span=source_span,
+            document_span=(
+                extraction_part.source_start + source_span[0],
+                extraction_part.source_start + source_span[1],
+            ),
+        )
+
+    document_span = (
+        find_text_span(document_markdown, text, start_at=document_start_at)
+        if document_markdown
+        else None
+    )
+    return LocatedSpan(
+        source_span=_source_span_from_document_span(extraction_part, document_span),
+        document_span=document_span,
+    )
+
+
+def _source_span_from_document_span(
+    extraction_part: ExtractionPart | None,
+    document_span: tuple[int, int] | None,
+) -> tuple[int, int] | None:
+    if extraction_part is None or document_span is None:
+        return None
+    start, end = document_span
+    if extraction_part.source_start <= start <= end <= extraction_part.source_end:
+        return start - extraction_part.source_start, end - extraction_part.source_start
+    return None
+
+
+def _locate_statement_span(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    statement_text: str,
+) -> LocatedSpan:
+    return _locate_text_span(
+        extraction_part=extraction_part,
+        document_markdown=document_markdown,
+        text=statement_text,
+    )
+
+
+def _locate_proof_span(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    proof_text: str,
+    statement_span: LocatedSpan,
+) -> LocatedSpan:
+    return _locate_text_span(
+        extraction_part=extraction_part,
+        document_markdown=document_markdown,
+        text=proof_text,
+        source_start_at=(
+            statement_span.source_span[1]
+            if statement_span.source_span is not None
+            else 0
+        ),
+        document_start_at=(
+            statement_span.document_span[1]
+            if statement_span.document_span is not None
+            else 0
+        ),
+    )
+
+
+def _span_regions(
+    *,
+    layout_context: DocumentLayoutContext,
+    span: tuple[int, int] | None,
+    fallback_text: str,
+    config: EnrichmentConfig,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    start = span[0] if span is not None else None
+    end = span[1] if span is not None else None
+    return resolve_span_regions(
+        layout_context,
+        start=start,
+        end=end,
+        fallback_text=fallback_text,
+        max_block_span=config.highlight_max_block_span,
+        topk=config.highlight_window_topk,
+    )
+
+
+def _text_regions(
+    *,
+    layout_context: DocumentLayoutContext,
+    span: tuple[int, int] | None,
+    text: str,
+    config: EnrichmentConfig,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not text.strip():
+        return [], []
+    return _span_regions(
+        layout_context=layout_context,
+        span=span,
+        fallback_text=text,
+        config=config,
+    )
+
+
 def _attach_statement_regions(
     statements: list[dict[str, Any]],
     *,
@@ -237,48 +380,63 @@ def _attach_statement_regions(
         extraction_part = (
             part_sources.get(part_file) if isinstance(part_file, str) else None
         )
-        chunk_text = extraction_part.source_text if extraction_part is not None else ""
         statement_text = (
             statement.get("statement", "")
             if isinstance(statement.get("statement"), str)
             else ""
         )
 
-        source_span = (
-            find_statement_span(chunk_text, statement_text)
-            if chunk_text and statement_text
-            else None
-        )
-        start = source_span[0] if source_span is not None else None
-        end = source_span[1] if source_span is not None else None
-        document_start = None
-        document_end = None
-        if extraction_part is not None and source_span is not None:
-            document_start = extraction_part.source_start + source_span[0]
-            document_end = extraction_part.source_start + source_span[1]
-        elif document_markdown and statement_text:
-            document_span = find_statement_span(document_markdown, statement_text)
-            if document_span is not None:
-                document_start, document_end = document_span
-
-        highlight_regions, line_regions = resolve_span_regions(
-            layout_context,
-            start=document_start,
-            end=document_end,
-            fallback_text=statement_text,
-            max_block_span=config.highlight_max_block_span,
-            topk=config.highlight_window_topk,
+        statement_span = _locate_statement_span(
+            extraction_part=extraction_part,
+            document_markdown=document_markdown,
+            statement_text=statement_text,
         )
 
-        source_offsets = {"start": start, "end": end}
-        document_offsets = {"start": document_start, "end": document_end}
+        highlight_regions, line_regions = _text_regions(
+            layout_context=layout_context,
+            span=statement_span.document_span,
+            text=statement_text,
+            config=config,
+        )
+
         statement["source_chunk"] = (
             part_file.removesuffix(".json") if isinstance(part_file, str) else None
         )
-        statement["source_offsets"] = source_offsets
-        statement["document_offsets"] = document_offsets
+        statement["source_offsets"] = _offset_dict(statement_span.source_span)
+        statement["document_offsets"] = _offset_dict(statement_span.document_span)
         statement["highlight_regions"] = highlight_regions
         statement["line_regions"] = line_regions
+
+        proof_text = statement.get("proof")
+        proof_span = (
+            _locate_proof_span(
+                extraction_part=extraction_part,
+                document_markdown=document_markdown,
+                proof_text=proof_text,
+                statement_span=statement_span,
+            )
+            if isinstance(proof_text, str) and proof_text.strip()
+            else LocatedSpan(source_span=None, document_span=None)
+        )
+        if isinstance(proof_text, str):
+            proof_highlight_regions, proof_line_regions = _text_regions(
+                layout_context=layout_context,
+                span=proof_span.document_span,
+                text=proof_text,
+                config=config,
+            )
+        else:
+            proof_highlight_regions = []
+            proof_line_regions = []
+
+        statement["proof_source_offsets"] = _optional_offset_dict(
+            proof_span.source_span
+        )
+        statement["proof_document_offsets"] = _optional_offset_dict(
+            proof_span.document_span
+        )
+        statement["proof_highlight_regions"] = proof_highlight_regions
+        statement["proof_line_regions"] = proof_line_regions
 
         if highlight_regions or line_regions:
             highlighted_count += 1

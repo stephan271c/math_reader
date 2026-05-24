@@ -7,8 +7,8 @@ def _compact_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def _statement_search_candidates(statement: str) -> list[str]:
-    compact = _compact_text(statement)
+def _text_search_candidates(text: str) -> list[str]:
+    compact = _compact_text(text)
     if not compact:
         return []
 
@@ -30,29 +30,29 @@ def _statement_search_candidates(statement: str) -> list[str]:
     return unique
 
 
-def find_statement_span(
+def find_text_span(
     markdown_text: str,
-    statement: str,
+    text: str,
     *,
     start_at: int = 0,
 ) -> tuple[int, int] | None:
-    if not statement.strip():
+    if not text.strip():
         return None
 
     start_at = max(0, min(start_at, len(markdown_text)))
     haystack = markdown_text[start_at:]
 
-    direct = haystack.find(statement)
+    direct = haystack.find(text)
     if direct >= 0:
         start = start_at + direct
-        return start, start + len(statement)
+        return start, start + len(text)
 
-    lowered_direct = haystack.lower().find(statement.lower())
+    lowered_direct = haystack.lower().find(text.lower())
     if lowered_direct >= 0:
         start = start_at + lowered_direct
-        return start, start + len(statement)
+        return start, start + len(text)
 
-    for candidate in _statement_search_candidates(statement):
+    for candidate in _text_search_candidates(text):
         tokens = [re.escape(token) for token in candidate.split() if token]
         if not tokens:
             continue
@@ -61,6 +61,15 @@ def find_statement_span(
         if match:
             return start_at + match.start(), start_at + match.end()
     return None
+
+
+def find_statement_span(
+    markdown_text: str,
+    statement: str,
+    *,
+    start_at: int = 0,
+) -> tuple[int, int] | None:
+    return find_text_span(markdown_text, statement, start_at=start_at)
 
 
 def find_statement_span_near(

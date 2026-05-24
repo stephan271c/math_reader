@@ -6,7 +6,7 @@ import json
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -46,6 +46,19 @@ def _offset_value(payload: Any, field_name: str) -> int | None:
     if not isinstance(payload, dict):
         return None
     return _int_or_none(payload.get(field_name))
+
+
+def _offset_dict(start: int | None, end: int | None) -> dict[str, int | None]:
+    return {"start": start, "end": end}
+
+
+def _optional_offset_dict(
+    start: int | None,
+    end: int | None,
+) -> dict[str, int | None] | None:
+    if start is None and end is None:
+        return None
+    return _offset_dict(start, end)
 
 
 def _statement_text(statement: dict[str, Any]) -> str:
@@ -144,6 +157,8 @@ class StatementIndexRepository:
                 continue
             source_offsets = raw_statement.get("source_offsets")
             document_offsets = raw_statement.get("document_offsets")
+            proof_source_offsets = raw_statement.get("proof_source_offsets")
+            proof_document_offsets = raw_statement.get("proof_document_offsets")
             statement_index = _int_or_none(raw_statement.get("index"))
             row = DocumentStatement(
                 document_id=document_id,
@@ -168,6 +183,18 @@ class StatementIndexRepository:
                     raw_statement.get("highlight_regions")
                 ),
                 line_regions_json=_list_or_none(raw_statement.get("line_regions")),
+                proof_source_start_offset=_offset_value(proof_source_offsets, "start"),
+                proof_source_end_offset=_offset_value(proof_source_offsets, "end"),
+                proof_document_start_offset=_offset_value(
+                    proof_document_offsets, "start"
+                ),
+                proof_document_end_offset=_offset_value(proof_document_offsets, "end"),
+                proof_highlight_regions_json=_list_or_none(
+                    raw_statement.get("proof_highlight_regions")
+                ),
+                proof_line_regions_json=_list_or_none(
+                    raw_statement.get("proof_line_regions")
+                ),
                 equations_json=_list_or_none(raw_statement.get("equations")),
                 references_json=_list_or_none(raw_statement.get("references")),
                 used_by_json=_list_or_none(raw_statement.get("used_by")),
@@ -239,17 +266,32 @@ class StatementIndexRepository:
                 "Selection end offset must be greater than or equal to start."
             )
 
+        statement_overlap = and_(
+            DocumentStatement.document_start_offset.is_not(None),
+            DocumentStatement.document_end_offset.is_not(None),
+            DocumentStatement.document_start_offset < end,
+            DocumentStatement.document_end_offset > start,
+        )
+        proof_overlap = and_(
+            DocumentStatement.proof_document_start_offset.is_not(None),
+            DocumentStatement.proof_document_end_offset.is_not(None),
+            DocumentStatement.proof_document_start_offset < end,
+            DocumentStatement.proof_document_end_offset > start,
+        )
         result = await self.session.scalars(
             select(DocumentStatement)
             .options(selectinload(DocumentStatement.labels))
             .where(
                 DocumentStatement.document_id == document_id,
-                DocumentStatement.document_start_offset.is_not(None),
-                DocumentStatement.document_end_offset.is_not(None),
-                DocumentStatement.document_start_offset < end,
-                DocumentStatement.document_end_offset > start,
+                or_(statement_overlap, proof_overlap),
             )
-            .order_by(DocumentStatement.document_start_offset.asc())
+            .order_by(
+                func.coalesce(
+                    DocumentStatement.document_start_offset,
+                    DocumentStatement.proof_document_start_offset,
+                ).asc(),
+                DocumentStatement.statement_index.asc(),
+            )
         )
         return list(result.all())
 
@@ -313,16 +355,22 @@ def serialize_statement_index_record(
         statement_text=statement.statement_text,
         proof_text=statement.proof_text,
         labels=labels,
-        source_offsets={
-            "start": statement.source_start_offset,
-            "end": statement.source_end_offset,
-        },
-        document_offsets={
-            "start": statement.document_start_offset,
-            "end": statement.document_end_offset,
-        },
+        source_offsets=_offset_dict(
+            statement.source_start_offset, statement.source_end_offset
+        ),
+        document_offsets=_offset_dict(
+            statement.document_start_offset, statement.document_end_offset
+        ),
         highlight_regions=statement.highlight_regions_json or [],
         line_regions=statement.line_regions_json or [],
+        proof_source_offsets=_optional_offset_dict(
+            statement.proof_source_start_offset, statement.proof_source_end_offset
+        ),
+        proof_document_offsets=_optional_offset_dict(
+            statement.proof_document_start_offset, statement.proof_document_end_offset
+        ),
+        proof_highlight_regions=statement.proof_highlight_regions_json or [],
+        proof_line_regions=statement.proof_line_regions_json or [],
         equations=statement.equations_json or [],
         references=statement.references_json or [],
         used_by=statement.used_by_json or [],
@@ -346,16 +394,22 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "part_file": statement.part_file,
         "part_statement_index": statement.part_statement_index,
         "source_chunk": statement.source_chunk,
-        "source_offsets": {
-            "start": statement.source_start_offset,
-            "end": statement.source_end_offset,
-        },
-        "document_offsets": {
-            "start": statement.document_start_offset,
-            "end": statement.document_end_offset,
-        },
+        "source_offsets": _offset_dict(
+            statement.source_start_offset, statement.source_end_offset
+        ),
+        "document_offsets": _offset_dict(
+            statement.document_start_offset, statement.document_end_offset
+        ),
         "highlight_regions": statement.highlight_regions_json or [],
         "line_regions": statement.line_regions_json or [],
+        "proof_source_offsets": _optional_offset_dict(
+            statement.proof_source_start_offset, statement.proof_source_end_offset
+        ),
+        "proof_document_offsets": _optional_offset_dict(
+            statement.proof_document_start_offset, statement.proof_document_end_offset
+        ),
+        "proof_highlight_regions": statement.proof_highlight_regions_json or [],
+        "proof_line_regions": statement.proof_line_regions_json or [],
         "equations": statement.equations_json or [],
         "references": statement.references_json or [],
         "used_by": statement.used_by_json or [],

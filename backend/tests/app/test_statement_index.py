@@ -69,6 +69,10 @@ def _resolved_payload() -> dict:
                 "document_offsets": {"start": 0, "end": 11},
                 "highlight_regions": [{"page": 0}],
                 "line_regions": [{"page": 0, "line": 1}],
+                "proof_source_offsets": {"start": 12, "end": 29},
+                "proof_document_offsets": {"start": 40, "end": 57},
+                "proof_highlight_regions": [{"page": 0, "kind": "proof"}],
+                "proof_line_regions": [{"page": 0, "line": 2}],
                 "equations": ["1.1"],
                 "references": [],
                 "used_by": [
@@ -123,6 +127,10 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.document_offsets == {"start": 0, "end": 11}
         assert lemma.highlight_regions == [{"page": 0}]
         assert lemma.line_regions == [{"page": 0, "line": 1}]
+        assert lemma.proof_source_offsets == {"start": 12, "end": 29}
+        assert lemma.proof_document_offsets == {"start": 40, "end": 57}
+        assert lemma.proof_highlight_regions == [{"page": 0, "kind": "proof"}]
+        assert lemma.proof_line_regions == [{"page": 0, "line": 2}]
         assert lemma.equations == ["1.1"]
         assert lemma.used_by[0]["statement_index"] == 1
 
@@ -139,6 +147,13 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
             end=20,
         )
         assert [item.statement_index for item in overlapping] == [0, 1]
+
+        proof_overlapping = await service.find_overlapping_offsets(
+            document_id=document_id,
+            start=45,
+            end=50,
+        )
+        assert [item.statement_index for item in proof_overlapping] == [0]
 
         listed = await service.list_by_document(document_id=document_id)
         assert [item.statement_index for item in listed] == [0, 1]
@@ -158,6 +173,10 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
             "document_offsets": {"start": 0, "end": 11},
             "highlight_regions": [{"page": 0}],
             "line_regions": [{"page": 0, "line": 1}],
+            "proof_source_offsets": {"start": 12, "end": 29},
+            "proof_document_offsets": {"start": 40, "end": 57},
+            "proof_highlight_regions": [{"page": 0, "kind": "proof"}],
+            "proof_line_regions": [{"page": 0, "line": 2}],
             "equations": ["1.1"],
             "references": [],
             "used_by": [
@@ -216,6 +235,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
                 "type": "Lemma",
                 "author_label": "1\x00",
                 "statement": "A\x00 statement.",
+                "proof_highlight_regions": [{"text": "Bad\x00 proof region"}],
                 "references": [{"raw": "Bad\x00 ref"}],
             }
         ]
@@ -233,6 +253,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
         assert row is not None
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
+        assert row.proof_highlight_regions_json == [{"text": "Bad proof region"}]
         assert row.references_json == [{"raw": "Bad ref"}]
 
 

@@ -60,6 +60,22 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
+    proof_source_start_offset: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    proof_source_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proof_document_start_offset: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    proof_document_end_offset: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    proof_highlight_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
+    proof_line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
     equations_json: Mapped[list[Any] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
