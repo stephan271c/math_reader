@@ -20,7 +20,7 @@ from app.chat.agent.types import (
     ToolInputAvailableChunk,
     ToolOutputChunk,
 )
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.run_service import (
     ChatReplacementPlan,
@@ -391,9 +391,12 @@ async def _apply_replacement_plan(
     if replacement_plan is None:
         return
 
-    messages = await repository.list_messages(thread_id)
+    actual_tail = await repository.list_visible_tail_message_ids(
+        thread_id=thread_id,
+        limit=len(replacement_plan.expected_tail_message_ids),
+    )
     _ensure_replacement_tail(
-        messages=messages,
+        actual_tail=actual_tail,
         replacement_plan=replacement_plan,
     )
     await repository.replace_context_messages_for_human(
@@ -401,12 +404,14 @@ async def _apply_replacement_plan(
         human_message_id=replacement_plan.human_message_id,
         turn_id=replacement_plan.turn_id,
         context_messages=replacement_plan.context_messages,
-        existing_messages=messages,
     )
 
     if replacement_plan.update_human_message is not None:
         update_plan = replacement_plan.update_human_message
-        message = _message_by_id(messages, update_plan.message_id)
+        message = await repository.get_message(
+            thread_id=thread_id,
+            message_id=update_plan.message_id,
+        )
         if message is None:
             raise RuntimeError(
                 f"Cannot apply chat edit; message {update_plan.message_id} not found."
@@ -418,7 +423,11 @@ async def _apply_replacement_plan(
             turn_id=update_plan.turn_id,
         )
     else:
-        human_message = _message_by_id(messages, replacement_plan.human_message_id)
+        human_message = await repository.get_message_by_role(
+            thread_id=thread_id,
+            message_id=replacement_plan.human_message_id,
+            role=ChatMessageRole.human,
+        )
         if human_message is None:
             raise RuntimeError(
                 "Cannot apply chat replacement; human message "
@@ -430,34 +439,25 @@ async def _apply_replacement_plan(
                 turn_id=replacement_plan.turn_id,
             )
 
-    delete_messages = []
-    for message_id in replacement_plan.delete_message_ids:
-        message = _message_by_id(messages, message_id)
-        if message is not None:
-            delete_messages.append(message)
+    delete_messages = await repository.list_messages_by_ids(
+        thread_id=thread_id,
+        message_ids=replacement_plan.delete_message_ids,
+    )
     if delete_messages:
         await repository.delete_messages(delete_messages)
 
 
 def _ensure_replacement_tail(
     *,
-    messages: list[ChatMessage],
+    actual_tail: tuple[UUID, ...],
     replacement_plan: ChatReplacementPlan,
 ) -> None:
     expected = replacement_plan.expected_tail_message_ids
-    actual_tail = tuple(UUID(str(message.id)) for message in messages[-len(expected) :])
     if actual_tail != expected:
         raise RuntimeError(
             "Cannot apply chat replacement; thread messages changed while the "
             "replacement response was streaming."
         )
-
-
-def _message_by_id(messages: list[ChatMessage], message_id: UUID) -> ChatMessage | None:
-    return next(
-        (message for message in messages if UUID(str(message.id)) == message_id),
-        None,
-    )
 
 
 def _assistant_metadata(

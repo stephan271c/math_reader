@@ -39,6 +39,22 @@ class ProjectDocumentContextItem(TypedDict):
     is_current: bool
 
 
+class ProjectDocumentSnapshotContext(TypedDict):
+    id: str
+    title: str
+    status: str
+    has_ocr: bool
+    checksum_sha256: str | None
+    source_pdf_sha256: str | None
+    ocr_markdown_sha256: str | None
+    ocr_blocks_sha256: str | None
+
+
+class ProjectDocumentContextEvent(TypedDict):
+    item: ProjectDocumentContextItem
+    snapshot: ProjectDocumentSnapshotContext
+
+
 class ProjectDocumentsContext(TypedDict):
     total_count: int
     rendered_count: int
@@ -58,7 +74,7 @@ class CurrentPdfPageContext(TypedDict):
 
 class PdfChatContextBaseline(TypedDict, total=False):
     projectDocuments: ProjectDocumentsContext
-    projectDocumentIds: list[str]
+    projectDocumentSnapshots: list[ProjectDocumentSnapshotContext]
     initialCurrentPdfName: str | None
     initialCurrentPdfPage: CurrentPdfPageContext | None
 
@@ -154,9 +170,13 @@ class ChatMessageMetadata(TypedDict, total=False):
     empty_response: bool
     generated_context: bool
     context_event: Literal[
-        "active_selection", "reading_position", "project_document_added"
+        "active_selection",
+        "reading_position",
+        "project_document_added",
+        "project_document_changed",
     ]
     human_message_id: str
     reading_position: dict[str, Any]
     current_pdf_page: CurrentPdfPageContext | None
     project_document: ProjectDocumentContextItem
+    project_document_snapshot: ProjectDocumentSnapshotContext

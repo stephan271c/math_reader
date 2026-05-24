@@ -9,21 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.agent.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
-from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
-from app.projects.repository import ProjectsRepository
+from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 
 PageConfidence = Literal["high", "medium", "unavailable"]
-OCR_READY_STATUSES = {
-    "ocr_ready",
-    "statements_pending",
-    "statements_ready",
-    "indexing_pending",
-    "chunks_pending",
-    "indexed",
-    "indexing_failed",
-    "statement_failed",
-}
 
 
 async def resolve_current_page_context(
@@ -31,7 +20,7 @@ async def resolve_current_page_context(
     session: AsyncSession,
     project_id: UUID,
     page: CurrentPdfPageInput | None,
-    project_documents: Sequence[Document] | None = None,
+    project_documents: Sequence[ProjectDocumentSnapshot] | None = None,
 ) -> CurrentPdfPageContext | None:
     if page is None:
         return None
@@ -39,10 +28,10 @@ async def resolve_current_page_context(
     documents = (
         project_documents
         if project_documents is not None
-        else await ProjectsRepository(session).list_documents(project_id)
+        else await ProjectsRepository(session).list_document_snapshots(project_id)
     )
     document = next(
-        (item for item in documents if UUID(str(item.id)) == page.document_id),
+        (item for item in documents if UUID(item.id) == page.document_id),
         None,
     )
     if document is None:
@@ -60,14 +49,12 @@ async def resolve_current_page_context(
         "confidence": "unavailable",
     }
 
-    has_ocr = (
-        bool(document.artifact and document.artifact.ocr_markdown_sha256)
-        or document.status.value in OCR_READY_STATUSES
-    )
-    if not has_ocr:
+    if not document.has_ocr:
         return base
 
-    full_document = await DocumentsRepository(session).get_for_page_summary(document.id)
+    full_document = await DocumentsRepository(session).get_for_page_summary(
+        UUID(document.id)
+    )
     if full_document is None:
         return base
 

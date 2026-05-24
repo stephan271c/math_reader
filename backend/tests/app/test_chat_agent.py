@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 import warnings
 from uuid import UUID, uuid4
 
@@ -22,6 +23,10 @@ from app.chat.agent.generated_context import (
     build_turn_agent_messages,
     build_turn_generated_context,
     chat_messages_to_langchain_messages,
+)
+from app.chat.agent.middleware import (
+    FlattenSystemMessagesMiddleware,
+    _flattened_system_request,
 )
 from app.chat.agent.context_rendering import (
     build_project_documents_context,
@@ -51,6 +56,7 @@ from app.chat.models import ChatMessage
 from app.core.config import Settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.projects.repository import ProjectDocumentSnapshot
 from app.rag.embeddings import embed_query
 from app.rag.models import DocumentChunk
 
@@ -59,6 +65,23 @@ class ScriptedToolChatModel(FakeMessagesListChatModel):
     def bind_tools(self, tools, *, tool_choice=None, **kwargs) -> Runnable:
         del tools, tool_choice, kwargs
         return self
+
+
+class ModelRequestStub:
+    def __init__(
+        self,
+        *,
+        system_message: SystemMessage | None = None,
+        messages: list[Any] | None = None,
+    ) -> None:
+        self.system_message = system_message
+        self.messages = list(messages or [])
+
+    def override(self, **kwargs: Any) -> "ModelRequestStub":
+        return ModelRequestStub(
+            system_message=kwargs.get("system_message", self.system_message),
+            messages=kwargs.get("messages", self.messages),
+        )
 
 
 def _pdf_chat_context(
@@ -188,7 +211,6 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                         }
                     ],
                 },
-                "projectDocumentIds": ["doc-1"],
                 "initialCurrentPdfName": "Paper.pdf",
                 "initialCurrentPdfPage": {
                     "document_id": "doc-1",
@@ -273,18 +295,19 @@ def test_generated_context_omits_reading_position_when_not_changed() -> None:
 
 def test_project_document_manifest_is_bounded_and_escaped() -> None:
     documents = [
-        Document(
-            id=uuid4(),
+        ProjectDocumentSnapshot(
+            id=str(uuid4()),
             title='A <bad "title">.pdf',
-            original_filename="a.pdf",
-            content_type="application/pdf",
-            file_size=1,
+            status=DocumentStatus.ocr_ready.value,
+            has_ocr=True,
             checksum_sha256=uuid4().hex,
-            status=DocumentStatus.ocr_ready,
+            source_pdf_sha256=None,
+            ocr_markdown_sha256=uuid4().hex,
+            ocr_blocks_sha256=None,
         )
         for _ in range(3)
     ]
-    current_id = str(documents[1].id)
+    current_id = documents[1].id
 
     context = build_project_documents_context(
         documents=documents,
@@ -369,6 +392,121 @@ def test_persisted_generated_context_reconstructs_before_human_message() -> None
     assert messages[1].content == "Typed text"
 
 
+def test_flattened_system_request_combines_base_and_context_messages() -> None:
+    request = ModelRequestStub(
+        system_message=SystemMessage(content="Base prompt", id="base-system"),
+        messages=[
+            SystemMessage(content="<reading_position>Page 3</reading_position>"),
+            HumanMessage(content="Explain this"),
+            SystemMessage(
+                content=[
+                    {"type": "text", "text": "<active_selection>"},
+                    {"type": "text", "text": "Selected theorem"},
+                    {"type": "text", "text": "</active_selection>"},
+                ]
+            ),
+        ],
+    )
+
+    flattened = _flattened_system_request(request)
+
+    assert flattened is not None
+    assert isinstance(flattened.system_message, SystemMessage)
+    assert flattened.system_message.id == "base-system"
+    assert flattened.system_message.content == (
+        "Base prompt\n\n"
+        "<reading_position>Page 3</reading_position>\n\n"
+        "<active_selection>\n\nSelected theorem\n\n</active_selection>"
+    )
+    assert [type(message) for message in flattened.messages] == [HumanMessage]
+    assert flattened.messages[0].content == "Explain this"
+
+
+def test_flattened_system_request_preserves_non_system_message_order() -> None:
+    ai_message = AIMessage(content="I will inspect it.")
+    tool_message = ToolMessage(content="tool output", tool_call_id="call-1")
+    human_message = HumanMessage(content="Continue")
+    request = ModelRequestStub(
+        system_message=SystemMessage(content="Base prompt"),
+        messages=[
+            ai_message,
+            SystemMessage(content="Injected context"),
+            tool_message,
+            human_message,
+        ],
+    )
+
+    flattened = _flattened_system_request(request)
+
+    assert flattened is not None
+    assert flattened.messages == [ai_message, tool_message, human_message]
+
+
+def test_flattened_system_request_noops_with_zero_or_one_system_message() -> None:
+    no_system = ModelRequestStub(messages=[HumanMessage(content="Hi")])
+    one_system = ModelRequestStub(
+        system_message=SystemMessage(content="Base prompt"),
+        messages=[HumanMessage(content="Hi")],
+    )
+
+    assert _flattened_system_request(no_system) is None
+    assert _flattened_system_request(one_system) is None
+
+
+def test_flattened_system_request_noops_for_non_text_system_content() -> None:
+    request = ModelRequestStub(
+        system_message=SystemMessage(content="Base prompt"),
+        messages=[
+            SystemMessage(
+                content=[
+                    {"type": "text", "text": "context"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png,..."}},
+                ]
+            ),
+            HumanMessage(content="Explain this"),
+        ],
+    )
+
+    assert _flattened_system_request(request) is None
+
+
+def test_flattened_system_request_is_idempotent() -> None:
+    request = ModelRequestStub(
+        system_message=SystemMessage(content="Base prompt"),
+        messages=[
+            SystemMessage(content="Injected context"),
+            HumanMessage(content="Explain this"),
+        ],
+    )
+
+    first = _flattened_system_request(request)
+
+    assert first is not None
+    assert _flattened_system_request(first) is None
+
+
+async def test_flatten_system_messages_middleware_passes_flattened_request() -> None:
+    request = ModelRequestStub(
+        system_message=SystemMessage(content="Base prompt"),
+        messages=[
+            SystemMessage(content="Injected context"),
+            HumanMessage(content="Explain this"),
+        ],
+    )
+    captured: dict[str, Any] = {}
+
+    async def handler(model_request: Any) -> str:
+        captured["request"] = model_request
+        return "ok"
+
+    result = await FlattenSystemMessagesMiddleware().awrap_model_call(request, handler)
+
+    assert result == "ok"
+    flattened = captured["request"]
+    assert flattened.system_message.content == "Base prompt\n\nInjected context"
+    assert not any(isinstance(message, SystemMessage) for message in flattened.messages)
+
+
 def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) -> None:
     captured: dict[str, object] = {}
     sentinel = object()
@@ -396,8 +534,66 @@ def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) 
     assert "PatchToolCallsMiddleware" in middleware_names
     assert "RepeatedToolCallMiddleware" in middleware_names
     assert "ToolCallNameRepairMiddleware" in middleware_names
+    assert captured["middleware"][-1].__class__.__name__ == (
+        "FlattenSystemMessagesMiddleware"
+    )
     assert captured["context_schema"] is PdfChatContext
     assert captured["name"] == "pdf_chat"
+
+
+async def test_pdf_chat_agent_flattens_system_messages_before_model_call() -> None:
+    captured_messages: list[Any] = []
+
+    class CapturingChatModel(ScriptedToolChatModel):
+        def _generate(
+            self,
+            messages,
+            stop=None,
+            run_manager=None,
+            **kwargs,
+        ):
+            captured_messages.extend(messages)
+            return super()._generate(
+                messages,
+                stop=stop,
+                run_manager=run_manager,
+                **kwargs,
+            )
+
+    agent = create_pdf_chat_agent(
+        model=CapturingChatModel(responses=[AIMessage(content="Done.")]),
+        checkpointer=create_memory_checkpointer(),
+    )
+
+    await agent.ainvoke(
+        {
+            "messages": [
+                SystemMessage(content="<reading_position>Page 3</reading_position>"),
+                SystemMessage(
+                    content="<active_selection>Theorem text</active_selection>"
+                ),
+                HumanMessage(content="Explain this"),
+            ]
+        },
+        config={"configurable": {"thread_id": "flatten-system-thread"}},
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    system_messages = [
+        message for message in captured_messages if isinstance(message, SystemMessage)
+    ]
+    assert len(system_messages) == 1
+    assert "You are an expert assistant" in str(system_messages[0].content)
+    assert "<reading_position>Page 3</reading_position>" in str(
+        system_messages[0].content
+    )
+    assert "<active_selection>Theorem text</active_selection>" in str(
+        system_messages[0].content
+    )
+    assert [type(message) for message in captured_messages] == [
+        SystemMessage,
+        HumanMessage,
+    ]
 
 
 def test_registered_tool_names_includes_middleware_tool_shapes() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -9,6 +10,41 @@ from sqlalchemy.orm import selectinload
 
 from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
+
+OCR_READY_STATUSES = {
+    "ocr_ready",
+    "statements_pending",
+    "statements_ready",
+    "indexing_pending",
+    "chunks_pending",
+    "indexed",
+    "indexing_failed",
+    "statement_failed",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentSnapshot:
+    id: str
+    title: str
+    status: str
+    has_ocr: bool
+    checksum_sha256: str | None
+    source_pdf_sha256: str | None
+    ocr_markdown_sha256: str | None
+    ocr_blocks_sha256: str | None
+
+    def as_metadata(self) -> dict[str, str | bool | None]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "status": self.status,
+            "has_ocr": self.has_ocr,
+            "checksum_sha256": self.checksum_sha256,
+            "source_pdf_sha256": self.source_pdf_sha256,
+            "ocr_markdown_sha256": self.ocr_markdown_sha256,
+            "ocr_blocks_sha256": self.ocr_blocks_sha256,
+        }
 
 
 class ProjectsRepository:
@@ -68,6 +104,42 @@ class ProjectsRepository:
             .order_by(Document.created_at.desc())
         )
         return list(result.all())
+
+    async def list_document_snapshots(
+        self, project_id: UUID
+    ) -> list[ProjectDocumentSnapshot]:
+        result = await self.session.execute(
+            select(
+                Document.id,
+                Document.title,
+                Document.status,
+                Document.checksum_sha256,
+                DocumentArtifact.source_pdf_sha256,
+                DocumentArtifact.ocr_markdown_sha256,
+                DocumentArtifact.ocr_blocks_sha256,
+            )
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(ProjectDocument.project_id == project_id)
+            .order_by(Document.created_at.desc())
+        )
+        snapshots: list[ProjectDocumentSnapshot] = []
+        for row in result.all():
+            status = row.status.value
+            snapshots.append(
+                ProjectDocumentSnapshot(
+                    id=str(row.id),
+                    title=row.title,
+                    status=status,
+                    has_ocr=bool(row.ocr_markdown_sha256)
+                    or status in OCR_READY_STATUSES,
+                    checksum_sha256=row.checksum_sha256,
+                    source_pdf_sha256=row.source_pdf_sha256,
+                    ocr_markdown_sha256=row.ocr_markdown_sha256,
+                    ocr_blocks_sha256=row.ocr_blocks_sha256,
+                )
+            )
+        return snapshots
 
     async def add_documents(
         self, project_id: UUID, document_ids: Sequence[UUID]

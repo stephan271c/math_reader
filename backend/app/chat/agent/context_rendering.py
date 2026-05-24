@@ -8,25 +8,15 @@ from app.chat.agent.types import (
     ProjectDocumentsContext,
 )
 from app.chat.agent.tools import MAX_READ_FILE_LIMIT
-from app.documents.models import Document
+from app.projects.repository import ProjectDocumentSnapshot
 
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
-OCR_READY_STATUSES = {
-    "ocr_ready",
-    "statements_pending",
-    "statements_ready",
-    "indexing_pending",
-    "chunks_pending",
-    "indexed",
-    "indexing_failed",
-    "statement_failed",
-}
 
 
 def build_project_documents_context(
     *,
-    documents: list[Document],
+    documents: list[ProjectDocumentSnapshot],
     current_document_id: str | None,
 ) -> ProjectDocumentsContext:
     items = [
@@ -145,6 +135,21 @@ def render_project_document_added_context(item: ProjectDocumentContextItem) -> s
     )
 
 
+def render_project_document_changed_context(item: ProjectDocumentContextItem) -> str:
+    return "\n".join(
+        [
+            "<project_document_changed>",
+            (
+                f'title="{_xml_attr(item["title"])}" '
+                f'document_id="{_xml_attr(item["id"])}" '
+                f'status="{_xml_attr(item["status"])}" '
+                f'has_ocr="{_xml_bool(item["has_ocr"])}"'
+            ),
+            "</project_document_changed>",
+        ]
+    )
+
+
 def _render_page_context(
     *,
     tag: str,
@@ -206,39 +211,31 @@ def _clean_text(value: str | None) -> str | None:
 
 
 def build_project_document_context_item(
-    document: Document,
+    document: ProjectDocumentSnapshot,
     *,
     current_document_id: str | None,
 ) -> ProjectDocumentContextItem:
-    document_id = str(document.id)
     return {
-        "id": document_id,
+        "id": document.id,
         "title": document.title,
-        "status": document.status.value,
-        "has_ocr": bool(document.artifact and document.artifact.ocr_markdown_sha256)
-        or document.status.value in OCR_READY_STATUSES,
-        "is_current": bool(current_document_id and document_id == current_document_id),
+        "status": document.status,
+        "has_ocr": document.has_ocr,
+        "is_current": bool(current_document_id and document.id == current_document_id),
     }
 
 
 def _ordered_documents(
-    documents: list[Document],
+    documents: list[ProjectDocumentSnapshot],
     *,
     current_document_id: str | None,
-) -> list[Document]:
+) -> list[ProjectDocumentSnapshot]:
     # Keep repository order within priority groups so existing project ordering
     # remains stable while making the initial current/OCR-ready docs prominent.
     indexed = list(enumerate(documents))
     indexed.sort(
         key=lambda item: (
-            0 if current_document_id and str(item[1].id) == current_document_id else 1,
-            0
-            if (
-                item[1].artifact
-                and item[1].artifact.ocr_markdown_sha256
-                or item[1].status.value in OCR_READY_STATUSES
-            )
-            else 1,
+            0 if current_document_id and item[1].id == current_document_id else 1,
+            0 if item[1].has_ocr else 1,
             item[0],
         )
     )
@@ -252,6 +249,7 @@ __all__ = [
     "build_project_documents_context",
     "render_initial_reading_position_context",
     "render_project_document_added_context",
+    "render_project_document_changed_context",
     "render_project_documents_context",
     "render_reading_position_context",
 ]

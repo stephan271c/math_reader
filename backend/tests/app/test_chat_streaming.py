@@ -65,6 +65,11 @@ def _service_request(app) -> Any:
     return type("Request", (), {"app": app})()
 
 
+async def _fail_list_messages(self: ChatRepository, thread_id: UUID) -> list[Any]:
+    del self, thread_id
+    raise AssertionError("list_messages should not be used")
+
+
 class _FailingAgent:
     async def astream(
         self,
@@ -1254,6 +1259,7 @@ async def test_rerun_replacement_fails_if_thread_tail_changes(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = _CountingStreamingChatModel()
     _install_test_pdf_chat_agent(app, model=model)
@@ -1288,6 +1294,7 @@ async def test_rerun_replacement_fails_if_thread_tail_changes(
         )
         await session.commit()
 
+    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
     with pytest.raises(RuntimeError, match="thread messages changed"):
         await _persist_assistant_message(
             thread_id=UUID(thread["id"]),
@@ -1298,6 +1305,7 @@ async def test_rerun_replacement_fails_if_thread_tail_changes(
             title_text=prepared.title_text,
             replacement_plan=prepared.replacement_plan,
         )
+    monkeypatch.undo()
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -1448,6 +1456,7 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = _CountingStreamingChatModel()
     _install_test_pdf_chat_agent(app, model=model)
@@ -1482,6 +1491,7 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
         )
         await session.commit()
 
+    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
     with pytest.raises(RuntimeError, match="thread messages changed"):
         await _persist_assistant_message(
             thread_id=UUID(thread["id"]),
@@ -1492,6 +1502,7 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
             title_text=prepared.title_text,
             replacement_plan=prepared.replacement_plan,
         )
+    monkeypatch.undo()
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")

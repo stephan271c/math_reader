@@ -9,12 +9,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from app.chat.agent.context_rendering import (
     render_project_document_added_context,
+    render_project_document_changed_context,
     render_reading_position_context as render_page_reading_position_context,
 )
 from app.chat.agent.types import (
     ChatMessageMetadata,
     CurrentPdfPageContext,
-    ProjectDocumentContextItem,
+    ProjectDocumentContextEvent,
     SelectionInput,
     SelectionPageInput,
 )
@@ -23,12 +24,18 @@ from app.chat.enums import ChatMessageRole
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
 
-ContextEvent = Literal["active_selection", "reading_position", "project_document_added"]
+ContextEvent = Literal[
+    "active_selection",
+    "reading_position",
+    "project_document_added",
+    "project_document_changed",
+]
 
 CONTEXT_EVENT_ORDER: dict[str, int] = {
     "project_document_added": 0,
-    "reading_position": 1,
-    "active_selection": 2,
+    "project_document_changed": 1,
+    "reading_position": 2,
+    "active_selection": 3,
 }
 
 
@@ -52,10 +59,12 @@ def build_turn_generated_context(
     selection: SelectionInput | None,
     current_pdf: CurrentPdfContext,
     include_reading_position: bool = False,
-    project_documents_added: Sequence[ProjectDocumentContextItem] = (),
+    project_documents_added: Sequence[ProjectDocumentContextEvent] = (),
+    project_documents_changed: Sequence[ProjectDocumentContextEvent] = (),
 ) -> tuple[GeneratedContextMessageDraft, ...]:
     drafts: list[GeneratedContextMessageDraft] = []
-    for item in project_documents_added:
+    for event_payload in project_documents_added:
+        item = event_payload["item"]
         drafts.append(
             GeneratedContextMessageDraft(
                 event="project_document_added",
@@ -63,7 +72,26 @@ def build_turn_generated_context(
                 metadata_json=_generated_context_metadata(
                     event="project_document_added",
                     human_message_id=human_message_id,
-                    extra={"project_document": item},
+                    extra={
+                        "project_document": item,
+                        "project_document_snapshot": event_payload["snapshot"],
+                    },
+                ),
+            )
+        )
+    for event_payload in project_documents_changed:
+        item = event_payload["item"]
+        drafts.append(
+            GeneratedContextMessageDraft(
+                event="project_document_changed",
+                content=render_project_document_changed_context(item),
+                metadata_json=_generated_context_metadata(
+                    event="project_document_changed",
+                    human_message_id=human_message_id,
+                    extra={
+                        "project_document": item,
+                        "project_document_snapshot": event_payload["snapshot"],
+                    },
                 ),
             )
         )

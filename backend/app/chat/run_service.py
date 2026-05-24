@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -31,15 +32,16 @@ from app.chat.agent.types import (
     CurrentPdfPageContext,
     PdfChatContext,
     PdfChatContextBaseline,
+    ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
+    ProjectDocumentSnapshotContext,
     ProjectDocumentsContext,
     SelectionInput,
 )
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
-from app.documents.models import Document
-from app.projects.repository import ProjectsRepository
+from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 
 
 @dataclass(slots=True)
@@ -82,13 +84,13 @@ class _LoadedThread:
 class _ProjectDocumentLoader:
     session: AsyncSession
     project_id: UUID
-    _documents: list[Document] | None = None
+    _documents: list[ProjectDocumentSnapshot] | None = None
 
-    async def list(self) -> list[Document]:
+    async def list(self) -> list[ProjectDocumentSnapshot]:
         if self._documents is None:
-            self._documents = await ProjectsRepository(self.session).list_documents(
-                self.project_id
-            )
+            self._documents = await ProjectsRepository(
+                self.session
+            ).list_document_snapshots(self.project_id)
         return self._documents
 
 
@@ -120,7 +122,6 @@ class ChatRunService:
 
         human_message_id = payload.message_id or uuid4()
         turn_id = uuid4()
-        messages = await self.repository.list_messages(thread_id)
         current_pdf = _current_pdf_from_payload(payload)
         current_page = await _current_page_from_payload(
             session=self.session,
@@ -136,9 +137,21 @@ class ChatRunService:
             document_loader=document_loader,
         )
         project_documents = baseline.get("projectDocuments")
+        prior_document_context_messages = (
+            await self.repository.list_prior_generated_document_context_messages(
+                thread_id=thread_id,
+                exclude_human_id=human_message_id,
+            )
+        )
         project_documents_added = await _project_documents_added(
             baseline=baseline,
-            messages=messages,
+            messages=prior_document_context_messages,
+            human_message_id=human_message_id,
+            document_loader=document_loader,
+        )
+        project_documents_changed = await _project_documents_changed(
+            baseline=baseline,
+            messages=prior_document_context_messages,
             human_message_id=human_message_id,
             document_loader=document_loader,
         )
@@ -149,16 +162,18 @@ class ChatRunService:
             include_reading_position=_should_add_new_reading_position(
                 page=current_page,
                 baseline=baseline,
-                messages=messages,
+                latest_reading_position=await self.repository.get_latest_reading_position_context_page(
+                    thread_id
+                ),
             ),
             project_documents_added=project_documents_added,
+            project_documents_changed=project_documents_changed,
         )
         await self.repository.replace_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,
             context_messages=context_messages,
-            existing_messages=messages,
         )
         await self.repository.create_message(
             thread_id=thread_id,
@@ -205,11 +220,14 @@ class ChatRunService:
             session=self.session,
             project_id=loaded.project_id,
         )
-        messages = await self.repository.list_messages(thread_id)
+        latest_message = await self.repository.get_latest_visible_message(thread_id)
         assistant_message = _require_latest_assistant_message(
-            messages, assistant_message_id
+            latest_message, assistant_message_id
         )
-        human_message = _human_before_message(messages, assistant_message)
+        human_message = await self.repository.get_human_message_before(
+            thread_id=thread_id,
+            message=assistant_message,
+        )
         if human_message is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -236,17 +254,23 @@ class ChatRunService:
             )
         human_message_id = UUID(str(human_message.id))
         assistant_id = UUID(str(assistant_message.id))
+        existing_context_messages = (
+            await self.repository.list_generated_context_messages_for_human(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+            )
+        )
         selection = _payload_selection_or_message_selection(payload, human_message)
         current_pdf = _current_pdf_for_turn(
             payload=payload,
-            messages=messages,
+            messages=existing_context_messages,
             human_message_id=human_message_id,
         )
         current_page = await _current_page_for_turn(
             session=self.session,
             project_id=loaded.project_id,
             payload=payload,
-            messages=messages,
+            messages=existing_context_messages,
             human_message_id=human_message_id,
             document_loader=document_loader,
         )
@@ -269,8 +293,14 @@ class ChatRunService:
                 baseline=baseline,
             ),
             project_documents_added=_project_documents_from_turn(
-                messages,
+                existing_context_messages,
                 human_message_id,
+                event="project_document_added",
+            ),
+            project_documents_changed=_project_documents_from_turn(
+                existing_context_messages,
+                human_message_id,
+                event="project_document_changed",
             ),
         )
         return _prepared_run(
@@ -316,11 +346,23 @@ class ChatRunService:
             session=self.session,
             project_id=loaded.project_id,
         )
-        messages = await self.repository.list_messages(thread_id)
-        human_message = _require_latest_human_message(messages, human_message_id)
+        human_message = await self.repository.get_message_by_role(
+            thread_id=thread_id,
+            message_id=human_message_id,
+            role=ChatMessageRole.human,
+        )
+        latest_human_message = await self.repository.get_latest_human_message(thread_id)
+        human_message = _require_latest_human_message(
+            human_message,
+            latest_human_message,
+            human_message_id,
+        )
 
         next_metadata = _edited_message_metadata(payload, human_message)
-        following_messages = _messages_after_message(messages, human_message)
+        following_messages = await self.repository.list_visible_messages_after(
+            thread_id=thread_id,
+            message=human_message,
+        )
         turn_id = _message_turn_id(human_message)
         if turn_id is None:
             await self.session.close()
@@ -340,16 +382,22 @@ class ChatRunService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cannot edit this message because its checkpoint history is unavailable.",
             )
+        existing_context_messages = (
+            await self.repository.list_generated_context_messages_for_human(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+            )
+        )
         current_pdf = _current_pdf_for_turn(
             payload=payload,
-            messages=messages,
+            messages=existing_context_messages,
             human_message_id=human_message_id,
         )
         current_page = await _current_page_for_turn(
             session=self.session,
             project_id=loaded.project_id,
             payload=payload,
-            messages=messages,
+            messages=existing_context_messages,
             human_message_id=human_message_id,
             document_loader=document_loader,
         )
@@ -371,8 +419,14 @@ class ChatRunService:
                 baseline=baseline,
             ),
             project_documents_added=_project_documents_from_turn(
-                messages,
+                existing_context_messages,
                 human_message_id,
+                event="project_document_added",
+            ),
+            project_documents_changed=_project_documents_from_turn(
+                existing_context_messages,
+                human_message_id,
+                event="project_document_changed",
             ),
         )
         agent_input = {
@@ -528,7 +582,9 @@ async def _ensure_context_baseline(
             documents=documents,
             current_document_id=current_pdf.document_id,
         ),
-        "projectDocumentIds": [str(document.id) for document in documents],
+        "projectDocumentSnapshots": [
+            cast(dict[str, Any], document.as_metadata()) for document in documents
+        ],
         "initialCurrentPdfName": current_pdf.name,
         "initialCurrentPdfPage": current_page,
     }
@@ -565,7 +621,7 @@ async def _current_page_for_turn(
     session: AsyncSession,
     project_id: UUID,
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-    messages: list[ChatMessage],
+    messages: Sequence[ChatMessage],
     human_message_id: UUID,
     document_loader: _ProjectDocumentLoader,
 ) -> CurrentPdfPageContext | None:
@@ -594,83 +650,207 @@ def _current_pdf_with_page(
 async def _project_documents_added(
     *,
     baseline: PdfChatContextBaseline,
-    messages: list[ChatMessage],
+    messages: Sequence[ChatMessage],
     human_message_id: UUID,
     document_loader: _ProjectDocumentLoader,
-) -> tuple[ProjectDocumentContextItem, ...]:
-    baseline_ids = set(baseline.get("projectDocumentIds") or [])
-    if not baseline_ids:
-        baseline_documents = baseline.get("projectDocuments")
-        baseline_ids = (
-            {item["id"] for item in baseline_documents["items"]}
-            if baseline_documents
-            else set()
-        )
-    added_ids = _project_document_added_ids(messages, exclude_human_id=human_message_id)
+) -> tuple[ProjectDocumentContextEvent, ...]:
+    known_snapshots = _latest_project_document_snapshots(
+        baseline=baseline,
+        messages=messages,
+        exclude_human_id=human_message_id,
+    )
     documents = await document_loader.list()
-    drafts: list[ProjectDocumentContextItem] = []
+    drafts: list[ProjectDocumentContextEvent] = []
     for document in documents:
-        document_id = str(document.id)
-        if document_id in baseline_ids or document_id in added_ids:
+        if document.id in known_snapshots:
             continue
-        drafts.append(
-            build_project_document_context_item(document, current_document_id=None)
-        )
+        drafts.append(_project_document_context_event(document))
+    return tuple(drafts)
+
+
+async def _project_documents_changed(
+    *,
+    baseline: PdfChatContextBaseline,
+    messages: Sequence[ChatMessage],
+    human_message_id: UUID,
+    document_loader: _ProjectDocumentLoader,
+) -> tuple[ProjectDocumentContextEvent, ...]:
+    known_snapshots = _latest_project_document_snapshots(
+        baseline=baseline,
+        messages=messages,
+        exclude_human_id=human_message_id,
+    )
+    if not known_snapshots:
+        return ()
+
+    documents = await document_loader.list()
+    drafts: list[ProjectDocumentContextEvent] = []
+    for document in documents:
+        known_snapshot = known_snapshots.get(document.id)
+        if known_snapshot is None:
+            continue
+        if _project_document_snapshot_changed(known_snapshot, document):
+            drafts.append(_project_document_context_event(document))
     return tuple(drafts)
 
 
 def _project_documents_from_turn(
-    messages: list[ChatMessage],
+    messages: Sequence[ChatMessage],
     human_message_id: UUID,
-) -> tuple[ProjectDocumentContextItem, ...]:
-    items: list[ProjectDocumentContextItem] = []
+    *,
+    event: str,
+) -> tuple[ProjectDocumentContextEvent, ...]:
+    events: list[ProjectDocumentContextEvent] = []
     for message in messages:
-        if context_event(message) != "project_document_added":
+        if context_event(message) != event:
             continue
         metadata = message.metadata_json
         if not isinstance(metadata, dict):
             continue
         if metadata.get("human_message_id") != str(human_message_id):
             continue
-        item = metadata.get("project_document")
-        if isinstance(item, dict):
-            items.append(cast(ProjectDocumentContextItem, item))
-    return tuple(items)
+        event_payload = _project_document_context_event_from_metadata(metadata)
+        if event_payload is not None:
+            events.append(event_payload)
+    return tuple(events)
 
 
-def _project_document_added_ids(
-    messages: list[ChatMessage],
+def _latest_project_document_snapshots(
     *,
+    baseline: PdfChatContextBaseline,
+    messages: Sequence[ChatMessage],
     exclude_human_id: UUID,
-) -> set[str]:
-    ids: set[str] = set()
+) -> dict[str, dict[str, Any]]:
+    snapshots = dict(_baseline_project_document_snapshots(baseline))
     for message in messages:
-        if context_event(message) != "project_document_added":
+        if context_event(message) not in {
+            "project_document_added",
+            "project_document_changed",
+        }:
             continue
         metadata = message.metadata_json
         if not isinstance(metadata, dict):
             continue
         if metadata.get("human_message_id") == str(exclude_human_id):
             continue
-        item = metadata.get("project_document")
-        if isinstance(item, dict) and isinstance(item.get("id"), str):
-            ids.add(item["id"])
-    return ids
+        snapshot = _project_document_snapshot_from_metadata(metadata)
+        if snapshot is not None:
+            snapshots[snapshot["id"]] = snapshot
+    return snapshots
+
+
+def _project_document_context_event(
+    document: ProjectDocumentSnapshot,
+) -> ProjectDocumentContextEvent:
+    return {
+        "item": build_project_document_context_item(
+            document,
+            current_document_id=None,
+        ),
+        "snapshot": cast(ProjectDocumentSnapshotContext, document.as_metadata()),
+    }
+
+
+def _project_document_context_event_from_metadata(
+    metadata: dict[str, Any],
+) -> ProjectDocumentContextEvent | None:
+    item = _coerce_project_document_context_item(metadata.get("project_document"))
+    snapshot = _project_document_snapshot_from_metadata(metadata)
+    if item is None or snapshot is None:
+        return None
+    return {
+        "item": cast(ProjectDocumentContextItem, item),
+        "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
+    }
+
+
+def _project_document_snapshot_from_metadata(
+    metadata: dict[str, Any],
+) -> dict[str, Any] | None:
+    return _coerce_project_document_snapshot(metadata.get("project_document_snapshot"))
+
+
+def _baseline_project_document_snapshots(
+    baseline: PdfChatContextBaseline,
+) -> dict[str, dict[str, Any]]:
+    snapshots: dict[str, dict[str, Any]] = {}
+    raw_snapshots = baseline.get("projectDocumentSnapshots")
+    if isinstance(raw_snapshots, list):
+        for raw_snapshot in raw_snapshots:
+            snapshot = _coerce_project_document_snapshot(raw_snapshot)
+            if snapshot is not None:
+                snapshots[snapshot["id"]] = snapshot
+    return snapshots
+
+
+def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+        return None
+    snapshot: dict[str, Any] = {"id": value["id"]}
+    for key in ("title", "status"):
+        candidate = value.get(key)
+        if isinstance(candidate, str):
+            snapshot[key] = candidate
+    has_ocr = value.get("has_ocr")
+    if isinstance(has_ocr, bool):
+        snapshot["has_ocr"] = has_ocr
+    for key in (
+        "checksum_sha256",
+        "source_pdf_sha256",
+        "ocr_markdown_sha256",
+        "ocr_blocks_sha256",
+    ):
+        candidate = value.get(key)
+        if isinstance(candidate, str) or candidate is None:
+            snapshot[key] = candidate
+    return snapshot
+
+
+def _coerce_project_document_context_item(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+        return None
+    item: dict[str, Any] = {"id": value["id"]}
+    for key in ("title", "status"):
+        candidate = value.get(key)
+        if isinstance(candidate, str):
+            item[key] = candidate
+    has_ocr = value.get("has_ocr")
+    if isinstance(has_ocr, bool):
+        item["has_ocr"] = has_ocr
+    return item
+
+
+def _project_document_snapshot_changed(
+    baseline_snapshot: dict[str, Any],
+    current_snapshot: ProjectDocumentSnapshot,
+) -> bool:
+    current = current_snapshot.as_metadata()
+    for key in (
+        "title",
+        "status",
+        "has_ocr",
+        "checksum_sha256",
+        "source_pdf_sha256",
+        "ocr_markdown_sha256",
+        "ocr_blocks_sha256",
+    ):
+        if key in baseline_snapshot and baseline_snapshot[key] != current[key]:
+            return True
+    return False
 
 
 def _should_add_new_reading_position(
     *,
     page: CurrentPdfPageContext | None,
     baseline: PdfChatContextBaseline,
-    messages: list[ChatMessage],
+    latest_reading_position: CurrentPdfPageContext | None,
 ) -> bool:
     if page is None:
         return False
     page_key = current_page_context_key(page)
     if page_key == current_page_context_key(baseline.get("initialCurrentPdfPage")):
         return False
-    latest = _latest_reading_position_page(messages)
-    return page_key != current_page_context_key(latest)
+    return page_key != current_page_context_key(latest_reading_position)
 
 
 def _should_preserve_or_add_replay_reading_position(
@@ -685,28 +865,15 @@ def _should_preserve_or_add_replay_reading_position(
     )
 
 
-def _latest_reading_position_page(
-    messages: list[ChatMessage],
-) -> CurrentPdfPageContext | None:
-    for message in reversed(messages):
-        if context_event(message) != "reading_position":
-            continue
-        page = current_pdf_page_from_context_message(message)
-        if page is not None:
-            return page
-    return None
-
-
 def _require_latest_assistant_message(
-    messages: list[ChatMessage],
+    message: ChatMessage | None,
     message_id: UUID,
 ) -> ChatMessage:
-    if not messages or UUID(str(messages[-1].id)) != message_id:
+    if message is None or UUID(str(message.id)) != message_id:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only the latest assistant response can be rerun.",
         )
-    message = messages[-1]
     if message.role != ChatMessageRole.ai:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -716,53 +883,21 @@ def _require_latest_assistant_message(
 
 
 def _require_latest_human_message(
-    messages: list[ChatMessage],
+    target: ChatMessage | None,
+    latest_human: ChatMessage | None,
     message_id: UUID,
 ) -> ChatMessage:
-    target = next(
-        (message for message in messages if UUID(str(message.id)) == message_id),
-        None,
-    )
     if target is None or target.role != ChatMessageRole.human:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="The target message is not a user message.",
         )
-    latest_human = next(
-        (
-            message
-            for message in reversed(messages)
-            if message.role == ChatMessageRole.human
-        ),
-        None,
-    )
     if latest_human is None or UUID(str(latest_human.id)) != message_id:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only the latest user message can be edited.",
         )
     return target
-
-
-def _human_before_message(
-    messages: list[ChatMessage],
-    target: ChatMessage,
-) -> ChatMessage | None:
-    for message in reversed(messages[: messages.index(target)]):
-        if message.role == ChatMessageRole.human:
-            return message
-    return None
-
-
-def _messages_after_message(
-    messages: list[ChatMessage],
-    target: ChatMessage,
-) -> list[ChatMessage]:
-    try:
-        index = messages.index(target)
-    except ValueError:
-        return []
-    return messages[index + 1 :]
 
 
 def _edited_message_metadata(
@@ -786,7 +921,7 @@ def _payload_selection_or_message_selection(
 def _current_pdf_for_turn(
     *,
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-    messages: list[ChatMessage],
+    messages: Sequence[ChatMessage],
     human_message_id: UUID,
 ) -> CurrentPdfContext:
     if _payload_sets_current_pdf(payload):
@@ -816,7 +951,7 @@ def _payload_sets_current_pdf(
 
 
 def _current_pdf_from_existing_context(
-    messages: list[ChatMessage],
+    messages: Sequence[ChatMessage],
     human_message_id: UUID,
 ) -> CurrentPdfContext | None:
     for message in messages:
@@ -834,7 +969,7 @@ def _current_pdf_from_existing_context(
 
 
 def _current_page_from_existing_context(
-    messages: list[ChatMessage],
+    messages: Sequence[ChatMessage],
     human_message_id: UUID,
 ) -> CurrentPdfPageContext | None:
     for message in messages:

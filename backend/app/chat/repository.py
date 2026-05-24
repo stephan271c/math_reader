@@ -4,17 +4,25 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.enums import ChatMessageRole
 from app.chat.agent.generated_context import (
+    CONTEXT_EVENT_ORDER,
     GeneratedContextMessageDraft,
-    generated_context_human_message_id,
+    context_event,
+    current_pdf_page_from_context_message,
     sort_chat_messages_with_context,
 )
+from app.chat.agent.types import CurrentPdfPageContext
+
+VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
+# Chat ordering is intentionally timestamp-based for this local single-user app.
+# Random UUIDs are not causal tie-breakers; a per-thread message_index would be
+# the stricter model if multi-writer ordering matters.
 
 
 class ChatRepository:
@@ -84,6 +92,193 @@ class ChatRepository:
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.id == message_id)
         )
+
+    async def get_message_by_role(
+        self,
+        *,
+        thread_id: UUID,
+        message_id: UUID,
+        role: ChatMessageRole,
+    ) -> ChatMessage | None:
+        return await self.session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.id == message_id)
+            .where(ChatMessage.role == role)
+        )
+
+    async def get_latest_visible_message(self, thread_id: UUID) -> ChatMessage | None:
+        return await self.session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+
+    async def get_latest_human_message(self, thread_id: UUID) -> ChatMessage | None:
+        return await self.session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.human)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+
+    async def get_human_message_before(
+        self,
+        *,
+        thread_id: UUID,
+        message: ChatMessage,
+    ) -> ChatMessage | None:
+        turn_id = getattr(message, "turn_id", None)
+        if turn_id is not None:
+            same_turn_human = await self.session.scalar(
+                select(ChatMessage)
+                .where(ChatMessage.thread_id == thread_id)
+                .where(ChatMessage.role == ChatMessageRole.human)
+                .where(ChatMessage.turn_id == turn_id)
+                .where(ChatMessage.id != message.id)
+                .limit(1)
+            )
+            if same_turn_human is not None:
+                return same_turn_human
+        return await self.session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.human)
+            .where(ChatMessage.created_at < message.created_at)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+
+    async def list_visible_messages_after(
+        self,
+        *,
+        thread_id: UUID,
+        message: ChatMessage,
+    ) -> list[ChatMessage]:
+        result = await self.session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            .where(_visible_after_message_filter(message))
+            .order_by(ChatMessage.created_at.asc())
+        )
+        return list(result.all())
+
+    async def list_visible_tail_message_ids(
+        self,
+        *,
+        thread_id: UUID,
+        limit: int,
+    ) -> tuple[UUID, ...]:
+        if limit <= 0:
+            return ()
+        result = await self.session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            .order_by(ChatMessage.created_at.desc())
+            .limit(limit)
+        )
+        messages = list(result.all())
+        messages.reverse()
+        return tuple(UUID(str(message.id)) for message in messages)
+
+    async def list_messages_by_ids(
+        self,
+        *,
+        thread_id: UUID,
+        message_ids: Sequence[UUID],
+    ) -> list[ChatMessage]:
+        if not message_ids:
+            return []
+        result = await self.session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.id.in_(message_ids))
+        )
+        messages_by_id = {UUID(str(message.id)): message for message in result.all()}
+        return [
+            messages_by_id[message_id]
+            for message_id in message_ids
+            if message_id in messages_by_id
+        ]
+
+    async def list_generated_context_messages_for_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+    ) -> list[ChatMessage]:
+        result = await self.session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.context)
+            .where(
+                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
+            )
+            .where(
+                ChatMessage.metadata_json["human_message_id"].as_string()
+                == str(human_message_id)
+            )
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        )
+        return sorted(result.all(), key=_context_message_sort_key)
+
+    async def get_latest_reading_position_context_page(
+        self,
+        thread_id: UUID,
+    ) -> CurrentPdfPageContext | None:
+        result = await self.session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.context)
+            .where(
+                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
+            )
+            .where(
+                ChatMessage.metadata_json["context_event"].as_string()
+                == "reading_position"
+            )
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+        )
+        for message in result.all():
+            page = current_pdf_page_from_context_message(message)
+            if page is not None:
+                return page
+        return None
+
+    async def list_prior_generated_document_context_messages(
+        self,
+        *,
+        thread_id: UUID,
+        exclude_human_id: UUID,
+    ) -> list[ChatMessage]:
+        result = await self.session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.context)
+            .where(
+                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
+            )
+            .where(
+                ChatMessage.metadata_json["context_event"]
+                .as_string()
+                .in_(("project_document_added", "project_document_changed"))
+            )
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        )
+        messages: list[ChatMessage] = []
+        for message in result.all():
+            metadata = message.metadata_json
+            if not isinstance(metadata, dict):
+                continue
+            if metadata.get("human_message_id") == str(exclude_human_id):
+                continue
+            messages.append(message)
+        return messages
 
     async def create_message(
         self,
@@ -166,28 +361,29 @@ class ChatRepository:
         human_message_id: UUID,
         turn_id: UUID,
         context_messages: Sequence[GeneratedContextMessageDraft],
-        existing_messages: Sequence[ChatMessage] | None = None,
     ) -> None:
-        messages = (
-            existing_messages
-            if existing_messages is not None
-            else await self.list_messages(thread_id)
-        )
-        previous_context_messages = [
-            message
-            for message in messages
-            if generated_context_human_message_id(message) == str(human_message_id)
-        ]
-        if previous_context_messages:
-            await self.delete_messages(previous_context_messages)
-        for context_message in context_messages:
-            await self.create_message(
+        previous_context_messages = (
+            await self.list_generated_context_messages_for_human(
                 thread_id=thread_id,
-                role=ChatMessageRole.context,
-                content=context_message.content,
-                metadata_json=context_message.metadata_json,
-                turn_id=turn_id,
+                human_message_id=human_message_id,
             )
+        )
+        if previous_context_messages:
+            for message in previous_context_messages:
+                await self.session.delete(message)
+        for context_message in context_messages:
+            self.session.add(
+                ChatMessage(
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content=context_message.content,
+                    metadata_json=context_message.metadata_json,
+                    turn_id=turn_id,
+                )
+            )
+        if previous_context_messages or context_messages:
+            await self._touch_thread(thread_id)
+        await self.session.flush()
 
     async def _touch_thread(self, thread_id: UUID) -> None:
         await self.session.execute(
@@ -195,3 +391,18 @@ class ChatRepository:
             .where(ChatThread.id == thread_id)
             .values(updated_at=func.now())
         )
+
+
+def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
+    event = context_event(message)
+    return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
+
+
+def _visible_after_message_filter(message: ChatMessage) -> object:
+    turn_id = getattr(message, "turn_id", None)
+    if turn_id is None:
+        return ChatMessage.created_at > message.created_at
+    return or_(
+        ChatMessage.created_at > message.created_at,
+        (ChatMessage.turn_id == turn_id) & (ChatMessage.id != message.id),
+    )
