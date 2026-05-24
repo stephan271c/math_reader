@@ -44,7 +44,22 @@ export interface PdfChatMetadata {
   selection?: ChatMessageSelection;
 }
 
-export type PdfChatDataParts = Record<string, never>;
+export interface PublicCitationSource {
+  sourceId: string;
+  documentId: string;
+  chunkId: string;
+  title: string;
+  page?: number | null;
+  pageIndices?: number[] | null;
+  markdownStartLine?: number | null;
+  markdownEndLine?: number | null;
+  url?: string | null;
+  snippet?: string | null;
+}
+
+export type PdfChatDataParts = {
+  sources: PublicCitationSource[];
+};
 
 export interface PdfChatTools extends UITools {
   list_project_documents: {

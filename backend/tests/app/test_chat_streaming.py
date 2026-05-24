@@ -8,7 +8,13 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -426,6 +432,51 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     ).json()
     assert [message["role"] for message in messages] == ["human"]
     assert messages[0]["content"] == "This should fail"
+
+
+async def test_system_message_stream_chunk_is_rejected_without_leaking_content(
+    client,
+    app,
+) -> None:
+    class SystemMessageAgent:
+        async def astream(
+            self,
+            agent_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del agent_input, config, context, stream_mode, version
+            yield {
+                "type": "messages",
+                "data": (
+                    SystemMessage(content="private generated context"),
+                    {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+                ),
+            }
+
+    app.state.pdf_chat_agent = SystemMessageAgent()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "System privacy"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Do not leak context"},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == ["start", "error", "finish", "[DONE]"]
+    assert "Internal system messages cannot be streamed to the UI." in response.text
+    assert "private generated context" not in response.text
+
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["role"] for message in messages] == ["human"]
 
 
 async def test_empty_successful_stream_persists_empty_assistant_marker(

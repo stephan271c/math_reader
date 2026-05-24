@@ -100,6 +100,49 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
   }
 });
 
+test("readChatSse accepts source and data source chunks", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    uiStream([
+      'data: {"type":"start","messageId":"a1"}\n\n',
+      'data: {"type":"source-url","sourceId":"src-url","url":"https://example.test/paper","title":"Paper URL"}\n\n',
+      'data: {"type":"source-document","sourceId":"src-doc","mediaType":"application/pdf","title":"Paper PDF","filename":"paper.pdf"}\n\n',
+      'data: {"type":"data-sources","id":"sources-1","data":[{"sourceId":"src-1","documentId":"doc-1","chunkId":"chunk-1","title":"Paper","page":4,"pageIndices":[3],"markdownStartLine":20,"markdownEndLine":30,"snippet":"Sanitized excerpt"}]}\n\n',
+      'data: {"type":"text-start","id":"text-1"}\n\n',
+      'data: {"type":"text-delta","id":"text-1","delta":"Cited answer"}\n\n',
+      'data: {"type":"text-end","id":"text-1"}\n\n',
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ]);
+
+  try {
+    const source = await streamChatRun(
+      "http://api.test",
+      "thread-1",
+      "Hello",
+      context,
+    );
+    const snapshots = [];
+    for await (const message of readChatSse(source)) {
+      snapshots.push(message);
+    }
+
+    const final = snapshots.at(-1);
+    assert.deepEqual(
+      final?.parts.map((part) => part.type),
+      ["source-url", "source-document", "data-sources", "text"],
+    );
+    const dataPart = final?.parts.find((part) => part.type === "data-sources");
+    assert.equal(dataPart?.type, "data-sources");
+    assert.equal(
+      dataPart?.type === "data-sources" ? dataPart.data[0]?.sourceId : "",
+      "src-1",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("listChatThreadMessagesForApi preserves selection and filters persisted ui parts", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>

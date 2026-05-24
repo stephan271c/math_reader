@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import Request
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 
 from app.chat.enums import ChatMessageRole
 from app.chat.agent.runtime import get_pdf_chat_agent, pdf_chat_agent_config
@@ -17,13 +17,31 @@ from app.chat.agent.types import (
     ChatMessageMetadata,
     PersistedToolPart,
     PersistedUiPart,
-    ToolInputAvailableChunk,
-    ToolOutputChunk,
 )
 from app.chat.repository import ChatRepository
 from app.chat.run_service import (
     ChatReplacementPlan,
     PreparedChatRun,
+)
+from app.chat.stream_protocol import (
+    ErrorChunk,
+    FinishChunk,
+    FinishStepChunk,
+    MessageMetadataChunk,
+    ReasoningDeltaChunk,
+    ReasoningEndChunk,
+    ReasoningStartChunk,
+    StartChunk,
+    StartStepChunk,
+    StreamChunk,
+    TextDeltaChunk,
+    TextEndChunk,
+    TextStartChunk,
+    ToolInputAvailableChunk,
+    ToolOutputAvailableChunk,
+    ToolOutputErrorChunk,
+    encode_ui_done,
+    encode_ui_sse_chunk,
 )
 from app.chat.turn_locks import ThreadTurnLock
 from app.db.session import get_session_factory
@@ -119,31 +137,29 @@ async def stream_chat_response(
 ) -> AsyncIterator[str]:
     """Route-facing chat stream boundary for SSE generation."""
     try:
-        async for event in _stream_agent_response(
+        async for chunk in _stream_agent_chunks(
             request=request,
             prepared=prepared,
         ):
-            yield event
+            yield encode_ui_sse_chunk(chunk)
+        yield encode_ui_done()
     finally:
         if turn_lock is not None:
             await asyncio.shield(turn_lock.release())
 
 
-async def _stream_agent_response(
+async def _stream_agent_chunks(
     *,
     request: Request,
     prepared: PreparedChatRun,
-) -> AsyncIterator[str]:
+) -> AsyncIterator[StreamChunk]:
     agent = await get_pdf_chat_agent(request)
     thread_id = prepared.thread_id
     state = _AssistantStreamState()
 
-    yield _ui_sse(
-        {
-            "type": "start",
-            "messageId": str(state.assistant_message_id),
-            "messageMetadata": {"backend_message_id": str(state.assistant_message_id)},
-        }
+    yield StartChunk(
+        message_id=str(state.assistant_message_id),
+        message_metadata={"backend_message_id": str(state.assistant_message_id)},
     )
 
     try:
@@ -160,18 +176,18 @@ async def _stream_agent_response(
         ):
             stream_type, stream_data = _stream_part(chunk)
             if stream_type == "updates":
-                for event in _handle_update_chunk(stream_data, state):
-                    yield event
+                for event_chunk in _handle_update_chunk(stream_data, state):
+                    yield event_chunk
             elif stream_type == "messages":
-                for event in _handle_message_chunk(stream_data, state):
-                    yield event
+                for event_chunk in _handle_message_chunk(stream_data, state):
+                    yield event_chunk
 
         # Reasoning is live-only: do not persist private thinking text in message
         # content or metadata_json.ui_parts for historical rehydration.
         if state.reasoning_part_id is not None:
-            yield _ui_sse({"type": "reasoning-end", "id": state.reasoning_part_id})
+            yield ReasoningEndChunk(id=state.reasoning_part_id)
         if state.text_started:
-            yield _ui_sse({"type": "text-end", "id": state.text_part_id})
+            yield TextEndChunk(id=state.text_part_id)
 
         await _persist_assistant_message(
             thread_id=thread_id,
@@ -183,33 +199,18 @@ async def _stream_agent_response(
             replacement_plan=prepared.replacement_plan,
         )
 
-        yield _ui_sse(
-            {
-                "type": "message-metadata",
-                "messageMetadata": {
-                    "backend_message_id": str(state.assistant_message_id)
-                },
-            }
+        yield MessageMetadataChunk(
+            message_metadata={"backend_message_id": str(state.assistant_message_id)}
         )
-        yield _ui_sse({"type": "finish", "finishReason": "stop"})
-        yield _ui_done()
+        yield FinishChunk(finish_reason="stop")
     except Exception as exc:
         logger.exception("PDF chat stream failed for thread %s", thread_id)
         for tool_call_id in state.active_steps:
             if tool_call_id not in state.completed_steps:
                 state.completed_steps.add(tool_call_id)
-                yield _ui_sse({"type": "finish-step"})
-        yield _ui_sse({"type": "error", "errorText": str(exc)})
-        yield _ui_sse({"type": "finish", "finishReason": "error"})
-        yield _ui_done()
-
-
-def _ui_sse(data: Mapping[str, Any]) -> str:
-    return f"data: {json.dumps(data)}\n\n"
-
-
-def _ui_done() -> str:
-    return "data: [DONE]\n\n"
+                yield FinishStepChunk()
+        yield ErrorChunk(error_text=str(exc))
+        yield FinishChunk(finish_reason="error")
 
 
 def _stream_part(chunk: Any) -> tuple[str, Any]:
@@ -223,11 +224,11 @@ def _stream_part(chunk: Any) -> tuple[str, Any]:
 def _handle_update_chunk(
     stream_data: Any,
     state: _AssistantStreamState,
-) -> list[str]:
+) -> list[StreamChunk]:
     if not isinstance(stream_data, dict):
         return []
 
-    events: list[str] = []
+    events: list[StreamChunk] = []
     for step_update in stream_data.values():
         for message in _messages_from_update(step_update):
             if isinstance(message, AIMessage):
@@ -240,8 +241,8 @@ def _handle_update_chunk(
 def _handle_ai_update_message(
     message: AIMessage,
     state: _AssistantStreamState,
-) -> list[str]:
-    events: list[str] = []
+) -> list[StreamChunk]:
+    events: list[StreamChunk] = []
     for tool_call in message.tool_calls:
         tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
         if tool_call_id in state.active_steps:
@@ -257,15 +258,13 @@ def _handle_ai_update_message(
             tool_input=tool_input,
             title=title,
         )
-        events.append(_ui_sse({"type": "start-step"}))
+        events.append(StartStepChunk())
         events.append(
-            _ui_sse(
-                _stream_tool_input_chunk(
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    tool_input=tool_input,
-                    title=title,
-                )
+            _stream_tool_input_chunk(
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                title=title,
             )
         )
     return events
@@ -274,7 +273,7 @@ def _handle_ai_update_message(
 def _handle_tool_update_message(
     message: ToolMessage,
     state: _AssistantStreamState,
-) -> list[str]:
+) -> list[StreamChunk]:
     tool_call_id = str(message.tool_call_id)
     if tool_call_id in state.completed_steps:
         return []
@@ -283,43 +282,35 @@ def _handle_tool_update_message(
     output_result = _tool_output_result(message)
     state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
     return [
-        _ui_sse(_stream_tool_output_chunk(tool_call_id, output_result)),
-        _ui_sse({"type": "finish-step"}),
+        _stream_tool_output_chunk(tool_call_id, output_result),
+        FinishStepChunk(),
     ]
 
 
 def _handle_message_chunk(
     stream_data: Any,
     state: _AssistantStreamState,
-) -> list[str]:
-    events: list[str] = []
+) -> list[StreamChunk]:
+    events: list[StreamChunk] = []
     for content_part in _content_parts_from_message_stream_part(stream_data):
         if content_part["type"] == "reasoning":
             if state.reasoning_part_id is None:
                 state.reasoning_part_id = f"reasoning-{state.assistant_message_id}"
-                events.append(
-                    _ui_sse({"type": "reasoning-start", "id": state.reasoning_part_id})
-                )
+                events.append(ReasoningStartChunk(id=state.reasoning_part_id))
             events.append(
-                _ui_sse(
-                    {
-                        "type": "reasoning-delta",
-                        "id": state.reasoning_part_id,
-                        "delta": content_part["text"],
-                    }
+                ReasoningDeltaChunk(
+                    id=state.reasoning_part_id,
+                    delta=content_part["text"],
                 )
             )
         elif content_part["type"] == "text":
             if not state.text_started:
-                events.append(_ui_sse({"type": "text-start", "id": state.text_part_id}))
+                events.append(TextStartChunk(id=state.text_part_id))
             state.append_text(content_part["text"])
             events.append(
-                _ui_sse(
-                    {
-                        "type": "text-delta",
-                        "id": state.text_part_id,
-                        "delta": content_part["text"],
-                    }
+                TextDeltaChunk(
+                    id=state.text_part_id,
+                    delta=content_part["text"],
                 )
             )
     return events
@@ -341,8 +332,8 @@ async def _step_events_from_updates(
             tool_part_indexes=active_tool_part_indexes,
         ),
     )
-    for event in _handle_update_chunk(stream_data, state):
-        yield event
+    for chunk in _handle_update_chunk(stream_data, state):
+        yield encode_ui_sse_chunk(chunk)
 
 
 async def _persist_assistant_message(
@@ -489,6 +480,10 @@ def _content_parts_from_message_stream_part(stream_data: Any) -> list[dict[str, 
         return []
     if not isinstance(message, BaseMessage):
         return []
+    if isinstance(message, SystemMessage):
+        raise RuntimeError("Internal system messages cannot be streamed to the UI.")
+    if not isinstance(message, AIMessage):
+        return []
     if _message_has_tool_calls(message):
         return []
     content_blocks = getattr(message, "content_blocks", None)
@@ -578,13 +573,12 @@ def _stream_tool_input_chunk(
     tool_input: dict[str, Any],
     title: str,
 ) -> ToolInputAvailableChunk:
-    return {
-        "type": "tool-input-available",
-        "toolCallId": tool_call_id,
-        "toolName": tool_name,
-        "input": tool_input,
-        "title": title,
-    }
+    return ToolInputAvailableChunk(
+        tool_call_id=tool_call_id,
+        tool_name=tool_name,
+        input=tool_input,
+        title=title,
+    )
 
 
 def _persisted_tool_input_part(
@@ -606,18 +600,16 @@ def _persisted_tool_input_part(
 def _stream_tool_output_chunk(
     tool_call_id: str,
     output_result: _ToolOutputResult,
-) -> ToolOutputChunk:
+) -> ToolOutputAvailableChunk | ToolOutputErrorChunk:
     if output_result.status == "error":
-        return {
-            "type": "tool-output-error",
-            "toolCallId": tool_call_id,
-            "errorText": output_result.error_text or "",
-        }
-    return {
-        "type": "tool-output-available",
-        "toolCallId": tool_call_id,
-        "output": output_result.output,
-    }
+        return ToolOutputErrorChunk(
+            tool_call_id=tool_call_id,
+            error_text=output_result.error_text or "",
+        )
+    return ToolOutputAvailableChunk(
+        tool_call_id=tool_call_id,
+        output=output_result.output,
+    )
 
 
 def _persisted_tool_output_part(

@@ -150,29 +150,6 @@ class PersistedToolPart(TypedDict):
 type PersistedUiPart = PersistedStepStartPart | PersistedToolPart
 
 
-class ToolInputAvailableChunk(TypedDict):
-    type: Literal["tool-input-available"]
-    toolCallId: str
-    toolName: str
-    input: dict[str, Any]
-    title: str
-
-
-class ToolOutputAvailableChunk(TypedDict):
-    type: Literal["tool-output-available"]
-    toolCallId: str
-    output: Any
-
-
-class ToolOutputErrorChunk(TypedDict):
-    type: Literal["tool-output-error"]
-    toolCallId: str
-    errorText: str
-
-
-type ToolOutputChunk = ToolOutputAvailableChunk | ToolOutputErrorChunk
-
-
 class ChatMessageMetadata(TypedDict, total=False):
     selection: SelectionInput | None
     ui_parts: list[PersistedUiPart]
