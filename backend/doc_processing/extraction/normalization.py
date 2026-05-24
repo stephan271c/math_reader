@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils import normalize_type
+from doc_processing.latex_utils.references.normalization import normalize_type
 from doc_processing.llm_io.payloads import normalize_llm_payload
 
 logger = logging.getLogger(__name__)

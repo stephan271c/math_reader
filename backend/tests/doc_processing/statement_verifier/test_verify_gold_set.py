@@ -6,10 +6,10 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-from doc_processing.statement_verifier import (
+from doc_processing.statement_verifier.engine import verify_paper
+from doc_processing.statement_verifier.types import (
     ParseabilityError,
     ThresholdConfig,
-    verify_paper,
 )
 from doc_processing.statement_verifier.io import load_candidates
 from doc_processing.statement_verifier.match import compare_paper

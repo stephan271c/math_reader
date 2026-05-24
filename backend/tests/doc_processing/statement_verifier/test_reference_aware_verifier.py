@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.statement_verifier import ThresholdConfig, verify_paper
 from doc_processing.statement_verifier.cli import build_parser
+from doc_processing.statement_verifier.engine import verify_paper
+from doc_processing.statement_verifier.types import ThresholdConfig
 
 
 class ReferenceAwareVerifierTests(unittest.TestCase):

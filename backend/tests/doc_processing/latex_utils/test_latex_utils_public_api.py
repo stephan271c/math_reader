@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import doc_processing.latex_utils as latex_utils
-from doc_processing.latex_utils import LABEL_RE, RE
 from doc_processing.latex_utils.references import normalization, parsing, policy
 from doc_processing.latex_utils.references import parsing as reference_parsing
 from doc_processing.latex_utils.statements import shorthand
 from doc_processing.latex_utils.syntax import environments, text
+
+LABEL_RE = latex_utils.LABEL_RE
+RE = latex_utils.RE
 
 
 def test_public_facade_exports_stable_latex_helper_names() -> None:

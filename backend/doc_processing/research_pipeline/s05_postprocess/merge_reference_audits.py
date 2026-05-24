@@ -9,16 +9,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils import (
+from doc_processing.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
-    build_reference_policy,
-    extract_citation_items,
     extract_references_from_text,
+)
+from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
     normalize_type,
+)
+from doc_processing.latex_utils.references.parsing import (
+    extract_citation_items,
     parse_absolute_reference,
     parse_equation_labels,
 )
+from doc_processing.latex_utils.references.policy import build_reference_policy
 from doc_processing.llm_io.model_paths import (
     llm_output_path_for_reference_audit,
     sanitize_model_name,

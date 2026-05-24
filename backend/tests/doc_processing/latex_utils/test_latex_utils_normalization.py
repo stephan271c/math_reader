@@ -1,19 +1,25 @@
 from __future__ import annotations
 
-from doc_processing.latex_utils import (
+from doc_processing.latex_utils.references.commands import (
     BIBITEM_RE,
     CITE_COMMAND_RE,
     LABEL_RE,
     REF_COMMAND_RE,
+)
+from doc_processing.latex_utils.references.labels import (
     infer_non_math_label_reason,
-    is_position_commented,
+    parse_typed_label_suffix,
+)
+from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_label_verbatim,
-    normalize_latex_text,
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
-    parse_typed_label_suffix,
+)
+from doc_processing.latex_utils.syntax.comments import is_position_commented
+from doc_processing.latex_utils.syntax.text import (
+    normalize_latex_text,
     strip_latex_comments,
 )
 
