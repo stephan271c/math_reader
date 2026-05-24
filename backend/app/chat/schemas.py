@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.chat.agent.types import SelectionInput
 from app.chat.enums import ChatMessageRole
-from app.shared.schemas import ORMModel
+from app.core.schemas import ORMModel
 
 
 class ChatThreadCreate(BaseModel):

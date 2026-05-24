@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.documents.enums import DocumentStatus
 from app.selection.schemas import SelectionPageRequest
-from app.shared.schemas import ORMModel
+from app.core.schemas import ORMModel
 
 
 class DocumentRead(ORMModel):

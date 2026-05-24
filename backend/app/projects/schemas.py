@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.shared.schemas import ORMModel
+from app.core.schemas import ORMModel
 
 
 class ProjectCreate(BaseModel):
