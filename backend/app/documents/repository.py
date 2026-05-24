@@ -106,20 +106,13 @@ class DocumentsRepository:
         source_pdf: bytes | None = None,
         ocr_markdown: str | None = None,
         ocr_blocks_json: dict[str, Any] | list[Any] | None = None,
-        resolved_statements_json: dict[str, Any] | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
-        app_resolved_statements_json = (
-            sanitize_resolved_statements_for_app(resolved_statements_json)
-            if resolved_statements_json is not None
-            else None
-        )
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=source_pdf,
             ocr_markdown=ocr_markdown,
             ocr_blocks_json=ocr_blocks_json,
-            resolved_statements_json=app_resolved_statements_json,
             rag_manifest_json=rag_manifest_json,
         )
         set_artifact_source_hashes(artifact)
@@ -166,7 +159,6 @@ class DocumentsRepository:
         artifact = await self.get_or_create_artifact(document_id)
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
-        artifact.resolved_statements_json = None
         artifact.rag_manifest_json = None
         set_artifact_source_hashes(artifact)
         document.status = status
@@ -331,7 +323,6 @@ class DocumentsRepository:
         )
 
         artifact = await self.get_or_create_artifact(document_id)
-        artifact.resolved_statements_json = sanitized_resolved_statements_json
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             resolved_statements_json=sanitized_resolved_statements_json,

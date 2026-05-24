@@ -243,13 +243,8 @@ class ChatRepository:
             select(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.role == ChatMessageRole.context)
-            .where(
-                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
-            )
-            .where(
-                ChatMessage.metadata_json["human_message_id"].as_string()
-                == str(human_message_id)
-            )
+            .where(ChatMessage.is_generated_context.is_(True))
+            .where(ChatMessage.context_human_message_id == human_message_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
         return sorted(result.all(), key=_context_message_sort_key)
@@ -262,13 +257,8 @@ class ChatRepository:
             select(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.role == ChatMessageRole.context)
-            .where(
-                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
-            )
-            .where(
-                ChatMessage.metadata_json["context_event"].as_string()
-                == "reading_position"
-            )
+            .where(ChatMessage.is_generated_context.is_(True))
+            .where(ChatMessage.context_event == "reading_position")
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         )
         for message in result.all():
@@ -287,22 +277,17 @@ class ChatRepository:
             select(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.role == ChatMessageRole.context)
+            .where(ChatMessage.is_generated_context.is_(True))
             .where(
-                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
-            )
-            .where(
-                ChatMessage.metadata_json["context_event"]
-                .as_string()
-                .in_(("project_document_added", "project_document_changed"))
+                ChatMessage.context_event.in_(
+                    ("project_document_added", "project_document_changed")
+                )
             )
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
         messages: list[ChatMessage] = []
         for message in result.all():
-            metadata = message.metadata_json
-            if not isinstance(metadata, dict):
-                continue
-            if metadata.get("human_message_id") == str(exclude_human_id):
+            if message.context_human_message_id == exclude_human_id:
                 continue
             messages.append(message)
         return messages
@@ -318,6 +303,7 @@ class ChatRepository:
         turn_id: UUID | None = None,
     ) -> ChatMessage:
         now = datetime.now(UTC)
+        context_fields = _generated_context_fields(metadata_json)
         if message_id is not None:
             message = ChatMessage(
                 id=message_id,
@@ -326,6 +312,7 @@ class ChatRepository:
                 content=content,
                 metadata_json=metadata_json,
                 turn_id=turn_id,
+                **context_fields,
                 created_at=now,
                 updated_at=now,
             )
@@ -336,6 +323,7 @@ class ChatRepository:
                 content=content,
                 metadata_json=metadata_json,
                 turn_id=turn_id,
+                **context_fields,
                 created_at=now,
                 updated_at=now,
             )
@@ -359,6 +347,8 @@ class ChatRepository:
     ) -> ChatMessage:
         message.content = content
         message.metadata_json = metadata_json
+        for field_name, field_value in _generated_context_fields(metadata_json).items():
+            setattr(message, field_name, field_value)
         if turn_id is not None:
             message.turn_id = turn_id
         await self._touch_thread(UUID(str(message.thread_id)))
@@ -398,13 +388,8 @@ class ChatRepository:
             delete(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.role == ChatMessageRole.context)
-            .where(
-                ChatMessage.metadata_json["generated_context"].as_boolean().is_(True)
-            )
-            .where(
-                ChatMessage.metadata_json["human_message_id"].as_string()
-                == str(human_message_id)
-            )
+            .where(ChatMessage.is_generated_context.is_(True))
+            .where(ChatMessage.context_human_message_id == human_message_id)
             .execution_options(synchronize_session=False)
         )
         deleted_count = result.rowcount or 0
@@ -417,6 +402,7 @@ class ChatRepository:
                     content=context_message.content,
                     metadata_json=context_message.metadata_json,
                     turn_id=turn_id,
+                    **_generated_context_fields(context_message.metadata_json),
                     created_at=now,
                     updated_at=now,
                 )
@@ -436,6 +422,34 @@ class ChatRepository:
 def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
     event = context_event(message)
     return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
+
+
+def _generated_context_fields(
+    metadata_json: dict[str, Any] | None,
+) -> dict[str, object | None]:
+    if (
+        not isinstance(metadata_json, dict)
+        or metadata_json.get("generated_context") is not True
+    ):
+        return {
+            "is_generated_context": False,
+            "context_event": None,
+            "context_human_message_id": None,
+        }
+
+    event = metadata_json.get("context_event")
+    human_message_id = metadata_json.get("human_message_id")
+    parsed_human_message_id: UUID | None = None
+    if isinstance(human_message_id, str):
+        try:
+            parsed_human_message_id = UUID(human_message_id)
+        except ValueError:
+            parsed_human_message_id = None
+    return {
+        "is_generated_context": True,
+        "context_event": event if isinstance(event, str) else None,
+        "context_human_message_id": parsed_human_message_id,
+    }
 
 
 def _visible_after_message_filter(message: ChatMessage) -> object:

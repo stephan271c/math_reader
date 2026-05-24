@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.run_service as chat_run_service_module
@@ -511,6 +512,13 @@ async def test_replace_context_messages_for_human_batches_context_creation(
         repository = ChatRepository(session)
         await repository.create_message(
             thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="human",
+            message_id=human_id,
+            turn_id=old_turn_id,
+        )
+        await repository.create_message(
+            thread_id=thread_id,
             role=ChatMessageRole.context,
             content="old context",
             metadata_json={
@@ -548,7 +556,12 @@ async def test_replace_context_messages_for_human_batches_context_creation(
         await session.commit()
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await ChatRepository(
+            session
+        ).list_generated_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+        )
     assert [message.content for message in messages] == [
         drafts[0].content,
         drafts[1].content,
@@ -558,6 +571,53 @@ async def test_replace_context_messages_for_human_batches_context_creation(
         drafts[1].metadata_json,
     ]
     assert {message.turn_id for message in messages} == {new_turn_id}
+    assert all(message.is_generated_context for message in messages)
+    assert [message.context_event for message in messages] == [
+        "reading_position",
+        "active_selection",
+    ]
+    assert {message.context_human_message_id for message in messages} == {human_id}
+
+
+async def test_generated_context_rows_cascade_when_human_message_is_deleted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id = uuid4()
+    turn_id = uuid4()
+    drafts = build_turn_generated_context(
+        human_message_id=human_id,
+        selection={
+            "document_id": str(uuid4()),
+            "text": "selected text",
+            "pages": [{"page_index": 0, "rects": []}],
+        },
+        current_pdf=CurrentPdfContext(),
+    )
+
+    async with session_factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        repository = ChatRepository(session)
+        human = await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="human",
+            message_id=human_id,
+            turn_id=turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            context_messages=drafts,
+        )
+        await session.delete(human)
+        await session.commit()
+
+    async with session_factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert messages == []
 
 
 async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from argparse import Namespace
 import hashlib
 import json
 from typing import Any
@@ -11,10 +10,6 @@ from sqlalchemy import func, select
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from app.statement_index.reindex import (
-    list_legacy_artifact_json_document_ids,
-    run as run_statement_reindex,
-)
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from app.statement_index.service import StatementIndexService
@@ -31,7 +26,6 @@ async def _seed_document(
     session_factory,
     *,
     document_id,
-    resolved_statements: dict | None = None,
 ) -> None:
     async with session_factory() as session:
         document = Document(
@@ -47,7 +41,6 @@ async def _seed_document(
             document_id=document_id,
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json={"pages": []},
-            resolved_statements_json=resolved_statements,
         )
         session.add(document)
         session.add(artifact)
@@ -400,77 +393,3 @@ async def test_statement_index_rows_are_deleted_with_document(session_factory) -
         )
         assert statement_count == 0
         assert label_count == 0
-
-
-async def test_statement_index_legacy_import_cli_requires_explicit_flag(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        resolved_statements=_resolved_payload(),
-    )
-
-    args = Namespace(
-        document_id=document_id,
-        all_with_legacy_artifact_json=False,
-        import_legacy_artifact_json=False,
-    )
-    assert await run_statement_reindex(args, session_factory=session_factory) == 2
-
-    async with session_factory() as session:
-        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
-        assert statement_count == 0
-
-
-async def test_statement_index_legacy_import_cli_is_idempotent(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    ignored_document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        resolved_statements=_resolved_payload(),
-    )
-    await _seed_document(
-        session_factory,
-        document_id=ignored_document_id,
-        resolved_statements=None,
-    )
-
-    indexable = await list_legacy_artifact_json_document_ids(session_factory)
-    assert indexable == [document_id]
-
-    args = Namespace(
-        document_id=None,
-        all_with_legacy_artifact_json=True,
-        import_legacy_artifact_json=True,
-    )
-    assert await run_statement_reindex(args, session_factory=session_factory) == 0
-    assert await run_statement_reindex(args, session_factory=session_factory) == 0
-
-    async with session_factory() as session:
-        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
-        assert statement_count == 2
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        stored_payload = artifact.resolved_statements_json
-        assert stored_payload is not None
-        assert "programmatic_references" not in stored_payload["statements"][0]
-        assert "reference_audit" not in stored_payload["statements"][0]
-        assert "programmatic_reference_total" not in stored_payload["summary"]
-
-    single_args = Namespace(
-        document_id=document_id,
-        all_with_legacy_artifact_json=False,
-        import_legacy_artifact_json=True,
-    )
-    assert (
-        await run_statement_reindex(single_args, session_factory=session_factory) == 0
-    )
-
-    async with session_factory() as session:
-        statement_count = await session.scalar(select(func.count(DocumentStatement.id)))
-        assert statement_count == 2

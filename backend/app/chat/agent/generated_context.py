@@ -214,9 +214,9 @@ def draft_from_context_message(
     if message.role != ChatMessageRole.context:
         return None
     metadata = message.metadata_json
-    if not isinstance(metadata, dict) or metadata.get("generated_context") is not True:
+    if not isinstance(metadata, dict) or not is_generated_context_message(message):
         return None
-    event = metadata.get("context_event")
+    event = context_event(message)
     if event not in CONTEXT_EVENT_ORDER:
         return None
     return GeneratedContextMessageDraft(
@@ -229,6 +229,10 @@ def draft_from_context_message(
 def generated_context_human_message_id(message: "ChatMessage") -> str | None:
     if message.role != ChatMessageRole.context:
         return None
+    if getattr(message, "is_generated_context", False):
+        human_message_id = getattr(message, "context_human_message_id", None)
+        if human_message_id is not None:
+            return str(human_message_id)
     metadata = message.metadata_json
     if not isinstance(metadata, dict) or metadata.get("generated_context") is not True:
         return None
@@ -241,6 +245,9 @@ def is_generated_context_message(message: "ChatMessage") -> bool:
 
 
 def context_event(message: "ChatMessage") -> str | None:
+    event = getattr(message, "context_event", None)
+    if isinstance(event, str):
+        return event
     metadata = message.metadata_json
     if not isinstance(metadata, dict):
         return None

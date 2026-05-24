@@ -167,12 +167,6 @@ class ChatRunService:
             project_documents_added=project_documents_added,
             project_documents_changed=project_documents_changed,
         )
-        await self.repository.replace_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            context_messages=context_messages,
-        )
         await self.repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
@@ -180,6 +174,12 @@ class ChatRunService:
             message_id=human_message_id,
             metadata_json=_message_metadata_from_selection(payload.selection),
             turn_id=turn_id,
+        )
+        await self.repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            context_messages=context_messages,
         )
         await self._commit_and_close()
 

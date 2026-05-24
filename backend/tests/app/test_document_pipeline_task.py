@@ -46,7 +46,6 @@ async def _seed_document(
             source_pdf=b"%PDF-1.4 fake",
             ocr_markdown="# Parsed OCR",
             ocr_blocks_json={"pages": [[{"index": 1, "content": "Parsed OCR"}]]},
-            resolved_statements_json={"statements": [], "summary": {}},
         )
         session.add(document)
         session.add(artifact)

@@ -92,10 +92,6 @@ class DocumentArtifact(TimestampMixin, Base):
     source_pdf_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )
-    resolved_statements_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
     rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,

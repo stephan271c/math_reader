@@ -122,7 +122,6 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
         "annotated_pdf",
         "ocr_markdown",
         "ocr_blocks_json",
-        "resolved_statements_json",
     }.issubset(unloaded)
 
 

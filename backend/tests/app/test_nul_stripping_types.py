@@ -7,6 +7,8 @@ from sqlalchemy import select
 from app.chat.models import ChatMessage, ChatThread
 from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement
+from app.statement_index.repository import StatementIndexRepository
 from app.chat.enums import ChatMessageRole
 from app.documents.enums import DocumentStatus
 from app.projects.models import Project
@@ -52,7 +54,6 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             source_pdf=b"%PDF",
             ocr_markdown="OCR\x00 markdown",
             ocr_blocks_json={"pa\x00ges": [{"content": "Block\x00 text"}]},
-            resolved_statements_json={"statements": [{"statement": "A\x00 theorem"}]},
             rag_manifest_json={"note": "RAG\x00 manifest"},
         )
         chunk = DocumentChunk(
@@ -63,6 +64,13 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             pdf_regions_json=[{"text\x00_excerpt": "bad\x00value"}],
         )
         session.add_all([document, artifact, chunk])
+        await session.flush()
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json={
+                "statements": [{"index": 0, "statement": "A\x00 theorem"}]
+            },
+        )
         await session.commit()
 
     async with session_factory() as session:
@@ -71,19 +79,23 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         chunk = await session.scalar(
             select(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
+        statement = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
 
         assert document is not None
         assert artifact is not None
         assert chunk is not None
+        assert statement is not None
         assert document.title == "Doc title"
         assert document.original_filename == "doc.pdf"
         assert document.content_type == "application/pdf"
         assert artifact.ocr_markdown == "OCR markdown"
         assert artifact.ocr_blocks_json == {"pages": [{"content": "Block text"}]}
-        assert artifact.resolved_statements_json == {
-            "statements": [{"statement": "A theorem"}]
-        }
         assert artifact.rag_manifest_json == {"note": "RAG manifest"}
+        assert statement.statement_text == "A theorem"
         assert chunk.chunk_id == "chunk-1"
         assert chunk.text == "Chunk text"
         assert chunk.source_offsets == {"start": "0"}

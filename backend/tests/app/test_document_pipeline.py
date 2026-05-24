@@ -18,6 +18,7 @@ from app.rag.indexing import RAGIndexingService
 from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
@@ -36,7 +37,6 @@ async def _seed_document(
     blocks: dict,
     resolved_statements: dict | None = None,
     source_pdf: bytes = b"%PDF-1.4 fake",
-    store_legacy_snapshot: bool = True,
     index_resolved_statements: bool = True,
 ) -> None:
     async with session_factory() as session:
@@ -54,9 +54,6 @@ async def _seed_document(
             source_pdf=source_pdf,
             ocr_markdown=markdown,
             ocr_blocks_json=blocks,
-            resolved_statements_json=(
-                resolved_statements if store_legacy_snapshot else None
-            ),
         )
         session.add(document)
         session.add(artifact)
@@ -130,7 +127,6 @@ async def test_document_pipeline_service_stores_statement_outputs(
         document = await session.get(Document, document_id)
         assert artifact is not None
         assert document is not None
-        assert artifact.resolved_statements_json == result["resolved_statements"]
         assert document.status == DocumentStatus.chunks_pending
         statement_row = await session.scalar(
             select(DocumentStatement).where(
@@ -140,6 +136,10 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert statement_row is not None
         assert statement_row.statement_index == 0
         assert statement_row.statement_text == "Statement text."
+        stored_payload = await StatementIndexService(session).get_resolved_payload(
+            document_id=document_id
+        )
+        assert stored_payload["statements"][0]["statement"] == "Statement text."
 
 
 async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(
@@ -185,27 +185,33 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
     )
 
     async with session_factory() as session:
-        artifact = await session.scalar(
-            select(DocumentArtifact).where(DocumentArtifact.document_id == document_id)
+        stored = await StatementIndexService(session).get_resolved_payload(
+            document_id=document_id
         )
-        assert artifact is not None
-        stored = artifact.resolved_statements_json
-        assert stored is not None
         assert stored["statements"][0]["statement"] == "Statement text."
         assert stored["statements"][0]["references"] == [{"raw": "Bad ref"}]
         assert stored["statements"][0]["used_by"] == [{"note": "Used later"}]
         assert "programmatic_references" not in stored["statements"][0]
         assert "reference_audit" not in stored["statements"][0]
-        assert stored["summary"]["note"] == "badchar"
-        assert "programmatic_reference_total" not in stored["summary"]
         statement_row = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id
             )
         )
         assert statement_row is not None
+        expected_sanitized_payload = {
+            "statements": [
+                {
+                    "index": 0,
+                    "statement": "Statement text.",
+                    "references": [{"raw": "Bad ref"}],
+                    "used_by": [{"note": "Used later"}],
+                }
+            ],
+            "summary": {"note": "badchar"},
+        }
         assert statement_row.source_resolved_statements_sha256 == (
-            _canonical_json_sha256(stored)
+            _canonical_json_sha256(expected_sanitized_payload)
         )
 
 
@@ -363,7 +369,6 @@ async def test_document_pipeline_service_stores_rag_chunks(
         },
         resolved_statements=resolved,
         source_pdf=source_pdf,
-        store_legacy_snapshot=False,
     )
 
     monkeypatch.setattr(
@@ -404,29 +409,16 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert all(row.chunker_config_json for row in chunk_rows)
 
 
-async def test_rag_chunking_fails_without_statement_rows_even_with_stale_artifact_json(
+async def test_rag_chunking_fails_without_statement_rows(
     session_factory, monkeypatch
 ) -> None:
     document_id = uuid4()
     statement = "Theorem 1. Stale artifact JSON must not be used."
-    resolved = {
-        "statements": [
-            {
-                "index": 0,
-                "statement": statement,
-                "document_offsets": {"start": 0, "end": len(statement)},
-                "highlight_regions": [],
-            }
-        ],
-        "summary": {},
-    }
     await _seed_document(
         session_factory,
         document_id=document_id,
         markdown=statement,
         blocks={"pages": []},
-        resolved_statements=resolved,
-        index_resolved_statements=False,
     )
 
     monkeypatch.setattr(

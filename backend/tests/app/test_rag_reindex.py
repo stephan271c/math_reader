@@ -83,15 +83,11 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                     document_id=indexable_id,
                     ocr_markdown="markdown",
                     ocr_blocks_json={"pages": []},
-                    resolved_statements_json=None,
                 ),
                 DocumentArtifact(
                     document_id=stale_artifact_only_id,
                     ocr_markdown="markdown",
                     ocr_blocks_json={"pages": []},
-                    resolved_statements_json={
-                        "statements": [{"index": 0, "statement": "Stale."}]
-                    },
                 ),
             ]
         )

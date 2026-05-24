@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect
+import sqlalchemy as sa
+from sqlalchemy import create_engine, inspect, select
 
 from app.core.config import get_settings
 
@@ -44,10 +46,19 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         column["name"] for column in inspector.get_columns("chat_messages")
     }
     assert "turn_id" in chat_message_columns
+    assert {
+        "is_generated_context",
+        "context_event",
+        "context_human_message_id",
+    }.issubset(chat_message_columns)
     chat_message_indexes = {
         index["name"] for index in inspector.get_indexes("chat_messages")
     }
     assert "ix_chat_messages_turn_id" in chat_message_indexes
+    assert {
+        "ix_chat_messages_context_human",
+        "ix_chat_messages_context_event",
+    }.issubset(chat_message_indexes)
     artifact_columns = {
         column["name"] for column in inspector.get_columns("document_artifacts")
     }
@@ -63,6 +74,7 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "selection_alignment_json",
         "statement_highlights_json",
         "artifact_version",
+        "resolved_statements_json",
     }.isdisjoint(artifact_columns)
     project_document_unique_constraints = {
         constraint["name"]
@@ -217,6 +229,233 @@ def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:
     assert "CREATE INDEX CONCURRENTLY" in migration
     assert "ix_document_chunks_embedding_hnsw_ip" in migration
     assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+
+
+def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "legacy-statements.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0021_remove_programmatic_reference_app_schema")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4()
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "system_number": "1",
+                "statement": "Lemma 1. A.",
+                "document_offsets": {"start": 0, "end": 11},
+                "highlight_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                "references": [{"raw": "Theorem 2"}],
+                "programmatic_references": [{"raw": "Theorem 2"}],
+            }
+        ],
+        "summary": {"statements_total": 1, "programmatic_reference_total": 1},
+    }
+    documents = sa.table(
+        "documents",
+        sa.column("id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("original_filename", sa.String()),
+        sa.column("content_type", sa.String()),
+        sa.column("file_size", sa.Integer()),
+        sa.column("checksum_sha256", sa.String()),
+        sa.column("status", sa.String()),
+    )
+    artifacts = sa.table(
+        "document_artifacts",
+        sa.column("document_id", sa.Uuid()),
+        sa.column("ocr_markdown", sa.Text()),
+        sa.column("resolved_statements_json", sa.JSON()),
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            documents.insert().values(
+                id=document_id,
+                title="Legacy",
+                original_filename="legacy.pdf",
+                content_type="application/pdf",
+                file_size=1,
+                checksum_sha256="a" * 64,
+                status="statements_ready",
+            )
+        )
+        connection.execute(
+            artifacts.insert().values(
+                document_id=document_id,
+                ocr_markdown="Lemma 1. A.",
+                resolved_statements_json=payload,
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    inspector = inspect(engine)
+    artifact_columns = {
+        column["name"] for column in inspector.get_columns("document_artifacts")
+    }
+    assert "resolved_statements_json" not in artifact_columns
+
+    statements = sa.table(
+        "document_statements",
+        sa.column("id", sa.Uuid()),
+        sa.column("document_id", sa.Uuid()),
+        sa.column("statement_index", sa.Integer()),
+        sa.column("statement_text", sa.Text()),
+        sa.column("markdown_start_line", sa.Integer()),
+        sa.column("references_json", sa.JSON()),
+    )
+    labels = sa.table(
+        "document_statement_labels",
+        sa.column("document_id", sa.Uuid()),
+        sa.column("normalized_type", sa.String()),
+        sa.column("normalized_label", sa.String()),
+    )
+    with engine.connect() as connection:
+        statement = connection.execute(
+            select(statements).where(statements.c.document_id == document_id)
+        ).one()
+        label_rows = connection.execute(
+            select(labels.c.normalized_type, labels.c.normalized_label).where(
+                labels.c.document_id == document_id
+            )
+        ).all()
+
+    assert statement.statement_index == 0
+    assert statement.statement_text == "Lemma 1. A."
+    assert statement.markdown_start_line == 1
+    assert statement.references_json == [{"raw": "Theorem 2"}]
+    assert ("lemma", "1") in label_rows
+
+
+def test_generated_context_metadata_migration_backfills_human_message_fk(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "legacy-chat-context.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0022_drop_artifact_resolved_statements_json")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    project_id = uuid4()
+    thread_id = uuid4()
+    human_id = uuid4()
+    linked_context_id = uuid4()
+    orphan_context_id = uuid4()
+    missing_human_id = uuid4()
+    projects = sa.table(
+        "projects",
+        sa.column("id", sa.Uuid()),
+        sa.column("name", sa.String()),
+    )
+    threads = sa.table(
+        "chat_threads",
+        sa.column("id", sa.Uuid()),
+        sa.column("project_id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("metadata_json", sa.JSON()),
+    )
+    messages = sa.table(
+        "chat_messages",
+        sa.column("id", sa.Uuid()),
+        sa.column("thread_id", sa.Uuid()),
+        sa.column("role", sa.String()),
+        sa.column("content", sa.Text()),
+        sa.column("metadata_json", sa.JSON()),
+        sa.column("turn_id", sa.Uuid()),
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            projects.insert().values(
+                id=project_id,
+                name="Legacy project",
+            )
+        )
+        connection.execute(
+            threads.insert().values(
+                id=thread_id,
+                project_id=project_id,
+                title="Legacy thread",
+                metadata_json={},
+            )
+        )
+        connection.execute(
+            messages.insert(),
+            [
+                {
+                    "id": human_id,
+                    "thread_id": thread_id,
+                    "role": "human",
+                    "content": "Human message",
+                    "metadata_json": None,
+                    "turn_id": None,
+                },
+                {
+                    "id": linked_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Linked context",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "reading_position",
+                        "human_message_id": str(human_id),
+                    },
+                    "turn_id": None,
+                },
+                {
+                    "id": orphan_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Orphan context",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "reading_position",
+                        "human_message_id": str(missing_human_id),
+                    },
+                    "turn_id": None,
+                },
+            ],
+        )
+
+    command.upgrade(config, "head")
+
+    migrated_messages = sa.table(
+        "chat_messages",
+        sa.column("id", sa.Uuid()),
+        sa.column("is_generated_context", sa.Boolean()),
+        sa.column("context_event", sa.String()),
+        sa.column("context_human_message_id", sa.Uuid()),
+    )
+    with engine.connect() as connection:
+        rows = {
+            row.id: row
+            for row in connection.execute(
+                select(migrated_messages).where(
+                    migrated_messages.c.id.in_([linked_context_id, orphan_context_id])
+                )
+            )
+        }
+
+    linked_context = rows[linked_context_id]
+    assert linked_context.is_generated_context is True
+    assert linked_context.context_event == "reading_position"
+    assert linked_context.context_human_message_id == human_id
+
+    orphan_context = rows[orphan_context_id]
+    assert orphan_context.is_generated_context is True
+    assert orphan_context.context_event == "reading_position"
+    assert orphan_context.context_human_message_id is None
 
 
 def test_artifact_source_hash_migration_clears_legacy_alignment_caches() -> None:
