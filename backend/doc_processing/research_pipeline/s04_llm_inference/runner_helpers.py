@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TypeVar
 
-from doc_processing.llm_io.litellm_client import (
+from doc_processing.llm_io.shutdown import (
     reset_shutdown_requested,
     setup_signal_handlers,
 )

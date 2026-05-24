@@ -4,7 +4,7 @@ from pathlib import Path
 
 from doc_processing.llm_io.model_paths import default_report_path
 
-from .scoring import is_covered_match, is_full_match
+from .match_status import is_covered_match, is_full_match
 from .types import (
     CandidateReport,
     CoverageMetrics,

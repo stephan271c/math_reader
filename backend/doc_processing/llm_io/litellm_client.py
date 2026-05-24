@@ -2,86 +2,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import signal
-import sys
-from dataclasses import dataclass
-from typing import Any
 
-from dotenv import load_dotenv
-from litellm import acompletion
-from litellm.exceptions import APIConnectionError, APIError, RateLimitError
-
-from project_paths import WORKSPACE_ROOT
-
-load_dotenv(WORKSPACE_ROOT / ".env")
+from .client_config import LiteLLMClientConfig, get_client
+from .shutdown import (
+    is_shutdown_requested,
+    reset_shutdown_requested,
+    setup_signal_handlers,
+)
 
 MAX_RETRIES = 3
 INITIAL_RETRY_DELAY = 10.0
 
 logger = logging.getLogger(__name__)
 
-_shutdown_requested = False
+_dotenv_loaded = False
 
 
-@dataclass(slots=True)
-class LiteLLMClientConfig:
-    api_key: str
-    base_url: str
-    extra_headers: dict[str, str]
-    custom_llm_provider: str = "openai"
-    timeout: float = 1200.0
-    thinking: dict[str, Any] | None = None
+def _load_litellm_runtime():
+    global _dotenv_loaded
+    if not _dotenv_loaded:
+        from dotenv import load_dotenv
+        from project_paths import WORKSPACE_ROOT
 
-    async def close(self) -> None:
-        return None
+        load_dotenv(WORKSPACE_ROOT / ".env")
+        _dotenv_loaded = True
 
+    from litellm import acompletion
+    from litellm.exceptions import APIConnectionError, APIError, RateLimitError
 
-def reset_shutdown_requested() -> None:
-    global _shutdown_requested
-    _shutdown_requested = False
-
-
-def is_shutdown_requested() -> bool:
-    return _shutdown_requested
-
-
-def setup_signal_handlers(active_logger: logging.Logger | None = None) -> None:
-    """Install signal handlers that wait for in-flight requests to complete."""
-    log = active_logger or logger
-
-    def signal_handler(signum, frame):  # noqa: ARG001
-        global _shutdown_requested
-        if _shutdown_requested:
-            log.warning("Force quit! (press Ctrl+C again for immediate exit)")
-            sys.exit(1)
-        log.info("\nShutdown requested. Waiting for in-flight requests to complete...")
-        log.info("(Press Ctrl+C again to force quit)")
-        _shutdown_requested = True
-
-    signal.signal(signal.SIGINT, signal_handler)
-    signal.signal(signal.SIGTERM, signal_handler)
-
-
-def get_client(
-    *,
-    api_key: str | None = None,
-    base_url: str | None = None,
-    custom_llm_provider: str | None = None,
-) -> LiteLLMClientConfig:
-    if not api_key:
-        raise ValueError(
-            "An API key must be dynamically provided from the frontend configuration."
-        )
-
-    resolved_base_url = base_url
-    resolved_custom_provider = custom_llm_provider or "openai"
-    return LiteLLMClientConfig(
-        api_key=api_key,
-        base_url=resolved_base_url,
-        extra_headers=None,
-        custom_llm_provider=resolved_custom_provider,
-        thinking={"type": "enabled"},
-    )
+    return acompletion, APIConnectionError, APIError, RateLimitError
 
 
 async def send_llm_request(
@@ -91,6 +40,7 @@ async def send_llm_request(
     model: str,
 ) -> dict:
     """Send a request to the OpenAI-compatible endpoint with retries."""
+    acompletion, APIConnectionError, APIError, RateLimitError = _load_litellm_runtime()
     retry_delay = INITIAL_RETRY_DELAY
 
     for attempt in range(MAX_RETRIES):
@@ -175,6 +125,7 @@ async def send_llm_request(
 
 __all__ = [
     "INITIAL_RETRY_DELAY",
+    "LiteLLMClientConfig",
     "MAX_RETRIES",
     "get_client",
     "is_shutdown_requested",

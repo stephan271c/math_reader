@@ -3,14 +3,12 @@ from __future__ import annotations
 from bisect import bisect_left
 from dataclasses import dataclass
 
+from .match_status import is_covered_match, is_full_match, is_truncated_like
 from .recovery import reorder_recovery
 from .report import build_coverage_metrics, clip_text, scored_to_candidate_report
 from .scoring import (
     CompositeWeights,
     composite_upper_bound,
-    is_covered_match,
-    is_full_match,
-    is_truncated_like,
     score_candidate,
     score_candidate_quick,
 )

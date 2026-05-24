@@ -17,18 +17,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
+from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.llm_io.model_paths import (
     extract_paper_id_from_part,
     llm_output_path_for_reference_audit,
     sanitize_model_name,
 )
-from doc_processing.llm_io.litellm_client import (
-    get_client,
-    is_shutdown_requested,
-    send_llm_request,
-)
-from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
+from doc_processing.llm_io.shutdown import is_shutdown_requested
 from .runner_helpers import (
     collect_source_part_files,
     configure_cli_logging,

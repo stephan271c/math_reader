@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from .match_status import is_full_match
 from .report import build_coverage_metrics, scored_to_candidate_report
-from .scoring import CompositeWeights, is_full_match, score_candidate
+from .scoring import CompositeWeights, score_candidate
 from .types import MatchResult, ScoredCandidate, ThresholdConfig
 
 

@@ -41,11 +41,11 @@ _LAZY_EXPORTS = {
     "extract_response_text": (".payloads", "extract_response_text"),
     "normalize_llm_payload": (".payloads", "normalize_llm_payload"),
     "parse_response_entries": (".payloads", "parse_response_entries"),
-    "get_client": (".litellm_client", "get_client"),
-    "is_shutdown_requested": (".litellm_client", "is_shutdown_requested"),
-    "reset_shutdown_requested": (".litellm_client", "reset_shutdown_requested"),
+    "get_client": (".client_config", "get_client"),
+    "is_shutdown_requested": (".shutdown", "is_shutdown_requested"),
+    "reset_shutdown_requested": (".shutdown", "reset_shutdown_requested"),
     "send_llm_request": (".litellm_client", "send_llm_request"),
-    "setup_signal_handlers": (".litellm_client", "setup_signal_handlers"),
+    "setup_signal_handlers": (".shutdown", "setup_signal_handlers"),
 }
 
 

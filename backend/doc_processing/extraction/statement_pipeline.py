@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
-from doc_processing.llm_io.litellm_client import get_client, send_llm_request
+from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.markdown.splitting import (
     parse_markdown_text,
     split_sections_to_chunks,

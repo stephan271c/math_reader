@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 
@@ -40,6 +43,16 @@ def _iter_repo_python_files() -> list[Path]:
 
 def _relative_path(path: Path) -> str:
     return str(path.relative_to(PROJECT_ROOT))
+
+
+def run_probe(code: str) -> str:
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout
 
 
 def _collect_forbidden_imports(
@@ -216,3 +229,134 @@ def test_removed_latex_utils_shim_imports_are_forbidden() -> None:
     assert not violations, (
         "Removed latex_utils shim imports are forbidden:\n" + "\n".join(violations)
     )
+
+
+def test_llm_model_paths_import_does_not_load_litellm_client_runtime() -> None:
+    output = run_probe(
+        """
+        import sys
+
+        from doc_processing.llm_io.model_paths import find_llm_output_dir
+
+        print("callable", callable(find_llm_output_dir))
+        print("litellm", "litellm" in sys.modules)
+        print(
+            "litellm_client",
+            "doc_processing.llm_io.litellm_client" in sys.modules,
+        )
+        """
+    )
+
+    assert "callable True" in output
+    assert "litellm False" in output
+    assert "litellm_client False" in output
+
+
+def test_llm_client_config_import_does_not_load_runtime_dependencies() -> None:
+    output = run_probe(
+        """
+        import sys
+
+        from doc_processing.llm_io.client_config import get_client
+
+        print("callable", callable(get_client))
+        print("litellm", "litellm" in sys.modules)
+        print("dotenv", "dotenv" in sys.modules)
+        """
+    )
+
+    assert "callable True" in output
+    assert "litellm False" in output
+    assert "dotenv False" in output
+
+
+def test_statement_normalize_import_does_not_load_verifier_engine_or_rapidfuzz() -> (
+    None
+):
+    output = run_probe(
+        """
+        import sys
+
+        from doc_processing.statement_verifier.normalize import normalize_statement_text
+
+        print("callable", callable(normalize_statement_text))
+        print(
+            "engine",
+            "doc_processing.statement_verifier.engine" in sys.modules,
+        )
+        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        """
+    )
+
+    assert "callable True" in output
+    assert "engine False" in output
+    assert "rapidfuzz False" in output
+
+
+def test_statement_report_import_does_not_load_rapidfuzz() -> None:
+    output = run_probe(
+        """
+        import sys
+
+        from doc_processing.statement_verifier.report import resolve_report_path
+
+        print("callable", callable(resolve_report_path))
+        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        print(
+            "scoring",
+            "doc_processing.statement_verifier.scoring" in sys.modules,
+        )
+        """
+    )
+
+    assert "callable True" in output
+    assert "rapidfuzz False" in output
+    assert "scoring False" in output
+
+
+def test_latex_parser_root_import_does_not_load_implementation_modules() -> None:
+    output = run_probe(
+        """
+        import sys
+
+        import doc_processing.research_pipeline.s02_tex_extract.latex_parser as latex_parser
+
+        print("module", latex_parser.__name__)
+        print("latex_utils_root", "doc_processing.latex_utils" in sys.modules)
+        print(
+            "statement_extraction",
+            "doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction"
+            in sys.modules,
+        )
+        print(
+            "reference_linking",
+            "doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking"
+            in sys.modules,
+        )
+        """
+    )
+
+    assert (
+        "module doc_processing.research_pipeline.s02_tex_extract.latex_parser" in output
+    )
+    assert "latex_utils_root False" in output
+    assert "statement_extraction False" in output
+    assert "reference_linking False" in output
+
+
+def test_latex_parser_lazy_attribute_resolves_expected_object() -> None:
+    output = run_probe(
+        """
+        import doc_processing.research_pipeline.s02_tex_extract.latex_parser as latex_parser
+
+        value = latex_parser.ReferencePolicy
+
+        from doc_processing.latex_utils.references.policy import ReferencePolicy
+
+        print("same", value is ReferencePolicy)
+        print("module", value.__module__)
+        """
+    )
+
+    assert "same True" in output
+    assert "module doc_processing.latex_utils.references.policy" in output
