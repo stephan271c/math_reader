@@ -19,6 +19,8 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.service import StatementIndexService
 from app.db.sanitization import strip_nul_chars
 
+OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
+
 
 def _canonical_json_sha256(payload: Any) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -43,7 +45,7 @@ async def _seed_document(
         )
         artifact = DocumentArtifact(
             document_id=document_id,
-            ocr_markdown="Lemma 1. A.\n\nTheorem 2. By Lemma 1, B.",
+            ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json={"pages": []},
             resolved_statements_json=resolved_statements,
         )
@@ -53,6 +55,8 @@ async def _seed_document(
 
 
 def _resolved_payload() -> dict:
+    theorem = "Theorem 2. By Lemma 1, B."
+    theorem_start = OCR_MARKDOWN.index(theorem)
     return {
         "statements": [
             {
@@ -67,12 +71,11 @@ def _resolved_payload() -> dict:
                 "source_chunk": "chunk_001",
                 "source_offsets": {"start": 0, "end": 11},
                 "document_offsets": {"start": 0, "end": 11},
-                "highlight_regions": [{"page": 0}],
-                "line_regions": [{"page": 0, "line": 1}],
-                "proof_source_offsets": {"start": 12, "end": 29},
-                "proof_document_offsets": {"start": 40, "end": 57},
-                "proof_highlight_regions": [{"page": 0, "kind": "proof"}],
-                "proof_line_regions": [{"page": 0, "line": 2}],
+                "highlight_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                "line_regions": [{"page": 0, "line_index": 1}],
+                "proof_document_offsets": {"start": 12, "end": 29},
+                "proof_highlight_regions": [{"page_index": 0, "bbox_2d": [1, 5, 3, 6]}],
+                "proof_line_regions": [{"page": 0, "line_index": 2}],
                 "equations": ["1.1"],
                 "references": [],
                 "used_by": [
@@ -90,7 +93,10 @@ def _resolved_payload() -> dict:
                 "author_label": "2",
                 "system_number": "2",
                 "statement": "Theorem 2. By Lemma 1, B.",
-                "document_offsets": {"start": 13, "end": 39},
+                "document_offsets": {
+                    "start": theorem_start,
+                    "end": theorem_start + len(theorem),
+                },
                 "references": [
                     {
                         "raw": "Lemma 1",
@@ -124,13 +130,23 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma is not None
         assert lemma.statement_text == "Lemma 1. A."
         assert lemma.proof_text == "Proof of Lemma 1."
-        assert lemma.document_offsets == {"start": 0, "end": 11}
-        assert lemma.highlight_regions == [{"page": 0}]
-        assert lemma.line_regions == [{"page": 0, "line": 1}]
-        assert lemma.proof_source_offsets == {"start": 12, "end": 29}
-        assert lemma.proof_document_offsets == {"start": 40, "end": 57}
-        assert lemma.proof_highlight_regions == [{"page": 0, "kind": "proof"}]
-        assert lemma.proof_line_regions == [{"page": 0, "line": 2}]
+        assert lemma.markdown_start_offset == 0
+        assert lemma.markdown_end_offset == 11
+        assert lemma.markdown_start_line == 1
+        assert lemma.markdown_end_line == 1
+        assert lemma.page_indices == [0]
+        assert lemma.page_start_index == 0
+        assert lemma.page_end_index == 0
+        assert lemma.pdf_regions[0]["source"] == "statement_highlight"
+        assert lemma.pdf_regions[0]["page_number"] == 1
+        assert lemma.line_regions[0]["source"] == "alignment"
+        assert lemma.proof_markdown_start_offset == 12
+        assert lemma.proof_markdown_end_offset == 29
+        assert lemma.proof_markdown_start_line == 2
+        assert lemma.proof_markdown_end_line == 2
+        assert lemma.proof_page_indices == [0]
+        assert lemma.proof_pdf_regions[0]["source"] == "statement_highlight"
+        assert lemma.proof_line_regions[0]["source"] == "alignment"
         assert lemma.equations == ["1.1"]
         assert lemma.used_by[0]["statement_index"] == 1
 
@@ -146,12 +162,12 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
             start=5,
             end=20,
         )
-        assert [item.statement_index for item in overlapping] == [0, 1]
+        assert [item.statement_index for item in overlapping] == [0]
 
         proof_overlapping = await service.find_overlapping_offsets(
             document_id=document_id,
-            start=45,
-            end=50,
+            start=15,
+            end=20,
         )
         assert [item.statement_index for item in proof_overlapping] == [0]
 
@@ -159,35 +175,24 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert [item.statement_index for item in listed] == [0, 1]
 
         resolved_payload = await service.get_resolved_payload(document_id=document_id)
-        assert resolved_payload["statements"][0] == {
-            "index": 0,
-            "type": "Lemma",
-            "author_label": "1",
-            "system_number": "1",
-            "statement": "Lemma 1. A.",
-            "proof": "Proof of Lemma 1.",
-            "part_file": "chunk_001.json",
-            "part_statement_index": 0,
-            "source_chunk": "chunk_001",
-            "source_offsets": {"start": 0, "end": 11},
-            "document_offsets": {"start": 0, "end": 11},
-            "highlight_regions": [{"page": 0}],
-            "line_regions": [{"page": 0, "line": 1}],
-            "proof_source_offsets": {"start": 12, "end": 29},
-            "proof_document_offsets": {"start": 40, "end": 57},
-            "proof_highlight_regions": [{"page": 0, "kind": "proof"}],
-            "proof_line_regions": [{"page": 0, "line": 2}],
-            "equations": ["1.1"],
-            "references": [],
-            "used_by": [
-                {
-                    "statement_index": 1,
-                    "references": [{"raw": "Lemma 1", "kind": "absolute"}],
-                }
-            ],
-            "programmatic_references": [],
-            "reference_audit": {"structured_reference_total": 0},
-        }
+        payload_statement = resolved_payload["statements"][0]
+        assert payload_statement["markdown_start_offset"] == 0
+        assert payload_statement["markdown_start_line"] == 1
+        assert payload_statement["page_indices"] == [0]
+        assert payload_statement["pdf_regions"][0]["source"] == "statement_highlight"
+        assert payload_statement["proof_markdown_start_offset"] == 12
+        assert payload_statement["proof_page_indices"] == [0]
+        assert "source_chunk" not in payload_statement
+        assert "source_offsets" not in payload_statement
+        assert "document_offsets" not in payload_statement
+        assert "highlight_regions" not in payload_statement
+        assert "part_file" not in payload_statement
+        assert "part_statement_index" not in payload_statement
+        assert "proof_source_offsets" not in payload_statement
+        assert "proof_document_offsets" not in payload_statement
+        assert "proof_highlight_regions" not in payload_statement
+        assert payload_statement["equations"] == ["1.1"]
+        assert payload_statement["used_by"][0]["statement_index"] == 1
 
 
 async def test_statement_index_replacement_is_idempotent_and_dedupes_label_results(
@@ -235,7 +240,9 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
                 "type": "Lemma",
                 "author_label": "1\x00",
                 "statement": "A\x00 statement.",
-                "proof_highlight_regions": [{"text": "Bad\x00 proof region"}],
+                "proof_highlight_regions": [
+                    {"page": 0, "text_excerpt": "Bad\x00 proof region"}
+                ],
                 "references": [{"raw": "Bad\x00 ref"}],
             }
         ]
@@ -253,7 +260,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
         assert row is not None
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
-        assert row.proof_highlight_regions_json == [{"text": "Bad proof region"}]
+        assert row.proof_pdf_regions_json[0]["text_excerpt"] == "Bad proof region"
         assert row.references_json == [{"raw": "Bad ref"}]
 
 

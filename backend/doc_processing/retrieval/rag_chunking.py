@@ -21,6 +21,10 @@ from doc_processing.markdown.parsing import (
     opening_fence,
 )
 from doc_processing.extraction.statement_offsets import find_statement_start_offset
+from doc_processing.retrieval.region_normalization import (
+    normalize_regions,
+    page_indices_from_regions,
+)
 from doc_processing.text_spans import TextSpan, spans_overlap, trim_text_span
 
 logger = logging.getLogger(__name__)
@@ -260,84 +264,6 @@ def _span_line_numbers(line_starts: list[int], span: TextSpan) -> tuple[int, int
     return start_line, end_line
 
 
-def _number_list(value: Any) -> list[float] | None:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        return None
-    numbers: list[float] = []
-    for item in value:
-        if not isinstance(item, (int, float)):
-            return None
-        numbers.append(float(item))
-    return numbers
-
-
-def _normalize_region(
-    region: dict[str, Any],
-    *,
-    source: str,
-) -> dict[str, Any] | None:
-    page_index = region.get("page_index")
-    if not isinstance(page_index, int):
-        return None
-
-    bbox = _number_list(region.get("bbox_2d"))
-    x0 = y0 = x1 = y1 = None
-    if bbox is not None:
-        x0, y0, x1, y1 = bbox
-
-    normalized: dict[str, Any] = {
-        "page_index": page_index,
-        "page_number": page_index + 1,
-        "bbox_2d": bbox,
-        "x0": x0,
-        "y0": y0,
-        "x1": x1,
-        "y1": y1,
-        "source": source,
-        "confidence": region.get("confidence"),
-    }
-    for key in (
-        "block_index",
-        "global_block_index",
-        "line_index",
-        "global_line_index",
-        "polygon",
-        "text_excerpt",
-        "match_mode",
-        "inference_reason",
-        "geometry_relation",
-    ):
-        if key in region:
-            normalized[key] = region.get(key)
-    return normalized
-
-
-def _normalize_regions(
-    regions: list[dict[str, Any]],
-    *,
-    source: str,
-) -> list[dict[str, Any]]:
-    normalized = [
-        normalized_region
-        for region in regions
-        if isinstance(region, dict)
-        and (normalized_region := _normalize_region(region, source=source)) is not None
-    ]
-    return normalized
-
-
-def _page_indices_from_regions(
-    *region_groups: list[dict[str, Any]],
-) -> list[int]:
-    page_indices: set[int] = set()
-    for regions in region_groups:
-        for region in regions:
-            page_index = region.get("page_index")
-            if isinstance(page_index, int):
-                page_indices.add(page_index)
-    return sorted(page_indices)
-
-
 def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
     return {
         "model": config.model,
@@ -360,17 +286,20 @@ def _statement_intervals(text: str, resolved_payload: dict[str, Any]) -> list[In
 
         start = None
         end = None
-        document_offsets = statement.get("document_offsets")
-        if isinstance(document_offsets, dict):
-            raw_start = document_offsets.get("start")
-            raw_end = document_offsets.get("end")
-            if (
-                isinstance(raw_start, int)
-                and isinstance(raw_end, int)
-                and 0 <= raw_start < raw_end <= len(text)
-            ):
-                start = raw_start
-                end = raw_end
+        raw_start = statement.get("markdown_start_offset")
+        raw_end = statement.get("markdown_end_offset")
+        if not isinstance(raw_start, int) or not isinstance(raw_end, int):
+            document_offsets = statement.get("document_offsets")
+            if isinstance(document_offsets, dict):
+                raw_start = document_offsets.get("start")
+                raw_end = document_offsets.get("end")
+        if (
+            isinstance(raw_start, int)
+            and isinstance(raw_end, int)
+            and 0 <= raw_start < raw_end <= len(text)
+        ):
+            start = raw_start
+            end = raw_end
 
         if start is None:
             start = find_statement_start_offset(text, statement_text, start_at=cursor)
@@ -579,11 +508,13 @@ def build_rag_chunks(
         if not isinstance(statement, dict):
             continue
         index = statement.get("index")
-        highlight_regions = statement.get("highlight_regions")
-        if not isinstance(index, int) or not isinstance(highlight_regions, list):
+        pdf_regions = statement.get("pdf_regions")
+        if not isinstance(pdf_regions, list):
+            pdf_regions = statement.get("highlight_regions")
+        if not isinstance(index, int) or not isinstance(pdf_regions, list):
             continue
         statement_regions_by_index[index] = [
-            region for region in highlight_regions if isinstance(region, dict)
+            region for region in pdf_regions if isinstance(region, dict)
         ]
 
     for idx, span in enumerate(spans, start=1):
@@ -623,9 +554,9 @@ def build_rag_chunks(
             topk=1,
             bbox_regions=bbox_regions,
         )
-        pdf_regions = _normalize_regions(bbox_regions, source=pdf_region_source)
-        normalized_line_regions = _normalize_regions(line_regions, source="alignment")
-        page_indices = _page_indices_from_regions(pdf_regions, normalized_line_regions)
+        pdf_regions = normalize_regions(bbox_regions, source=pdf_region_source)
+        normalized_line_regions = normalize_regions(line_regions, source="alignment")
+        page_indices = page_indices_from_regions(pdf_regions, normalized_line_regions)
         oversized = (span.end - span.start) > max_chars
         chunks.append(
             {

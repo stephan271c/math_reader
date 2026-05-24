@@ -92,6 +92,7 @@ async def import_legacy_artifact_json_document(
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             resolved_statements_json=artifact.resolved_statements_json,
+            ocr_markdown=artifact.ocr_markdown,
         )
         await session.commit()
         return True

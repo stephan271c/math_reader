@@ -21,10 +21,10 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="uq_document_statements_document_statement_index",
         ),
         Index(
-            "ix_document_statements_document_offsets",
+            "ix_document_statements_markdown_offsets",
             "document_id",
-            "document_start_offset",
-            "document_end_offset",
+            "markdown_start_offset",
+            "markdown_end_offset",
         ),
     )
 
@@ -32,10 +32,6 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
     statement_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    part_file: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    part_statement_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     statement_type: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )
@@ -47,30 +43,39 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     statement_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     proof_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
-    source_chunk: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
+
+    markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    markdown_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_start_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_end_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_indices_json: Mapped[list[int] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
     )
-    source_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    source_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    document_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    document_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    highlight_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    pdf_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
     line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    proof_source_start_offset: Mapped[int | None] = mapped_column(
+
+    proof_markdown_start_offset: Mapped[int | None] = mapped_column(
         Integer, nullable=True
     )
-    proof_source_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    proof_document_start_offset: Mapped[int | None] = mapped_column(
+    proof_markdown_end_offset: Mapped[int | None] = mapped_column(
         Integer, nullable=True
     )
-    proof_document_end_offset: Mapped[int | None] = mapped_column(
+    proof_markdown_start_line: Mapped[int | None] = mapped_column(
         Integer, nullable=True
     )
-    proof_highlight_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
+    proof_markdown_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proof_page_start_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proof_page_end_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proof_page_indices_json: Mapped[list[int] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )
+    proof_pdf_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
     proof_line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(

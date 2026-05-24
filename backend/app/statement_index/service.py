@@ -22,10 +22,12 @@ class StatementIndexService:
         *,
         document_id: UUID,
         resolved_statements_json: dict[str, Any],
+        ocr_markdown: str | None = None,
     ) -> None:
         await self.repository.replace_for_document(
             document_id=document_id,
             resolved_statements_json=resolved_statements_json,
+            ocr_markdown=ocr_markdown,
         )
 
     async def delete_for_document(self, *, document_id: UUID) -> None:

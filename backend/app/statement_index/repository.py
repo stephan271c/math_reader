@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Sequence
 import hashlib
 import json
+import re
 from typing import Any, cast
 from uuid import UUID
 
@@ -16,6 +18,10 @@ from app.db.sanitization import strip_nul_chars
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
+)
+from doc_processing.retrieval.region_normalization import (
+    normalize_regions,
+    page_indices_from_regions,
 )
 
 
@@ -38,6 +44,18 @@ def _list_or_none(value: Any) -> list[Any] | None:
     return value if isinstance(value, list) else None
 
 
+def _list_of_ints(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, int)]
+
+
+def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def _dict_or_none(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
@@ -48,17 +66,32 @@ def _offset_value(payload: Any, field_name: str) -> int | None:
     return _int_or_none(payload.get(field_name))
 
 
-def _offset_dict(start: int | None, end: int | None) -> dict[str, int | None]:
-    return {"start": start, "end": end}
+def _line_starts(markdown_text: str) -> list[int]:
+    return [0] + [match.end() for match in re.finditer(r"\n", markdown_text)]
 
 
-def _optional_offset_dict(
+def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
+    return bisect_right(line_starts, max(0, offset)) or 1
+
+
+def _span_line_numbers(
+    *,
+    line_starts: list[int] | None,
     start: int | None,
     end: int | None,
-) -> dict[str, int | None] | None:
-    if start is None and end is None:
-        return None
-    return _offset_dict(start, end)
+) -> tuple[int | None, int | None]:
+    if line_starts is None or start is None or end is None:
+        return None, None
+    start_line = _line_number_for_offset(line_starts, start)
+    end_line = _line_number_for_offset(line_starts, max(start, end - 1))
+    return start_line, end_line
+
+
+def _page_bounds(page_indices: list[int]) -> tuple[int | None, int | None]:
+    return (
+        page_indices[0] if page_indices else None,
+        page_indices[-1] if page_indices else None,
+    )
 
 
 def _statement_text(statement: dict[str, Any]) -> str:
@@ -125,6 +158,7 @@ class StatementIndexRepository:
         *,
         document_id: UUID,
         resolved_statements_json: dict[str, Any],
+        ocr_markdown: str | None = None,
     ) -> list[DocumentStatement]:
         sanitized_resolved_statements_json = strip_nul_chars(resolved_statements_json)
         if not isinstance(sanitized_resolved_statements_json, dict):
@@ -145,6 +179,16 @@ class StatementIndexRepository:
             )
         )
 
+        if ocr_markdown is None:
+            from app.documents.models import DocumentArtifact
+
+            artifact = await self.session.get(DocumentArtifact, document_id)
+            if artifact is not None and isinstance(artifact.ocr_markdown, str):
+                ocr_markdown = artifact.ocr_markdown
+        line_starts = (
+            _line_starts(ocr_markdown) if isinstance(ocr_markdown, str) else None
+        )
+
         source_hash = _canonical_json_sha256(resolved_statements_json)
         rows: list[DocumentStatement] = []
         raw_statements = resolved_statements_json.get("statements")
@@ -155,46 +199,115 @@ class StatementIndexRepository:
         for fallback_index, raw_statement in enumerate(raw_statements):
             if not isinstance(raw_statement, dict):
                 continue
-            source_offsets = raw_statement.get("source_offsets")
             document_offsets = raw_statement.get("document_offsets")
-            proof_source_offsets = raw_statement.get("proof_source_offsets")
             proof_document_offsets = raw_statement.get("proof_document_offsets")
             statement_index = _int_or_none(raw_statement.get("index"))
+            markdown_start_offset = (
+                _int_or_none(raw_statement.get("markdown_start_offset"))
+                if "markdown_start_offset" in raw_statement
+                else _offset_value(document_offsets, "start")
+            )
+            markdown_end_offset = (
+                _int_or_none(raw_statement.get("markdown_end_offset"))
+                if "markdown_end_offset" in raw_statement
+                else _offset_value(document_offsets, "end")
+            )
+            markdown_start_line, markdown_end_line = _span_line_numbers(
+                line_starts=line_starts,
+                start=markdown_start_offset,
+                end=markdown_end_offset,
+            )
+            if markdown_start_line is None:
+                markdown_start_line = _int_or_none(
+                    raw_statement.get("markdown_start_line")
+                )
+            if markdown_end_line is None:
+                markdown_end_line = _int_or_none(raw_statement.get("markdown_end_line"))
+
+            pdf_regions = normalize_regions(
+                _list_of_dicts(
+                    raw_statement.get("pdf_regions")
+                    if "pdf_regions" in raw_statement
+                    else raw_statement.get("highlight_regions")
+                ),
+                source="statement_highlight",
+            )
+            line_regions = normalize_regions(
+                _list_of_dicts(raw_statement.get("line_regions")),
+                source="alignment",
+            )
+            page_indices = page_indices_from_regions(pdf_regions, line_regions)
+            page_start_index, page_end_index = _page_bounds(page_indices)
+
+            proof_markdown_start_offset = (
+                _int_or_none(raw_statement.get("proof_markdown_start_offset"))
+                if "proof_markdown_start_offset" in raw_statement
+                else _offset_value(proof_document_offsets, "start")
+            )
+            proof_markdown_end_offset = (
+                _int_or_none(raw_statement.get("proof_markdown_end_offset"))
+                if "proof_markdown_end_offset" in raw_statement
+                else _offset_value(proof_document_offsets, "end")
+            )
+            proof_markdown_start_line, proof_markdown_end_line = _span_line_numbers(
+                line_starts=line_starts,
+                start=proof_markdown_start_offset,
+                end=proof_markdown_end_offset,
+            )
+            if proof_markdown_start_line is None:
+                proof_markdown_start_line = _int_or_none(
+                    raw_statement.get("proof_markdown_start_line")
+                )
+            if proof_markdown_end_line is None:
+                proof_markdown_end_line = _int_or_none(
+                    raw_statement.get("proof_markdown_end_line")
+                )
+            proof_pdf_regions = normalize_regions(
+                _list_of_dicts(
+                    raw_statement.get("proof_pdf_regions")
+                    if "proof_pdf_regions" in raw_statement
+                    else raw_statement.get("proof_highlight_regions")
+                ),
+                source="statement_highlight",
+            )
+            proof_line_regions = normalize_regions(
+                _list_of_dicts(raw_statement.get("proof_line_regions")),
+                source="alignment",
+            )
+            proof_page_indices = page_indices_from_regions(
+                proof_pdf_regions, proof_line_regions
+            )
+            proof_page_start_index, proof_page_end_index = _page_bounds(
+                proof_page_indices
+            )
             row = DocumentStatement(
                 document_id=document_id,
                 statement_index=(
                     statement_index if statement_index is not None else fallback_index
-                ),
-                part_file=_str_or_none(raw_statement.get("part_file")),
-                part_statement_index=_int_or_none(
-                    raw_statement.get("part_statement_index")
                 ),
                 statement_type=_str_or_none(raw_statement.get("type")),
                 author_label=_str_or_none(raw_statement.get("author_label")),
                 system_number=_str_or_none(raw_statement.get("system_number")),
                 statement_text=_statement_text(raw_statement),
                 proof_text=_str_or_none(raw_statement.get("proof")),
-                source_chunk=_str_or_none(raw_statement.get("source_chunk")),
-                source_start_offset=_offset_value(source_offsets, "start"),
-                source_end_offset=_offset_value(source_offsets, "end"),
-                document_start_offset=_offset_value(document_offsets, "start"),
-                document_end_offset=_offset_value(document_offsets, "end"),
-                highlight_regions_json=_list_or_none(
-                    raw_statement.get("highlight_regions")
-                ),
-                line_regions_json=_list_or_none(raw_statement.get("line_regions")),
-                proof_source_start_offset=_offset_value(proof_source_offsets, "start"),
-                proof_source_end_offset=_offset_value(proof_source_offsets, "end"),
-                proof_document_start_offset=_offset_value(
-                    proof_document_offsets, "start"
-                ),
-                proof_document_end_offset=_offset_value(proof_document_offsets, "end"),
-                proof_highlight_regions_json=_list_or_none(
-                    raw_statement.get("proof_highlight_regions")
-                ),
-                proof_line_regions_json=_list_or_none(
-                    raw_statement.get("proof_line_regions")
-                ),
+                markdown_start_offset=markdown_start_offset,
+                markdown_end_offset=markdown_end_offset,
+                markdown_start_line=markdown_start_line,
+                markdown_end_line=markdown_end_line,
+                page_start_index=page_start_index,
+                page_end_index=page_end_index,
+                page_indices_json=page_indices,
+                pdf_regions_json=pdf_regions,
+                line_regions_json=line_regions,
+                proof_markdown_start_offset=proof_markdown_start_offset,
+                proof_markdown_end_offset=proof_markdown_end_offset,
+                proof_markdown_start_line=proof_markdown_start_line,
+                proof_markdown_end_line=proof_markdown_end_line,
+                proof_page_start_index=proof_page_start_index,
+                proof_page_end_index=proof_page_end_index,
+                proof_page_indices_json=proof_page_indices,
+                proof_pdf_regions_json=proof_pdf_regions,
+                proof_line_regions_json=proof_line_regions,
                 equations_json=_list_or_none(raw_statement.get("equations")),
                 references_json=_list_or_none(raw_statement.get("references")),
                 used_by_json=_list_or_none(raw_statement.get("used_by")),
@@ -267,16 +380,16 @@ class StatementIndexRepository:
             )
 
         statement_overlap = and_(
-            DocumentStatement.document_start_offset.is_not(None),
-            DocumentStatement.document_end_offset.is_not(None),
-            DocumentStatement.document_start_offset < end,
-            DocumentStatement.document_end_offset > start,
+            DocumentStatement.markdown_start_offset.is_not(None),
+            DocumentStatement.markdown_end_offset.is_not(None),
+            DocumentStatement.markdown_start_offset < end,
+            DocumentStatement.markdown_end_offset > start,
         )
         proof_overlap = and_(
-            DocumentStatement.proof_document_start_offset.is_not(None),
-            DocumentStatement.proof_document_end_offset.is_not(None),
-            DocumentStatement.proof_document_start_offset < end,
-            DocumentStatement.proof_document_end_offset > start,
+            DocumentStatement.proof_markdown_start_offset.is_not(None),
+            DocumentStatement.proof_markdown_end_offset.is_not(None),
+            DocumentStatement.proof_markdown_start_offset < end,
+            DocumentStatement.proof_markdown_end_offset > start,
         )
         result = await self.session.scalars(
             select(DocumentStatement)
@@ -287,8 +400,8 @@ class StatementIndexRepository:
             )
             .order_by(
                 func.coalesce(
-                    DocumentStatement.document_start_offset,
-                    DocumentStatement.proof_document_start_offset,
+                    DocumentStatement.markdown_start_offset,
+                    DocumentStatement.proof_markdown_start_offset,
                 ).asc(),
                 DocumentStatement.statement_index.asc(),
             )
@@ -350,27 +463,27 @@ def serialize_statement_index_record(
         statement_type=statement.statement_type,
         author_label=statement.author_label,
         system_number=statement.system_number,
-        part_file=statement.part_file,
-        part_statement_index=statement.part_statement_index,
         statement_text=statement.statement_text,
         proof_text=statement.proof_text,
         labels=labels,
-        source_offsets=_offset_dict(
-            statement.source_start_offset, statement.source_end_offset
-        ),
-        document_offsets=_offset_dict(
-            statement.document_start_offset, statement.document_end_offset
-        ),
-        highlight_regions=statement.highlight_regions_json or [],
-        line_regions=statement.line_regions_json or [],
-        proof_source_offsets=_optional_offset_dict(
-            statement.proof_source_start_offset, statement.proof_source_end_offset
-        ),
-        proof_document_offsets=_optional_offset_dict(
-            statement.proof_document_start_offset, statement.proof_document_end_offset
-        ),
-        proof_highlight_regions=statement.proof_highlight_regions_json or [],
-        proof_line_regions=statement.proof_line_regions_json or [],
+        markdown_start_offset=statement.markdown_start_offset,
+        markdown_end_offset=statement.markdown_end_offset,
+        markdown_start_line=statement.markdown_start_line,
+        markdown_end_line=statement.markdown_end_line,
+        page_start_index=statement.page_start_index,
+        page_end_index=statement.page_end_index,
+        page_indices=_list_of_ints(statement.page_indices_json),
+        pdf_regions=_list_of_dicts(statement.pdf_regions_json),
+        line_regions=_list_of_dicts(statement.line_regions_json),
+        proof_markdown_start_offset=statement.proof_markdown_start_offset,
+        proof_markdown_end_offset=statement.proof_markdown_end_offset,
+        proof_markdown_start_line=statement.proof_markdown_start_line,
+        proof_markdown_end_line=statement.proof_markdown_end_line,
+        proof_page_start_index=statement.proof_page_start_index,
+        proof_page_end_index=statement.proof_page_end_index,
+        proof_page_indices=_list_of_ints(statement.proof_page_indices_json),
+        proof_pdf_regions=_list_of_dicts(statement.proof_pdf_regions_json),
+        proof_line_regions=_list_of_dicts(statement.proof_line_regions_json),
         equations=statement.equations_json or [],
         references=statement.references_json or [],
         used_by=statement.used_by_json or [],
@@ -391,25 +504,24 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "system_number": statement.system_number,
         "statement": statement.statement_text,
         "proof": statement.proof_text,
-        "part_file": statement.part_file,
-        "part_statement_index": statement.part_statement_index,
-        "source_chunk": statement.source_chunk,
-        "source_offsets": _offset_dict(
-            statement.source_start_offset, statement.source_end_offset
-        ),
-        "document_offsets": _offset_dict(
-            statement.document_start_offset, statement.document_end_offset
-        ),
-        "highlight_regions": statement.highlight_regions_json or [],
-        "line_regions": statement.line_regions_json or [],
-        "proof_source_offsets": _optional_offset_dict(
-            statement.proof_source_start_offset, statement.proof_source_end_offset
-        ),
-        "proof_document_offsets": _optional_offset_dict(
-            statement.proof_document_start_offset, statement.proof_document_end_offset
-        ),
-        "proof_highlight_regions": statement.proof_highlight_regions_json or [],
-        "proof_line_regions": statement.proof_line_regions_json or [],
+        "markdown_start_offset": statement.markdown_start_offset,
+        "markdown_end_offset": statement.markdown_end_offset,
+        "markdown_start_line": statement.markdown_start_line,
+        "markdown_end_line": statement.markdown_end_line,
+        "page_start_index": statement.page_start_index,
+        "page_end_index": statement.page_end_index,
+        "page_indices": _list_of_ints(statement.page_indices_json),
+        "pdf_regions": _list_of_dicts(statement.pdf_regions_json),
+        "line_regions": _list_of_dicts(statement.line_regions_json),
+        "proof_markdown_start_offset": statement.proof_markdown_start_offset,
+        "proof_markdown_end_offset": statement.proof_markdown_end_offset,
+        "proof_markdown_start_line": statement.proof_markdown_start_line,
+        "proof_markdown_end_line": statement.proof_markdown_end_line,
+        "proof_page_start_index": statement.proof_page_start_index,
+        "proof_page_end_index": statement.proof_page_end_index,
+        "proof_page_indices": _list_of_ints(statement.proof_page_indices_json),
+        "proof_pdf_regions": _list_of_dicts(statement.proof_pdf_regions_json),
+        "proof_line_regions": _list_of_dicts(statement.proof_line_regions_json),
         "equations": statement.equations_json or [],
         "references": statement.references_json or [],
         "used_by": statement.used_by_json or [],

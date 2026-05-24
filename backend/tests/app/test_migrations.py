@@ -132,22 +132,48 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "document_id",
         "statement_index",
         "statement_text",
-        "document_start_offset",
-        "document_end_offset",
-        "proof_source_start_offset",
-        "proof_source_end_offset",
-        "proof_document_start_offset",
-        "proof_document_end_offset",
-        "proof_highlight_regions_json",
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "markdown_start_line",
+        "markdown_end_line",
+        "page_start_index",
+        "page_end_index",
+        "page_indices_json",
+        "pdf_regions_json",
+        "line_regions_json",
+        "proof_markdown_start_offset",
+        "proof_markdown_end_offset",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+        "proof_page_start_index",
+        "proof_page_end_index",
+        "proof_page_indices_json",
+        "proof_pdf_regions_json",
         "proof_line_regions_json",
         "references_json",
         "used_by_json",
         "source_resolved_statements_sha256",
     }.issubset(statement_columns)
+    assert {
+        "part_file",
+        "part_statement_index",
+        "source_chunk",
+        "source_start_offset",
+        "source_end_offset",
+        "document_start_offset",
+        "document_end_offset",
+        "highlight_regions_json",
+        "proof_source_start_offset",
+        "proof_source_end_offset",
+        "proof_document_start_offset",
+        "proof_document_end_offset",
+        "proof_highlight_regions_json",
+    }.isdisjoint(statement_columns)
     statement_indexes = {
         index["name"] for index in inspector.get_indexes("document_statements")
     }
-    assert "ix_document_statements_document_offsets" in statement_indexes
+    assert "ix_document_statements_markdown_offsets" in statement_indexes
+    assert "ix_document_statements_document_offsets" not in statement_indexes
     assert {
         "ix_document_statements_document_id",
         "ix_document_statements_document_statement_index",
