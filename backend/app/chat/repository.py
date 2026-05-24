@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -290,6 +291,7 @@ class ChatRepository:
         metadata_json: dict[str, Any] | None = None,
         turn_id: UUID | None = None,
     ) -> ChatMessage:
+        now = datetime.now(UTC)
         if message_id is not None:
             message = ChatMessage(
                 id=message_id,
@@ -298,6 +300,8 @@ class ChatRepository:
                 content=content,
                 metadata_json=metadata_json,
                 turn_id=turn_id,
+                created_at=now,
+                updated_at=now,
             )
         else:
             message = ChatMessage(
@@ -306,6 +310,8 @@ class ChatRepository:
                 content=content,
                 metadata_json=metadata_json,
                 turn_id=turn_id,
+                created_at=now,
+                updated_at=now,
             )
         self.session.add(message)
         await self.session.execute(
@@ -372,6 +378,7 @@ class ChatRepository:
             for message in previous_context_messages:
                 await self.session.delete(message)
         for context_message in context_messages:
+            now = datetime.now(UTC)
             self.session.add(
                 ChatMessage(
                     thread_id=thread_id,
@@ -379,6 +386,8 @@ class ChatRepository:
                     content=context_message.content,
                     metadata_json=context_message.metadata_json,
                     turn_id=turn_id,
+                    created_at=now,
+                    updated_at=now,
                 )
             )
         if previous_context_messages or context_messages:

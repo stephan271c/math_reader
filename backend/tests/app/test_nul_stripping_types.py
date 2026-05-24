@@ -10,7 +10,7 @@ from app.rag.models import DocumentChunk
 from app.chat.enums import ChatMessageRole
 from app.documents.enums import DocumentStatus
 from app.projects.models import Project
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 
 
 def test_strip_nul_chars_removes_nested_string_nuls() -> None:
@@ -53,9 +53,7 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             ocr_markdown="OCR\x00 markdown",
             ocr_blocks_json={"pa\x00ges": [{"content": "Block\x00 text"}]},
             resolved_statements_json={"statements": [{"statement": "A\x00 theorem"}]},
-            statement_highlights_json=[{"text": "High\x00light"}],
             rag_manifest_json={"note": "RAG\x00 manifest"},
-            selection_alignment_json={"line": "Selection\x00 alignment"},
         )
         chunk = DocumentChunk(
             document_id=document_id,
@@ -85,9 +83,7 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         assert artifact.resolved_statements_json == {
             "statements": [{"statement": "A theorem"}]
         }
-        assert artifact.statement_highlights_json == [{"text": "Highlight"}]
         assert artifact.rag_manifest_json == {"note": "RAG manifest"}
-        assert artifact.selection_alignment_json == {"line": "Selection alignment"}
         assert chunk.chunk_id == "chunk-1"
         assert chunk.text == "Chunk text"
         assert chunk.source_offsets == {"start": "0"}

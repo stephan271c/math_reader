@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.schemas import StatementIndexRecord
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,

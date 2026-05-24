@@ -14,7 +14,7 @@ from app.documents.repository import (
     artifact_source_hashes,
     set_artifact_source_hashes,
 )
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     SelectionAlignmentPageShard,
@@ -43,7 +43,6 @@ class AlignmentIndexService:
             return False
 
         set_artifact_source_hashes(artifact)
-        artifact.selection_alignment_json = None
         produced_any = False
         producer = _PageShardProducer(
             document_id=str(document.id),

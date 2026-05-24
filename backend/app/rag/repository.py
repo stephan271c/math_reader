@@ -60,7 +60,6 @@ class RAGRepository:
             document_id
         )
         artifact.rag_manifest_json = rag_manifest_json
-        artifact.artifact_version += 1
         await self.replace_document_chunks(
             document_id=document_id,
             chunks=chunks,

@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from app.core.config import get_settings
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 
 try:
     from pgvector.sqlalchemy import Vector

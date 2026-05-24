@@ -14,7 +14,7 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
 from app.ingestion.runtime import OcrRuntimeManager
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 
 logger = logging.getLogger(__name__)
 

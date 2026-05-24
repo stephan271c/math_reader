@@ -31,9 +31,6 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class ProjectDocument(TimestampMixin, Base):
     __tablename__ = "project_documents"
-    __table_args__ = (
-        UniqueConstraint("project_id", "document_id", name="uq_project_document"),
-    )
 
     project_id: Mapped[object] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),

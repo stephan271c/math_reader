@@ -10,7 +10,6 @@ from app.selection.resolution import SelectionResolutionService
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
-    _build_source_hashes,
 )
 
 
@@ -876,26 +875,12 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     markdown = "Markdown."
     blocks: dict = {"pages": []}
     document_id = uuid4()
-    alignment = {
-        "version": SELECTION_ALIGNMENT_VERSION,
-        "source_hashes": _build_source_hashes(markdown, blocks, None),
-        "lines": [
-            {
-                "global_line_index": 0,
-                "page_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-                "text": "Raw physical line",
-                "markdown_fragments": [],
-            },
-        ],
-    }
     document = SimpleNamespace(
         id=document_id,
         artifact=SimpleNamespace(
             ocr_markdown=markdown,
             ocr_blocks_json=blocks,
             source_pdf=None,
-            selection_alignment_json=alignment,
         ),
     )
 

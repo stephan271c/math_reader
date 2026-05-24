@@ -98,7 +98,6 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
             source_pdf=b"%PDF-large",
             ocr_markdown="line 1\nline 2",
             ocr_blocks_json={"pages": [[{"content": "line 1"}]]},
-            selection_alignment_json={"legacy": True},
         )
         set_artifact_source_hashes(artifact)
         session.add_all(
@@ -123,9 +122,7 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
         "annotated_pdf",
         "ocr_markdown",
         "ocr_blocks_json",
-        "selection_alignment_json",
         "resolved_statements_json",
-        "statement_highlights_json",
     }.issubset(unloaded)
 
 
@@ -751,7 +748,6 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
             stored.status = DocumentStatus.ocr_ready
             artifact.ocr_markdown = "ocr"
             artifact.ocr_blocks_json = {"pages": []}
-            artifact.selection_alignment_json = {"version": 1}
             artifact.rag_manifest_json = {"chunks": 1}
             await session.commit()
 
@@ -784,10 +780,8 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
             assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
             assert artifact.source_pdf == pdf_bytes
             assert artifact.annotated_pdf == annotated_pdf
-            assert artifact.artifact_version == 1
             assert artifact.ocr_markdown == "ocr"
             assert artifact.ocr_blocks_json == {"pages": []}
-            assert artifact.selection_alignment_json == {"version": 1}
             assert artifact.rag_manifest_json == {"chunks": 1}
 
         reset = await client.delete(f"/api/v1/documents/{document['id']}/pdf/annotated")
@@ -870,7 +864,6 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             source_pdf=b"pdf",
             ocr_markdown="Mapped markdown.",
             ocr_blocks_json={"pages": []},
-            selection_alignment_json={"version": 2, "source_hashes": {}},
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -952,9 +945,6 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
     assert calls == [str(document_id)]
 
     async with session_factory() as session:
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        assert artifact.selection_alignment_json == {"version": 2, "source_hashes": {}}
         alignment_page = await session.get(
             DocumentAlignmentPage,
             {"document_id": document_id, "page_index": 0},

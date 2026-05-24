@@ -20,24 +20,6 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "statement_index",
             name="uq_document_statements_document_statement_index",
         ),
-        Index("ix_document_statements_document_id", "document_id"),
-        Index(
-            "ix_document_statements_document_statement_index",
-            "document_id",
-            "statement_index",
-        ),
-        Index(
-            "ix_document_statements_author_label",
-            "document_id",
-            "statement_type",
-            "author_label",
-        ),
-        Index(
-            "ix_document_statements_system_number",
-            "document_id",
-            "statement_type",
-            "system_number",
-        ),
         Index(
             "ix_document_statements_document_offsets",
             "document_id",
@@ -112,10 +94,6 @@ class DocumentStatementLabel(TimestampMixin, Base):
             "document_id",
             "normalized_type",
             "normalized_label",
-        ),
-        Index(
-            "ix_document_statement_labels_statement_id",
-            "document_statement_id",
         ),
     )
 

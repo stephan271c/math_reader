@@ -116,7 +116,6 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert artifact is not None
         assert document is not None
         assert artifact.resolved_statements_json == result["resolved_statements"]
-        assert artifact.statement_highlights_json is None
         assert document.status == DocumentStatus.chunks_pending
         statement_row = await session.scalar(
             select(DocumentStatement).where(

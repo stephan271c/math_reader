@@ -115,7 +115,6 @@ async def test_document_ocr_service_clears_stale_statement_index(
         artifact.resolved_statements_json = {
             "statements": [{"index": 0, "statement": "Stale statement."}]
         }
-        artifact.statement_highlights_json = [{"text": "stale highlight"}]
         artifact.rag_manifest_json = {"chunk_count": 1}
         session.add(
             DocumentChunk(
@@ -142,7 +141,6 @@ async def test_document_ocr_service_clears_stale_statement_index(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.resolved_statements_json is None
-        assert artifact.statement_highlights_json is None
         assert artifact.rag_manifest_json is None
         statement = await session.scalar(
             select(DocumentStatement).where(

@@ -17,7 +17,7 @@ from app.statement_index.reindex import (
 )
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.service import StatementIndexService
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 
 
 def _canonical_json_sha256(payload: Any) -> str:

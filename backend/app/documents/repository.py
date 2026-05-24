@@ -21,7 +21,7 @@ from app.documents.enums import DocumentStatus
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
-from app.utils.sanitization import strip_nul_chars
+from app.db.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
 
 
@@ -107,7 +107,6 @@ class DocumentsRepository:
         ocr_markdown: str | None = None,
         ocr_blocks_json: dict[str, Any] | list[Any] | None = None,
         resolved_statements_json: dict[str, Any] | None = None,
-        statement_highlights_json: list[dict[str, Any]] | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
         artifact = DocumentArtifact(
@@ -116,7 +115,6 @@ class DocumentsRepository:
             ocr_markdown=ocr_markdown,
             ocr_blocks_json=ocr_blocks_json,
             resolved_statements_json=resolved_statements_json,
-            statement_highlights_json=statement_highlights_json,
             rag_manifest_json=rag_manifest_json,
         )
         set_artifact_source_hashes(artifact)
@@ -155,9 +153,7 @@ class DocumentsRepository:
         ocr_markdown: str,
         ocr_blocks_json: dict[str, Any] | list[Any],
         status: DocumentStatus,
-        selection_alignment_json: dict[str, Any] | None = None,
     ) -> Document:
-        del selection_alignment_json
         document = await self.session.get(Document, document_id)
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
@@ -166,11 +162,8 @@ class DocumentsRepository:
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
         artifact.resolved_statements_json = None
-        artifact.statement_highlights_json = None
         artifact.rag_manifest_json = None
-        artifact.selection_alignment_json = None
         set_artifact_source_hashes(artifact)
-        artifact.artifact_version += 1
         document.status = status
         await StatementIndexRepository(self.session).delete_for_document(
             document_id=document_id
@@ -182,20 +175,6 @@ class DocumentsRepository:
         await self.session.flush()
         await self.session.refresh(document)
         return document
-
-    async def store_selection_alignment(
-        self,
-        *,
-        document_id: UUID,
-        selection_alignment_json: dict[str, Any],
-    ) -> DocumentArtifact:
-        del selection_alignment_json
-        artifact = await self.get_or_create_artifact(document_id)
-        artifact.selection_alignment_json = None
-        artifact.artifact_version += 1
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact
 
     async def refresh_artifact_source_hashes(
         self,
@@ -352,8 +331,6 @@ class DocumentsRepository:
 
         artifact = await self.get_or_create_artifact(document_id)
         artifact.resolved_statements_json = sanitized_resolved_statements_json
-        artifact.statement_highlights_json = None
-        artifact.artifact_version += 1
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             resolved_statements_json=sanitized_resolved_statements_json,

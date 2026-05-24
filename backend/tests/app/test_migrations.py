@@ -59,6 +59,20 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "ocr_blocks_sha256",
         "source_pdf_sha256",
     }.issubset(artifact_columns)
+    assert {
+        "selection_alignment_json",
+        "statement_highlights_json",
+        "artifact_version",
+    }.isdisjoint(artifact_columns)
+    project_document_unique_constraints = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints("project_documents")
+    }
+    assert "uq_project_document" not in project_document_unique_constraints
+    chunk_indexes = {
+        index["name"] for index in inspector.get_indexes("document_chunks")
+    }
+    assert "ix_document_chunks_document_id" not in chunk_indexes
     anchor_indexes = {
         index["name"] for index in inspector.get_indexes("document_chat_anchors")
     }
@@ -87,7 +101,7 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
     assert {
         "ix_document_alignment_pages_document_id",
         "ix_document_alignment_pages_document_page",
-    }.issubset(alignment_page_indexes)
+    }.isdisjoint(alignment_page_indexes)
     statement_columns = {
         column["name"] for column in inspector.get_columns("document_statements")
     }
@@ -104,13 +118,13 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
     statement_indexes = {
         index["name"] for index in inspector.get_indexes("document_statements")
     }
+    assert "ix_document_statements_document_offsets" in statement_indexes
     assert {
         "ix_document_statements_document_id",
         "ix_document_statements_document_statement_index",
         "ix_document_statements_author_label",
         "ix_document_statements_system_number",
-        "ix_document_statements_document_offsets",
-    }.issubset(statement_indexes)
+    }.isdisjoint(statement_indexes)
     statement_unique_constraints = {
         constraint["name"]
         for constraint in inspector.get_unique_constraints("document_statements")
@@ -132,10 +146,8 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
     label_indexes = {
         index["name"] for index in inspector.get_indexes("document_statement_labels")
     }
-    assert {
-        "ix_document_statement_labels_lookup",
-        "ix_document_statement_labels_statement_id",
-    }.issubset(label_indexes)
+    assert "ix_document_statement_labels_lookup" in label_indexes
+    assert "ix_document_statement_labels_statement_id" not in label_indexes
 
 
 def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:

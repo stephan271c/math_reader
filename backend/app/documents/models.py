@@ -96,19 +96,10 @@ class DocumentArtifact(TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
-    statement_highlights_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
     rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )
-    selection_alignment_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(),
-        nullable=True,
-    )
-    artifact_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     annotation_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")
@@ -116,10 +107,6 @@ class DocumentArtifact(TimestampMixin, Base):
 
 class DocumentAlignmentPage(TimestampMixin, Base):
     __tablename__ = "document_alignment_pages"
-    __table_args__ = (
-        Index("ix_document_alignment_pages_document_id", "document_id"),
-        Index("ix_document_alignment_pages_document_page", "document_id", "page_index"),
-    )
 
     document_id: Mapped[object] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"),

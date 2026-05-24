@@ -108,8 +108,6 @@ async def _seed_project_with_document(
 
 async def _seed_project_with_ocr_document(
     session_factory: async_sessionmaker[AsyncSession],
-    *,
-    selection_alignment_json: dict[str, Any] | None = None,
 ) -> tuple[UUID, UUID]:
     async with session_factory() as session:
         project = Project(name=f"Project {uuid4()}")
@@ -127,7 +125,6 @@ async def _seed_project_with_ocr_document(
             document_id=document.id,
             ocr_markdown="line 1\nline 2\nline 3\nline 4\n",
             ocr_blocks_json={"pages": []},
-            selection_alignment_json=selection_alignment_json,
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -670,11 +667,7 @@ async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
         "rebuild_alignment_pages",
         _fake_rebuild_alignment_pages,
     )
-    stale_alignment = {"version": -1}
-    project_id, document_id = await _seed_project_with_ocr_document(
-        session_factory,
-        selection_alignment_json=stale_alignment,
-    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
@@ -703,13 +696,10 @@ async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
         "confidence": "high",
     }
     async with session_factory() as session:
-        artifact = await session.get(DocumentArtifact, document_id)
         alignment_page = await session.get(
             DocumentAlignmentPage,
             {"document_id": document_id, "page_index": 2},
         )
-    assert artifact is not None
-    assert artifact.selection_alignment_json == stale_alignment
     assert alignment_page is not None
     assert alignment_page.markdown_start_line == 2
     assert alignment_page.markdown_end_line == 3
@@ -724,10 +714,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
         raise AssertionError("page summary should avoid alignment rebuild")
 
     monkeypatch.setattr(AlignmentIndexService, "rebuild_alignment_pages", fail_rebuild)
-    project_id, document_id = await _seed_project_with_ocr_document(
-        session_factory,
-        selection_alignment_json={"version": -1},
-    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
     source_hashes = _build_source_hashes(
         "line 1\nline 2\nline 3\nline 4\n",
@@ -790,10 +777,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
         "rebuild_alignment_pages",
         _fake_rebuild_alignment_pages,
     )
-    project_id, document_id = await _seed_project_with_ocr_document(
-        session_factory,
-        selection_alignment_json={"version": -1},
-    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
     async with session_factory() as session:
         session.add(
@@ -860,11 +844,7 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
         "_project_documents_added",
         fail_project_documents_added,
     )
-    stale_alignment = {"version": -1}
-    project_id, document_id = await _seed_project_with_ocr_document(
-        session_factory,
-        selection_alignment_json=stale_alignment,
-    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
@@ -886,13 +866,15 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
 
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
-        artifact = await session.get(DocumentArtifact, document_id)
+        alignment_page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 2},
+        )
 
     assert thread is not None
     assert thread.title is None
     assert thread.metadata_json is None
-    assert artifact is not None
-    assert artifact.selection_alignment_json == stale_alignment
+    assert alignment_page is None
 
 
 async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
