@@ -100,11 +100,15 @@ export function pendingSelectionFromResolvedSelection(
 ): PendingSelection {
   return {
     document_id: resolvedDocId,
-    pages: rawSelection.pages,
+    pages: resolved.resolved_pages ?? rawSelection.pages,
     text: resolved.text,
     raw_pdf_text: resolved.raw_pdf_text,
     sentence_indices: resolved.sentence_indices,
     source_offsets: resolved.source_offsets,
+    ...(resolved.statements?.length ? { statements: resolved.statements } : {}),
+    ...(resolved.selection_expansion
+      ? { selection_expansion: resolved.selection_expansion }
+      : {}),
   };
 }
 

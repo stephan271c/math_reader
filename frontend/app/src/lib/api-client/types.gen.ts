@@ -577,6 +577,11 @@ export type ResolvedSelectionResponse = {
      */
     resolution_method: string;
     /**
+     * Resolved Pages
+     */
+    resolved_pages?: Array<SelectionPageRequest> | null;
+    selection_expansion?: SelectionExpansion | null;
+    /**
      * Sentence Indices
      */
     sentence_indices: Array<number>;
@@ -587,6 +592,10 @@ export type ResolvedSelectionResponse = {
         [key: string]: number | null;
     };
     /**
+     * Statements
+     */
+    statements?: Array<SelectionStatementContext>;
+    /**
      * Text
      */
     text: string;
@@ -594,6 +603,32 @@ export type ResolvedSelectionResponse = {
      * Text Match Score
      */
     text_match_score: number;
+};
+
+/**
+ * SelectionExpansion
+ */
+export type SelectionExpansion = {
+    /**
+     * Expanded Offsets
+     */
+    expanded_offsets: {
+        [key: string]: number | null;
+    };
+    /**
+     * Expanded Statement Indices
+     */
+    expanded_statement_indices: Array<number>;
+    /**
+     * Original Offsets
+     */
+    original_offsets: {
+        [key: string]: number | null;
+    };
+    /**
+     * Threshold
+     */
+    threshold: number;
 };
 
 /**
@@ -612,6 +647,18 @@ export type SelectionInput = {
      * Raw Pdf Text
      */
     raw_pdf_text?: string | null;
+    /**
+     * Selection Expansion
+     */
+    selection_expansion?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Statements
+     */
+    statements?: Array<{
+        [key: string]: unknown;
+    }>;
     /**
      * Text
      */
@@ -662,6 +709,54 @@ export type SelectionResolveRequest = {
      * Text
      */
     text: string;
+};
+
+/**
+ * SelectionStatementContext
+ */
+export type SelectionStatementContext = {
+    /**
+     * Author Label
+     */
+    author_label?: string | null;
+    /**
+     * Coverage
+     */
+    coverage?: number | null;
+    /**
+     * Labels
+     */
+    labels?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Matched Parts
+     */
+    matched_parts?: Array<string>;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * References
+     */
+    references?: Array<unknown>;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Statement Type
+     */
+    statement_type?: string | null;
+    /**
+     * System Number
+     */
+    system_number?: string | null;
+    /**
+     * Used By
+     */
+    used_by?: Array<unknown>;
 };
 
 /**

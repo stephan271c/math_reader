@@ -162,6 +162,25 @@ test("builds pending selection from resolved OCR markdown", () => {
       raw_pdf_text: "raw pdf text",
       sentence_indices: [2],
       source_offsets: { start: 10, end: 30 },
+      resolved_pages: [
+        { page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] },
+      ],
+      statements: [
+        {
+          statement_index: 2,
+          name: "Theorem 2",
+          references: [{ raw: "Lemma 1", resolved_index: 1 }],
+          used_by: [{ statement_index: 3 }],
+          matched_parts: ["statement"],
+          coverage: 0.75,
+        },
+      ],
+      selection_expansion: {
+        original_offsets: { start: 10, end: 30 },
+        expanded_offsets: { start: 10, end: 60 },
+        threshold: 0.5,
+        expanded_statement_indices: [2],
+      },
       matched_page_indices: [0],
       line_regions: [],
       matched_blocks_by_page: [],
@@ -170,11 +189,27 @@ test("builds pending selection from resolved OCR markdown", () => {
     }),
     {
       document_id: "doc-1",
-      pages: rawSelection.pages,
+      pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
       text: "resolved markdown",
       raw_pdf_text: "raw pdf text",
       sentence_indices: [2],
       source_offsets: { start: 10, end: 30 },
+      statements: [
+        {
+          statement_index: 2,
+          name: "Theorem 2",
+          references: [{ raw: "Lemma 1", resolved_index: 1 }],
+          used_by: [{ statement_index: 3 }],
+          matched_parts: ["statement"],
+          coverage: 0.75,
+        },
+      ],
+      selection_expansion: {
+        original_offsets: { start: 10, end: 30 },
+        expanded_offsets: { start: 10, end: 60 },
+        threshold: 0.5,
+        expanded_statement_indices: [2],
+      },
     },
   );
 });

@@ -85,6 +85,26 @@ export function viewerDocumentIdMatches(
   );
 }
 
+export function matchingViewerDocumentIds(
+  documentId: string,
+  candidateDocumentIds: Iterable<string>,
+  resolvedDocumentIds: ReadonlyMap<string, string>,
+): string[] {
+  const matches: string[] = [];
+  for (const candidateDocumentId of candidateDocumentIds) {
+    if (
+      viewerDocumentIdMatches(
+        candidateDocumentId,
+        documentId,
+        resolvedDocumentIds,
+      )
+    ) {
+      matches.push(candidateDocumentId);
+    }
+  }
+  return [...new Set(matches)];
+}
+
 export function hasOpenViewerDocument(
   openDocumentIds: string[],
   documentId: string,

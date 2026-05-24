@@ -249,6 +249,40 @@ def _statement_index(statement: dict[str, Any], fallback: int) -> int:
     return index if isinstance(index, int) else fallback
 
 
+def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> str:
+    statement_type = statement.get("type")
+    label = statement.get("author_label") or statement.get("system_number")
+    if isinstance(statement_type, str) and statement_type and isinstance(label, str):
+        return f"{statement_type} {label}"
+    if isinstance(statement_type, str) and statement_type:
+        return f"{statement_type} {fallback_index}"
+    return f"Statement {fallback_index}"
+
+
+def _statement_context_from_payload(
+    statement: dict[str, Any],
+    *,
+    fallback_index: int,
+) -> dict[str, Any]:
+    statement_index = _statement_index(statement, fallback_index)
+    return {
+        "statement_index": statement_index,
+        "name": _statement_display_name(statement, statement_index),
+        "statement_type": statement.get("type"),
+        "author_label": statement.get("author_label"),
+        "system_number": statement.get("system_number"),
+        "labels": statement.get("labels")
+        if isinstance(statement.get("labels"), list)
+        else [],
+        "references": statement.get("references")
+        if isinstance(statement.get("references"), list)
+        else [],
+        "used_by": statement.get("used_by")
+        if isinstance(statement.get("used_by"), list)
+        else [],
+    }
+
+
 def _line_starts(text: str) -> list[int]:
     # Markdown citation line numbers are 1-based. Offsets remain 0-based.
     return [0] + [match.end() for match in re.finditer(r"\n", text)]
@@ -504,14 +538,19 @@ def build_rag_chunks(
 
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
-    for statement in resolved_payload.get("statements", []):
+    statement_context_by_index: dict[int, dict[str, Any]] = {}
+    for fallback_index, statement in enumerate(resolved_payload.get("statements", [])):
         if not isinstance(statement, dict):
             continue
-        index = statement.get("index")
+        index = _statement_index(statement, fallback_index)
+        statement_context_by_index[index] = _statement_context_from_payload(
+            statement,
+            fallback_index=fallback_index,
+        )
         pdf_regions = statement.get("pdf_regions")
         if not isinstance(pdf_regions, list):
             pdf_regions = statement.get("highlight_regions")
-        if not isinstance(index, int) or not isinstance(pdf_regions, list):
+        if not isinstance(pdf_regions, list):
             continue
         statement_regions_by_index[index] = [
             region for region in pdf_regions if isinstance(region, dict)
@@ -573,6 +612,11 @@ def build_rag_chunks(
                 "pdf_regions": pdf_regions,
                 "line_regions": normalized_line_regions,
                 "statement_indices": statement_indices,
+                "statements": [
+                    statement_context_by_index[index]
+                    for index in statement_indices
+                    if index in statement_context_by_index
+                ],
                 "math_spans": overlapping_math,
                 "oversized": oversized,
                 "source_ocr_markdown_sha256": source_ocr_markdown_sha256,

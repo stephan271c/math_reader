@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.documents.alignment import AlignmentIndexService
 from app.documents.models import Document
 from app.documents.schemas import SelectionPageRequest
+from app.statement_index.context import statement_context
+from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.service import StatementIndexService
 from doc_processing.selection.resolution import resolve_from_alignment_index
+
+_STATEMENT_EXPANSION_THRESHOLD = 0.5
 
 
 class SelectionResolutionService:
@@ -51,9 +56,110 @@ class SelectionResolutionService:
             )
             if result is not None:
                 result["document_id"] = document.id
-                return result
+                return await self._with_statement_context(
+                    document=document,
+                    result=result,
+                    session=session,
+                )
 
         return self._raw_fallback(document.id, raw_text)
+
+    async def _with_statement_context(
+        self,
+        *,
+        document: Document,
+        result: dict[str, Any],
+        session: AsyncSession,
+    ) -> dict[str, Any]:
+        artifact = document.artifact
+        markdown_text = artifact.ocr_markdown if artifact else None
+        if not markdown_text:
+            return _ensure_statement_fields(result)
+
+        service = StatementIndexService(session)
+        offsets = result.get("source_offsets")
+        start = offsets.get("start") if isinstance(offsets, dict) else None
+        end = offsets.get("end") if isinstance(offsets, dict) else None
+
+        if isinstance(start, int) and isinstance(end, int) and start < end:
+            candidates = await service.find_overlapping_offsets(
+                document_id=document.id,
+                start=start,
+                end=end,
+            )
+            scored = [
+                _score_statement_by_offsets(statement, start=start, end=end)
+                for statement in candidates
+            ]
+        else:
+            line_regions = _list_of_dicts(result.get("line_regions"))
+            if not line_regions:
+                return _ensure_statement_fields(result)
+            candidates = await service.list_by_document(
+                document_id=document.id,
+                limit=10_000,
+            )
+            scored = [
+                _score_statement_by_line_regions(
+                    statement,
+                    selection_line_regions=line_regions,
+                )
+                for statement in candidates
+            ]
+
+        scored = [item for item in scored if item is not None and item["coverage"] > 0]
+        if not scored:
+            return _ensure_statement_fields(result)
+
+        expanded = [
+            item
+            for item in scored
+            if item["coverage"] >= _STATEMENT_EXPANSION_THRESHOLD
+            and item["expanded_offsets"]["start"] is not None
+            and item["expanded_offsets"]["end"] is not None
+        ]
+        if expanded:
+            expand_start = min(item["expanded_offsets"]["start"] for item in expanded)
+            expand_end = max(item["expanded_offsets"]["end"] for item in expanded)
+            if isinstance(expand_start, int) and isinstance(expand_end, int):
+                result["text"] = markdown_text[expand_start:expand_end].strip()
+                result["source_offsets"] = {"start": expand_start, "end": expand_end}
+                result["line_regions"] = _merge_line_regions(
+                    statement for item in expanded for statement in [item["statement"]]
+                )
+                result["matched_page_indices"] = _page_indices_from_line_regions(
+                    result["line_regions"]
+                )
+                result["matched_blocks_by_page"] = _blocks_by_page_from_line_regions(
+                    result["line_regions"]
+                )
+                result["resolved_pages"] = _selection_pages_from_line_regions(
+                    result["line_regions"]
+                )
+                result["selection_expansion"] = {
+                    "original_offsets": {"start": start, "end": end},
+                    "expanded_offsets": {"start": expand_start, "end": expand_end},
+                    "threshold": _STATEMENT_EXPANSION_THRESHOLD,
+                    "expanded_statement_indices": [
+                        item["statement"].statement_index for item in expanded
+                    ],
+                }
+                if not str(result.get("resolution_method", "")).endswith(
+                    "_statement_expanded"
+                ):
+                    result["resolution_method"] = (
+                        f"{result.get('resolution_method')}_statement_expanded"
+                    )
+
+        result["statements"] = [
+            statement_context(
+                item["statement"],
+                matched_parts=item["matched_parts"],
+                coverage=item["coverage"],
+            )
+            for item in scored
+        ]
+        return _ensure_statement_fields(result)
 
     def _raw_fallback(self, document_id: UUID, raw_text: str) -> dict[str, Any]:
         return {
@@ -67,4 +173,260 @@ class SelectionResolutionService:
             "matched_blocks_by_page": [],
             "text_match_score": 0.0,
             "resolution_method": "raw_pdf_text",
+            "statements": [],
+            "selection_expansion": None,
+            "resolved_pages": None,
         }
+
+
+def _ensure_statement_fields(result: dict[str, Any]) -> dict[str, Any]:
+    result.setdefault("statements", [])
+    result.setdefault("selection_expansion", None)
+    result.setdefault("resolved_pages", None)
+    return result
+
+
+def _list_of_dicts(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _span_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
+    return max(0, min(a_end, b_end) - max(a_start, b_start))
+
+
+def _statement_part_spans(
+    statement: StatementIndexRecord,
+) -> list[tuple[str, int, int]]:
+    spans: list[tuple[str, int, int]] = []
+    if (
+        isinstance(statement.markdown_start_offset, int)
+        and isinstance(statement.markdown_end_offset, int)
+        and statement.markdown_start_offset < statement.markdown_end_offset
+    ):
+        spans.append(
+            (
+                "statement",
+                statement.markdown_start_offset,
+                statement.markdown_end_offset,
+            )
+        )
+    if (
+        isinstance(statement.proof_markdown_start_offset, int)
+        and isinstance(statement.proof_markdown_end_offset, int)
+        and statement.proof_markdown_start_offset < statement.proof_markdown_end_offset
+    ):
+        spans.append(
+            (
+                "proof",
+                statement.proof_markdown_start_offset,
+                statement.proof_markdown_end_offset,
+            )
+        )
+    return spans
+
+
+def _expanded_offsets(statement: StatementIndexRecord) -> dict[str, int | None]:
+    spans = _statement_part_spans(statement)
+    if not spans:
+        return {"start": None, "end": None}
+    return {
+        "start": min(start for _part, start, _end in spans),
+        "end": max(end for _part, _start, end in spans),
+    }
+
+
+def _score_statement_by_offsets(
+    statement: StatementIndexRecord,
+    *,
+    start: int,
+    end: int,
+) -> dict[str, Any] | None:
+    spans = _statement_part_spans(statement)
+    if not spans:
+        return None
+    covered = 0
+    total = 0
+    matched_parts: list[str] = []
+    for part, part_start, part_end in spans:
+        overlap = _span_overlap(start, end, part_start, part_end)
+        covered += overlap
+        total += part_end - part_start
+        if overlap > 0:
+            matched_parts.append(part)
+    if total <= 0:
+        return None
+    return {
+        "statement": statement,
+        "coverage": covered / total,
+        "matched_parts": matched_parts,
+        "expanded_offsets": _expanded_offsets(statement),
+    }
+
+
+def _score_statement_by_line_regions(
+    statement: StatementIndexRecord,
+    *,
+    selection_line_regions: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    statement_regions = statement.line_regions
+    proof_regions = statement.proof_line_regions
+    all_regions = [*statement_regions, *proof_regions]
+    if not all_regions:
+        return None
+
+    matched_parts: list[str] = []
+    covered = 0
+    for part, regions in (("statement", statement_regions), ("proof", proof_regions)):
+        if any(
+            _line_regions_overlap(selection_region, statement_region)
+            for selection_region in selection_line_regions
+            for statement_region in regions
+        ):
+            matched_parts.append(part)
+        covered += sum(
+            1
+            for statement_region in regions
+            if any(
+                _line_regions_overlap(selection_region, statement_region)
+                for selection_region in selection_line_regions
+            )
+        )
+
+    return {
+        "statement": statement,
+        "coverage": covered / len(all_regions),
+        "matched_parts": matched_parts,
+        "expanded_offsets": _expanded_offsets(statement),
+    }
+
+
+def _line_region_key(region: dict[str, Any]) -> tuple[Any, ...] | None:
+    page_index = region.get("page_index")
+    global_line_index = region.get("global_line_index")
+    if isinstance(page_index, int) and isinstance(global_line_index, int):
+        return ("global", page_index, global_line_index)
+    block_index = region.get("block_index")
+    line_index = region.get("line_index")
+    if (
+        isinstance(page_index, int)
+        and isinstance(block_index, int)
+        and isinstance(line_index, int)
+    ):
+        return ("block", page_index, block_index, line_index)
+    return None
+
+
+def _line_regions_overlap(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    left_key = _line_region_key(left)
+    right_key = _line_region_key(right)
+    if left_key is not None and left_key == right_key:
+        return True
+    if left.get("page_index") != right.get("page_index"):
+        return False
+    left_rect = _region_rect(left)
+    right_rect = _region_rect(right)
+    if left_rect is None or right_rect is None:
+        return False
+    return _rect_overlap_ratio(left_rect, right_rect) > 0.15
+
+
+def _region_rect(region: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    bbox = region.get("bbox_2d")
+    if not isinstance(bbox, list) or len(bbox) != 4:
+        return None
+    values: list[float] = []
+    for item in bbox:
+        if not isinstance(item, (int, float)):
+            return None
+        values.append(float(item))
+    return values[0], values[1], values[2], values[3]
+
+
+def _rect_overlap_ratio(
+    left: tuple[float, float, float, float],
+    right: tuple[float, float, float, float],
+) -> float:
+    lx0, ly0, lx1, ly1 = left
+    rx0, ry0, rx1, ry1 = right
+    ix0 = max(lx0, rx0)
+    iy0 = max(ly0, ry0)
+    ix1 = min(lx1, rx1)
+    iy1 = min(ly1, ry1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    intersection = (ix1 - ix0) * (iy1 - iy0)
+    left_area = max((lx1 - lx0) * (ly1 - ly0), 1e-6)
+    right_area = max((rx1 - rx0) * (ry1 - ry0), 1e-6)
+    return intersection / min(left_area, right_area)
+
+
+def _merge_line_regions(
+    statements: Any,
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for statement in statements:
+        for region in [*statement.line_regions, *statement.proof_line_regions]:
+            key = _line_region_key(region)
+            if key is None:
+                rect = region.get("bbox_2d")
+                key = ("bbox", region.get("page_index"), tuple(rect or ()))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(region)
+    merged.sort(
+        key=lambda item: (
+            item.get("page_index", -1),
+            item.get("global_line_index", item.get("line_index", -1)),
+        )
+    )
+    return merged
+
+
+def _page_indices_from_line_regions(line_regions: list[dict[str, Any]]) -> list[int]:
+    return sorted(
+        {
+            page_index
+            for region in line_regions
+            if isinstance((page_index := region.get("page_index")), int)
+        }
+    )
+
+
+def _blocks_by_page_from_line_regions(
+    line_regions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    by_page: dict[int, set[int]] = {}
+    for region in line_regions:
+        page_index = region.get("page_index")
+        block_index = region.get("block_index")
+        if isinstance(page_index, int) and isinstance(block_index, int):
+            by_page.setdefault(page_index, set()).add(block_index)
+    return [
+        {"page_index": page_index, "block_indices": sorted(blocks)}
+        for page_index, blocks in sorted(by_page.items())
+    ]
+
+
+def _selection_pages_from_line_regions(
+    line_regions: list[dict[str, Any]],
+) -> list[dict[str, Any]] | None:
+    pages: dict[int, list[dict[str, float]]] = {}
+    for region in line_regions:
+        page_index = region.get("page_index")
+        rect = _region_rect(region)
+        if not isinstance(page_index, int) or rect is None:
+            continue
+        x0, y0, x1, y1 = rect
+        pages.setdefault(page_index, []).append(
+            {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+        )
+    if not pages:
+        return None
+    return [
+        {"page_index": page_index, "rects": rects}
+        for page_index, rects in sorted(pages.items())
+    ]

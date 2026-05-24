@@ -144,16 +144,80 @@ def build_turn_agent_messages(
 
 
 def render_active_selection_context(selection: SelectionInput) -> str:
-    return "\n".join(
+    lines = [
+        "<active_selection>",
+        f"Document id: {selection['document_id']}",
+        f"Pages: {_format_selection_pages(selection['pages'])}",
+    ]
+    expansion = selection.get("selection_expansion")
+    if isinstance(expansion, dict):
+        expanded_indices = expansion.get("expanded_statement_indices")
+        if isinstance(expanded_indices, list) and expanded_indices:
+            lines.append(
+                "Expanded statements: "
+                + ", ".join(str(index) for index in expanded_indices)
+            )
+    statements = selection.get("statements")
+    if isinstance(statements, list) and statements:
+        lines.append("Statements:")
+        for statement in statements:
+            if isinstance(statement, dict):
+                lines.extend(_render_selection_statement(statement))
+    lines.extend(
         [
-            "<active_selection>",
-            f"Document id: {selection['document_id']}",
-            f"Pages: {_format_selection_pages(selection['pages'])}",
             "Text:",
             _indent_context_block(selection["text"]),
             "</active_selection>",
         ]
     )
+    return "\n".join(lines)
+
+
+def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
+    name = statement.get("name")
+    statement_index = statement.get("statement_index")
+    label = (
+        str(name) if isinstance(name, str) and name else f"Statement {statement_index}"
+    )
+    coverage = statement.get("coverage")
+    matched_parts = statement.get("matched_parts")
+    attrs = [f"- {label}"]
+    if isinstance(statement_index, int):
+        attrs.append(f"(index {statement_index})")
+    if isinstance(coverage, (int, float)):
+        attrs.append(f"coverage {coverage:.2f}")
+    if isinstance(matched_parts, list) and matched_parts:
+        attrs.append("matched " + ", ".join(str(part) for part in matched_parts))
+
+    lines = [" ".join(attrs)]
+    references = statement.get("references")
+    used_by = statement.get("used_by")
+    if isinstance(references, list) and references:
+        lines.append(f"  references: {_format_statement_links(references)}")
+    if isinstance(used_by, list) and used_by:
+        lines.append(f"  used_by: {_format_statement_links(used_by)}")
+    return lines
+
+
+def _format_statement_links(values: list[Any]) -> str:
+    rendered: list[str] = []
+    for value in values[:8]:
+        if isinstance(value, dict):
+            target = value.get("resolved_index", value.get("statement_index"))
+            raw = value.get("raw")
+            if target is not None and raw is not None:
+                rendered.append(f"{raw} -> {target}")
+            elif target is not None:
+                rendered.append(str(target))
+            elif raw is not None:
+                rendered.append(str(raw))
+            else:
+                rendered.append(str(value))
+        else:
+            rendered.append(str(value))
+    if len(values) > len(rendered):
+        rendered.append(f"... {len(values) - len(rendered)} more")
+    return "; ".join(rendered)
 
 
 def render_reading_position_context(

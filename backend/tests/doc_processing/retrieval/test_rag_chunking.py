@@ -76,9 +76,13 @@ class RagChunkingTests(unittest.TestCase):
             "statements": [
                 {
                     "index": 7,
+                    "type": "Theorem",
+                    "author_label": "2.1",
                     "statement": statement,
                     "document_offsets": {"start": start, "end": start + len(statement)},
                     "highlight_regions": [],
+                    "references": [{"raw": "Lemma 2.0", "resolved_index": 6}],
+                    "used_by": [{"statement_index": 8}],
                 }
             ]
         }
@@ -113,6 +117,14 @@ class RagChunkingTests(unittest.TestCase):
         )
         statement_chunk = next(
             chunk for chunk in chunks if 7 in chunk["statement_indices"]
+        )
+        self.assertEqual(statement_chunk["statements"][0]["name"], "Theorem 2.1")
+        self.assertEqual(
+            statement_chunk["statements"][0]["references"],
+            [{"raw": "Lemma 2.0", "resolved_index": 6}],
+        )
+        self.assertEqual(
+            statement_chunk["statements"][0]["used_by"], [{"statement_index": 8}]
         )
         self.assertEqual(statement_chunk["page_indices"], [2])
         self.assertEqual(statement_chunk["page_start_index"], 2)

@@ -93,7 +93,12 @@ export function ChatPanel() {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { viewerState, currentPageByDocument, resolveDocumentId } = usePdfViewer();
+  const {
+    viewerState,
+    currentPageByDocument,
+    clearDocumentHighlights,
+    resolveDocumentId,
+  } = usePdfViewer();
 
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -223,6 +228,9 @@ export function ChatPanel() {
     });
 
     setInput("");
+    if (pendingSelection) {
+      clearDocumentHighlights(pendingSelection.document_id);
+    }
     setPendingSelection(null);
   };
 
@@ -366,7 +374,10 @@ export function ChatPanel() {
                       variant="ghost"
                       size="sm"
                       className="shrink-0 text-slate-500 hover:text-slate-900"
-                      onClick={() => setPendingSelection(null)}
+                      onClick={() => {
+                        clearDocumentHighlights(pendingSelection.document_id);
+                        setPendingSelection(null);
+                      }}
                     >
                       Clear
                     </Button>

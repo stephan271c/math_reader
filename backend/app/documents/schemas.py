@@ -32,6 +32,26 @@ class SelectionResolveRequest(BaseModel):
     text: str = Field(min_length=1)
 
 
+class SelectionStatementContext(BaseModel):
+    statement_index: int
+    name: str
+    statement_type: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
+    labels: list[dict[str, Any]] = Field(default_factory=list)
+    references: list[Any] = Field(default_factory=list)
+    used_by: list[Any] = Field(default_factory=list)
+    matched_parts: list[str] = Field(default_factory=list)
+    coverage: float | None = None
+
+
+class SelectionExpansion(BaseModel):
+    original_offsets: dict[str, int | None]
+    expanded_offsets: dict[str, int | None]
+    threshold: float
+    expanded_statement_indices: list[int]
+
+
 class ResolvedSelectionResponse(BaseModel):
     document_id: UUID
     text: str
@@ -43,6 +63,9 @@ class ResolvedSelectionResponse(BaseModel):
     matched_blocks_by_page: list[dict[str, Any]]
     text_match_score: float
     resolution_method: str
+    statements: list[SelectionStatementContext] = Field(default_factory=list)
+    selection_expansion: SelectionExpansion | None = None
+    resolved_pages: list[SelectionPageRequest] | None = None
 
 
 class DocumentRead(ORMModel):

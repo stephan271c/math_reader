@@ -21,6 +21,8 @@ class SelectionInput(TypedDict):
     pages: list[SelectionPageInput]
     text: str
     raw_pdf_text: NotRequired[str | None]
+    statements: NotRequired[list[dict[str, Any]]]
+    selection_expansion: NotRequired[dict[str, Any] | None]
 
 
 @dataclass(slots=True)
@@ -114,6 +116,7 @@ class RetrievalContextResult(TypedDict):
     pdf_regions: list[dict[str, Any]]
     line_regions: list[dict[str, Any]]
     statement_indices: list[int]
+    statements: list[dict[str, Any]]
     math_spans: list[str]
 
 

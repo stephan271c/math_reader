@@ -1094,6 +1094,30 @@
             "title": "Resolution Method",
             "type": "string"
           },
+          "resolved_pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SelectionPageRequest"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Pages"
+          },
+          "selection_expansion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionExpansion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sentence_indices": {
             "items": {
               "type": "integer"
@@ -1114,6 +1138,13 @@
             },
             "title": "Source Offsets",
             "type": "object"
+          },
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/SelectionStatementContext"
+            },
+            "title": "Statements",
+            "type": "array"
           },
           "text": {
             "title": "Text",
@@ -1139,6 +1170,57 @@
         "title": "ResolvedSelectionResponse",
         "type": "object"
       },
+      "SelectionExpansion": {
+        "properties": {
+          "expanded_offsets": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Expanded Offsets",
+            "type": "object"
+          },
+          "expanded_statement_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Expanded Statement Indices",
+            "type": "array"
+          },
+          "original_offsets": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Original Offsets",
+            "type": "object"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "original_offsets",
+          "expanded_offsets",
+          "threshold",
+          "expanded_statement_indices"
+        ],
+        "title": "SelectionExpansion",
+        "type": "object"
+      },
       "SelectionInput": {
         "properties": {
           "document_id": {
@@ -1162,6 +1244,26 @@
               }
             ],
             "title": "Raw Pdf Text"
+          },
+          "selection_expansion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Expansion"
+          },
+          "statements": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Statements",
+            "type": "array"
           },
           "text": {
             "title": "Text",
@@ -1242,6 +1344,93 @@
           "text"
         ],
         "title": "SelectionResolveRequest",
+        "type": "object"
+      },
+      "SelectionStatementContext": {
+        "properties": {
+          "author_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Label"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "labels": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "matched_parts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched Parts",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "references": {
+            "items": {},
+            "title": "References",
+            "type": "array"
+          },
+          "statement_index": {
+            "title": "Statement Index",
+            "type": "integer"
+          },
+          "statement_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Type"
+          },
+          "system_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Number"
+          },
+          "used_by": {
+            "items": {},
+            "title": "Used By",
+            "type": "array"
+          }
+        },
+        "required": [
+          "statement_index",
+          "name"
+        ],
+        "title": "SelectionStatementContext",
         "type": "object"
       },
       "ValidationError": {

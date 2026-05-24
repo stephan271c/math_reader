@@ -4,6 +4,7 @@ import { useProject, useSelection } from "@/providers/Project";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { formatSelectionPages } from "@/lib/chat-scope";
+import { usePdfViewer } from "@/providers/PdfViewer";
 
 export function ProjectToolbar() {
   const {
@@ -16,6 +17,7 @@ export function ProjectToolbar() {
     loading,
   } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
+  const { clearDocumentHighlights } = usePdfViewer();
 
   return (
     <div className="border-b bg-slate-50 px-4 py-3">
@@ -89,7 +91,10 @@ export function ProjectToolbar() {
                   variant="outline"
                   size="sm"
                   className="mt-3"
-                  onClick={() => setPendingSelection(null)}
+                  onClick={() => {
+                    clearDocumentHighlights(pendingSelection.document_id);
+                    setPendingSelection(null);
+                  }}
                 >
                   Clear selection
                 </Button>

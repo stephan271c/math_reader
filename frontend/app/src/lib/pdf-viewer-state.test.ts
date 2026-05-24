@@ -7,6 +7,7 @@ import {
   applyViewerDocumentOrder,
   createViewerState,
   hasOpenViewerDocument,
+  matchingViewerDocumentIds,
   upsertViewerDocument,
   viewerDocumentIdMatches,
 } from "@/lib/pdf-viewer-state";
@@ -73,5 +74,29 @@ test("hasOpenViewerDocument keeps backend selections valid for temporary open ta
   assert.equal(
     hasOpenViewerDocument(["other-doc"], "backend-doc", resolvedDocumentIds),
     false,
+  );
+});
+
+test("matchingViewerDocumentIds includes exact ids and temporary aliases", () => {
+  const resolvedDocumentIds = new Map([
+    ["viewer-temp", "backend-doc"],
+    ["viewer-other", "other-doc"],
+  ]);
+
+  assert.deepEqual(
+    matchingViewerDocumentIds(
+      "backend-doc",
+      ["backend-doc", "viewer-temp", "viewer-other"],
+      resolvedDocumentIds,
+    ),
+    ["backend-doc", "viewer-temp"],
+  );
+  assert.deepEqual(
+    matchingViewerDocumentIds(
+      "viewer-temp",
+      ["backend-doc", "viewer-temp", "viewer-other"],
+      resolvedDocumentIds,
+    ),
+    ["backend-doc", "viewer-temp"],
   );
 });

@@ -32,13 +32,14 @@ import {
   pendingSelectionFromResolutionFailure,
   pendingSelectionFromResolvedSelection,
 } from "@/lib/embedpdf-selection";
-import { type RegionGeometry } from "@/lib/pdf-highlights";
+import { normalizeRegions, type RegionGeometry } from "@/lib/pdf-highlights";
 import {
   applyViewerActiveDocument,
   applyViewerClosedDocument,
   applyViewerDocumentOrder,
   createViewerState,
   hasOpenViewerDocument,
+  matchingViewerDocumentIds,
   upsertViewerDocument,
   viewerDocumentIdMatches,
   type ViewerDocumentSnapshot,
@@ -379,19 +380,20 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   );
 
   const clearDocumentHighlights = useCallback((documentId?: string) => {
+    const documentIds = documentId
+      ? matchingViewerDocumentIds(
+          documentId,
+          [...Object.keys(highlightRefs.current), documentId],
+          idMapRef.current,
+        )
+      : Object.keys(highlightRefs.current);
     const annotation = annotationRef.current;
     if (!annotation) {
-      if (documentId) {
-        delete highlightRefs.current[documentId];
-      } else {
-        highlightRefs.current = {};
-      }
+      documentIds.forEach((id) => {
+        delete highlightRefs.current[id];
+      });
       return;
     }
-
-    const documentIds = documentId
-      ? [documentId]
-      : Object.keys(highlightRefs.current);
 
     documentIds.forEach((id) => {
       const refs = highlightRefs.current[id] ?? [];
@@ -442,6 +444,70 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       highlightRefs.current[documentId] = restored;
     },
     [],
+  );
+
+  const highlightOpenDocumentRegions = useCallback(
+    (documentId: string, regions: RegionGeometry[]) => {
+      clearDocumentHighlights(documentId);
+
+      const annotation = annotationRef.current;
+      if (!annotation || !regions.length) {
+        return;
+      }
+
+      const normalized = regions
+        .map((region) => ({
+          pageIndex: region.page_index,
+          rect: toRect(region),
+        }))
+        .filter(
+          (
+            item,
+          ): item is {
+            pageIndex: number;
+            rect: ViewerRect;
+          } => item.rect !== null,
+        );
+      if (!normalized.length) {
+        return;
+      }
+
+      const scope = annotation.forDocument(documentId);
+      const refs: ViewerHighlightAnnotationRef[] = [];
+      const grouped = new Map<number, ViewerRect[]>();
+      normalized.forEach(({ pageIndex, rect }) => {
+        const existing = grouped.get(pageIndex) ?? [];
+        existing.push(rect);
+        grouped.set(pageIndex, existing);
+      });
+
+      grouped.forEach((segmentRects, pageIndex) => {
+        const rect = unionRects(segmentRects);
+        if (!rect) {
+          return;
+        }
+
+        const id = `math-reader-highlight-${crypto.randomUUID()}`;
+        scope.createAnnotation(pageIndex, {
+          id,
+          type: PdfAnnotationSubtype.HIGHLIGHT,
+          pageIndex,
+          rect,
+          segmentRects,
+          opacity: 0.32,
+          strokeColor: "#f59e0b",
+          contents: "Math Reader expanded selection",
+          author: "Math Reader",
+          custom: {
+            source: "math-reader-highlight",
+            transient: true,
+          },
+        });
+        refs.push({ id, pageIndex, rect, segmentRects });
+      });
+      highlightRefs.current[documentId] = refs;
+    },
+    [clearDocumentHighlights],
   );
 
   const saveDocumentAnnotations = useCallback(
@@ -659,6 +725,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const clearPendingSelectionForDocument = useCallback(
     (documentId: string) => {
       selectionRequestRef.current += 1;
+      clearDocumentHighlights(documentId);
       setPendingSelection((current) =>
         current &&
         viewerDocumentIdMatches(
@@ -670,7 +737,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           : current,
       );
     },
-    [setPendingSelection],
+    [clearDocumentHighlights, setPendingSelection],
   );
 
   const syncPendingSelection = useCallback(
@@ -726,6 +793,15 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             return;
           }
 
+          if (resolved.selection_expansion) {
+            highlightOpenDocumentRegions(
+              rawSelection.document_id,
+              normalizeRegions(resolved.line_regions),
+            );
+          } else {
+            clearDocumentHighlights(rawSelection.document_id);
+          }
+
           setPendingSelection((current) => {
             if (selectionRequestRef.current !== requestId) {
               return current;
@@ -740,6 +816,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           if (selectionRequestRef.current !== requestId) {
             return;
           }
+          clearDocumentHighlights(rawSelection.document_id);
           setPendingSelection((current) => {
             if (selectionRequestRef.current !== requestId) {
               return current;
@@ -761,7 +838,13 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         clearPendingSelectionForDocument(documentId);
       }
     },
-    [apiUrl, clearPendingSelectionForDocument, setPendingSelection],
+    [
+      apiUrl,
+      clearDocumentHighlights,
+      clearPendingSelectionForDocument,
+      highlightOpenDocumentRegions,
+      setPendingSelection,
+    ],
   );
 
   const onViewerReady = useCallback(

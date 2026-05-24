@@ -20,6 +20,8 @@ from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.rag.retrieval import RetrievalResult, RetrievalService
+from app.statement_index.context import statement_context
+from app.statement_index.service import StatementIndexService
 
 
 DEFAULT_READ_FILE_LIMIT = 200
@@ -103,7 +105,20 @@ async def retrieve_project_context_impl(
             document_id=scoped_document_id,
             limit=limit,
         )
-    return [_serialize_retrieval_result(item) for item in retrieval_results]
+        statement_contexts = await _statement_contexts_for_retrieval_results(
+            session=session,
+            results=retrieval_results,
+        )
+        return [
+            _serialize_retrieval_result(
+                item,
+                statements=statement_contexts.get(
+                    (item.document_id, item.chunk_id),
+                    [],
+                ),
+            )
+            for item in retrieval_results
+        ]
 
 
 async def read_file_impl(
@@ -380,7 +395,36 @@ def _format_total_char_truncated_line(line_number: int, line: str) -> str:
     return f"{prefix}{line[:available_chars]}{marker}"
 
 
-def _serialize_retrieval_result(item: RetrievalResult) -> RetrievalContextResult:
+async def _statement_contexts_for_retrieval_results(
+    *,
+    session: AsyncSession,
+    results: list[RetrievalResult],
+) -> dict[tuple[UUID, str], list[dict[str, Any]]]:
+    service = StatementIndexService(session)
+    cache: dict[tuple[UUID, int], dict[str, Any] | None] = {}
+    output: dict[tuple[UUID, str], list[dict[str, Any]]] = {}
+    for item in results:
+        contexts: list[dict[str, Any]] = []
+        for statement_index in item.statement_indices:
+            key = (item.document_id, statement_index)
+            if key not in cache:
+                statement = await service.get_statement(
+                    document_id=item.document_id,
+                    statement_index=statement_index,
+                )
+                cache[key] = statement_context(statement) if statement else None
+            context = cache[key]
+            if context is not None:
+                contexts.append(context)
+        output[(item.document_id, item.chunk_id)] = contexts
+    return output
+
+
+def _serialize_retrieval_result(
+    item: RetrievalResult,
+    *,
+    statements: list[dict[str, Any]] | None = None,
+) -> RetrievalContextResult:
     return {
         "document_id": str(item.document_id),
         "chunk_id": item.chunk_id,
@@ -394,5 +438,6 @@ def _serialize_retrieval_result(item: RetrievalResult) -> RetrievalContextResult
         "pdf_regions": item.pdf_regions,
         "line_regions": item.line_regions,
         "statement_indices": item.statement_indices,
+        "statements": statements or [],
         "math_spans": item.math_spans,
     }

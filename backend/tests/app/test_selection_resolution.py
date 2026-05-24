@@ -5,12 +5,342 @@ from uuid import uuid4
 
 import pytest
 
+from app.documents.alignment import AlignmentIndexService
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import Rect, SelectionPageRequest
 from app.documents.selection_resolution import SelectionResolutionService
+from app.statement_index.repository import StatementIndexRepository
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )
+
+
+async def _seed_statement_document(
+    session_factory,
+    *,
+    document_id,
+    markdown: str,
+    resolved_payload: dict,
+) -> None:
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Selection Doc",
+                original_filename="selection.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="d" * 64,
+                status=DocumentStatus.statements_ready,
+            )
+        )
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                ocr_markdown=markdown,
+                ocr_blocks_json={"pages": []},
+            )
+        )
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=resolved_payload,
+            ocr_markdown=markdown,
+        )
+        await session.commit()
+
+
+async def test_selection_resolution_adds_statement_metadata_without_expansion(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    statement = "Lemma 1. Short statement."
+    proof = "Proof. This proof is deliberately much longer than the statement text."
+    markdown = f"{statement}\n{proof}"
+    await _seed_statement_document(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        resolved_payload={
+            "statements": [
+                {
+                    "index": 3,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": statement,
+                    "proof": proof,
+                    "document_offsets": {"start": 0, "end": len(statement)},
+                    "proof_document_offsets": {
+                        "start": len(statement) + 1,
+                        "end": len(markdown),
+                    },
+                    "line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 0,
+                            "global_line_index": 0,
+                            "bbox_2d": [0, 0, 100, 20],
+                        }
+                    ],
+                    "proof_line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 1,
+                            "global_line_index": 1,
+                            "bbox_2d": [0, 20, 100, 40],
+                        }
+                    ],
+                    "references": [{"raw": "Theorem 0", "resolved_index": 0}],
+                    "used_by": [{"statement_index": 4}],
+                }
+            ]
+        },
+    )
+
+    async def fake_shards(self, *, document, page_indices, session):
+        return [
+            {
+                "lines": [
+                    {
+                        "global_line_index": 0,
+                        "page_index": 0,
+                        "block_index": 0,
+                        "line_index": 0,
+                        "bbox_2d": [0, 0, 100, 20],
+                        "text": statement,
+                        "markdown_fragments": [
+                            {
+                                "text": statement,
+                                "markdown_offsets": {
+                                    "start": 0,
+                                    "end": len(statement),
+                                },
+                                "sentence_indices": [0],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "get_current_page_shards",
+        fake_shards,
+    )
+
+    async with session_factory() as session:
+        result = await SelectionResolutionService().resolve_with_alignment(
+            document=SimpleNamespace(
+                id=document_id,
+                artifact=SimpleNamespace(ocr_markdown=markdown),
+            ),
+            pages=[
+                SelectionPageRequest(
+                    page_index=0,
+                    rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                )
+            ],
+            raw_text=statement,
+            session=session,
+        )
+
+    assert result["text"] == statement
+    assert result["selection_expansion"] is None
+    assert result["statements"][0]["statement_index"] == 3
+    assert result["statements"][0]["name"] == "Lemma 1"
+    assert result["statements"][0]["references"] == [
+        {"raw": "Theorem 0", "resolved_index": 0}
+    ]
+    assert result["statements"][0]["used_by"] == [{"statement_index": 4}]
+    assert result["statements"][0]["matched_parts"] == ["statement"]
+
+
+async def test_selection_resolution_expands_statement_and_proof(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    statement = "Theorem 2. This statement is much longer than its proof."
+    proof = "Proof. Done."
+    markdown = f"{statement}\n{proof}"
+    await _seed_statement_document(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        resolved_payload={
+            "statements": [
+                {
+                    "index": 8,
+                    "type": "Theorem",
+                    "author_label": "2",
+                    "statement": statement,
+                    "proof": proof,
+                    "document_offsets": {"start": 0, "end": len(statement)},
+                    "proof_document_offsets": {
+                        "start": len(statement) + 1,
+                        "end": len(markdown),
+                    },
+                    "line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 0,
+                            "global_line_index": 0,
+                            "bbox_2d": [0, 0, 100, 20],
+                        }
+                    ],
+                    "proof_line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 1,
+                            "global_line_index": 1,
+                            "bbox_2d": [0, 20, 100, 40],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    async def fake_shards(self, *, document, page_indices, session):
+        return [
+            {
+                "lines": [
+                    {
+                        "global_line_index": 0,
+                        "page_index": 0,
+                        "block_index": 0,
+                        "line_index": 0,
+                        "bbox_2d": [0, 0, 100, 20],
+                        "text": statement,
+                        "markdown_fragments": [
+                            {
+                                "text": statement,
+                                "markdown_offsets": {
+                                    "start": 0,
+                                    "end": len(statement),
+                                },
+                                "sentence_indices": [0],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "get_current_page_shards",
+        fake_shards,
+    )
+
+    async with session_factory() as session:
+        result = await SelectionResolutionService().resolve_with_alignment(
+            document=SimpleNamespace(
+                id=document_id,
+                artifact=SimpleNamespace(ocr_markdown=markdown),
+            ),
+            pages=[
+                SelectionPageRequest(
+                    page_index=0,
+                    rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                )
+            ],
+            raw_text=statement,
+            session=session,
+        )
+
+    assert result["text"] == markdown
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["selection_expansion"] == {
+        "original_offsets": {"start": 0, "end": len(statement)},
+        "expanded_offsets": {"start": 0, "end": len(markdown)},
+        "threshold": 0.5,
+        "expanded_statement_indices": [8],
+    }
+    assert result["resolved_pages"] == [
+        {
+            "page_index": 0,
+            "rects": [
+                {"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0},
+                {"x0": 0.0, "y0": 20.0, "x1": 100.0, "y1": 40.0},
+            ],
+        }
+    ]
+    assert result["statements"][0]["coverage"] >= 0.5
+
+
+async def test_selection_resolution_expands_statement_without_proof(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    statement = "Corollary 5. A standalone statement with no proof metadata."
+    selected_end = int(len(statement) * 0.6)
+    await _seed_statement_document(
+        session_factory,
+        document_id=document_id,
+        markdown=statement,
+        resolved_payload={
+            "statements": [
+                {
+                    "index": 5,
+                    "type": "Corollary",
+                    "author_label": "5",
+                    "statement": statement,
+                    "document_offsets": {"start": 0, "end": len(statement)},
+                    "line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 0,
+                            "global_line_index": 0,
+                            "bbox_2d": [0, 0, 100, 20],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    async with session_factory() as session:
+        result = await SelectionResolutionService()._with_statement_context(
+            document=SimpleNamespace(
+                id=document_id,
+                artifact=SimpleNamespace(ocr_markdown=statement),
+            ),
+            result={
+                "document_id": document_id,
+                "text": statement[:selected_end],
+                "raw_pdf_text": statement[:selected_end],
+                "sentence_indices": [0],
+                "source_offsets": {"start": 0, "end": selected_end},
+                "matched_page_indices": [0],
+                "line_regions": [],
+                "matched_blocks_by_page": [],
+                "text_match_score": 1.0,
+                "resolution_method": "selection_alignment",
+            },
+            session=session,
+        )
+
+    assert result["text"] == statement
+    assert result["source_offsets"] == {"start": 0, "end": len(statement)}
+    assert result["selection_expansion"]["expanded_statement_indices"] == [5]
+    assert result["statements"][0]["name"] == "Corollary 5"
+
+
+async def test_selection_resolution_raw_fallback_has_no_statement_metadata() -> None:
+    result = SelectionResolutionService()._raw_fallback(uuid4(), "raw text")
+
+    assert result["statements"] == []
+    assert result["selection_expansion"] is None
+    assert result["resolved_pages"] is None
 
 
 def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
