@@ -7,48 +7,52 @@ Math Reader is a full-stack workspace for reading math-paper PDFs, processing th
 The codebase has three cooperating systems:
 
 1. Product application stack:
-- FastAPI exposes project, document, selection, and chat APIs.
-- PostgreSQL stores projects, uploaded PDFs, OCR artifacts, derived statements, retrieval chunks, and chat history.
-- Redis and Celery run long-lived OCR, statement extraction, and retrieval indexing work outside request/response latency.
-- LangGraph powers the scoped PDF chat agent.
-- Next.js provides the reader workspace, PDF viewer, project/document controls, and streaming chat UI.
+- FastAPI exposes project, document, annotation, selection, and chat APIs.
+- PostgreSQL stores projects, uploaded PDFs, OCR artifacts, page-alignment shards, normalized statements, retrieval chunks, chat anchors, and chat history.
+- Redis and Celery run OCR, statement extraction, and retrieval indexing outside request/response latency.
+- LangChain/LangGraph power the scoped PDF chat agent with PostgreSQL checkpointing.
+- Next.js provides the reader workspace, PDF viewer, project/document controls, annotation save/reset, chat anchors, and AI SDK streaming chat UI.
 
 2. Runtime document-processing library:
-- `backend/doc_processing/document_pipeline` transforms OCR markdown and OCR layout blocks into resolved statements, layout regions, selection-alignment indexes, and retrieval chunks.
+- Capability packages under `backend/doc_processing/` transform OCR markdown and OCR layout blocks into resolved statements, layout regions, selection-alignment shards, and retrieval chunks.
 - The library is in-memory and persistence-agnostic; app-domain packages own database orchestration.
 
 3. Offline research and evaluation pipeline:
-- `backend/doc_processing/research_pipeline` still builds the arXiv-derived dataset, extracts source-side gold statements from TeX, runs LLM extraction over OCR markdown, resolves references, and evaluates candidate outputs.
+- `backend/doc_processing/research_pipeline` builds the arXiv-derived dataset, extracts source-side gold statements from TeX, runs LLM extraction over OCR markdown, resolves references, and evaluates candidate outputs.
 - This flow remains file/artifact backed through `data/`, `processed_data/`, `processed_output/`, and `reports/`.
 
 Shared domain libraries under `backend/doc_processing/` support both runtime and research flows:
 - `latex_utils`: label, citation, reference, bibliography, and normalization utilities.
 - `llm_io`: LiteLLM/OpenAI-compatible payload, discovery, and client helpers.
-- `statement_verifier`: statement matching, scoring, reporting, and reference-aware evaluation.
+- `statement_verifier`: statement matching, scoring, reporting, recovery, and reference-aware evaluation.
 
 ### 1.1 Recent Architectural Shifts
 
 Recent commits and working-tree changes materially shifted the system in these ways:
 
-1. Runtime artifacts moved into database-backed app-domain services. Uploaded PDFs, OCR markdown/blocks, resolved statements, cached selection alignment, RAG manifests, vector chunks, and chat records are persisted in SQLAlchemy models instead of per-document workspace folders.
+1. Statement persistence is normalized. `DocumentArtifact.resolved_statements_json` has been removed; runtime statement extraction now materializes rows in `document_statements` and `document_statement_labels` through `app.statement_index`.
 
-2. OCR and downstream processing are asynchronous. Uploads enqueue Celery OCR work; OCR success can enqueue statement extraction and RAG indexing when extraction settings are supplied.
+2. RAG indexing reads statements from the normalized statement index. `StatementIndexService.get_resolved_payload(...)` reconstructs the payload shape needed by the pure chunking library, and `app.rag.reindex` targets documents with OCR artifacts plus statement rows.
 
-3. Chat persistence is now FastAPI-owned. `chat_threads` and `chat_messages` tables store thread metadata, document scope, human messages, AI messages, and selection metadata. FastAPI streams graph responses over SSE and writes completed assistant messages back to the database.
+3. Selection alignment is page-sharded. Cached alignment moved from a single artifact JSON field to `document_alignment_pages`, keyed by document and page index with source hashes and alignment version metadata.
 
-4. Message edit and regenerate are explicit streaming API operations. Editing the latest human message deletes following messages, prunes the LangGraph checkpoint after that human message, and streams a replacement answer. Regenerating the latest assistant response deletes that response, prunes graph state after the preceding human message, and streams a new answer.
+4. Document annotation state became part of the document domain. `DocumentArtifact` can store an annotated PDF, annotation hash, and revision counter; document routes can serve annotated bytes by default, serve original bytes explicitly, save annotation exports, and reset annotations.
 
-5. LangGraph chat uses a small `StateGraph` rather than a monolithic agent wrapper. `pdf_chat.py` binds runtime tools to the selected chat model, loops through a `ToolNode`, and stores checkpoints through the configured checkpointer.
+5. Chat anchors became document-owned records. `document_chat_anchors` link document selections to chat threads/messages so the reader can display clickable selection markers over PDFs.
 
-6. Active PDF selection is now prompt context, not a tool. The current PDF name and active selection text/pages are injected into the system prompt from `PdfChatContext`; chat tools focus on scoped document listing, semantic retrieval, and document/chunk inspection.
+6. Chat generated context is persisted as hidden chat messages. `ChatMessage.role=context` rows carry reading-position, active-selection, and project-document context; indexed columns (`is_generated_context`, `context_event`, `context_human_message_id`) mirror metadata for efficient replay/edit/rerun queries.
 
-7. Selection resolution gained a cached alignment index. OCR stores `selection_alignment_json` on `DocumentArtifact`; selection resolution first tries that cached PDF-line-to-markdown index and falls back to geometry/text matching when needed. Raw PDF selection edges are preserved when markdown alignment narrows the user's selection too aggressively.
+7. The chat runtime lives under `app/chat/agent`. It uses `langchain.agents.create_agent(...)` with middleware, runtime context, scoped tools, tool-call safety middleware, and a LangGraph checkpointer initialized by FastAPI lifespan.
 
-8. Retrieval is semantic. `sentence-transformers` embeds chunks with `microsoft/harrier-oss-v1-0.6b`, stores 1024-dimensional vectors, uses pgvector cosine similarity on PostgreSQL, and uses a numpy fallback for SQLite/test mode.
+8. Chat streaming uses the Vercel AI SDK UI Message Stream Protocol v1. FastAPI emits AI SDK wire chunks over SSE, persists completed tool UI parts in `ChatMessage.metadata_json.ui_parts`, and leaves reasoning chunks live-only.
 
-9. Database text and JSON writes are sanitized. Custom SQLAlchemy types strip NUL characters from strings, text, and JSON before binding to avoid PostgreSQL write failures from OCR/LLM payloads.
+9. Message edit and regenerate are explicit streaming operations. They are limited to the latest editable turn, use turn IDs and checkpoint history, replace generated context messages, and then stream the replacement assistant response.
 
-10. The frontend reader became a product UI. It supports project switching, PDF upload/retry, multi-document tabs, EmbedPDF selection capture, selection-aware prompts, local LLM settings, SSE chat streaming, edit/regenerate controls, loading indicators for stalled streams, and PDF highlight visualization from tool results.
+10. REST client code generation is part of the frontend contract. FastAPI route `operation_id` values feed `@hey-api/openapi-ts`, producing `frontend/app/src/lib/api-client/`; handcrafted frontend API modules wrap generated REST calls while chat streaming keeps a raw `fetch` path.
+
+11. Reference analysis tooling expanded. Reference sweeps now surface one-sided structured/programmatic mismatches with nearest counterpart diagnostics, and new stage-6 utilities build gold review queues, aggregate reference verifier reports, build balanced eval sets, and inventory benchmark refactors.
+
+12. Domain package roots are intentionally narrow. Tests enforce imports from concrete modules instead of broad package-root re-exports.
 
 ## 2. Core Components
 
@@ -60,66 +64,72 @@ This is the user-facing Next.js application.
 - `src/components/app-workspace.tsx`: composes project, selection, thread, stream, and PDF-viewer providers.
 - `src/components/reader-workspace.tsx`: CSS Grid shell for navigation, PDF viewer, and chat.
 - `src/components/navigation-sidebar.tsx`: project/thread navigation, document scope controls, upload entrypoint, status display, and retry affordances.
-- `src/components/document-upload.tsx`: validates local PDFs and submits multipart uploads.
-- `src/components/pdf-viewer-center.tsx`: EmbedPDF-based multi-document viewer with selection and highlight support.
-- `src/components/chat-panel.tsx`: chat input, SSE stream rendering, pending selection display, regenerate, edit, stop/loading behavior, and settings integration.
+- `src/components/document-upload.tsx`: validates local PDFs and submits multipart uploads with optional extraction settings.
+- `src/components/pdf-viewer-center.tsx`: EmbedPDF-based multi-document viewer with selection, annotation, highlight, and chat-anchor overlay support.
+- `src/components/chat-panel.tsx`: chat input, AI SDK stream rendering, pending selection display, regenerate, edit, stop/loading behavior, and settings integration.
 - `src/components/settings-dialog.tsx`: local configuration for agent and extraction LLM values.
-- `src/components/thread/`: human/assistant messages, markdown rendering, tool-call display, command bars, and agent-inbox UI.
+- `src/components/thread/`: human/assistant AI SDK messages, markdown/math rendering, tool-call display, command bars, and agent-inbox UI.
 - `src/providers/Project.tsx`: project/document state loaded from FastAPI.
-- `src/providers/PdfViewer.tsx`: open-document tabs, active document, selection capture, and highlight target coordination.
+- `src/providers/PdfViewer.tsx`: open-document tabs, active document, selection capture, annotation export/reset, chat-anchor loading, and highlight target coordination.
 - `src/providers/Thread.tsx`: thread discovery and URL-backed active thread state.
-- `src/providers/Stream.tsx`: FastAPI chat streaming client, optimistic message updates, edit/regenerate state transitions, and message reload.
-- `src/lib/backend-api.ts`: REST calls for projects, documents, upload, retry, PDF bytes, and selection resolution.
-- `src/lib/chat-api.ts`: FastAPI chat thread/message APIs and SSE parsing.
+- `src/providers/Stream.tsx`: FastAPI AI SDK stream client, optimistic message updates, edit/regenerate transitions, message reload, and chat-anchor creation after selection-backed messages.
+- `.openapi/backend.json`, `openapi-ts.config.ts`, and `scripts/export-openapi.sh`: generated OpenAPI input and generation wiring for the frontend client.
+- `src/lib/api-client/`: generated Hey API TypeScript client for non-streaming FastAPI REST endpoints.
+- `src/lib/backend-api.ts`: typed wrappers around generated REST calls for projects, documents, upload, retry, PDF bytes, annotations, chat anchors, and selection resolution.
+- `src/lib/chat-api.ts`: typed wrappers for generated chat REST calls plus raw `fetch`/AI SDK parsing for stream endpoints.
 - `src/lib/chat-scope.ts`: constructs `ChatRunContext`, human messages, and submit payloads from project/document/selection/settings state.
+- `src/lib/chat-stream-state.ts`: local AI SDK message list transitions for submit, edit, rerun, and streaming assistant updates.
 - `src/lib/embedpdf-selection.ts`: converts EmbedPDF selections into backend-compatible selection payloads and preserves raw PDF text.
 - `src/lib/pdf-highlights.ts`: normalizes highlight regions from retrieval/tool payloads for viewer display.
 - `src/lib/settings-store.ts`: Zustand/localStorage store for agent and extraction model settings.
 
 The frontend talks to two backend surfaces:
-- FastAPI REST/SSE endpoints under `/api/v1/...`.
+- FastAPI REST/SSE endpoints under `/api/v1/...`; non-streaming REST calls use the generated Hey API client.
 - A Next.js API proxy under `/api/documents/[documentId]/pdf` for inline PDF byte fetching from FastAPI.
 
 ### 2.2 FastAPI Application Backend (`backend/app`)
 
 This package is the product backend.
 
-- `main.py`: creates the FastAPI app, configures CORS for local frontend development, initializes the LangGraph checkpointer/graph during lifespan, and starts OCR runtime verification when configured.
+- `main.py`: creates the FastAPI app, configures CORS for local frontend development, initializes the chat agent/checkpointer during lifespan, and starts OCR runtime verification when configured.
 - `api/router.py`: registers project, document, and chat routers under the configured API prefix.
 - `core/config.py`: environment-driven settings for database, pgvector dimensions, embeddings, LLM routing, Redis/Celery, OCR runtime, and task time limits.
 - `db/session.py`: async SQLAlchemy engine/session factory.
 - `db/types.py`: pgvector type helper plus NUL-stripping string/text/JSON bind types.
-- `db/models.py`: central ORM model registry imported by Alembic, tests, FastAPI startup, and Celery startup so SQLAlchemy mapper metadata is populated intentionally.
+- `db/models.py`: central ORM model registry imported by Alembic, tests, FastAPI startup, and Celery startup.
 - App-domain packages:
   - `projects/`: project models, schemas, repository, routes, upload/link/remove endpoints.
-  - `documents/`: document models, status enum, schemas, repository, routes, PDF bytes, OCR retry, and selection endpoint wiring.
-  - `chat/`: chat models, enum, schemas, repository, routes, and `graph/` runtime.
+  - `documents/`: document models, status enum, schemas, repository, routes, PDF bytes, annotations, chat anchors, OCR retry, selection endpoint wiring, alignment cache, and selection resolution.
+  - `statement_index/`: normalized document statement rows, label index rows, sanitization, payload reconstruction, and query helpers.
+  - `chat/`: chat models, enum, schemas, repository, run preparation, streaming boundary, turn locks, and `agent/` runtime.
   - `ingestion/`: upload registration, OCR execution, OCR runtime management, statement extraction orchestration, and OCR/statement Celery tasks.
-  - `rag/`: chunk model, embedding model access, indexing orchestration, chunk persistence, retrieval, and RAG task implementation.
-  - `selection/`: PDF selection-to-OCR-markdown resolution.
-  - `alignment/`: cached selection-alignment index build/currentness service.
-  - `shared/`: cross-cutting Pydantic primitives such as ORM serialization and geometry rectangles.
+  - `rag/`: chunk model, embedding model access, indexing orchestration, chunk persistence, retrieval, reindex CLI, and RAG task implementation.
+  - `shared/` and `core/`: cross-cutting Pydantic/utility primitives.
 
-The REST surface is deliberately product-oriented. Public routes currently cover project/document management, PDF bytes, selection resolution, and chat. Statement extraction and RAG indexing are implemented as app-domain services/tasks rather than standalone public API routes.
+The REST surface is product-oriented. Public routes currently cover project/document management, PDF bytes, annotation bytes, chat anchors, selection resolution, and chat. Statement extraction and RAG indexing are app-domain services/tasks rather than standalone public API routes.
 
 ### 2.3 Domain Model and Persistence
 
-The application model centers on projects, documents, artifacts, chunks, and chat.
+The application model centers on projects, documents, artifacts, alignment pages, statements, chunks, anchors, and chat.
 
 - `Project`: user-visible workspace bucket with a unique name.
 - `ProjectDocument`: many-to-many join between projects and documents.
 - `Document`: PDF metadata and processing status.
 - `DocumentArtifact`: heavyweight per-document payloads:
   - `source_pdf`
+  - `annotated_pdf`
+  - source/annotation/OCR hash fields
   - `ocr_markdown`
   - `ocr_blocks_json`
-  - `resolved_statements_json`
-  - `statement_highlights_json` legacy/compatibility field, cleared by the current statement pipeline
   - `rag_manifest_json`
-  - `selection_alignment_json`
-- `DocumentChunk`: retrieval chunk text, source offsets, metadata, and optional embedding vector.
-- `ChatThread`: project-owned thread with persisted document scope.
-- `ChatMessage`: persisted human/AI message content and optional metadata, including selection metadata on human messages.
+  - `annotation_revision`
+- `DocumentAlignmentPage`: page-level selection alignment shard with source hashes, confidence, markdown offsets/lines, and serialized alignment JSON.
+- `DocumentChatAnchor`: persisted selected PDF regions linked to a chat thread and optional message.
+- `DocumentStatement`: normalized statement/proof text, offsets, line numbers, page indices, regions, equations, references, reverse `used_by`, and source payload hash.
+- `DocumentStatementLabel`: normalized author-label/system-number lookup rows for statement search.
+- `DocumentChunk`: retrieval chunk text, source offsets, page/region metadata, statement indices, chunker metadata, and optional embedding vector.
+- `ChatThread`: project-owned thread with required non-blank title and metadata, including initial context baseline.
+- `ChatMessage`: persisted context/human/AI message content, turn ID, metadata, generated-context flags, and optional context-human linkage.
 
 Document statuses are explicit and reflect partial progress/failure:
 - `uploaded`
@@ -127,20 +137,21 @@ Document statuses are explicit and reflect partial progress/failure:
 - `ocr_ready`
 - `statements_pending`
 - `statements_ready`
-- `indexing_pending`
 - `chunks_pending`
+- `indexing_pending`
 - `indexed`
 - `failed`
 - `statement_failed`
 - `indexing_failed`
 
 Repository classes keep persistence logic out of route handlers:
-- `projects/repository.py`: project CRUD and project/document membership.
-- `documents/repository.py`: document/artifact creation, OCR persistence, statement persistence, selection-alignment persistence, and project-id lookup.
-- `chat/repository.py`: thread/message CRUD, message update/delete for edit/regenerate, and thread timestamp updates.
+- `projects/repository.py`: project CRUD, project/document membership, and project document snapshots.
+- `documents/repository.py`: document/artifact creation, OCR persistence, artifact hashes, alignment pages, annotations, chat anchors, status updates, and statement-index replacement orchestration.
+- `statement_index/repository.py`: statement/label replacement, lookup by label, overlap queries, listing, and resolved-payload serialization.
+- `chat/repository.py`: thread/message CRUD, hidden generated-context messages, preview resolution, edit/rerun helpers, and thread timestamp updates.
 - `rag/repository.py`: chunk replacement and RAG manifest persistence.
 
-Pydantic schemas live with their owning domains: `projects/schemas.py`, `documents/schemas.py`, `chat/schemas.py`, `ingestion/schemas.py`, and `selection/schemas.py`. Shared schema primitives live in `shared/schemas.py`. Domain package roots are intentionally not public export surfaces; imports should target concrete modules such as `app.documents.schemas` or `app.ingestion.tasks`.
+Pydantic schemas live with their owning domains: `projects/schemas.py`, `documents/schemas.py`, `chat/schemas.py`, and `ingestion/schemas.py`. Selection geometry types such as `Rect` live with document route contracts rather than shared schemas. `statement_index/schemas.py` uses dataclasses for service-level records.
 
 ### 2.4 Upload, OCR, Statement, and Indexing Jobs
 
@@ -160,23 +171,37 @@ The runtime document lifecycle is split across product-domain app packages and C
   - ensures GLM-OCR runtime availability through `OcrRuntimeManager`
   - runs `glmocr` against a temporary PDF file
   - strips NUL characters from OCR markdown/JSON
-  - builds and stores `selection_alignment_json` when possible
-  - stores OCR markdown/blocks and transitions to `ocr_ready`
+  - stores OCR markdown/blocks and source hashes
+  - clears stale statement rows, retrieval chunks, and alignment pages
+  - transitions to `ocr_ready`
+
+- `documents/alignment.py`:
+  - builds page-level selection alignment shards from OCR markdown, OCR blocks, and source PDF bytes
+  - writes `DocumentAlignmentPage` rows incrementally
+  - validates cached pages by alignment version and artifact source hashes
 
 - `ingestion/statements.py`:
-  - `StatementExtractionService.run_statement_extraction(...)` reads OCR artifacts, calls the in-memory statement pipeline, stores resolved statements, clears legacy statement highlights, and transitions to `statements_ready`
+  - reads OCR artifacts
+  - calls the in-memory statement pipeline
+  - sanitizes resolved statement payloads
+  - materializes statements and labels through `StatementIndexRepository`
+  - transitions to `chunks_pending`
 
 - `rag/indexing.py` and `rag/repository.py`:
-  - `RAGIndexingService.run_rag_chunking(...)` reads OCR/resolved statements, creates retrieval chunks and a manifest, embeds chunks, stores `DocumentChunk` rows, and transitions to `indexed`
+  - reads OCR artifacts and reconstructs resolved statements from the normalized statement index
+  - calls runtime chunking to create statement-aware chunks and a manifest
+  - embeds chunks through `sentence-transformers`
+  - stores `DocumentChunk` rows and `rag_manifest_json`
+  - transitions to `indexed`
 
 - `ingestion/tasks.py`:
   - Celery OCR task
-  - optionally enqueues statement extraction after OCR when extraction config is supplied
+  - optional statement extraction enqueue after OCR when extraction config is supplied
   - Celery statement extraction task
 
 - `rag/tasks.py`:
   - Celery RAG/indexing task
-  - transitions failures to `statement_failed` or `indexing_failed`
+  - transitions failures to `indexing_failed`
 
 - `celery_app.py`:
   - Celery configuration and queue routing.
@@ -184,58 +209,74 @@ The runtime document lifecycle is split across product-domain app packages and C
 
 The current Docker Compose setup runs PostgreSQL, Redis, the OCR container, and a Celery worker. FastAPI and the frontend are run separately during local development.
 
-### 2.5 Runtime Document Pipeline (`backend/doc_processing/document_pipeline`)
+### 2.5 Runtime Document Processing (`backend/doc_processing`)
 
-This package contains reusable, in-memory document transformations.
+Reusable, in-memory document transformations live in capability packages.
 
-- `contracts.py`: dataclasses for extraction, enrichment, statement pipeline, and RAG chunking configuration. Runtime defaults live with this module.
-- `statement_pipeline.py`: chunks OCR markdown, calls the shared LLM extraction path, flattens statement payloads, resolves references, links equation regions, and attaches offsets/highlight regions to statements.
-- `rag_chunking.py`: statement-aware chunk generation for retrieval storage.
-- `markdown_parsing.py`: markdown sentence and block parsing.
-- `statement_offsets.py`: fuzzy/span-based offset recovery from OCR markdown.
-- `document_layout.py`: `DocumentLayoutContext` factory that centralizes OCR block parsing, PDF line indexing, and layout resolver construction.
-- `layout_regions.py`, `layout_region_types.py`, `layout_region_helpers.py`, `candidate_lines.py`, `fragment_alignment.py`: layout-region resolution, token alignment, fuzzy/gapped line matching, and geometry conversion.
-- `pdf_line_index.py`: PyMuPDF-backed line-level PDF spatial indexing.
-- `selection_alignment.py`: cached PDF-line-to-markdown alignment index builder and freshness validator.
+- `extraction/`: statement extraction configuration, LLM output normalization, OCR markdown chunk extraction, reference enrichment, and statement offset recovery.
+- `markdown/`: OCR markdown splitting plus generic markdown line, fence, sentence, and block parsing helpers.
+- `references/`: reference-resolution audit, classification, equation linking, grouped mention expansion, resolver orchestration, identity helpers, traversal/results summaries, and reverse `used_by` link attachment.
+- `layout/`: `DocumentLayoutContext`, PDF line indexing, layout-region resolution, token alignment, fuzzy/gapped line matching, and geometry conversion.
+- `retrieval/`: statement-aware RAG chunk generation, region normalization, and retrieval chunking configuration.
+- `selection/`: cached PDF-line-to-markdown alignment shard generation and selection-resolution core logic.
+- `matching/`: shared tokenization helpers for matching and scoring workflows.
 
 This library does not know about SQLAlchemy or Celery. App-domain services pass OCR inputs in and persist returned dictionaries/chunks.
 
-### 2.6 LangGraph Chat Runtime (`backend/app/chat/graph`)
+### 2.6 Chat Agent Runtime (`backend/app/chat/agent`)
 
 This package powers scoped document chat.
 
-- `langgraph.json`: registers `pdf_chat` as the graph entrypoint, points LangGraph HTTP at the FastAPI app bridge, and configures the checkpointer factory.
-- `pdf_chat.py`: builds a `StateGraph(MessagesState, context_schema=PdfChatContext)` with an `agent` node and a `ToolNode`; binds tools to the runtime-selected chat model; injects current PDF/selection into the system prompt.
-- `types.py`: typed runtime context and selection/document summary contracts.
+- `runtime.py`: initializes and retrieves the FastAPI-owned agent, checkpointer, and checkpoint-history helper.
+- `pdf_chat.py`: builds a `langchain.agents.create_agent(...)` runtime with `PdfChatContext`, scoped tools, tool-call safety tools, middleware, and a checkpointer.
 - `chat_model.py`: creates `ChatLiteLLM` from frontend context settings or backend defaults; validates provider/reasoning options; exposes `EchoChatModel` for tests.
+- `middleware.py`: injects the PDF chat system prompt and chooses the runtime chat model.
+- `prompt.py` and `context_rendering.py`: render project document context, initial/updated reading position, and tool-use guidance.
+- `generated_context.py`: creates hidden context message drafts for active selections, reading position, and project document changes; also converts persisted context back into LangChain messages.
+- `page_context.py`: resolves current visible page context to OCR line windows using alignment page summaries.
 - `tools.py`: scoped tool implementations:
-  - `list_scoped_documents`
-  - `retrieve_scoped_context`
-  - `get_document_context`
-- `scope.py`: `ChatScope` and config-scope helpers retained for validation utilities.
-- `checkpointer.py`: PostgreSQL checkpointer in normal operation, memory fallback for SQLite/test mode.
-- `webapp.py`: exposes the FastAPI app to LangGraph's HTTP runtime.
+  - `list_project_documents`
+  - `retrieve_project_context`
+  - `read_file`
+- `tool_call_safety.py`: middleware/tools that repair or reject invalid tool calls and stop repeated tool-call loops.
+- `checkpoint_history.py` and `checkpointer.py`: PostgreSQL-backed checkpoint access with memory fallback for SQLite/test mode.
+- `scope.py`, `types.py`, `runtime_config.py`, and `webapp.py`: context types, config helpers, scope helpers, and FastAPI bridge code.
 
 Every chat run receives a `PdfChatContext` containing:
 - `project_id`
-- `document_ids`
-- optional active `selection`
-- optional `currentPdfName`
+- optional current PDF name/document ID/page
+- optional active selection
+- project document snapshot context
+- context baseline
 - agent model/API key/provider/base URL/reasoning effort
 
-Tools validate document scope against the project before reading chunks or OCR artifacts.
+Tools validate project membership before reading OCR markdown or retrieval chunks. FastAPI owns the HTTP streaming boundary around the agent. `app/chat/streaming.py` consumes LangGraph update/message streams and translates them into AI SDK UI Message Stream Protocol v1 chunks.
 
-### 2.7 RAG and Selection Services
+### 2.7 Chat Run Preparation and Streaming (`backend/app/chat`)
 
+The chat route layer is split between preparation and streaming.
+
+- `routes.py`: thread CRUD, message listing, stream start, edit stream, and rerun stream endpoints.
+- `run_service.py`: validates the thread/project scope, creates or updates human messages, creates hidden generated-context messages, resolves context baseline, enforces latest-turn edit/rerun rules, and computes checkpoint IDs for replay.
+- `streaming.py`: emits AI SDK SSE chunks, tracks tool step lifecycle, persists assistant text and completed tool UI parts, applies edit/rerun replacement plans, and hides reasoning chunks from storage.
+- `turn_locks.py`: serializes stream operations per thread to avoid overlapping writes.
+- `repository.py`: persistence helpers for visible messages, generated context, previews, tail checks, and message replacement.
+
+The public message list excludes `ChatMessageRole.context` so generated context participates in agent replay without appearing as user-visible chat history.
+
+### 2.8 RAG, Statement, Selection, and Annotation Services
+
+- `statement_index/service.py`: service wrapper for normalized statement lookup and resolved-payload reconstruction.
+- `statement_index/sanitization.py`: strips or removes app-internal/programmatic fields that should not persist in the runtime app schema.
 - `rag/embeddings.py`: LRU-cached `SentenceTransformer` loader and `embed_texts`/`embed_query` helpers.
 - `rag/retrieval.py`: semantic retrieval over `DocumentChunk.embedding`; pgvector cosine search on PostgreSQL and numpy cosine search for SQLite/test mode.
-- `rag/indexing.py`: app-level RAG indexing orchestration over pure chunking, embeddings, and persistence.
-- `rag/repository.py`: chunk replacement and RAG manifest persistence.
-- `selection/resolution.py`: resolves frontend PDF selections to OCR markdown by using cached selection alignment when current, rebuilding it if stale/missing, and preserving raw PDF text edges when alignment omits reliable selected text.
+- `rag/reindex.py`: CLI for regenerating chunks/embeddings for one document or all indexable documents.
+- `documents/selection_resolution.py`: resolves frontend PDF selections to OCR markdown using current page alignment shards and falls back to raw PDF text when alignment is unavailable.
+- `documents/routes.py`: owns PDF byte routes, annotation save/reset routes, selection resolution, and chat-anchor CRUD.
 
-The chat path can use indexed chunks when available. Selection resolution and prompt injection also let users ask about a highlighted area of an OCR-ready document before the full RAG index exists.
+The chat path can use indexed chunks when available. Selection resolution, reading-position context, and `read_file` also let users ask about OCR-ready documents before a full RAG index exists.
 
-### 2.8 Offline Research Pipeline (`backend/doc_processing/research_pipeline`)
+### 2.9 Offline Research Pipeline (`backend/doc_processing/research_pipeline`)
 
 The research pipeline remains stage-based and artifact-driven.
 
@@ -243,21 +284,21 @@ The research pipeline remains stage-based and artifact-driven.
 - `s02_tex_extract`: extracts theorem-like statements, proofs, labels, equations, references, and bibliography metadata from TeX source.
 - `s03_ocr_prep`: documents OCR handoff and splits OCR markdown into bounded chunks.
 - `s04_llm_inference`: runs LiteLLM/OpenAI-compatible extraction and reference-audit jobs.
-- `s05_postprocess`: resolves cross-part references, links equations, merges audits, and performs layout/format migrations.
-- `s06_analysis`: verifies candidate outputs, compares models, audits reference quality, and writes reports.
+- `s05_postprocess`: resolves cross-part references, attaches reverse `used_by` links, links equations, merges audits, and performs layout/format migrations.
+- `s06_analysis`: verifies candidate outputs, compares models, audits reference quality, runs fuzzy/reference sweeps, builds review queues/eval sets, aggregates reference verifier reports, and writes reports.
 
 This pipeline integrates through files, not the product database.
 
-### 2.9 Shared Libraries and Tests
+### 2.10 Shared Libraries and Tests
 
 - `latex_utils`: shared parsing and normalization for labels, citations, references, environments, bibliography entries, and reference semantics.
 - `llm_io`: provider payload normalization, LiteLLM client setup, model path discovery, and inference artifact helpers.
 - `statement_verifier`: candidate-vs-gold statement matching, policy evaluation, scoring, recovery, reporting, and reference-aware analysis.
 
 Tests are split by architectural layer:
-- `backend/tests/app/`: API routes, chat streaming/edit/rerun, repositories, app-domain services, OCR tasks, document pipeline persistence, selection resolution, migrations, and LangGraph behavior.
-- `backend/tests/doc_processing/`: document pipeline algorithms, selection alignment, TeX extraction, reference resolution, LLM payload handling, and statement verification.
-- `frontend/app/src/**/*.test.ts`: frontend utility tests for chat APIs/state, scope construction, document status, projects, PDF viewer state, highlights, and EmbedPDF selection conversion.
+- `backend/tests/app/`: API routes, chat streaming/edit/rerun, repositories, app-domain services, OCR tasks, statement-index persistence, RAG indexing/reindexing, selection resolution, migrations, annotations, tool-call safety, and agent behavior.
+- `backend/tests/doc_processing/`: document-processing algorithms, selection alignment/resolution core, TeX extraction, reference resolution, LLM payload handling, research scripts, and statement verification.
+- `frontend/app/src/**/*.test.ts`: frontend utility tests for chat APIs/state, scope construction, document status, projects, PDF viewer state, highlights, EmbedPDF selection conversion, annotations, and chat anchors.
 
 ## 3. File Tree
 
@@ -271,23 +312,25 @@ Generated data directories, caches, dependency folders, and large experiment out
 ├── compose.yaml                                   # Postgres, Redis, OCR, Celery worker
 ├── scripts/
 │   └── build_glmocr_image.sh                      # local OCR image build helper
+├── docs/
+│   └── research_pipeline/                         # OCR/reference research notes
+├── ANALYSIS.md                                    # local analysis notes
+├── CLAUDE.md                                      # local assistant notes
+├── how_chat_llm_works.md                          # chat/LLM design notes
+├── streaming_guidelines.md                        # streaming implementation notes
 ├── math_papers_open_license.csv                   # filtered arXiv manifest
 ├── math_papers_sample_1000.csv                    # sampled experiment manifest
 ├── reference_audit_mismatches.csv                 # analysis output
 ├── backend/
 │   ├── pyproject.toml                             # Python dependencies/tooling
 │   ├── uv.lock
-│   ├── langgraph.json                             # LangGraph graph/http/checkpointer config
 │   ├── alembic.ini
 │   ├── project_paths.py                           # canonical repository/data roots
+│   ├── script.py                                  # ad hoc local script
+│   ├── diagnose_unmapped.py                       # alignment/debug helper
 │   ├── alembic/
 │   │   ├── env.py
-│   │   └── versions/
-│   │       ├── 0001_project_pdf_chat_scaffold.py
-│   │       ├── 0002_drop_project_description.py
-│   │       ├── 0003_enforce_unique_project_name.py
-│   │       ├── 0004_add_fastapi_chat_tables.py
-│   │       └── 0005_add_selection_alignment.py
+│   │   └── versions/                              # DB schema migrations
 │   ├── app/
 │   │   ├── main.py                                # FastAPI app factory/lifespan/CORS
 │   │   ├── celery_app.py                          # Celery app config
@@ -295,34 +338,48 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── dependencies.py                    # DB session dependency
 │   │   │   └── router.py                          # route registration
 │   │   ├── core/
-│   │   │   └── config.py                          # env-driven settings
+│   │   │   ├── config.py                          # env-driven settings
+│   │   │   └── schemas.py                         # shared core schemas
 │   │   ├── db/
 │   │   │   ├── base.py                            # ORM base/mixins
 │   │   │   ├── models.py                          # central ORM import registry
+│   │   │   ├── sanitization.py                    # recursive NUL stripping
 │   │   │   ├── session.py                         # async engine/session factory
 │   │   │   └── types.py                           # pgvector + NUL-stripping types
-│   │   ├── alignment/
-│   │   │   └── service.py                         # selection-alignment build/cache service
 │   │   ├── chat/
-│   │   │   ├── enums.py                           # chat enums
+│   │   │   ├── enums.py                           # context/human/AI role enum
 │   │   │   ├── models.py                          # ChatThread, ChatMessage
-│   │   │   ├── repository.py                      # thread/message persistence
-│   │   │   ├── routes.py                          # threads/messages/SSE edit/rerun/run
+│   │   │   ├── repository.py                      # thread/message/context persistence
+│   │   │   ├── routes.py                          # threads/messages/AI SDK stream routes
+│   │   │   ├── run_service.py                     # run/edit/rerun preparation
 │   │   │   ├── schemas.py                         # chat route contracts
-│   │   │   └── graph/
+│   │   │   ├── streaming.py                       # AI SDK SSE streaming boundary
+│   │   │   ├── turn_locks.py                      # per-thread stream serialization
+│   │   │   └── agent/
 │   │   │       ├── chat_model.py                  # ChatLiteLLM factory/test model
+│   │   │       ├── checkpoint_history.py          # checkpoint lookup for replay
 │   │   │       ├── checkpointer.py                # Postgres/memory checkpointer
-│   │   │       ├── pdf_chat.py                    # StateGraph agent/tool loop
+│   │   │       ├── context_rendering.py           # project/page context rendering
+│   │   │       ├── generated_context.py           # hidden context message generation
+│   │   │       ├── middleware.py                  # prompt/model middleware
+│   │   │       ├── page_context.py                # current page line-window context
+│   │   │       ├── pdf_chat.py                    # create_agent runtime
+│   │   │       ├── prompt.py                      # system prompt
+│   │   │       ├── runtime.py                     # FastAPI app-state runtime access
+│   │   │       ├── runtime_config.py              # checkpoint/thread config
 │   │   │       ├── scope.py                       # scope dataclass/helpers
-│   │   │       ├── tools.py                       # scoped retrieval/document tools
-│   │   │       ├── types.py                       # PdfChatContext and selection types
-│   │   │       └── webapp.py                      # FastAPI bridge for LangGraph runtime
+│   │   │       ├── tool_call_safety.py            # tool-call repair/repetition safety
+│   │   │       ├── tools.py                       # scoped project/RAG/read tools
+│   │   │       ├── types.py                       # PdfChatContext and result types
+│   │   │       └── webapp.py                      # FastAPI bridge helpers
 │   │   ├── documents/
+│   │   │   ├── alignment.py                       # page-sharded selection alignment cache
 │   │   │   ├── enums.py                           # document status enum
-│   │   │   ├── models.py                          # Document and DocumentArtifact
-│   │   │   ├── repository.py                      # document/artifact persistence
-│   │   │   ├── routes.py                          # documents, PDF bytes, retry, selection
-│   │   │   └── schemas.py                         # document route contracts
+│   │   │   ├── models.py                          # Document, artifact, alignment, anchors
+│   │   │   ├── repository.py                      # document/artifact/alignment persistence
+│   │   │   ├── routes.py                          # documents, PDFs, annotations, anchors, selection
+│   │   │   ├── schemas.py                         # document/selection/anchor route contracts
+│   │   │   └── selection_resolution.py            # PDF selection to OCR markdown
 │   │   ├── ingestion/
 │   │   │   ├── ingest.py                          # upload/link/retry/enqueue
 │   │   │   ├── ocr.py                             # GLM-OCR execution/persistence
@@ -332,56 +389,60 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   └── tasks.py                           # OCR and statement Celery tasks
 │   │   ├── projects/
 │   │   │   ├── models.py                          # Project and ProjectDocument
-│   │   │   ├── repository.py                      # project/member persistence
+│   │   │   ├── repository.py                      # project/member/snapshot persistence
 │   │   │   ├── routes.py                          # project CRUD, upload, links
 │   │   │   └── schemas.py                         # project route contracts
 │   │   ├── rag/
 │   │   │   ├── models.py                          # DocumentChunk
 │   │   │   ├── embeddings.py                      # sentence-transformers embeddings
 │   │   │   ├── indexing.py                        # RAG indexing orchestration
+│   │   │   ├── reindex.py                         # RAG reindex CLI
 │   │   │   ├── repository.py                      # chunk/manifest persistence
 │   │   │   ├── retrieval.py                       # vector retrieval
 │   │   │   └── tasks.py                           # RAG Celery task implementation
-│   │   ├── selection/
-│   │   │   ├── resolution.py                      # PDF selection to OCR markdown
-│   │   │   └── schemas.py                         # selection route contracts
-│   │   ├── shared/
-│   │   │   └── schemas.py                         # ORMModel and Rect primitives
-│   │   └── utils/
-│   │       └── sanitization.py                    # recursive NUL stripping
+│   │   ├── statement_index/
+│   │   │   ├── models.py                          # DocumentStatement and label rows
+│   │   │   ├── repository.py                      # replace/query/serialize statements
+│   │   │   ├── sanitization.py                    # runtime statement payload sanitization
+│   │   │   ├── schemas.py                         # service-level statement records
+│   │   │   └── service.py                         # statement lookup/payload service
+│   │   └── shared/
+│   │       └── schemas.py                         # shared ORM/Pydantic primitives
 │   ├── doc_processing/
 │   │   ├── prompts/
 │   │   │   ├── extract_refs.md
 │   │   │   └── extract_statements.md
-│   │   ├── document_pipeline/
-│   │   │   ├── contracts.py
-│   │   │   ├── document_layout.py
-│   │   │   ├── fragment_alignment.py
-│   │   │   ├── layout_regions.py
-│   │   │   ├── pdf_line_index.py
-│   │   │   ├── rag_chunking.py
-│   │   │   ├── selection_alignment.py
-│   │   │   ├── statement_offsets.py
-│   │   │   └── statement_pipeline.py
-│   │   ├── latex_utils/                          # reference/label/citation utilities
-│   │   ├── llm_io/                               # LLM client/payload/path helpers
-│   │   ├── research_pipeline/                    # s01-s06 offline workflow
-│   │   └── statement_verifier/                   # matching/scoring/reporting engine
+│   │   ├── extraction/                            # statement extraction/enrichment
+│   │   ├── layout/                                # PDF/layout geometry and matching
+│   │   ├── markdown/                              # OCR markdown parsing/splitting
+│   │   ├── matching/                              # shared token matching helpers
+│   │   ├── references/                            # shared reference resolution
+│   │   ├── retrieval/                             # RAG chunk generation
+│   │   ├── selection/                             # PDF selection alignment/resolution
+│   │   ├── latex_utils/                           # reference/label/citation utilities
+│   │   ├── llm_io/                                # LLM client/payload/path helpers
+│   │   ├── research_pipeline/                     # s01-s06 offline workflow
+│   │   └── statement_verifier/                    # matching/scoring/reporting engine
 │   ├── ocr_runtime/
-│   │   └── Dockerfile                            # vLLM/GLM-OCR runtime image
+│   │   └── Dockerfile                             # vLLM/GLM-OCR runtime image
 │   └── tests/
-│       ├── app/                                  # API/app-domain/chat/task tests
-│       └── doc_processing/                       # algorithm/research tests
+│       ├── app/                                   # API/app-domain/chat/task tests
+│       └── doc_processing/                        # algorithm/research tests
 ├── frontend/
-│   ├── package.json                              # pnpm/turbo workspace root
+│   ├── package.json                               # pnpm/turbo workspace root
 │   ├── pnpm-workspace.yaml
 │   ├── pnpm-lock.yaml
 │   ├── turbo.json
 │   └── app/
-│       ├── package.json                          # Next.js app package
+│       ├── package.json                           # Next.js app package
+│       ├── .openapi/
+│       │   └── backend.json                       # exported FastAPI schema
 │       ├── next.config.mjs
+│       ├── openapi-ts.config.ts                   # Hey API client generation config
 │       ├── tailwind.config.js
 │       ├── tsconfig.json
+│       ├── scripts/
+│       │   └── export-openapi.sh                  # exports backend OpenAPI JSON
 │       └── src/
 │           ├── app/
 │           │   ├── api/documents/[documentId]/pdf/route.ts
@@ -397,27 +458,33 @@ Generated data directories, caches, dependency folders, and large experiment out
 │           │   ├── settings-dialog.tsx
 │           │   ├── thread/
 │           │   └── ui/
+│           ├── hooks/
 │           ├── lib/
+│           │   ├── api-client/                    # generated REST client
 │           │   ├── backend-api.ts
 │           │   ├── chat-api.ts
+│           │   ├── chat-config.ts
 │           │   ├── chat-scope.ts
 │           │   ├── chat-stream-state.ts
 │           │   ├── chat-types.ts
+│           │   ├── document-status.ts
 │           │   ├── embedpdf-selection.ts
 │           │   ├── pdf-highlights.ts
 │           │   ├── pdf-viewer-state.ts
-│           │   └── settings-store.ts
+│           │   ├── projects.ts
+│           │   ├── settings-store.ts
+│           │   └── thread-preview.ts
 │           └── providers/
 │               ├── PdfViewer.tsx
 │               ├── Project.tsx
 │               ├── Stream.tsx
 │               ├── Thread.tsx
 │               └── client.ts
-├── data/                                         # downloaded sources/gold artifacts
-├── processed_data/                               # OCR chunks/intermediate outputs
-├── processed_output/                             # normalized/resolved model outputs
-├── reports/                                      # verification and analysis reports
-└── artifacts/                                    # OCR runtime mount/cache; may be absent locally
+├── data/                                          # downloaded sources/gold artifacts
+├── processed_data/                                # OCR chunks/intermediate outputs
+├── processed_output/                              # normalized/resolved model outputs
+├── reports/                                       # verification and analysis reports
+└── artifacts/                                     # OCR runtime mount/cache; may be absent locally
 ```
 
 ## 4. Data Flow & Interactions
@@ -426,7 +493,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 
 1. Project setup:
 - The frontend loads projects from `GET /api/v1/projects`.
-- The selected project defines the active document and chat scope.
+- The selected project defines the active document set and chat scope.
 
 2. Upload:
 - The frontend posts a PDF to `POST /api/v1/projects/{project_id}/documents/upload`.
@@ -437,45 +504,53 @@ Generated data directories, caches, dependency folders, and large experiment out
 3. OCR:
 - The Celery worker loads PDF bytes from `DocumentArtifact.source_pdf`.
 - `OcrRuntimeManager` ensures the GLM-OCR endpoint/container is reachable.
-- `DocumentOcrService` runs OCR and stores markdown, OCR blocks, and selection alignment.
+- `DocumentOcrService` runs OCR and stores markdown, OCR blocks, and source hashes.
+- Stale statement rows, retrieval chunks, RAG manifest, and alignment pages are cleared.
 - Status moves to `ocr_ready`; if extraction config was supplied, the OCR task enqueues statement extraction.
 
-4. Statement extraction:
+4. Selection alignment:
+- Alignment pages are built on demand from selection resolution, current-page context, or explicit service calls.
+- `AlignmentIndexService` validates cache freshness using source hashes and alignment version.
+- Missing/stale pages trigger a rebuild into `document_alignment_pages`.
+
+5. Statement extraction:
 - `process_document_statements_task` sets `statements_pending`.
 - `StatementExtractionService.run_statement_extraction(...)` calls the in-memory statement pipeline.
-- Resolved statements and attached offsets/regions are stored in `resolved_statements_json`.
-- Status moves to `statements_ready`; the task enqueues RAG indexing.
+- Resolved statements, offsets/regions, forward references, reverse `used_by` links, equations, and labels are stored as `DocumentStatement`/`DocumentStatementLabel` rows.
+- Status moves to `chunks_pending`; the task enqueues RAG indexing.
 
-5. RAG indexing:
+6. RAG indexing:
 - `process_document_rag_task` sets `indexing_pending`.
-- `RAGIndexingService.run_rag_chunking(...)` calls runtime chunking to create statement-aware chunks.
+- `RAGIndexingService.run_rag_chunking(...)` reads OCR artifacts and reconstructs resolved statements from `StatementIndexService`.
+- Runtime chunking creates statement-aware chunks and a manifest.
 - `rag/embeddings.py` embeds chunk text.
 - `RAGRepository` writes `DocumentChunk` rows and stores the RAG manifest.
-- `rag_manifest_json` is stored and status moves to `indexed`.
+- Status moves to `indexed`.
 
 Failure states are explicit:
 - OCR enqueue/runtime failures use `failed`.
 - statement extraction failures use `statement_failed`.
 - indexing failures use `indexing_failed`.
 
-### 4.2 Reader and PDF Flow
+### 4.2 Reader, PDF, Annotation, and Anchor Flow
 
 1. The frontend loads project documents from `/api/v1/projects/{project_id}/documents`.
 2. Opening a document adds it to PDF viewer state and requests bytes through the Next.js proxy route.
-3. The proxy fetches `GET /api/v1/documents/{document_id}/pdf`.
-4. EmbedPDF renders the bytes and reports active document, text, raw PDF text, and selection rectangles.
-5. Selection payloads can be resolved through `POST /api/v1/documents/{document_id}/selection/resolve`.
-6. Resolved selections are stored as pending frontend state and attached to the next human chat message.
+3. The proxy fetches `GET /api/v1/documents/{document_id}/pdf`, which returns annotated bytes when present and original bytes otherwise.
+4. `GET /api/v1/documents/{document_id}/pdf/original` returns the immutable uploaded PDF.
+5. EmbedPDF renders the bytes and reports active document, current page, text, raw PDF text, and selection rectangles.
+6. Annotation export/save writes `PUT /api/v1/documents/{document_id}/pdf/annotated`; reset uses `DELETE /api/v1/documents/{document_id}/pdf/annotated`.
+7. Selection payloads can be resolved through `POST /api/v1/documents/{document_id}/selection/resolve`.
+8. Selection-backed chat messages can create `document_chat_anchors`; the viewer loads anchors and overlays clickable markers that navigate back to the linked thread.
 
-Open PDF tabs define the default document scope for new chat runs.
+Open PDF tabs and current PDF state influence default retrieval/read scopes for chat tools.
 
 ### 4.3 Chat Flow
 
 1. The frontend builds a `ChatRunContext` from:
 - project ID
-- selected/open document IDs
+- current/open document IDs and current PDF metadata
 - optional pending selection
-- current PDF name
 - agent LLM settings from local storage
 
 2. For a new message:
@@ -483,54 +558,62 @@ Open PDF tabs define the default document scope for new chat runs.
 - It creates a thread if none is active.
 - It posts to `POST /api/v1/chat/threads/{thread_id}/runs/stream`.
 
-3. FastAPI:
+3. FastAPI preparation:
+- acquires a per-thread turn lock
 - validates project/document scope
-- persists the human message, including selection metadata when present
+- persists the human message with a fresh turn ID
+- builds or reuses thread-level context baseline
+- creates hidden generated-context messages for active selection, reading position, and project document changes
 - builds `PdfChatContext`
-- streams LangGraph events as SSE:
-  - `message_start`
-  - `step_start`
-  - `step_end`
-  - `text_delta`
-  - `message_end`
+- commits and closes the route session before streaming starts
+
+4. Agent execution:
+- `streaming.py` pulls the FastAPI-owned agent from app state.
+- The agent receives context through `runtime.context`.
+- Middleware renders the system prompt and selects the chat model from frontend context settings or backend defaults.
+- Tools can list project documents, retrieve semantic context, or read OCR markdown line windows.
+- Tool-call safety middleware repairs invalid tool calls and stops repeated loops.
+- LangGraph checkpoint state is stored under the thread ID and turn ID config.
+
+5. Streaming:
+- FastAPI streams Vercel AI SDK UI Message Stream Protocol v1 SSE chunks:
+  - `start`
+  - `start-step` / `finish-step`
+  - `tool-input-available`
+  - `tool-output-available` / `tool-output-error`
+  - `reasoning-start` / `reasoning-delta` / `reasoning-end`
+  - `text-start` / `text-delta` / `text-end`
+  - `message-metadata`
   - `error`
-  - `done`
-
-4. LangGraph:
-- receives context through `runtime.context`
-- injects current PDF and active selection into the system prompt
-- selects a chat model from frontend context settings or backend settings
-- calls tools when needed
-- checkpoints graph state under the thread ID
-
-5. Tool calls:
-- `list_scoped_documents` lists documents available in scope.
-- `retrieve_scoped_context` embeds the query and retrieves semantically similar chunks.
-- `get_document_context` fetches OCR markdown or a specific chunk for a scoped document.
+  - `finish`
+  - `[DONE]`
 
 6. Completion:
 - FastAPI accumulates streamed assistant text.
-- On successful completion, it writes a `ChatMessage(role=ai)` row and updates the thread title/timestamp.
-- The frontend finalizes the assistant message and refreshes thread previews.
+- On successful completion, it writes a `ChatMessage(role=ai)` row, persists completed tool UI parts in metadata, and updates the thread preview/timestamp.
+- The frontend reads AI SDK UI messages, upserts the streaming assistant message, and refreshes thread previews.
 
 7. Edit/regenerate:
 - Regenerate is allowed for the latest assistant message only.
 - Edit is allowed for the latest human message only.
-- Both operations delete/rewrite persisted messages and prune LangGraph checkpoint state before streaming the replacement answer.
+- Both operations require checkpoint history for the target turn, replace generated context messages, delete or update persisted visible messages according to a replacement plan, and stream a new assistant answer.
 
 ### 4.4 Retrieval and Selection Flow
 
 Retrieval path:
+- Statement-aware chunks are created at index time from OCR markdown plus the normalized statement index.
 - Chunks are embedded at index time.
 - Query embeddings are generated at retrieval time.
 - PostgreSQL uses pgvector cosine distance; SQLite/test mode loads embeddings and ranks with numpy cosine similarity.
+- Tools can search a whole project, the current PDF, or one explicit document.
 
 Selection path:
-- OCR builds `selection_alignment_json` from markdown, OCR blocks, and PDF line geometry.
-- Selection resolution validates the cached index against hashes/version.
-- When current, selected PDF line rectangles map directly to markdown fragments and source offsets.
-- Raw PDF text is preserved when edge matching shows the alignment omitted reliable selected prefix/suffix text.
-- The resolved selection text is passed into the next chat prompt and stored with the human message.
+- Alignment page shards map PDF line geometry to OCR markdown fragments and offsets.
+- Selection resolution requests the relevant page shards from `AlignmentIndexService`.
+- Current shards are reused; stale/missing shards are rebuilt from source OCR/PDF artifacts.
+- `doc_processing.selection.resolution.resolve_from_alignment_index(...)` maps selected rectangles/raw text to markdown text, offsets, line regions, matched pages, and score metadata.
+- Raw PDF text is returned as a fallback when OCR alignment is unavailable.
+- Resolved selection metadata is attached to the next human chat message and can also become a persistent chat anchor.
 
 ### 4.5 Offline Research Flow
 
@@ -538,19 +621,21 @@ Selection path:
 2. `s02_tex_extract` produces gold `statements.json` from TeX source.
 3. `s03_ocr_prep` splits OCR markdown into part files.
 4. `s04_llm_inference` runs statement extraction and reference-audit jobs.
-5. `s05_postprocess` resolves references and writes resolved artifacts.
-6. `s06_analysis` and `statement_verifier` compare candidate outputs against gold artifacts and write reports.
+5. `s05_postprocess` resolves references, attaches reverse `used_by` links, merges audits, and writes resolved artifacts.
+6. `s06_analysis` and `statement_verifier` compare candidate outputs against gold artifacts, tune fuzzy reference parameters, build review/eval queues, and write reports.
 
 This branch is independent of FastAPI/Celery/Next.js runtime state.
 
 ### 4.6 Boundaries
 
 - Frontend state is optimistic and user-facing; FastAPI/database state is authoritative.
+- Frontend non-streaming REST calls should prefer the generated `src/lib/api-client/` wrappers; chat stream endpoints intentionally use raw `fetch` so the AI SDK can consume the response body.
 - App-domain packages own their models, schemas, repositories, routes, services, and tasks; code should import concrete modules rather than package-root re-exports.
-- `app/ingestion`, `app/rag`, `app/selection`, and `app/alignment` bridge route/task orchestration to persistence and domain libraries.
-- `doc_processing/document_pipeline` should remain free of database, Celery, and HTTP dependencies.
+- `app/documents`, `app/statement_index`, `app/ingestion`, and `app/rag` bridge route/task orchestration to persistence and domain libraries.
+- Runtime `doc_processing` capability packages should remain free of database, Celery, and HTTP dependencies.
 - Chat tools are scoped by project/document context and should not perform global document search.
-- Research stages communicate through stable file artifacts; product runtime communicates through database records and SSE.
+- Hidden generated-context chat messages are server-managed implementation details and should not be exposed in normal message list APIs.
+- Research stages communicate through stable file artifacts; product runtime communicates through database records and AI SDK SSE streams.
 
 ## 5. Tech Stack
 
@@ -564,12 +649,12 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - PostgreSQL with pgvector
 - Redis and Celery for background jobs
 - GLM-OCR `0.1.5` on a vLLM-based OCR runtime
-- LangGraph for chat orchestration and checkpointed graph state
+- LangChain agents plus LangGraph checkpointing for chat orchestration
 - LangChain/LiteLLM-compatible chat model integration through `langchain-litellm`
 - `sentence-transformers` with `microsoft/harrier-oss-v1-0.6b`
 - PyMuPDF for PDF line geometry
 - `rapidfuzz` for matching/scoring
-- `pandas` and `kagglehub` for research ingestion workflows
+- `pandas`, `kagglehub`, `litellm`, and `openai` for research workflows
 - `pytest` and `pytest-asyncio` for backend tests
 
 ### 5.2 Frontend
@@ -579,12 +664,15 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - React 19
 - TypeScript
 - Tailwind CSS
+- Vercel AI SDK `ai` package for UI message stream parsing/types
+- `@hey-api/openapi-ts` for generated REST client code from FastAPI OpenAPI JSON
+- EmbedPDF React viewer and plugins
 - Radix UI primitives
-- EmbedPDF React viewer
 - Zustand for local settings persistence
 - `nuqs` for URL/query-state synchronization
 - `sonner` for notifications
 - `lucide-react` for icons
+- `react-markdown`, `remark-math`, `rehype-katex`, and `katex` for math/markdown rendering
 - Node's test runner with `tsx` for frontend utility tests
 
 ### 5.3 Infrastructure
@@ -596,33 +684,32 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
   - Celery OCR/pipeline worker
 - FastAPI allows local frontend CORS origins on `localhost:3000` and `127.0.0.1:3000`.
 - OCR can be managed by the app through Docker or provided as an external endpoint.
-- LangGraph uses the same FastAPI app bridge and PostgreSQL-backed checkpointing in normal operation.
+- Chat checkpointing uses PostgreSQL in normal operation and memory fallback in SQLite/test mode.
 
 ### 5.4 Architectural Patterns
 
 - Domain-oriented app architecture:
-  - shared parsing/evaluation libraries
-  - runtime document transformations
-  - DB-backed app-domain packages with colocated models, schemas, repositories, routes, services, and tasks
-  - FastAPI routes and LangGraph tools
-  - Next.js reader UI
-- Repository pattern for database access.
-- App-domain service layer for ingestion/OCR, statement extraction, RAG, and selection orchestration.
+  - models, schemas, repositories, routes, and services live with the owning domain
+  - route handlers stay thin and delegate persistence/service behavior
 - Background job pattern for OCR, statement extraction, and indexing.
-- Graph-based agent loop for chat with tool calls and checkpointed state.
+- Normalized runtime materialization for statements, labels, chunks, alignment pages, and chat context.
+- Agent runtime with middleware, scoped tools, tool-call safety, turn locks, and checkpointed state.
 - Context-scoped tools for project/document-bounded chat.
-- SSE streaming for chat events and token deltas.
+- AI SDK UI Message Stream Protocol over SSE for chat events, tool lifecycle, reasoning deltas, and text deltas.
+- Generated REST client pattern for frontend/backend contract alignment.
 - Optimistic frontend state with authoritative server persistence.
 - File-system message bus for the offline research pipeline.
-- Database materialization for runtime artifacts.
+- Reference graph materialization through forward `references` and reverse `used_by` links.
 - Graceful degradation:
   - memory checkpointer for SQLite/test mode
   - numpy vector search fallback for SQLite/test mode
-  - OCR-markdown/document context remains available even before full indexing
+  - raw PDF selection fallback when OCR alignment cannot resolve a selection
 
 ### 5.5 Current Constraints
 
 - Public APIs do not yet expose manual statement/RAG pipeline execution; those flows are app-service/task-level.
+- FastAPI route `operation_id` values are part of the frontend generation contract because Hey API uses them for SDK function names.
 - Extraction settings can be supplied at upload/retry time for automatic post-OCR processing, while regular chat uses separate agent settings from the frontend.
 - Chat edit/regenerate are intentionally limited to the latest human/assistant turn because the server prunes persisted messages and graph checkpoint state linearly.
 - The repository intentionally contains both product runtime code and research/experiment code, so not every directory participates in the live application path.
+- Large local datasets and generated experiment outputs are part of the workspace layout but are not application source code.
