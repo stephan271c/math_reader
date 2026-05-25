@@ -8,6 +8,7 @@ from sqlalchemy import inspect, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
+from app.core.config import get_settings
 from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
@@ -79,6 +80,49 @@ async def test_upload_persists_document_and_artifact(
             assert artifact.annotation_revision == 0
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
+    client, pdf_bytes: bytes, monkeypatch
+) -> None:
+    enqueued: list[tuple[str, dict | None]] = []
+    import app.ingestion.ingest as document_ingest_module
+
+    monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
+    get_settings.cache_clear()
+    original_enqueue = document_ingest_module.enqueue_document_ocr
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        response = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert response.status_code == 201
+        document = response.json()
+        assert enqueued == [
+            (
+                document["id"],
+                {
+                    "api_key": "env-key",
+                    "model": "env-model",
+                    "provider": "openrouter",
+                    "base_url": "https://env.test/v1",
+                    "chunk_limit": 10000,
+                },
+            )
+        ]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue
+        get_settings.cache_clear()
 
 
 async def test_project_document_listing_does_not_load_large_artifact_fields(
@@ -407,6 +451,63 @@ async def test_retry_document_ocr_requeues_failed_document(
         assert enqueued == [(document["id"], extraction_config)]
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    import app.ingestion.ingest as document_ingest_module
+
+    monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
+    get_settings.cache_clear()
+    original_enqueue = document_ingest_module.enqueue_document_ocr
+    enqueued: list[tuple[str, dict | None]] = []
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+        enqueued.clear()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            stored.status = DocumentStatus.failed
+            await session.commit()
+
+        response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
+
+        assert response.status_code == 200
+        assert enqueued == [
+            (
+                document["id"],
+                {
+                    "api_key": "env-key",
+                    "model": "env-model",
+                    "provider": "openrouter",
+                    "base_url": "https://env.test/v1",
+                    "chunk_limit": 10000,
+                },
+            )
+        ]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue
+        get_settings.cache_clear()
 
 
 async def test_retry_document_ocr_with_partial_extraction_settings_returns_422(

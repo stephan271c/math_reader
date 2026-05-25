@@ -29,7 +29,7 @@ export type BodyUploadProjectDocument = {
     /**
      * Extraction Chunk Limit
      */
-    extraction_chunk_limit?: number;
+    extraction_chunk_limit?: number | null;
     /**
      * Extraction Model
      */
@@ -586,23 +586,23 @@ export type ExtractionPipelineConfig = {
     /**
      * Api Key
      */
-    api_key: string;
+    api_key?: string | null;
     /**
      * Base Url
      */
-    base_url: string;
+    base_url?: string | null;
     /**
      * Chunk Limit
      */
-    chunk_limit?: number;
+    chunk_limit?: number | null;
     /**
      * Model
      */
-    model: string;
+    model?: string | null;
     /**
      * Provider
      */
-    provider?: string;
+    provider?: string | null;
 };
 
 /**

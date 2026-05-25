@@ -10,8 +10,8 @@ from app.core.config import get_settings
 from app.db.session import get_session_factory, task_session_factory_context
 from app.documents.enums import DocumentStatus
 from app.documents.repository import update_document_status
+from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
-from doc_processing.retrieval.contracts import RAGChunkingConfig
 
 
 settings = get_settings()
@@ -29,7 +29,7 @@ async def process_document_rag(
         )
         await RAGIndexingService(resolved_session_factory).run_rag_chunking(
             document_id=document_uuid,
-            config=RAGChunkingConfig(),
+            config=app_rag_chunking_config(settings),
         )
     except Exception:
         await update_document_status(

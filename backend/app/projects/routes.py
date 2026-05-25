@@ -9,10 +9,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.core.config import get_settings
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.documents.schemas import DocumentRead
-from app.ingestion.schemas import ExtractionPipelineConfig
+from app.ingestion.schemas import (
+    ExtractionPipelineConfig,
+    ResolvedExtractionPipelineConfig,
+    resolve_extraction_pipeline_config,
+)
 from app.projects.schemas import (
     LinkExistingDocumentsRequest,
     ProjectCreate,
@@ -37,29 +42,43 @@ def _extraction_config_from_form(
     model: str | None,
     provider: str | None,
     base_url: str | None,
-    chunk_limit: int,
+    chunk_limit: int | None,
 ) -> ExtractionPipelineConfig | None:
     normalized_api_key = _blank_to_none(api_key)
     normalized_model = _blank_to_none(model)
     normalized_provider = _blank_to_none(provider)
     normalized_base_url = _blank_to_none(base_url)
-    if (
-        normalized_api_key is None
-        and normalized_model is None
-        and normalized_provider is None
-        and normalized_base_url is None
+    if all(
+        value is None
+        for value in (
+            normalized_api_key,
+            normalized_model,
+            normalized_provider,
+            normalized_base_url,
+            chunk_limit,
+        )
     ):
         return None
-    config_kwargs = {
+    config_kwargs: dict[str, object] = {
         "api_key": normalized_api_key,
         "model": normalized_model,
         "base_url": normalized_base_url,
-        "chunk_limit": chunk_limit,
     }
+    if chunk_limit is not None:
+        config_kwargs["chunk_limit"] = chunk_limit
     if normalized_provider is not None:
         config_kwargs["provider"] = normalized_provider
     try:
         return ExtractionPipelineConfig(**config_kwargs)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+
+def _resolve_extraction_config(
+    config: ExtractionPipelineConfig | None,
+) -> ResolvedExtractionPipelineConfig | None:
+    try:
+        return resolve_extraction_pipeline_config(config, settings=get_settings())
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
 
@@ -200,7 +219,7 @@ async def upload_project_document(
     extraction_model: str | None = Form(default=None),
     extraction_provider: str | None = Form(default=None),
     extraction_base_url: str | None = Form(default=None),
-    extraction_chunk_limit: int = Form(default=10_000),
+    extraction_chunk_limit: int | None = Form(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
     repository = ProjectsRepository(session)
@@ -214,12 +233,14 @@ async def upload_project_document(
         project_id=project_id,
         upload=file,
         title=title,
-        extraction_config=_extraction_config_from_form(
-            api_key=extraction_api_key,
-            model=extraction_model,
-            provider=extraction_provider,
-            base_url=extraction_base_url,
-            chunk_limit=extraction_chunk_limit,
+        extraction_config=_resolve_extraction_config(
+            _extraction_config_from_form(
+                api_key=extraction_api_key,
+                model=extraction_model,
+                provider=extraction_provider,
+                base_url=extraction_base_url,
+                chunk_limit=extraction_chunk_limit,
+            )
         ),
     )
     return await _serialize_document(session, document.id)

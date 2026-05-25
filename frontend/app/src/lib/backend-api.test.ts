@@ -81,7 +81,7 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       body.get("extraction_base_url"),
       "https://openrouter.ai/api/v1",
     );
-    assert.equal(body.get("extraction_chunk_limit"), "10000");
+    assert.equal(body.get("extraction_chunk_limit"), null);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -101,6 +101,36 @@ test("uploadProjectDocument omits incomplete extraction settings", async () => {
       apiKey: "frontend-key",
       model: "openrouter/owl-alpha",
       provider: "openrouter",
+      baseUrl: "",
+    });
+
+    assert.equal(calls.length, 1);
+    const body = calls[0].formData;
+    assert.ok(body instanceof FormData);
+    assert.equal(body.get("extraction_api_key"), null);
+    assert.equal(body.get("extraction_model"), null);
+    assert.equal(body.get("extraction_provider"), null);
+    assert.equal(body.get("extraction_base_url"), null);
+    assert.equal(body.get("extraction_chunk_limit"), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("uploadProjectDocument omits blank extraction settings", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+  };
+
+  try {
+    const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
+    await uploadProjectDocument("http://api.test", "project-1", file, "Paper", {
+      apiKey: "",
+      model: "",
+      provider: "",
       baseUrl: "",
     });
 
@@ -143,7 +173,6 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
       model: "openrouter/owl-alpha",
       provider: "openrouter",
       base_url: "https://openrouter.ai/api/v1",
-      chunk_limit: 10000,
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -174,7 +203,7 @@ test("retryDocumentOcr omits incomplete extraction settings", async () => {
   }
 });
 
-test("retryDocumentOcr omits extraction settings without provider", async () => {
+test("retryDocumentOcr defaults omitted provider to openai", async () => {
   const calls: FetchCall[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
@@ -191,8 +220,12 @@ test("retryDocumentOcr omits extraction settings without provider", async () => 
     });
 
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].bodyText, "");
-    assert.equal(calls[0].contentType, "");
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
+      api_key: "frontend-key",
+      model: "openrouter/owl-alpha",
+      provider: "openai",
+      base_url: "https://openrouter.ai/api/v1",
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }

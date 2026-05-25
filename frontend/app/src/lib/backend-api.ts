@@ -48,8 +48,6 @@ export type ResolvedSelection = Omit<
   source_offsets: { start: number | null; end: number | null };
 };
 
-const DEFAULT_EXTRACTION_CHUNK_LIMIT = 10_000;
-
 function completeExtractionSettings(
   settings?: ExtractionPipelineSettings,
 ): ExtractionPipelineConfig | undefined {
@@ -58,18 +56,21 @@ function completeExtractionSettings(
   }
   const api_key = settings.apiKey.trim();
   const model = settings.model.trim();
-  const provider = settings.provider.trim();
+  const provider = settings.provider.trim() || "openai";
   const base_url = settings.baseUrl.trim();
-  if (!api_key || !model || !provider || !base_url) {
+  if (!api_key || !model || !base_url) {
     return undefined;
   }
-  return {
+  const payload: ExtractionPipelineConfig = {
     api_key,
     model,
     provider,
     base_url,
-    chunk_limit: settings.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT,
   };
+  if (settings.chunkLimit !== undefined) {
+    payload.chunk_limit = settings.chunkLimit;
+  }
+  return payload;
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -167,11 +168,21 @@ export async function uploadProjectDocument(
         ...(title ? { title } : {}),
         ...(extractionPayload
           ? {
-              extraction_api_key: extractionPayload.api_key,
-              extraction_model: extractionPayload.model,
-              extraction_provider: extractionPayload.provider,
-              extraction_base_url: extractionPayload.base_url,
-              extraction_chunk_limit: extractionPayload.chunk_limit,
+              ...(extractionPayload.api_key
+                ? { extraction_api_key: extractionPayload.api_key }
+                : {}),
+              ...(extractionPayload.model
+                ? { extraction_model: extractionPayload.model }
+                : {}),
+              ...(extractionPayload.provider
+                ? { extraction_provider: extractionPayload.provider }
+                : {}),
+              ...(extractionPayload.base_url
+                ? { extraction_base_url: extractionPayload.base_url }
+                : {}),
+              ...(extractionPayload.chunk_limit !== undefined
+                ? { extraction_chunk_limit: extractionPayload.chunk_limit }
+                : {}),
             }
           : {}),
       },

@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.core.config import Settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag import reindex
@@ -32,12 +33,25 @@ async def test_reindex_document_id_runs_inline_indexing(monkeypatch) -> None:
             calls.append((document_id, config))
 
     monkeypatch.setattr(reindex, "RAGIndexingService", _FakeService)
+    monkeypatch.setattr(
+        reindex,
+        "get_settings",
+        lambda: Settings(
+            _env_file=None,
+            app_rag_model="app-rag",
+            app_rag_chunk_max_chars=5_000,
+            app_rag_min_chunk_chars=1_250,
+        ),
+    )
     args = reindex.build_parser().parse_args(["--document-id", str(document_id)])
 
     exit_code = await reindex.run(args, session_factory=object())
 
     assert exit_code == 0
     assert [call[0] for call in calls] == [document_id]
+    assert calls[0][1].model == "app-rag"
+    assert calls[0][1].max_chars == 5_000
+    assert calls[0][1].min_chunk_chars == 1_250
 
 
 async def test_reindex_all_indexable_enqueue_filters_documents(

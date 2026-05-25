@@ -13,7 +13,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.repository import update_document_status
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
-from app.ingestion.schemas import ExtractionPipelineConfig
+from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.statements import StatementExtractionService
 from app.rag.tasks import enqueue_document_rag
 from doc_processing.extraction.contracts import (
@@ -72,13 +72,13 @@ def enqueue_document_ocr(
 
 def _normalize_extraction_config(
     config: dict[str, Any] | None,
-) -> ExtractionPipelineConfig:
+) -> ResolvedExtractionPipelineConfig:
     payload = config or {}
-    return ExtractionPipelineConfig.model_validate(payload)
+    return ResolvedExtractionPipelineConfig.model_validate(payload)
 
 
 def _build_statement_pipeline_config(
-    config: ExtractionPipelineConfig,
+    config: ResolvedExtractionPipelineConfig,
 ) -> StatementPipelineContractConfig:
     statement_config = StatementPipelineContractConfig(
         extraction_chunk_limit=config.chunk_limit
@@ -89,9 +89,9 @@ def _build_statement_pipeline_config(
         base_url=config.base_url,
         custom_llm_provider=config.provider,
         model=config.model,
-        concurrency=1,
-        delay_seconds=0,
-        delay_after_request=0,
+        concurrency=settings.app_extraction_concurrency,
+        delay_seconds=settings.app_extraction_delay_seconds,
+        delay_after_request=settings.app_extraction_delay_after_request,
     )
     return statement_config
 

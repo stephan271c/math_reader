@@ -12,9 +12,12 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.core.config import get_settings
 from app.documents.repository import DocumentsRepository
 from app.documents.schemas import (
     DocumentAnnotationMetadata,
@@ -28,7 +31,10 @@ from app.documents.schemas import (
 )
 from app.documents.selection_resolution import SelectionResolutionService
 from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
-from app.ingestion.schemas import ExtractionPipelineConfig
+from app.ingestion.schemas import (
+    ExtractionPipelineConfig,
+    resolve_extraction_pipeline_config,
+)
 from app.statement_index.context import statement_context
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
@@ -365,9 +371,17 @@ async def retry_document_ocr(
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
     try:
+        resolved_extraction_config = resolve_extraction_pipeline_config(
+            extraction_config,
+            settings=get_settings(),
+        )
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+    try:
         document = await DocumentIngestService(session).retry_ocr(
             document_id,
-            extraction_config=extraction_config,
+            extraction_config=resolved_extraction_config,
         )
     except ValueError as exc:
         raise HTTPException(

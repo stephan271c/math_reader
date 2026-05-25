@@ -40,9 +40,15 @@
             "title": "Extraction Base Url"
           },
           "extraction_chunk_limit": {
-            "default": 10000,
-            "title": "Extraction Chunk Limit",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Chunk Limit"
           },
           "extraction_model": {
             "anyOf": [
@@ -1221,38 +1227,66 @@
       "ExtractionPipelineConfig": {
         "properties": {
           "api_key": {
-            "minLength": 1,
-            "title": "Api Key",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
           },
           "base_url": {
-            "minLength": 1,
-            "title": "Base Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
           },
           "chunk_limit": {
-            "default": 10000,
-            "minimum": 1.0,
-            "title": "Chunk Limit",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Limit"
           },
           "model": {
-            "minLength": 1,
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "provider": {
-            "default": "openai",
-            "minLength": 1,
-            "title": "Provider",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
           }
         },
-        "required": [
-          "api_key",
-          "model",
-          "base_url"
-        ],
         "title": "ExtractionPipelineConfig",
         "type": "object"
       },

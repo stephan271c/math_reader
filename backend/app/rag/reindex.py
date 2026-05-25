@@ -8,12 +8,13 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.documents.models import Document, DocumentArtifact
+from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
 from app.rag.tasks import enqueue_document_rag
 from app.statement_index.models import DocumentStatement
-from doc_processing.retrieval.contracts import RAGChunkingConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -72,10 +73,11 @@ async def reindex_documents(
         return len(document_ids)
 
     service = RAGIndexingService(session_factory)
+    config = app_rag_chunking_config(get_settings())
     for document_id in document_ids:
         await service.run_rag_chunking(
             document_id=document_id,
-            config=RAGChunkingConfig(),
+            config=config,
         )
     return len(document_ids)
 

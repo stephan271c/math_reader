@@ -220,7 +220,9 @@ def test_process_document_statements_task_uses_task_scoped_session_factory(
     extraction_config = {
         "api_key": "frontend-key",
         "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
         "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
     }
     first_document_id = uuid4()
     second_document_id = uuid4()
@@ -301,6 +303,9 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
             captured["model"] = config.extraction.model
             captured["custom_llm_provider"] = config.extraction.custom_llm_provider
             captured["base_url"] = config.extraction.base_url
+            captured["concurrency"] = config.extraction.concurrency
+            captured["delay_seconds"] = config.extraction.delay_seconds
+            captured["delay_after_request"] = config.extraction.delay_after_request
             async with self.session_factory() as session:
                 document = await session.get(Document, document_id)
                 assert document is not None
@@ -338,6 +343,9 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     assert captured["model"] == "openrouter/owl-alpha"
     assert captured["custom_llm_provider"] == "openrouter"
     assert captured["base_url"] == "https://openrouter.ai/api/v1"
+    assert captured["concurrency"] == 1
+    assert captured["delay_seconds"] == 0.0
+    assert captured["delay_after_request"] == 0.0
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
     assert captured["queued_document_id"] == document_id
 
@@ -380,7 +388,9 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     extraction_config = {
         "api_key": "frontend-key",
         "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
         "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
     }
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(str(document_id), extraction_config)
@@ -430,7 +440,9 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
     extraction_config = {
         "api_key": "frontend-key",
         "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
         "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
     }
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(str(document_id), extraction_config)
@@ -546,6 +558,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
     extraction_config = {
         "api_key": "frontend-key",
         "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
         "base_url": "https://openrouter.ai/api/v1",
         "chunk_limit": 10000,
     }
@@ -605,6 +618,9 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 assert document is not None
                 captured["document_id"] = document_id
                 captured["config_type"] = type(config).__name__
+                captured["config_model"] = config.model
+                captured["config_max_chars"] = config.max_chars
+                captured["config_min_chunk_chars"] = config.min_chunk_chars
                 captured["status_when_service_called"] = document.status
                 retrieval_results = await RetrievalService(session).retrieve(
                     query="old chunk",
@@ -627,6 +643,9 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
     assert captured == {
         "document_id": document_id,
         "config_type": "RAGChunkingConfig",
+        "config_model": "GLM-5",
+        "config_max_chars": 4000,
+        "config_min_chunk_chars": 1000,
         "status_when_service_called": DocumentStatus.indexing_pending,
         "retrieved_chunk_ids": ["chunk_001"],
     }

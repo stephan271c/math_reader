@@ -14,7 +14,7 @@ from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
-from app.ingestion.schemas import ExtractionPipelineConfig
+from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.tasks import enqueue_document_ocr
 
 
@@ -43,7 +43,7 @@ class DocumentIngestService:
         project_id: UUID,
         upload: UploadFile,
         title: str | None = None,
-        extraction_config: ExtractionPipelineConfig | None = None,
+        extraction_config: ResolvedExtractionPipelineConfig | None = None,
     ) -> Document:
         payload = await upload.read()
         checksum = hashlib.sha256(payload).hexdigest()
@@ -78,7 +78,7 @@ class DocumentIngestService:
         self,
         document_id: UUID,
         *,
-        extraction_config: ExtractionPipelineConfig | None = None,
+        extraction_config: ResolvedExtractionPipelineConfig | None = None,
         raise_on_failure: bool = True,
     ) -> bool:
         try:
@@ -103,7 +103,7 @@ class DocumentIngestService:
         self,
         document_id: UUID,
         *,
-        extraction_config: ExtractionPipelineConfig | None = None,
+        extraction_config: ResolvedExtractionPipelineConfig | None = None,
     ) -> Document:
         document = await self.documents.get_for_pdf_read(document_id)
         if document is None:
