@@ -76,6 +76,8 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "artifact_version",
         "resolved_statements_json",
     }.isdisjoint(artifact_columns)
+    document_columns = {column["name"] for column in inspector.get_columns("documents")}
+    assert "processing_progress_json" in document_columns
     project_document_unique_constraints = {
         constraint["name"]
         for constraint in inspector.get_unique_constraints("project_documents")

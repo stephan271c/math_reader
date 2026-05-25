@@ -215,6 +215,74 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         )
 
 
+async def test_document_pipeline_service_reports_and_clears_statement_progress(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+    )
+    observed_progress: list[dict | None] = []
+
+    async def capture_progress() -> None:
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            assert document is not None
+            observed_progress.append(document.processing_progress_json)
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        progress_callback = kwargs["progress_callback"]
+        await progress_callback(0, 3)
+        await capture_progress()
+        await progress_callback(2, 3)
+        await capture_progress()
+        return {
+            "chunking": {"chunk_count": 3},
+            "extraction": {"processed": 2},
+            "enrichment": {"statements_total": 1},
+            "resolved_statements": {
+                "statements": [{"index": 0, "statement": "Statement text."}],
+                "summary": {},
+            },
+        }
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+
+    await StatementExtractionService(session_factory).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    assert observed_progress == [
+        {
+            "phase": "statement_extraction",
+            "completed": 0,
+            "total": 3,
+            "unit": "parts",
+            "message": None,
+        },
+        {
+            "phase": "statement_extraction",
+            "completed": 2,
+            "total": 3,
+            "unit": "parts",
+            "message": None,
+        },
+    ]
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.chunks_pending
+        assert document.processing_progress_json is None
+
+
 async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
     session_factory,
     monkeypatch,

@@ -72,6 +72,21 @@ async def update_document_status(
         await session.commit()
 
 
+def statement_extraction_progress(
+    *,
+    completed: int,
+    total: int | None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "phase": "statement_extraction",
+        "completed": max(0, completed),
+        "total": total if total is None else max(0, total),
+        "unit": "parts",
+        "message": message,
+    }
+
+
 class DocumentsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -140,6 +155,22 @@ class DocumentsRepository:
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
         document.status = status
+        if status != DocumentStatus.statement_failed:
+            document.processing_progress_json = None
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
+
+    async def update_processing_progress(
+        self,
+        *,
+        document_id: UUID,
+        progress: dict[str, Any] | None,
+    ) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+        document.processing_progress_json = progress
         await self.session.flush()
         await self.session.refresh(document)
         return document
@@ -162,6 +193,7 @@ class DocumentsRepository:
         artifact.rag_manifest_json = None
         set_artifact_source_hashes(artifact)
         document.status = status
+        document.processing_progress_json = None
         await StatementIndexRepository(self.session).delete_for_document(
             document_id=document_id
         )
@@ -329,6 +361,7 @@ class DocumentsRepository:
             ocr_markdown=artifact.ocr_markdown,
         )
         document.status = status
+        document.processing_progress_json = None
         await self.session.flush()
         await self.session.refresh(document)
         return document

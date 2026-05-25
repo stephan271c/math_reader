@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.enums import DocumentStatus
-from app.documents.repository import DocumentsRepository
+from app.documents.repository import DocumentsRepository, statement_extraction_progress
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
@@ -35,15 +35,32 @@ class StatementExtractionService:
                 raise ValueError(
                     f"Document {document_id} does not have OCR blocks available."
                 )
+            ocr_markdown = document.artifact.ocr_markdown
+            ocr_blocks_json = document.artifact.ocr_blocks_json
+            source_pdf = document.artifact.source_pdf
 
-            result = await run_statement_pipeline_async(
-                document_id=str(document_id),
-                markdown_text=document.artifact.ocr_markdown,
-                ocr_blocks=document.artifact.ocr_blocks_json,
-                source_pdf=document.artifact.source_pdf,
-                config=config,
-                extraction_payloads=extraction_payloads,
-            )
+        async def report_progress(completed: int, total: int) -> None:
+            async with self.session_factory() as progress_session:
+                await DocumentsRepository(progress_session).update_processing_progress(
+                    document_id=document_id,
+                    progress=statement_extraction_progress(
+                        completed=completed,
+                        total=total,
+                    ),
+                )
+                await progress_session.commit()
+
+        result = await run_statement_pipeline_async(
+            document_id=str(document_id),
+            markdown_text=ocr_markdown,
+            ocr_blocks=ocr_blocks_json,
+            source_pdf=source_pdf,
+            config=config,
+            extraction_payloads=extraction_payloads,
+            progress_callback=report_progress,
+        )
+        async with self.session_factory() as session:
+            repository = DocumentsRepository(session)
             result = dict(result)
             result["resolved_statements"] = sanitize_resolved_statements_for_app(
                 result["resolved_statements"]

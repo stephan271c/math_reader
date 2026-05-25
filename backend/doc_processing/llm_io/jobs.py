@@ -3,11 +3,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+import inspect
+import logging
 from pathlib import Path
 from typing import Generic, TypeVar
 
 InputT = TypeVar("InputT")
 ResultT = TypeVar("ResultT")
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +66,35 @@ async def _run_llm_job(
         return LLMJobResult(item=item, value=value, error=None)
 
 
+async def _run_llm_job_and_notify(
+    *,
+    item: InputT,
+    worker: Callable[[], Awaitable[ResultT]],
+    semaphore: asyncio.Semaphore,
+    delay_after_success: float = 0,
+    stop_requested: Callable[[], bool] | None = None,
+    stop_error: str = "Shutdown requested",
+    on_result: Callable[[LLMJobResult[InputT, ResultT]], Awaitable[None] | None]
+    | None = None,
+) -> LLMJobResult[InputT, ResultT]:
+    result = await _run_llm_job(
+        item=item,
+        worker=worker,
+        semaphore=semaphore,
+        delay_after_success=delay_after_success,
+        stop_requested=stop_requested,
+        stop_error=stop_error,
+    )
+    if on_result is not None:
+        try:
+            maybe_awaitable = on_result(result)
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+        except Exception:  # noqa: BLE001
+            logger.exception("LLM job result callback failed.")
+    return result
+
+
 async def run_llm_jobs(
     items: Sequence[InputT],
     worker: Callable[[InputT, int, int], Awaitable[ResultT]],
@@ -71,6 +104,8 @@ async def run_llm_jobs(
     delay_after_success: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
+    on_result: Callable[[LLMJobResult[InputT, ResultT]], Awaitable[None] | None]
+    | None = None,
 ) -> list[LLMJobResult[InputT, ResultT]]:
     semaphore = asyncio.Semaphore(max(1, concurrency))
     tasks: list[asyncio.Task[LLMJobResult[InputT, ResultT]]] = []
@@ -82,7 +117,7 @@ async def run_llm_jobs(
 
         tasks.append(
             asyncio.create_task(
-                _run_llm_job(
+                _run_llm_job_and_notify(
                     item=item,
                     worker=lambda item=item, position=position: worker(
                         item, position, total
@@ -91,6 +126,7 @@ async def run_llm_jobs(
                     delay_after_success=delay_after_success,
                     stop_requested=stop_requested,
                     stop_error=stop_error,
+                    on_result=on_result,
                 )
             )
         )

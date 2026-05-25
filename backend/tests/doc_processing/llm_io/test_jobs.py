@@ -98,6 +98,50 @@ async def test_run_llm_jobs_returns_structured_exception_results() -> None:
     assert not results[1].succeeded
 
 
+async def test_run_llm_jobs_notifies_when_each_job_finishes() -> None:
+    notifications: list[tuple[int, bool]] = []
+
+    async def worker(item: int, _idx: int, _total: int) -> int:
+        await asyncio.sleep(0)
+        return item * 10
+
+    async def on_result(result) -> None:
+        notifications.append((result.item, result.succeeded))
+
+    results = await run_llm_jobs(
+        [1, 2, 3],
+        worker,
+        concurrency=2,
+        on_result=on_result,
+    )
+
+    assert [result.value for result in results] == [10, 20, 30]
+    assert sorted(notifications) == [(1, True), (2, True), (3, True)]
+
+
+async def test_run_llm_jobs_ignores_result_callback_failures() -> None:
+    calls: list[int] = []
+
+    async def worker(item: int, _idx: int, _total: int) -> int:
+        calls.append(item)
+        await asyncio.sleep(0)
+        return item * 10
+
+    async def on_result(_result) -> None:
+        raise RuntimeError("progress backend unavailable")
+
+    results = await run_llm_jobs(
+        [1, 2, 3],
+        worker,
+        concurrency=2,
+        on_result=on_result,
+    )
+
+    assert sorted(calls) == [1, 2, 3]
+    assert [result.value for result in results] == [10, 20, 30]
+    assert all(result.succeeded for result in results)
+
+
 async def test_run_llm_jobs_stops_scheduling_when_requested() -> None:
     calls = 0
 

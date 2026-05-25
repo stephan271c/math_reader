@@ -43,6 +43,14 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=DocumentStatus.uploaded,
         nullable=False,
     )
+    processing_progress_json: Mapped[dict[str, Any] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+    )
+
+    @property
+    def processing_progress(self) -> dict[str, Any] | None:
+        return self.processing_progress_json
 
     artifact: Mapped["DocumentArtifact | None"] = relationship(
         back_populates="document",

@@ -730,6 +730,48 @@ async def test_link_existing_document_into_new_project(
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
 
+async def test_project_document_listing_includes_processing_progress(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        document = Document(
+            title="Processing Document",
+            original_filename="processing.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="1" * 64,
+            status=DocumentStatus.statements_pending,
+            processing_progress_json={
+                "phase": "statement_extraction",
+                "completed": 5,
+                "total": 15,
+                "unit": "parts",
+                "message": None,
+            },
+        )
+        session.add_all([project, document])
+        await session.flush()
+        session.add(ProjectDocument(project_id=project.id, document_id=document.id))
+        await session.commit()
+        project_id = project.id
+        document_id = document.id
+
+    response = await client.get(f"/api/v1/projects/{project_id}/documents")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload[0]["id"] == str(document_id)
+    assert payload[0]["processing_progress"] == {
+        "phase": "statement_extraction",
+        "completed": 5,
+        "total": 15,
+        "unit": "parts",
+        "message": None,
+    }
+
+
 async def test_remove_project_document_unlinks_only_from_target_project(
     client, pdf_bytes: bytes
 ) -> None:

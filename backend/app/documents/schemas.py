@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -69,6 +69,14 @@ class SelectionExpansion(BaseModel):
     expanded_statement_indices: list[int]
 
 
+class DocumentProcessingProgress(BaseModel):
+    phase: Literal["statement_extraction", "indexing", "ocr"]
+    completed: int = Field(ge=0)
+    total: int | None = Field(default=None, ge=0)
+    unit: Literal["parts", "chunks", "pages"]
+    message: str | None = None
+
+
 class ResolvedSelectionResponse(BaseModel):
     document_id: UUID
     text: str
@@ -93,6 +101,7 @@ class DocumentRead(ORMModel):
     file_size: int
     checksum_sha256: str
     status: DocumentStatus
+    processing_progress: DocumentProcessingProgress | None = None
     created_at: datetime
     updated_at: datetime
     project_ids: list[UUID] = Field(default_factory=list)

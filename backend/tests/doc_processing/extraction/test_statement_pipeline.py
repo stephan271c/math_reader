@@ -189,6 +189,32 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     assert theorem["references"][2]["resolution_method"] == "absolute_not_found"
 
 
+async def test_statement_pipeline_ignores_initial_progress_callback_failure() -> None:
+    statement_text = "Theorem 1. Every compact group is bounded."
+    markdown = "\n\n".join(["# Section", statement_text])
+
+    async def progress_callback(_completed: int, _total: int) -> None:
+        raise RuntimeError("progress backend unavailable")
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks={"pages": [[{"index": 1, "content": statement_text}]]},
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(statement=statement_text),
+                ]
+            }
+        ],
+        progress_callback=progress_callback,
+    )
+
+    assert result["extraction"]["processed"] == 1
+    assert result["resolved_statements"]["statements"][0]["statement"] == statement_text
+
+
 async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     proof_text = "Proof. Choose any compatible metric and take its diameter."

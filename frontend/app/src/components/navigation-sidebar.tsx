@@ -27,6 +27,7 @@ import { usePdfViewer } from "@/providers/PdfViewer";
 import { retryDocumentOcr } from "@/lib/backend-api";
 import {
   documentStatusLabel,
+  documentStatusLabelForDocument,
   isDocumentRetryableFailure,
 } from "@/lib/document-status";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
@@ -384,6 +385,11 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                   viewerDocument?.status === "error"
                     ? viewerDocument.status
                     : document.status;
+                const statusLabel =
+                  viewerDocument?.status === "loading" ||
+                  viewerDocument?.status === "error"
+                    ? documentStatusLabel(displayStatus)
+                    : documentStatusLabelForDocument(document);
                 const retryingOcr = retryingOcrIds.has(document.id);
 
                 return (
@@ -402,7 +408,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                           {document.title}
                         </p>
                         <p className="mt-1 text-xs uppercase tracking-[0.16em] text-slate-500">
-                          {documentStatusLabel(displayStatus)}
+                          {statusLabel}
                         </p>
                         {viewerDocument?.error && (
                           <p className="mt-2 text-xs text-rose-600">

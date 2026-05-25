@@ -389,6 +389,62 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         assert document.status == DocumentStatus.statement_failed
 
 
+async def test_process_document_statements_task_preserves_failed_statement_progress(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+
+    class _FailingService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_statement_extraction(
+            self, *, document_id: UUID, config, extraction_payloads=None
+        ):
+            async with self.session_factory() as session:
+                await DocumentsRepository(session).update_processing_progress(
+                    document_id=document_id,
+                    progress={
+                        "phase": "statement_extraction",
+                        "completed": 5,
+                        "total": 15,
+                        "unit": "parts",
+                        "message": None,
+                    },
+                )
+                await session.commit()
+            raise RuntimeError("statement extraction failed")
+
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tasks.StatementExtractionService", _FailingService
+    )
+
+    extraction_config = {
+        "api_key": "frontend-key",
+        "model": "openrouter/owl-alpha",
+        "base_url": "https://openrouter.ai/api/v1",
+    }
+    with pytest.raises(RuntimeError, match="statement extraction failed"):
+        await process_document_statements(str(document_id), extraction_config)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statement_failed
+        assert document.processing_progress_json == {
+            "phase": "statement_extraction",
+            "completed": 5,
+            "total": 15,
+            "unit": "parts",
+            "message": None,
+        }
+
+
 async def test_process_document_statements_task_marks_failed_on_invalid_config(
     session_factory,
     monkeypatch,

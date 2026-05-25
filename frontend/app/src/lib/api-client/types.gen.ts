@@ -377,6 +377,32 @@ export type DocumentChatAnchorRead = {
 };
 
 /**
+ * DocumentProcessingProgress
+ */
+export type DocumentProcessingProgress = {
+    /**
+     * Completed
+     */
+    completed: number;
+    /**
+     * Message
+     */
+    message?: string | null;
+    /**
+     * Phase
+     */
+    phase: 'statement_extraction' | 'indexing' | 'ocr';
+    /**
+     * Total
+     */
+    total?: number | null;
+    /**
+     * Unit
+     */
+    unit: 'parts' | 'chunks' | 'pages';
+};
+
+/**
  * DocumentRead
  */
 export type DocumentRead = {
@@ -404,6 +430,7 @@ export type DocumentRead = {
      * Original Filename
      */
     original_filename: string;
+    processing_progress?: DocumentProcessingProgress | null;
     /**
      * Project Ids
      */

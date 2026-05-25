@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import logging
 from dataclasses import dataclass
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,8 @@ from doc_processing.layout.document_layout import (
 from .statement_offsets import find_text_span
 
 logger = logging.getLogger(__name__)
+
+ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 
 
 @dataclass(slots=True, frozen=True)
@@ -112,6 +116,8 @@ async def _extract_markdown_chunk(
 async def _run_llm_extraction(
     chunks: list[MarkdownChunk],
     config: ExtractionConfig,
+    *,
+    progress_callback: ProgressCallback | None = None,
 ) -> list[ExtractionPart]:
     prompt_path = Path(config.prompt_file)
     system_prompt = load_prompt_file(prompt_path)
@@ -120,6 +126,19 @@ async def _run_llm_extraction(
         api_key=config.api_key,
         base_url=config.base_url,
     )
+    completed = 0
+    progress_lock = asyncio.Lock()
+
+    async def on_result(result) -> None:
+        nonlocal completed
+        if progress_callback is None or not result.succeeded:
+            return
+        async with progress_lock:
+            completed += 1
+            maybe_awaitable = progress_callback(completed, len(chunks))
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+
     try:
         results = await run_llm_jobs(
             chunks,
@@ -134,6 +153,7 @@ async def _run_llm_extraction(
             concurrency=config.concurrency,
             delay_between_starts=config.delay_seconds,
             delay_after_success=config.delay_after_request,
+            on_result=on_result if progress_callback is not None else None,
         )
     finally:
         await client.close()
@@ -168,6 +188,7 @@ async def _run_extraction_async(
     config: ExtractionConfig,
     *,
     extraction_payloads: list[dict[str, Any]] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[dict[str, Any], list[ExtractionPart]]:
     if extraction_payloads is not None:
         if len(extraction_payloads) != len(chunks):
@@ -200,7 +221,11 @@ async def _run_extraction_async(
     if provider not in {"llm", "litellm", "openrouter"}:
         raise ValueError(f"Unsupported extraction provider: {config.provider}")
 
-    parts = await _run_llm_extraction(chunks, config)
+    parts = await _run_llm_extraction(
+        chunks,
+        config,
+        progress_callback=progress_callback,
+    )
     return (
         {
             "provider": config.provider,
@@ -509,6 +534,7 @@ async def run_statement_pipeline_async(
     source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     chunks = _build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
     chunking = {
@@ -524,11 +550,19 @@ async def run_statement_pipeline_async(
             for chunk in chunks
         ],
     }
+    if progress_callback is not None:
+        try:
+            maybe_awaitable = progress_callback(0, len(chunks))
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+        except Exception:  # noqa: BLE001
+            logger.exception("Statement extraction progress callback failed.")
 
     extraction, parts = await _run_extraction_async(
         chunks,
         config.extraction,
         extraction_payloads=extraction_payloads,
+        progress_callback=progress_callback,
     )
     resolved_statements, enrichment = _run_enrichment(
         document_id=document_id,
@@ -554,6 +588,7 @@ def run_statement_pipeline(
     source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -563,5 +598,6 @@ def run_statement_pipeline(
             source_pdf=source_pdf,
             config=config,
             extraction_payloads=extraction_payloads,
+            progress_callback=progress_callback,
         )
     )

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   documentStatusLabel,
+  documentStatusLabelForDocument,
   isDocumentProcessing,
   isDocumentRetryableFailure,
 } from "./document-status";
@@ -46,4 +47,76 @@ test("documentStatusLabel renders document statuses for readers", () => {
   );
   assert.equal(documentStatusLabel("indexing_failed"), "Indexing failed");
   assert.equal(documentStatusLabel("uploaded"), "uploaded");
+});
+
+test("documentStatusLabelForDocument renders statement extraction progress", () => {
+  assert.equal(
+    documentStatusLabelForDocument({
+      status: "statements_pending",
+      processing_progress: {
+        phase: "statement_extraction",
+        completed: 0,
+        total: 15,
+        unit: "parts",
+        message: null,
+      },
+    }),
+    "Extracting statements 0/15 parts",
+  );
+  assert.equal(
+    documentStatusLabelForDocument({
+      status: "statements_pending",
+      processing_progress: {
+        phase: "statement_extraction",
+        completed: 5,
+        total: 15,
+        unit: "parts",
+        message: null,
+      },
+    }),
+    "Extracting statements 5/15 parts",
+  );
+});
+
+test("documentStatusLabelForDocument renders missing and failed progress", () => {
+  assert.equal(
+    documentStatusLabelForDocument({
+      status: "statements_pending",
+      processing_progress: null,
+    }),
+    "Preparing statement extraction",
+  );
+  assert.equal(
+    documentStatusLabelForDocument({
+      status: "statements_pending",
+      processing_progress: {
+        phase: "statement_extraction",
+        completed: 5,
+        total: null,
+        unit: "parts",
+        message: null,
+      },
+    }),
+    "Preparing statement extraction",
+  );
+  assert.equal(
+    documentStatusLabelForDocument({
+      status: "statement_failed",
+      processing_progress: {
+        phase: "statement_extraction",
+        completed: 5,
+        total: 15,
+        unit: "parts",
+        message: null,
+      },
+    }),
+    "Statement extraction failed after 5/15 parts",
+  );
+  assert.equal(
+    documentStatusLabelForDocument({
+      status: "indexed",
+      processing_progress: null,
+    }),
+    "Ready",
+  );
 });

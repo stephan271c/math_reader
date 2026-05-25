@@ -90,6 +90,7 @@ class RAGRepository:
             embeddings=embeddings,
         )
         document.status = status
+        document.processing_progress_json = None
         await self.session.flush()
         await self.session.refresh(document)
         return document

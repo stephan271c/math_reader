@@ -795,6 +795,63 @@
         "title": "DocumentChatAnchorRead",
         "type": "object"
       },
+      "DocumentProcessingProgress": {
+        "properties": {
+          "completed": {
+            "minimum": 0.0,
+            "title": "Completed",
+            "type": "integer"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "phase": {
+            "enum": [
+              "statement_extraction",
+              "indexing",
+              "ocr"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "unit": {
+            "enum": [
+              "parts",
+              "chunks",
+              "pages"
+            ],
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "completed",
+          "unit"
+        ],
+        "title": "DocumentProcessingProgress",
+        "type": "object"
+      },
       "DocumentRead": {
         "properties": {
           "checksum_sha256": {
@@ -829,6 +886,16 @@
           "original_filename": {
             "title": "Original Filename",
             "type": "string"
+          },
+          "processing_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentProcessingProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "project_ids": {
             "items": {

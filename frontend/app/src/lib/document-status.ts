@@ -1,5 +1,9 @@
 import { type DocumentRead } from "./backend-api";
 
+type DocumentProcessingProgress = NonNullable<
+  DocumentRead["processing_progress"]
+>;
+
 export function isDocumentRetryableFailure(
   document: Pick<DocumentRead, "status">,
 ): boolean {
@@ -46,4 +50,41 @@ export function documentStatusLabel(status: string): string {
     default:
       return status;
   }
+}
+
+function isStatementExtractionProgress(
+  progress: DocumentProcessingProgress | null | undefined,
+): progress is DocumentProcessingProgress {
+  return progress?.phase === "statement_extraction";
+}
+
+function formatCompletedTotal(progress: DocumentProcessingProgress): string {
+  return `${progress.completed}/${progress.total} ${progress.unit}`;
+}
+
+export function documentStatusLabelForDocument(
+  document: Pick<DocumentRead, "status" | "processing_progress">,
+): string {
+  if (document.status === "statements_pending") {
+    const progress = document.processing_progress;
+    if (
+      isStatementExtractionProgress(progress) &&
+      typeof progress.total === "number"
+    ) {
+      return `Extracting statements ${formatCompletedTotal(progress)}`;
+    }
+    return "Preparing statement extraction";
+  }
+
+  if (document.status === "statement_failed") {
+    const progress = document.processing_progress;
+    if (
+      isStatementExtractionProgress(progress) &&
+      typeof progress.total === "number"
+    ) {
+      return `Statement extraction failed after ${formatCompletedTotal(progress)}`;
+    }
+  }
+
+  return documentStatusLabel(document.status);
 }
