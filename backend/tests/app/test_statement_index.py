@@ -485,6 +485,328 @@ async def test_statement_index_replacement_is_idempotent_and_dedupes_label_resul
         assert [item.statement_index for item in by_label] == [0]
 
 
+async def test_statement_search_exact_lookup_normalization_typos_and_links(
+    session_factory,
+) -> None:
+    first_document_id = uuid4()
+    second_document_id = uuid4()
+    other_document_id = uuid4()
+
+    async with session_factory() as session:
+        first_document = Document(
+            id=first_document_id,
+            title="Alpha Notes",
+            original_filename="alpha.pdf",
+            content_type="application/pdf",
+            file_size=15,
+            checksum_sha256="b" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        second_document = Document(
+            id=second_document_id,
+            title="Beta Notes",
+            original_filename="beta.pdf",
+            content_type="application/pdf",
+            file_size=15,
+            checksum_sha256="c" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        other_document = Document(
+            id=other_document_id,
+            title="Other Notes",
+            original_filename="other.pdf",
+            content_type="application/pdf",
+            file_size=15,
+            checksum_sha256="d" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add_all([first_document, second_document, other_document])
+        await session.flush()
+        session.add_all(
+            [
+                DocumentArtifact(
+                    document_id=first_document_id,
+                    ocr_markdown="Lemma 1. Compactness.\nTheorem 2. Spectral gap.",
+                    ocr_blocks_json={"pages": []},
+                ),
+                DocumentArtifact(
+                    document_id=second_document_id,
+                    ocr_markdown="Theorem 2. Duplicate statement.",
+                    ocr_blocks_json={"pages": []},
+                ),
+                DocumentArtifact(
+                    document_id=other_document_id,
+                    ocr_markdown="Theorem 2. Cross project spectral result.",
+                    ocr_blocks_json={"pages": []},
+                ),
+            ]
+        )
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=first_document_id,
+            resolved_statements_json={
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1. Compactness estimate.",
+                        "proof": "Proof of compactness.",
+                        "markdown_start_offset": 0,
+                        "markdown_end_offset": 21,
+                        "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                        "line_regions": [{"page": 0, "line_index": 1}],
+                        "references": [],
+                    },
+                    {
+                        "index": 1,
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "system_number": "II",
+                        "statement": "Theorem 2. Spectral gap follows.",
+                        "proof": "Proof uses compactness from Lemma 1.",
+                        "proof_markdown_start_offset": 22,
+                        "proof_markdown_end_offset": 48,
+                        "proof_pdf_regions": [
+                            {"page_index": 1, "bbox_2d": [2, 3, 4, 5]}
+                        ],
+                        "proof_line_regions": [
+                            {"page_index": 1, "global_line_index": 3}
+                        ],
+                        "equations": ["2.1"],
+                        "references": [{"resolved_index": 0}],
+                    },
+                    {
+                        "index": 2,
+                        "type": "Corollary",
+                        "author_label": "3",
+                        "statement": "Corollary 3. Uses Theorem 2.",
+                        "references": [{"resolved_index": 1}],
+                    },
+                    {
+                        "index": 3,
+                        "type": "Proposition",
+                        "author_label": "4",
+                        "statement": "Proposition 4. Long type typo target.",
+                    },
+                    {
+                        "index": 4,
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "statement": "Theorem 1. Parent theorem.",
+                    },
+                    {
+                        "index": 5,
+                        "type": "Theorem",
+                        "author_label": "1(i)",
+                        "statement": "Theorem 1(i). Subitem theorem.",
+                    },
+                ]
+            },
+        )
+        await repository.replace_for_document(
+            document_id=second_document_id,
+            resolved_statements_json={
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "statement": "Theorem 2. Duplicate project result.",
+                    }
+                ]
+            },
+        )
+        await repository.replace_for_document(
+            document_id=other_document_id,
+            resolved_statements_json={
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "statement": "Theorem 2. Other project spectral result.",
+                    }
+                ]
+            },
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        exact = await service.search_document_statement(
+            document_id=first_document_id,
+            query="THEOREM 2",
+        )
+        whitespace_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query=" theorem   2. ",
+        )
+        typo_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="theorm 2",
+        )
+        lemma_typo_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="lema 1",
+        )
+        long_type_typo_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="proposiion 4",
+        )
+        parent_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="Theorem 1",
+        )
+        subitem_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="Theorem 1(i)",
+        )
+        filtered = await service.search_document_statement(
+            document_id=second_document_id,
+            query="Theorem 2",
+        )
+        missing_label = await service.search_document_statement(
+            document_id=first_document_id,
+            query="Theorem 9",
+        )
+        missing_type = await service.search_document_statement(
+            document_id=first_document_id,
+            query="2",
+        )
+        unrecognized_type = await service.search_document_statement(
+            document_id=first_document_id,
+            query="there 2",
+        )
+        first_character_mismatch = await service.search_document_statement(
+            document_id=first_document_id,
+            query="xheorem 2",
+        )
+        excessive_distance = await service.search_document_statement(
+            document_id=first_document_id,
+            query="thexxm 2",
+        )
+        other_document_result = await service.search_document_statement(
+            document_id=other_document_id,
+            query="Theorem 2",
+        )
+
+    assert exact is not None
+    assert (exact["document_title"], exact["statement_index"]) == ("Alpha Notes", 1)
+    assert exact["citation_id"] == f"{first_document_id}:statement:1"
+    assert exact["statement"] == "Theorem 2. Spectral gap follows."
+    assert exact["proof"] == "Proof uses compactness from Lemma 1."
+    assert exact["proof_page_indices"] == [1]
+    assert exact["proof_pdf_regions"] == [
+        {"page_index": 1, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
+    ]
+    assert exact["equations"] == ["2.1"]
+    assert exact["references"] == [
+        {
+            "document_id": str(first_document_id),
+            "statement_index": 0,
+            "citation_id": f"{first_document_id}:statement:0",
+            "name": "Lemma 1",
+            "statement_type": "Lemma",
+            "author_label": "1",
+            "system_number": None,
+        }
+    ]
+    assert exact["used_by"] == [
+        {
+            "document_id": str(first_document_id),
+            "statement_index": 2,
+            "citation_id": f"{first_document_id}:statement:2",
+            "name": "Corollary 3",
+            "statement_type": "Corollary",
+            "author_label": "3",
+            "system_number": None,
+        }
+    ]
+    assert exact["matched_fields"] == ["label"]
+    assert whitespace_result is not None
+    assert (
+        whitespace_result["document_title"],
+        whitespace_result["statement_index"],
+    ) == (
+        "Alpha Notes",
+        1,
+    )
+    assert typo_result is not None
+    assert (typo_result["document_title"], typo_result["statement_index"]) == (
+        "Alpha Notes",
+        1,
+    )
+    assert lemma_typo_result is not None
+    assert (
+        lemma_typo_result["document_title"],
+        lemma_typo_result["statement_index"],
+    ) == ("Alpha Notes", 0)
+    assert long_type_typo_result is not None
+    assert (
+        long_type_typo_result["document_title"],
+        long_type_typo_result["statement_index"],
+    ) == ("Alpha Notes", 3)
+    assert parent_result is not None
+    assert (parent_result["document_title"], parent_result["statement_index"]) == (
+        "Alpha Notes",
+        4,
+    )
+    assert subitem_result is not None
+    assert (subitem_result["document_title"], subitem_result["statement_index"]) == (
+        "Alpha Notes",
+        5,
+    )
+    assert filtered is not None
+    assert (filtered["document_title"], filtered["statement_index"]) == (
+        "Beta Notes",
+        0,
+    )
+    assert missing_label is None
+    assert missing_type is None
+    assert unrecognized_type is None
+    assert first_character_mismatch is None
+    assert excessive_distance is None
+    assert other_document_result is not None
+    assert (
+        other_document_result["document_title"],
+        other_document_result["statement_index"],
+    ) == (
+        "Other Notes",
+        0,
+    )
+
+
+async def test_statement_search_returns_blank_and_malformed_queries_as_none(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=_resolved_payload(),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        assert (
+            await service.search_document_statement(
+                document_id=document_id,
+                query="   ",
+            )
+            is None
+        )
+        assert (
+            await service.search_document_statement(
+                document_id=document_id,
+                query="Lemma",
+            )
+            is None
+        )
+
+
 async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)

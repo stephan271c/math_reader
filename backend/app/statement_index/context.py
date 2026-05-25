@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
 
 SNIPPET_MAX_CHARS = 320
 
@@ -104,3 +104,63 @@ def statement_context(
     if coverage is not None:
         payload["coverage"] = round(coverage, 4)
     return payload
+
+
+def _statement_citation_id(statement: StatementIndexRecord) -> str:
+    return f"{statement.document_id}:statement:{statement.statement_index}"
+
+
+def _statement_relationship(statement: StatementIndexRecord) -> dict[str, Any]:
+    return {
+        "document_id": str(statement.document_id),
+        "statement_index": statement.statement_index,
+        "citation_id": _statement_citation_id(statement),
+        "name": statement_display_name(statement),
+        "statement_type": statement.statement_type,
+        "author_label": statement.author_label,
+        "system_number": statement.system_number,
+    }
+
+
+def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
+    statement = record.statement
+    return {
+        "document_id": str(statement.document_id),
+        "document_title": record.document_title,
+        "statement_id": str(statement.id),
+        "statement_index": statement.statement_index,
+        "citation_id": _statement_citation_id(statement),
+        "name": statement_display_name(statement),
+        "statement_type": statement.statement_type,
+        "author_label": statement.author_label,
+        "system_number": statement.system_number,
+        "labels": statement.labels,
+        "aliases": _aliases(statement),
+        "statement": statement.statement_text,
+        "proof": statement.proof_text,
+        "markdown_start_offset": statement.markdown_start_offset,
+        "markdown_end_offset": statement.markdown_end_offset,
+        "markdown_start_line": statement.markdown_start_line,
+        "markdown_end_line": statement.markdown_end_line,
+        "page_start_index": statement.page_start_index,
+        "page_end_index": statement.page_end_index,
+        "page_indices": statement.page_indices,
+        "pdf_regions": statement.pdf_regions,
+        "line_regions": statement.line_regions,
+        "proof_markdown_start_offset": statement.proof_markdown_start_offset,
+        "proof_markdown_end_offset": statement.proof_markdown_end_offset,
+        "proof_markdown_start_line": statement.proof_markdown_start_line,
+        "proof_markdown_end_line": statement.proof_markdown_end_line,
+        "proof_page_start_index": statement.proof_page_start_index,
+        "proof_page_end_index": statement.proof_page_end_index,
+        "proof_page_indices": statement.proof_page_indices,
+        "proof_pdf_regions": statement.proof_pdf_regions,
+        "proof_line_regions": statement.proof_line_regions,
+        "equations": statement.equations,
+        "references": [
+            _statement_relationship(reference) for reference in record.references
+        ],
+        "used_by": [_statement_relationship(source) for source in record.used_by],
+        "match_score": round(record.match_score, 4),
+        "matched_fields": record.matched_fields,
+    }

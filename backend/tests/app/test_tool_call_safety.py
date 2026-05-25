@@ -17,6 +17,7 @@ from app.chat.agent.tool_call_safety import (
 REGISTERED_TOOLS = {
     "list_project_documents",
     "retrieve_project_context",
+    "statement_search",
     "read_file",
     INVALID_TOOL_NAME,
 }

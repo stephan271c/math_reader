@@ -49,3 +49,19 @@ class StatementCatalogRecord:
     author_label: str | None
     system_number: str | None
     aliases: list[str]
+
+
+@dataclass(slots=True, frozen=True)
+class DocumentStatementIndexRecord:
+    document_title: str
+    statement: StatementIndexRecord
+
+
+@dataclass(slots=True, frozen=True)
+class StatementSearchRecord:
+    document_title: str
+    statement: StatementIndexRecord
+    references: list[StatementIndexRecord]
+    used_by: list[StatementIndexRecord]
+    match_score: float
+    matched_fields: list[str]

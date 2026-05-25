@@ -12,13 +12,18 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from app.statement_index.sanitization import sanitize_resolved_statements_for_app
-from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.region_geometry import (
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
     page_indices_from_app_regions,
+)
+from app.documents.models import Document
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.sanitization import sanitize_resolved_statements_for_app
+from app.statement_index.schemas import (
+    DocumentStatementIndexRecord,
+    StatementCatalogRecord,
+    StatementIndexRecord,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -637,6 +642,28 @@ class StatementIndexRepository:
             .order_by(DocumentStatement.statement_index.asc())
         )
         return serialize_statement_payload_records(result.all())
+
+    async def list_document_statement_records(
+        self,
+        *,
+        document_id: UUID,
+    ) -> list[DocumentStatementIndexRecord]:
+        stmt = (
+            select(Document.title, DocumentStatement)
+            .join(Document, Document.id == DocumentStatement.document_id)
+            .options(selectinload(DocumentStatement.labels))
+            .where(DocumentStatement.document_id == document_id)
+            .order_by(DocumentStatement.statement_index.asc())
+        )
+
+        rows = await self.session.execute(stmt)
+        return [
+            DocumentStatementIndexRecord(
+                document_title=title,
+                statement=serialize_statement_index_record(statement),
+            )
+            for title, statement in rows.unique().all()
+        ]
 
 
 def serialize_statement_index_record(

@@ -41,10 +41,12 @@ from app.chat.agent.tools import (
     MAX_READ_FILE_TOTAL_CHARS,
     _resolve_read_file_document_id,
     _resolve_retrieval_document_id,
+    _resolve_statement_search_document_id,
     build_pdf_chat_tools,
     list_project_documents_impl,
     read_file_impl,
     retrieve_project_context_impl,
+    statement_search_impl,
 )
 from app.chat.agent.types import PdfChatContext, SelectionInput
 from app.chat.enums import ChatMessageRole
@@ -56,6 +58,7 @@ from app.projects.repository import ProjectDocumentSnapshot
 from app.rag.embeddings import embed_query
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
+from app.statement_index.repository import StatementIndexRepository
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):
@@ -177,6 +180,8 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
     assert "Pages: 1" not in prompt
     assert "Selected theorem text" not in prompt
     assert "scope='current_pdf'" in prompt
+    assert "statement_search" in prompt
+    assert "reference graph" in prompt
     assert "inspect_active_selection" not in prompt
 
 
@@ -419,6 +424,7 @@ def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) 
     assert {tool.name for tool in captured["tools"]} == {
         "list_project_documents",
         "retrieve_project_context",
+        "statement_search",
         "read_file",
         "invalid_tool",
     }
@@ -633,8 +639,22 @@ def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:
     assert tool_names == {
         "list_project_documents",
         "retrieve_project_context",
+        "statement_search",
         "read_file",
     }
+
+
+def test_statement_search_tool_accepts_optional_document_id_only() -> None:
+    search_tool = next(
+        item for item in build_pdf_chat_tools() if item.name == "statement_search"
+    )
+    document_id_field = search_tool.args_schema.model_fields["document_id"]
+
+    assert "scope" not in search_tool.args
+    assert "document_id" in search_tool.args
+    assert document_id_field.is_required() is False
+    assert document_id_field.default is None
+    assert "limit" not in search_tool.args
 
 
 def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id() -> None:
@@ -702,6 +722,25 @@ def test_resolve_retrieval_document_id_handles_current_pdf_scope() -> None:
     )
 
 
+def test_resolve_statement_search_document_id_defaults_to_current_pdf() -> None:
+    context = _pdf_chat_context(
+        project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+        current_pdf_document_id=" e0a5a4a8-6f71-48c8-b91d-33ac8d004733 ",
+    )
+
+    assert (
+        _resolve_statement_search_document_id(context, None)
+        == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+    )
+    assert (
+        _resolve_statement_search_document_id(
+            context,
+            " f425c6d4-84a6-4fd8-a8e0-a3bb08d1e1a0 ",
+        )
+        == "f425c6d4-84a6-4fd8-a8e0-a3bb08d1e1a0"
+    )
+
+
 @pytest.mark.parametrize(
     ("scope", "document_id", "message"),
     [
@@ -730,6 +769,18 @@ def test_resolve_retrieval_document_id_rejects_invalid_scope_combinations(
 
     with pytest.raises(ValueError, match=message):
         _resolve_retrieval_document_id(context, scope, document_id)  # type: ignore[arg-type]
+
+
+def test_resolve_statement_search_document_id_requires_document_without_current_pdf() -> (
+    None
+):
+    with pytest.raises(ValueError, match="Provide document_id explicitly"):
+        _resolve_statement_search_document_id(
+            _pdf_chat_context(
+                project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            ),
+            None,
+        )
 
 
 def test_read_file_requires_document_id_without_current_pdf() -> None:
@@ -1268,6 +1319,207 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
             query="context",
             document_id=other_document["id"],
             limit=2,
+        )
+
+
+async def test_statement_search_defaults_to_current_pdf_and_returns_full_metadata(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Statement Search"})
+    ).json()
+    current_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    other_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    external_project = (
+        await client.post("/api/v1/projects", json={"name": "External Statements"})
+    ).json()
+    external_document = (
+        await client.post(
+            f"/api/v1/projects/{external_project['id']}/documents/upload",
+            files={"file": ("external.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=UUID(current_document["id"]),
+            resolved_statements_json={
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "4.4",
+                        "statement": "Lemma 4.4. A preparatory bound.",
+                    },
+                    {
+                        "index": 1,
+                        "type": "Theorem",
+                        "author_label": "4.5",
+                        "statement": "Theorem 4.5. Main current result.",
+                        "proof": "Proof uses the preparatory bound.",
+                        "markdown_start_offset": 5,
+                        "markdown_end_offset": 35,
+                        "markdown_start_line": 2,
+                        "markdown_end_line": 4,
+                        "page_indices": [2],
+                        "pdf_regions": [
+                            {
+                                "page_index": 2,
+                                "bbox_2d": [1, 2, 3, 4],
+                            }
+                        ],
+                        "line_regions": [{"page_index": 2, "global_line_index": 9}],
+                        "proof_markdown_start_offset": 36,
+                        "proof_markdown_end_offset": 72,
+                        "proof_markdown_start_line": 5,
+                        "proof_markdown_end_line": 7,
+                        "proof_pdf_regions": [
+                            {
+                                "page_index": 3,
+                                "bbox_2d": [5, 6, 7, 8],
+                            }
+                        ],
+                        "proof_line_regions": [
+                            {"page_index": 3, "global_line_index": 12}
+                        ],
+                        "equations": ["4.5"],
+                        "references": [{"resolved_index": 0}],
+                    },
+                    {
+                        "index": 2,
+                        "type": "Corollary",
+                        "author_label": "4.6",
+                        "statement": "Corollary 4.6. Uses Theorem 4.5.",
+                        "references": [{"resolved_index": 1}],
+                    },
+                ]
+            },
+        )
+        await repository.replace_for_document(
+            document_id=UUID(other_document["id"]),
+            resolved_statements_json={
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "4.5",
+                        "statement": "Theorem 4.5. Other project document result.",
+                    }
+                ]
+            },
+        )
+        await repository.replace_for_document(
+            document_id=UUID(external_document["id"]),
+            resolved_statements_json={
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "4.5",
+                        "statement": "Theorem 4.5. External result.",
+                    }
+                ]
+            },
+        )
+        await session.commit()
+
+    scope = extract_scope({"configurable": {"project_id": project["id"]}})
+    context = _pdf_chat_context(
+        project_id=project["id"],
+        current_pdf_document_id=current_document["id"],
+    )
+    current_document_id = _resolve_statement_search_document_id(context, None)
+    current_results = await statement_search_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="Theorem 4.5",
+        document_id=current_document_id,
+    )
+    document_results = await statement_search_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="Theorem 4.5",
+        document_id=other_document["id"],
+    )
+    missing_result = await statement_search_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="Theorem 9.9",
+        document_id=current_document_id,
+    )
+
+    assert current_results is not None
+    assert (
+        current_results["document_title"],
+        current_results["statement_index"],
+    ) == (
+        "current",
+        1,
+    )
+    result = current_results
+    assert result["statement_id"]
+    assert result["citation_id"] == f"{current_document['id']}:statement:1"
+    assert result["name"] == "Theorem 4.5"
+    assert result["statement"] == "Theorem 4.5. Main current result."
+    assert result["proof"] == "Proof uses the preparatory bound."
+    assert result["markdown_start_offset"] == 5
+    assert result["markdown_end_offset"] == 35
+    assert result["markdown_start_line"] == 2
+    assert result["markdown_end_line"] == 4
+    assert result["page_indices"] == [2]
+    assert result["pdf_regions"] == [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
+    assert result["line_regions"] == [
+        {"page_index": 2, "bbox_2d": None, "global_line_index": 9}
+    ]
+    assert result["proof_markdown_start_offset"] == 36
+    assert result["proof_markdown_end_offset"] == 72
+    assert result["proof_page_indices"] == [3]
+    assert result["proof_pdf_regions"] == [
+        {"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
+    ]
+    assert result["proof_line_regions"] == [
+        {"page_index": 3, "bbox_2d": None, "global_line_index": 12}
+    ]
+    assert result["equations"] == ["4.5"]
+    assert result["references"][0]["name"] == "Lemma 4.4"
+    assert (
+        result["references"][0]["citation_id"]
+        == f"{current_document['id']}:statement:0"
+    )
+    assert result["used_by"][0]["name"] == "Corollary 4.6"
+    assert (
+        result["used_by"][0]["citation_id"] == f"{current_document['id']}:statement:2"
+    )
+    assert "label" in result["matched_fields"]
+    assert document_results is not None
+    assert (
+        document_results["document_title"],
+        document_results["statement_index"],
+    ) == (
+        "other",
+        0,
+    )
+    assert missing_result is None
+
+    with pytest.raises(ValueError, match="not linked"):
+        await statement_search_impl(
+            session_factory=session_factory,
+            scope=scope,
+            query="Theorem 4.5",
+            document_id=external_document["id"],
         )
 
 
@@ -1823,6 +2075,7 @@ async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
     assert {
         "list_project_documents",
         "retrieve_project_context",
+        "statement_search",
         "read_file",
         "custom_lookup",
     } <= bound_tool_names

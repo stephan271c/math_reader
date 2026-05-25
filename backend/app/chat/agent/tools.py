@@ -15,6 +15,7 @@ from app.chat.agent.types import (
     ProjectDocumentToolResult,
     ReadFileResult,
     RetrievalContextResult,
+    StatementSearchResult,
 )
 from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
@@ -119,6 +120,27 @@ async def retrieve_project_context_impl(
             )
             for item in retrieval_results
         ]
+
+
+async def statement_search_impl(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    scope: ChatScope,
+    query: str,
+    document_id: str,
+) -> StatementSearchResult | None:
+    requested_document_id = UUID(document_id)
+    async with session_factory() as session:
+        if not await ProjectsRepository(session).has_document(
+            scope.project_id, requested_document_id
+        ):
+            raise ValueError(
+                "Requested statement search document is not linked to the configured project."
+            )
+        return await StatementIndexService(session).search_document_statement(
+            query=query,
+            document_id=requested_document_id,
+        )
 
 
 async def read_file_impl(
@@ -270,6 +292,31 @@ def build_pdf_chat_tools(
         )
 
     @tool
+    async def statement_search(
+        query: str,
+        runtime: ToolRuntime[PdfChatContext],
+        document_id: str | None = None,
+    ) -> StatementSearchResult | None:
+        """Look up one indexed statement by theorem/lemma/proposition name.
+
+        Pass a statement name from retrieved metadata or references, such as
+        'theorem 4.5'. Searches the current PDF by default; pass document_id
+        after choosing another project document. Returns rich metadata for the
+        close/exact name match, or null when no matching statement name exists.
+        """
+        context = runtime.context
+        resolved_document_id = _resolve_statement_search_document_id(
+            context, document_id
+        )
+        chat_scope = context_to_scope(context)
+        return await statement_search_impl(
+            session_factory=session_factory_provider(),
+            scope=chat_scope,
+            query=query,
+            document_id=resolved_document_id,
+        )
+
+    @tool
     async def read_file(
         runtime: ToolRuntime[PdfChatContext],
         document_id: str | None = None,
@@ -291,6 +338,7 @@ def build_pdf_chat_tools(
     return [
         list_project_documents,
         retrieve_project_context,
+        statement_search,
         read_file,
     ]
 
@@ -300,34 +348,59 @@ def _resolve_retrieval_document_id(
     scope: RetrievalScope | None,
     document_id: str | None,
 ) -> str | None:
+    return _resolve_scoped_document_id(
+        context,
+        scope,
+        document_id,
+        tool_name="retrieve_project_context",
+    )
+
+
+def _resolve_statement_search_document_id(
+    context: PdfChatContext | None,
+    document_id: str | None,
+) -> str:
+    normalized_document_id = _normalize_document_id(document_id)
+    if normalized_document_id is not None:
+        return normalized_document_id
+    try:
+        return _resolve_current_pdf_document_id(context)
+    except ValueError as exc:
+        raise ValueError(
+            "statement_search requires a document_id when no current PDF is open. "
+            "Provide document_id explicitly or call list_project_documents first."
+        ) from exc
+
+
+def _resolve_scoped_document_id(
+    context: PdfChatContext | None,
+    scope: RetrievalScope | None,
+    document_id: str | None,
+    *,
+    tool_name: str,
+) -> str | None:
     normalized_document_id = _normalize_document_id(document_id)
     if scope is None:
         return normalized_document_id
 
     if scope == "project":
         if normalized_document_id is not None:
-            raise ValueError(
-                "retrieve_project_context scope='project' cannot include document_id."
-            )
+            raise ValueError(f"{tool_name} scope='project' cannot include document_id.")
         return None
 
     if scope == "current_pdf":
         if normalized_document_id is not None:
             raise ValueError(
-                "retrieve_project_context scope='current_pdf' cannot include document_id."
+                f"{tool_name} scope='current_pdf' cannot include document_id."
             )
         return _resolve_current_pdf_document_id(context)
 
     if scope == "document":
         if normalized_document_id is None:
-            raise ValueError(
-                "retrieve_project_context scope='document' requires document_id."
-            )
+            raise ValueError(f"{tool_name} scope='document' requires document_id.")
         return normalized_document_id
 
-    raise ValueError(
-        "retrieve_project_context scope must be project, current_pdf, or document."
-    )
+    raise ValueError(f"{tool_name} scope must be project, current_pdf, or document.")
 
 
 def _resolve_read_file_document_id(
