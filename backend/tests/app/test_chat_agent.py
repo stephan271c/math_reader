@@ -654,6 +654,21 @@ def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id() 
     assert document_id_field.default is None
 
 
+def test_retrieve_project_context_tool_guides_query_rewriting() -> None:
+    retrieve_tool = next(
+        item
+        for item in build_pdf_chat_tools()
+        if item.name == "retrieve_project_context"
+    )
+    description = " ".join(retrieve_tool.description.lower().split())
+
+    assert "preserve the user's intent" in description
+    assert "concrete entities" in description
+    assert "concise and retrieval-focused" in description
+    assert "do not include" in description
+    assert "markdown, prose, or explanations" in description
+
+
 def test_resolve_retrieval_document_id_handles_project_and_document_scope() -> None:
     context = _pdf_chat_context(
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",

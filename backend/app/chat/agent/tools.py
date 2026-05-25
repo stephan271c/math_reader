@@ -248,7 +248,14 @@ def build_pdf_chat_tools(
         document_id: str | None = None,
         limit: int = 5,
     ) -> list[RetrievalContextResult]:
-        """Retrieve project chunks using scope='project', 'current_pdf', or 'document'."""
+        """Retrieve project chunks using scope='project', 'current_pdf', or 'document'.
+
+        Write the query for document retrieval, not conversation. Preserve the
+        user's intent, improve retrieval with concrete entities, acronyms,
+        project names, tools, people, theorem names, and document-specific terms
+        when helpful, keep it concise and retrieval-focused, and do not include
+        markdown, prose, or explanations in the query.
+        """
         context = runtime.context
         resolved_document_id = _resolve_retrieval_document_id(
             context, scope, document_id
