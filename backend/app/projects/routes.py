@@ -35,25 +35,31 @@ def _extraction_config_from_form(
     *,
     api_key: str | None,
     model: str | None,
+    provider: str | None,
     base_url: str | None,
     chunk_limit: int,
 ) -> ExtractionPipelineConfig | None:
     normalized_api_key = _blank_to_none(api_key)
     normalized_model = _blank_to_none(model)
+    normalized_provider = _blank_to_none(provider)
     normalized_base_url = _blank_to_none(base_url)
     if (
         normalized_api_key is None
         and normalized_model is None
+        and normalized_provider is None
         and normalized_base_url is None
     ):
         return None
+    config_kwargs = {
+        "api_key": normalized_api_key,
+        "model": normalized_model,
+        "base_url": normalized_base_url,
+        "chunk_limit": chunk_limit,
+    }
+    if normalized_provider is not None:
+        config_kwargs["provider"] = normalized_provider
     try:
-        return ExtractionPipelineConfig(
-            api_key=normalized_api_key,
-            model=normalized_model,
-            base_url=normalized_base_url,
-            chunk_limit=chunk_limit,
-        )
+        return ExtractionPipelineConfig(**config_kwargs)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
 
@@ -192,6 +198,7 @@ async def upload_project_document(
     title: str | None = Form(default=None),
     extraction_api_key: str | None = Form(default=None),
     extraction_model: str | None = Form(default=None),
+    extraction_provider: str | None = Form(default=None),
     extraction_base_url: str | None = Form(default=None),
     extraction_chunk_limit: int = Form(default=10_000),
     session: AsyncSession = Depends(get_session),
@@ -210,6 +217,7 @@ async def upload_project_document(
         extraction_config=_extraction_config_from_form(
             api_key=extraction_api_key,
             model=extraction_model,
+            provider=extraction_provider,
             base_url=extraction_base_url,
             chunk_limit=extraction_chunk_limit,
         ),

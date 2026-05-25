@@ -43,6 +43,7 @@ async def test_upload_persists_document_and_artifact(
                 "title": "Paper Title",
                 "extraction_api_key": "test-key",
                 "extraction_model": "openrouter/owl-alpha",
+                "extraction_provider": "openrouter",
                 "extraction_base_url": "https://openrouter.ai/api/v1",
                 "extraction_chunk_limit": "10000",
             },
@@ -58,6 +59,7 @@ async def test_upload_persists_document_and_artifact(
                 {
                     "api_key": "test-key",
                     "model": "openrouter/owl-alpha",
+                    "provider": "openrouter",
                     "base_url": "https://openrouter.ai/api/v1",
                     "chunk_limit": 10000,
                 },
@@ -155,6 +157,93 @@ async def test_upload_without_extraction_settings_enqueues_ocr_only(
         document = response.json()
         assert document["status"] == "ocr_pending"
         assert enqueued == [(document["id"], None)]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_upload_extraction_settings_without_provider_defaults_openai(
+    client, pdf_bytes: bytes
+) -> None:
+    enqueued: list[tuple[str, dict | None]] = []
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue = document_ingest_module.enqueue_document_ocr
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        response = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "extraction_api_key": "test-key",
+                "extraction_model": "openrouter/owl-alpha",
+                "extraction_base_url": "https://openrouter.ai/api/v1",
+            },
+        )
+
+        assert response.status_code == 201
+        document = response.json()
+        assert enqueued == [
+            (
+                document["id"],
+                {
+                    "api_key": "test-key",
+                    "model": "openrouter/owl-alpha",
+                    "provider": "openai",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "chunk_limit": 10000,
+                },
+            )
+        ]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_upload_extraction_settings_with_blank_provider_defaults_openai(
+    client, pdf_bytes: bytes
+) -> None:
+    enqueued: list[tuple[str, dict | None]] = []
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue = document_ingest_module.enqueue_document_ocr
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: enqueued.append(
+            (str(document_id), extraction_config)
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        response = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "extraction_api_key": "test-key",
+                "extraction_model": "openrouter/owl-alpha",
+                "extraction_provider": "",
+                "extraction_base_url": "https://openrouter.ai/api/v1",
+            },
+        )
+
+        assert response.status_code == 201
+        document = response.json()
+        assert enqueued == [
+            (
+                document["id"],
+                {
+                    "api_key": "test-key",
+                    "model": "openrouter/owl-alpha",
+                    "provider": "openai",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "chunk_limit": 10000,
+                },
+            )
+        ]
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
@@ -305,6 +394,7 @@ async def test_retry_document_ocr_requeues_failed_document(
         extraction_config = {
             "api_key": "retry-key",
             "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
             "base_url": "https://openrouter.ai/api/v1",
             "chunk_limit": 10000,
         }

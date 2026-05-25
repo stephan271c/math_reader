@@ -125,6 +125,7 @@ async def _run_llm_extraction(
     client = get_client(
         api_key=config.api_key,
         base_url=config.base_url,
+        custom_llm_provider=config.custom_llm_provider,
     )
     completed = 0
     progress_lock = asyncio.Lock()

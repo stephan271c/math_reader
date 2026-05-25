@@ -35,6 +35,10 @@ export type BodyUploadProjectDocument = {
      */
     extraction_model?: string | null;
     /**
+     * Extraction Provider
+     */
+    extraction_provider?: string | null;
+    /**
      * File
      */
     file: Blob | File;
@@ -595,6 +599,10 @@ export type ExtractionPipelineConfig = {
      * Model
      */
     model: string;
+    /**
+     * Provider
+     */
+    provider?: string;
 };
 
 /**

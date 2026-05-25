@@ -299,6 +299,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
             captured["chunk_limit"] = config.extraction_chunk_limit
             captured["api_key"] = config.extraction.api_key
             captured["model"] = config.extraction.model
+            captured["custom_llm_provider"] = config.extraction.custom_llm_provider
             captured["base_url"] = config.extraction.base_url
             async with self.session_factory() as session:
                 document = await session.get(Document, document_id)
@@ -325,6 +326,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     extraction_config = {
         "api_key": "frontend-key",
         "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
         "base_url": "https://openrouter.ai/api/v1",
         "chunk_limit": 10000,
     }
@@ -334,6 +336,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     assert captured["chunk_limit"] == 10000
     assert captured["api_key"] == "frontend-key"
     assert captured["model"] == "openrouter/owl-alpha"
+    assert captured["custom_llm_provider"] == "openrouter"
     assert captured["base_url"] == "https://openrouter.ai/api/v1"
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
     assert captured["queued_document_id"] == document_id

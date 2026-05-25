@@ -37,6 +37,7 @@ export type {
 export type ExtractionPipelineSettings = {
   apiKey: string;
   model: string;
+  provider: string;
   baseUrl: string;
   chunkLimit?: number;
 };
@@ -57,13 +58,15 @@ function completeExtractionSettings(
   }
   const api_key = settings.apiKey.trim();
   const model = settings.model.trim();
+  const provider = settings.provider.trim();
   const base_url = settings.baseUrl.trim();
-  if (!api_key || !model || !base_url) {
+  if (!api_key || !model || !provider || !base_url) {
     return undefined;
   }
   return {
     api_key,
     model,
+    provider,
     base_url,
     chunk_limit: settings.chunkLimit ?? DEFAULT_EXTRACTION_CHUNK_LIMIT,
   };
@@ -166,6 +169,7 @@ export async function uploadProjectDocument(
           ? {
               extraction_api_key: extractionPayload.api_key,
               extraction_model: extractionPayload.model,
+              extraction_provider: extractionPayload.provider,
               extraction_base_url: extractionPayload.base_url,
               extraction_chunk_limit: extractionPayload.chunk_limit,
             }

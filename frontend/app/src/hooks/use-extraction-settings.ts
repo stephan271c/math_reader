@@ -6,15 +6,25 @@ import { type ExtractionPipelineSettings } from "@/lib/backend-api";
 import { useSettingsStore } from "@/lib/settings-store";
 
 export function useExtractionSettings(): ExtractionPipelineSettings {
-  const { extractionApiKey, extractionModel, extractionBaseUrl } =
-    useSettingsStore();
+  const {
+    extractionApiKey,
+    extractionModel,
+    extractionProvider,
+    extractionBaseUrl,
+  } = useSettingsStore();
 
   return useMemo<ExtractionPipelineSettings>(
     () => ({
       apiKey: extractionApiKey,
       model: extractionModel,
+      provider: extractionProvider,
       baseUrl: extractionBaseUrl,
     }),
-    [extractionApiKey, extractionBaseUrl, extractionModel],
+    [
+      extractionApiKey,
+      extractionBaseUrl,
+      extractionModel,
+      extractionProvider,
+    ],
   );
 }

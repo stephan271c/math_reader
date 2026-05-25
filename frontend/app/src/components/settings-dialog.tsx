@@ -26,6 +26,7 @@ export function SettingsDialog() {
     agentReasoningEffort,
     extractionApiKey,
     extractionModel,
+    extractionProvider,
     extractionBaseUrl,
     setAgentSettings,
     setExtractionSettings,
@@ -197,7 +198,7 @@ export function SettingsDialog() {
                   <Label htmlFor="extractionModel">Model Name</Label>
                   <Input
                     id="extractionModel"
-                    placeholder="e.g. gpt-4o-mini"
+                    placeholder="e.g. glm-5.1, gpt-4o, claude-3-5-sonnet-20241022"
                     value={extractionModel}
                     onChange={(e) =>
                       setExtractionSettings({ extractionModel: e.target.value })
@@ -206,10 +207,32 @@ export function SettingsDialog() {
                 </div>
 
                 <div className="grid gap-2">
-                  <Label htmlFor="extractionBaseUrl">Base URL (Optional)</Label>
+                  <Label htmlFor="extractionProvider">Provider</Label>
+                  <select
+                    id="extractionProvider"
+                    className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    value={extractionProvider}
+                    onChange={(e) =>
+                      setExtractionSettings({
+                        extractionProvider: e.target
+                          .value as typeof extractionProvider,
+                      })
+                    }
+                  >
+                    <option value="">Select provider</option>
+                    {LITELLM_CHAT_PROVIDERS.map((provider) => (
+                      <option key={provider} value={provider}>
+                        {provider}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="extractionBaseUrl">Base URL</Label>
                   <Input
                     id="extractionBaseUrl"
-                    placeholder="e.g. https://openrouter.ai/api/v1"
+                    placeholder="e.g. https://api.z.ai/api/paas/v4/, https://openrouter.ai/api/v1"
                     value={extractionBaseUrl}
                     onChange={(e) =>
                       setExtractionSettings({

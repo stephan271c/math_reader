@@ -84,8 +84,10 @@ def _build_statement_pipeline_config(
         extraction_chunk_limit=config.chunk_limit
     )
     statement_config.extraction = ExtractionConfig(
+        provider="llm",
         api_key=config.api_key,
         base_url=config.base_url,
+        custom_llm_provider=config.provider,
         model=config.model,
         concurrency=1,
         delay_seconds=0,

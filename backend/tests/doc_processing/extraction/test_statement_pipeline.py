@@ -4,10 +4,13 @@ import pymupdf
 
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
+    ExtractionConfig,
     StatementPipelineConfig,
 )
 from doc_processing.extraction.statement_pipeline import (
+    MarkdownChunk,
     _build_markdown_chunks,
+    _run_llm_extraction,
     run_statement_pipeline_async,
 )
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
@@ -77,6 +80,64 @@ def test_build_markdown_chunks_does_not_repeat_section_heading_in_source_text() 
     assert chunks[1].start < chunks[1].end
     assert markdown[chunks[1].start : chunks[1].end] == chunks[1].source_text
     assert chunks[1].metadata["section_heading"] == "REFERENCES"
+
+
+async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class _FakeClient:
+        async def close(self) -> None:
+            captured["closed"] = True
+
+    def fake_get_client(**kwargs):
+        captured["client_kwargs"] = kwargs
+        return _FakeClient()
+
+    async def fake_send_llm_request(client, content, system_prompt, model):
+        captured["request_model"] = model
+        return {"raw": "completion"}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.get_client", fake_get_client
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        lambda path, completion: {"response": []},
+    )
+
+    parts = await _run_llm_extraction(
+        [
+            MarkdownChunk(
+                chunk_id="chunk_001",
+                source_text="Theorem 1. Test.",
+                start=0,
+                end=16,
+                metadata={},
+            )
+        ],
+        ExtractionConfig(
+            api_key="frontend-key",
+            base_url="https://api.z.ai/api/paas/v4/",
+            custom_llm_provider="zai",
+            model="glm-5.1",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+    )
+
+    assert captured["client_kwargs"] == {
+        "api_key": "frontend-key",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "custom_llm_provider": "zai",
+    }
+    assert captured["request_model"] == "glm-5.1"
+    assert captured["closed"] is True
+    assert len(parts) == 1
 
 
 async def test_statement_pipeline_attaches_used_by_links_from_resolved_references() -> (

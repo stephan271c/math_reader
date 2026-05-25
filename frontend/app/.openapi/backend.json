@@ -55,6 +55,17 @@
             ],
             "title": "Extraction Model"
           },
+          "extraction_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Provider"
+          },
           "file": {
             "contentMediaType": "application/octet-stream",
             "title": "File",
@@ -1228,6 +1239,12 @@
           "model": {
             "minLength": 1,
             "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "openai",
+            "minLength": 1,
+            "title": "Provider",
             "type": "string"
           }
         },
