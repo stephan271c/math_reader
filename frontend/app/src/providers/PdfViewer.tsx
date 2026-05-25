@@ -14,6 +14,8 @@ import {
 } from "react";
 import { PdfAnnotationSubtype } from "@embedpdf/models";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
+import type { ViewportCapability } from "@embedpdf/plugin-viewport";
+import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import { toast } from "sonner";
 
 import {
@@ -53,16 +55,20 @@ const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 
 interface TaskLike<T> {
   toPromise?: () => Promise<T>;
-  wait?: (resolve: (value: T) => void, reject?: (error: unknown) => void) => void;
+  wait?: (
+    resolve: (value: T) => void,
+    reject?: (error: unknown) => void,
+  ) => void;
 }
 
 function taskToPromise<T>(task: TaskLike<T> | Promise<T> | T): Promise<T> {
   if (task && typeof task === "object" && "toPromise" in task) {
-    const toPromise = (task as TaskLike<T>).toPromise;
-    if (toPromise) return toPromise();
+    const taskLike = task as TaskLike<T>;
+    if (taskLike.toPromise) return taskLike.toPromise();
   }
   if (task && typeof task === "object" && "wait" in task) {
-    const wait = (task as TaskLike<T>).wait;
+    const taskLike = task as TaskLike<T>;
+    const wait = taskLike.wait;
     if (wait) {
       return new Promise<T>((resolve, reject) => wait(resolve, reject));
     }
@@ -85,7 +91,9 @@ interface DocumentManagerCapability {
   onDocumentError: (
     listener: (event: EmbedPdfDocumentErrorEvent) => void,
   ) => () => void;
-  onDocumentOpened: (listener: () => void) => () => void;
+  onDocumentOpened: (
+    listener: (document: EmbedPdfDocumentState) => void,
+  ) => () => void;
   onDocumentOrderChanged: (listener: () => void) => () => void;
   openDocumentBuffer: (options: {
     buffer: ArrayBuffer;
@@ -105,7 +113,9 @@ interface AnnotationDocumentScope {
 
 interface AnnotationCapability {
   forDocument: (documentId: string) => AnnotationDocumentScope;
-  onAnnotationEvent?: (listener: (event: AnnotationEvent) => void) => () => void;
+  onAnnotationEvent?: (
+    listener: (event: AnnotationEvent) => void,
+  ) => () => void;
   purgeAnnotation?: (
     pageIndex: number,
     annotationId: string,
@@ -136,9 +146,20 @@ interface ExportCapability extends ExportDocumentScope {
   forDocument?: (documentId: string) => ExportDocumentScope;
 }
 
+export interface PdfViewportRect {
+  origin: {
+    x: number;
+    y: number;
+  };
+  size: {
+    width: number;
+    height: number;
+  };
+}
+
 interface PdfViewerContextType {
   viewerKey: string;
-  viewerRef: RefObject<unknown | null>;
+  viewerRef: RefObject<PDFViewerRef | null>;
   viewerState: ViewerState;
   currentPageByDocument: Record<string, number>;
   chatAnchorsByDocument: Record<string, DocumentChatAnchorRead[]>;
@@ -153,6 +174,15 @@ interface PdfViewerContextType {
   isDocumentOpen: (documentId: string) => boolean;
   resolveDocumentId: (viewerId: string) => string;
   setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
+  getPageRectViewportPosition: (
+    documentId: string,
+    pageIndex: number,
+    rect: PdfViewportRect,
+  ) => PdfViewportRect | null;
+  subscribeToPdfViewportChanges: (
+    documentId: string,
+    listener: () => void,
+  ) => () => void;
   highlightDocumentRegions: (
     documentId: string,
     regions: RegionGeometry[],
@@ -284,10 +314,11 @@ function unionRects(rects: ViewerRect[]): ViewerRect | null {
 }
 
 export function PdfViewerProvider({ children }: { children: ReactNode }) {
-  const viewerRef = useRef<unknown | null>(null);
+  const viewerRef = useRef<PDFViewerRef | null>(null);
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
   const annotationRef = useRef<AnnotationCapability | null>(null);
   const scrollRef = useRef<ScrollCapability | null>(null);
+  const viewportRef = useRef<ViewportCapability | null>(null);
   const exportRef = useRef<ExportCapability | null>(null);
   const unsubscribeRef = useRef<(() => void)[]>([]);
   const autosaveTimersRef = useRef<Record<string, number>>({});
@@ -373,6 +404,25 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       );
     },
     [],
+  );
+
+  const seedDocumentCurrentPage = useCallback(
+    (documentId: string | null | undefined) => {
+      if (!documentId) {
+        return;
+      }
+      const scroll = scrollRef.current;
+      if (!scroll) {
+        return;
+      }
+      try {
+        const pageNumber = scroll.forDocument(documentId).getCurrentPage();
+        setDocumentCurrentPage(documentId, pageNumber);
+      } catch {
+        // Scroll state may not exist until the drop-in viewer finishes layout.
+      }
+    },
+    [setDocumentCurrentPage],
   );
 
   const hasPendingAnnotationSave = useCallback(
@@ -513,22 +563,25 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [clearDocumentHighlights],
   );
 
-  const scrollDocumentToPage = useCallback((documentId: string, pageIndex: number) => {
-    if (!Number.isInteger(pageIndex) || pageIndex < 0) {
-      return;
-    }
-    const scroll = scrollRef.current;
-    if (!scroll) {
-      return;
-    }
-    const scope = scroll.forDocument?.(documentId) ?? scroll;
-    scope.scrollToPage({
-      pageNumber: pageIndex + 1,
-      behavior: "smooth",
-      alignX: 50,
-      alignY: 50,
-    });
-  }, []);
+  const scrollDocumentToPage = useCallback(
+    (documentId: string, pageIndex: number) => {
+      if (!Number.isInteger(pageIndex) || pageIndex < 0) {
+        return;
+      }
+      const scroll = scrollRef.current;
+      if (!scroll) {
+        return;
+      }
+      const scope = scroll.forDocument?.(documentId) ?? scroll;
+      scope.scrollToPage({
+        pageNumber: pageIndex + 1,
+        behavior: "smooth",
+        alignX: 50,
+        alignY: 50,
+      });
+    },
+    [],
+  );
 
   const saveDocumentAnnotations = useCallback(
     async (viewerDocumentId: string) => {
@@ -572,7 +625,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         if (annotationScope.commit) {
           await taskToPromise(annotationScope.commit());
         }
-        const exportScope = exportApi.forDocument?.(viewerDocumentId) ?? exportApi;
+        const exportScope =
+          exportApi.forDocument?.(viewerDocumentId) ?? exportApi;
         const arrayBuffer = await taskToPromise(exportScope.saveAsCopy());
         const file = new File(
           [new Blob([arrayBuffer], { type: "application/pdf" })],
@@ -658,7 +712,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       const backendDocumentId = idMapRef.current.get(documentId) ?? documentId;
       if (!apiUrl || !backendDocumentId) return;
       try {
-        const anchors = await listDocumentChatAnchors(apiUrl, backendDocumentId);
+        const anchors = await listDocumentChatAnchors(
+          apiUrl,
+          backendDocumentId,
+        );
         setChatAnchorsByDocument((current) => ({
           ...current,
           [backendDocumentId]: anchors,
@@ -719,9 +776,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     if (!docManager) return;
 
     setSelectedDocumentIds(
-      docManager
-        .getDocumentOrder()
-        .map((id) => idMapRef.current.get(id) ?? id),
+      docManager.getDocumentOrder().map((id) => idMapRef.current.get(id) ?? id),
     );
   }, [setSelectedDocumentIds]);
 
@@ -795,8 +850,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         }
 
         // Resolve the raw document ID through the viewer id map.
-        const resolvedDocId =
-          idMapRef.current.get(documentId) ?? documentId;
+        const resolvedDocId = idMapRef.current.get(documentId) ?? documentId;
 
         // Try to resolve through the backend alignment index.
         try {
@@ -900,6 +954,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             provides(): ScrollCapability;
           } | null
         )?.provides() ?? null;
+      viewportRef.current =
+        (
+          registry.getPlugin("viewport") as {
+            provides(): ViewportCapability;
+          } | null
+        )?.provides() ?? null;
       exportRef.current =
         (
           registry.getPlugin("export") as {
@@ -908,6 +968,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         )?.provides() ?? null;
 
       const annotationCapability = annotationRef.current;
+      const scrollCapability = scrollRef.current;
       const unsubscribeAnnotation = annotationCapability?.onAnnotationEvent?.(
         (event) => {
           if (event.type === "loaded") return;
@@ -920,9 +981,22 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           scheduleAnnotationAutosave(eventDocumentId);
         },
       );
+      const unsubscribePageChange = scrollCapability?.onPageChange?.(
+        (event) => {
+          setDocumentCurrentPage(event.documentId, event.pageNumber);
+        },
+      );
+      const unsubscribeLayoutReady = scrollCapability?.onLayoutReady?.(
+        (event) => {
+          setDocumentCurrentPage(event.documentId, event.pageNumber);
+        },
+      );
 
       unsubscribeRef.current = [
-        docManager.onDocumentOpened(() => syncFromManager()),
+        docManager.onDocumentOpened((document) => {
+          syncFromManager();
+          seedDocumentCurrentPage(document.id);
+        }),
         docManager.onDocumentClosed((documentId) => {
           clearPendingSelectionForDocument(documentId);
           clearDocumentHighlights(documentId);
@@ -944,7 +1018,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           });
           syncFromManager();
         }),
-        docManager.onActiveDocumentChanged(() => syncFromManager()),
+        docManager.onActiveDocumentChanged(() => {
+          syncFromManager();
+          seedDocumentCurrentPage(docManager.getActiveDocumentId());
+        }),
         docManager.onDocumentOrderChanged(() => syncFromManager()),
         docManager.onDocumentError((event: EmbedPdfDocumentErrorEvent) => {
           registerDocumentError(event);
@@ -962,9 +1039,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             ]
           : []),
         ...(unsubscribeAnnotation ? [unsubscribeAnnotation] : []),
+        ...(unsubscribePageChange ? [unsubscribePageChange] : []),
+        ...(unsubscribeLayoutReady ? [unsubscribeLayoutReady] : []),
       ];
 
       syncFromManager();
+      seedDocumentCurrentPage(docManager.getActiveDocumentId());
     },
     [
       clearDocumentHighlights,
@@ -973,6 +1053,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       clearSubscriptions,
       registerDocumentError,
       scheduleAnnotationAutosave,
+      seedDocumentCurrentPage,
+      setDocumentCurrentPage,
       setViewerState,
       syncFromManager,
       syncPendingSelection,
@@ -1300,6 +1382,76 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const getPageRectViewportPosition = useCallback(
+    (
+      documentId: string,
+      pageIndex: number,
+      rect: PdfViewportRect,
+    ): PdfViewportRect | null => {
+      if (!Number.isInteger(pageIndex) || pageIndex < 0) {
+        return null;
+      }
+      const scroll = scrollRef.current;
+      const viewport = viewportRef.current;
+      if (!scroll || !viewport) {
+        return null;
+      }
+
+      try {
+        const scrollScope = scroll.forDocument(documentId);
+        const viewportScope = viewport.forDocument(documentId);
+        const position = scrollScope.getRectPositionForPage(pageIndex, rect);
+        if (!position) {
+          return null;
+        }
+        const metrics = viewportScope.getMetrics();
+        const viewportGap = viewport.getViewportGap();
+        return {
+          origin: {
+            x: position.origin.x - metrics.scrollLeft + viewportGap,
+            y: position.origin.y - metrics.scrollTop + viewportGap,
+          },
+          size: position.size,
+        };
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  const subscribeToPdfViewportChanges = useCallback(
+    (documentId: string, listener: () => void): (() => void) => {
+      const subscriptions: Array<() => void> = [];
+      const scroll = scrollRef.current;
+      const viewport = viewportRef.current;
+
+      const subscribe = (unsubscribe: (() => void) | undefined) => {
+        if (unsubscribe) {
+          subscriptions.push(unsubscribe);
+        }
+      };
+
+      const notifyIfMatchingDocument = (event: { documentId: string }) => {
+        if (event.documentId === documentId) {
+          listener();
+        }
+      };
+
+      subscribe(scroll?.onScroll?.(notifyIfMatchingDocument));
+      subscribe(scroll?.onLayoutChange?.(notifyIfMatchingDocument));
+      subscribe(scroll?.onLayoutReady?.(notifyIfMatchingDocument));
+      subscribe(viewport?.onViewportChange?.(notifyIfMatchingDocument));
+      subscribe(viewport?.onScrollChange?.(notifyIfMatchingDocument));
+      subscribe(viewport?.onViewportResize?.(notifyIfMatchingDocument));
+
+      return () => {
+        subscriptions.forEach((unsubscribe) => unsubscribe());
+      };
+    },
+    [],
+  );
+
   const highlightDocumentRegions = useCallback(
     async (
       documentId: string,
@@ -1414,14 +1566,19 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  const activateDocument = useCallback((documentId: string) => {
-    const docManager = docManagerRef.current;
-    if (!docManager || !docManager.isDocumentOpen(documentId)) {
-      return;
-    }
-    docManager.setActiveDocument(documentId);
-    setViewerState((current) => applyViewerActiveDocument(current, documentId));
-  }, [setViewerState]);
+  const activateDocument = useCallback(
+    (documentId: string) => {
+      const docManager = docManagerRef.current;
+      if (!docManager || !docManager.isDocumentOpen(documentId)) {
+        return;
+      }
+      docManager.setActiveDocument(documentId);
+      setViewerState((current) =>
+        applyViewerActiveDocument(current, documentId),
+      );
+    },
+    [setViewerState],
+  );
 
   const closeDocument = useCallback(
     async (documentId: string) => {
@@ -1449,6 +1606,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     docManagerRef.current = null;
     exportRef.current = null;
     scrollRef.current = null;
+    viewportRef.current = null;
     openingRef.current.clear();
     hydratedProjectRef.current = null;
     selectionRequestRef.current += 1;
@@ -1535,6 +1693,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       isDocumentOpen,
       resolveDocumentId,
       setDocumentCurrentPage,
+      getPageRectViewportPosition,
+      subscribeToPdfViewportChanges,
       highlightDocumentRegions,
       clearDocumentHighlights,
     }),
@@ -1544,6 +1704,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       clearDocumentHighlights,
       closeDocument,
       currentPageByDocument,
+      getPageRectViewportPosition,
       highlightDocumentRegions,
       isDocumentOpen,
       isReady,
@@ -1554,6 +1715,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       retryUpload,
       resolveDocumentId,
       setDocumentCurrentPage,
+      subscribeToPdfViewportChanges,
       viewerKey,
       viewerState,
     ],

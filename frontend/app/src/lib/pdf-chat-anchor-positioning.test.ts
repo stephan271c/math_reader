@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import type { DocumentChatAnchorRead } from "./backend-api";
+import {
+  buildChatAnchorPositions,
+  toChatAnchorViewportRect,
+} from "./pdf-chat-anchor-positioning";
+
+function chatAnchor(
+  id: string,
+  pages: DocumentChatAnchorRead["pages"],
+): DocumentChatAnchorRead {
+  return {
+    id,
+    document_id: "doc-1",
+    thread_id: `thread-${id}`,
+    message_id: null,
+    pages,
+    selected_text: "A selected theorem statement",
+    sentence_indices: null,
+    source_offsets: null,
+    created_at: "2026-05-25T00:00:00Z",
+    updated_at: "2026-05-25T00:00:00Z",
+  };
+}
+
+test("ignores invalid chat anchor rects", () => {
+  assert.equal(
+    toChatAnchorViewportRect({ x0: 1, y0: 2, x1: Number.NaN, y1: 4 }),
+    null,
+  );
+  assert.equal(toChatAnchorViewportRect({ x0: 1, y0: 2, x1: 1, y1: 4 }), null);
+  assert.equal(toChatAnchorViewportRect({ x0: 1, y0: 2, x1: 3, y1: 2 }), null);
+});
+
+test("uses unique positioned ids for multi-page anchors", () => {
+  const positions = buildChatAnchorPositions({
+    anchors: [
+      chatAnchor("anchor-1", [
+        { page_index: 0, rects: [{ x0: 5, y0: 5, x1: 15, y1: 15 }] },
+        { page_index: 1, rects: [{ x0: 8, y0: 8, x1: 18, y1: 18 }] },
+      ]),
+    ],
+    viewportBounds: { left: 0, top: 0, width: 200, height: 200 },
+    getPageRectViewportPosition: (pageIndex, rect) => ({
+      ...rect,
+      origin: { x: rect.origin.x, y: rect.origin.y + pageIndex * 40 },
+    }),
+  });
+
+  assert.deepEqual(
+    positions.map((position) => position.id),
+    ["anchor-1:0", "anchor-1:1"],
+  );
+});
+
+test("positions anchors in overlay coordinates and clamps them inside viewport bounds", () => {
+  const positions = buildChatAnchorPositions({
+    anchors: [
+      chatAnchor("anchor-1", [
+        { page_index: 0, rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }] },
+      ]),
+    ],
+    viewportBounds: { left: 10, top: 20, width: 100, height: 80 },
+    getPageRectViewportPosition: () => ({
+      origin: { x: 70, y: 60 },
+      size: { width: 20, height: 20 },
+    }),
+  });
+
+  assert.equal(positions.length, 1);
+  assert.equal(positions[0].left, 82);
+  assert.equal(positions[0].top, 72);
+});
+
+test("filters anchors whose viewport rect is fully offscreen", () => {
+  const positions = buildChatAnchorPositions({
+    anchors: [
+      chatAnchor("anchor-1", [
+        { page_index: 0, rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }] },
+      ]),
+    ],
+    viewportBounds: { left: 0, top: 0, width: 100, height: 100 },
+    getPageRectViewportPosition: () => ({
+      origin: { x: -50, y: 10 },
+      size: { width: 10, height: 10 },
+    }),
+  });
+
+  assert.deepEqual(positions, []);
+});
