@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable
 
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.llm_io.discovery import iter_llm_part_json_files
 
-from .normalize import RE, normalize_statement_text
 from .types import (
     Candidate,
     GoldPaper,
@@ -19,9 +20,11 @@ from .types import (
     tokenize_norm,
 )
 
+PART_NUMBER_RE = re.compile(r"_part_(\d+)\.json$")
+
 
 def get_part_number(path: Path) -> int:
-    match = RE["part_number"].search(path.name)
+    match = PART_NUMBER_RE.search(path.name)
     return int(match.group(1)) if match else 10**9
 
 

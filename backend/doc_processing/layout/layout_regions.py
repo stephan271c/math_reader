@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from doc_processing.statement_verifier.normalize import normalize_statement_text
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .candidate_lines import candidate_line_groups
 from .fragment_alignment import (

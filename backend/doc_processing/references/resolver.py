@@ -12,7 +12,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_type,
 )
 from doc_processing.latex_utils.references.parsing import parse_sub_locator
-from doc_processing.statement_verifier.normalize import normalize_statement_text
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
 from .audit import audit_references_for_statement

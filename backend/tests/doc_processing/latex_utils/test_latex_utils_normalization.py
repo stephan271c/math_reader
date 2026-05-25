@@ -17,6 +17,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_verbatim,
     normalize_type,
 )
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.latex_utils.syntax.comments import is_position_commented
 from doc_processing.latex_utils.syntax.text import (
     normalize_latex_text,
@@ -61,6 +62,11 @@ def test_strip_latex_comments_preserves_escaped_percent() -> None:
 def test_normalize_latex_text_handles_refs_and_commands() -> None:
     text = r"For $n\ge 1$, see \eqref{eq:main} and \cite{foo} where \mathrm{bel}_n=x^n."
     assert normalize_latex_text(text) == "for n 1 see and where bel n x n"
+
+
+def test_normalize_statement_text_strips_leading_statement_label() -> None:
+    text = r"Theorem 2.1 (Main). For $n\ge 1$, \alpha_n exists."
+    assert normalize_statement_text(text) == "for n 1 alpha n exists"
 
 
 def test_is_position_commented_detects_unescaped_percent_only() -> None:

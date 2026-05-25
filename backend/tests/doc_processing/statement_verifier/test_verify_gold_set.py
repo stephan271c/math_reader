@@ -13,7 +13,7 @@ from doc_processing.statement_verifier.types import (
 )
 from doc_processing.statement_verifier.io import load_candidates
 from doc_processing.statement_verifier.match import compare_paper
-from doc_processing.statement_verifier.normalize import normalize_statement_text
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.statement_verifier.policy_eval import (
     LoadedPaper,
     Profile,

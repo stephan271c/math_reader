@@ -8,7 +8,7 @@ from typing import Any
 
 import pymupdf
 
-from doc_processing.statement_verifier.normalize import normalize_statement_text
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 logger = logging.getLogger(__name__)
 

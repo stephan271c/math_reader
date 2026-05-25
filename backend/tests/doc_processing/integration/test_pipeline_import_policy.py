@@ -277,7 +277,7 @@ def test_statement_normalize_import_does_not_load_verifier_engine_or_rapidfuzz()
         """
         import sys
 
-        from doc_processing.statement_verifier.normalize import normalize_statement_text
+        from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
         print("callable", callable(normalize_statement_text))
         print(

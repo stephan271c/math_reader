@@ -27,7 +27,7 @@ from doc_processing.research_pipeline.s06_analysis.sweep_statement_full_grid imp
     iter_simplex_weights,
     validate_profile_count,
 )
-from doc_processing.statement_verifier.normalize import normalize_statement_text
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.statement_verifier.policy_eval import LoadedPaper
 from doc_processing.statement_verifier.types import (
     Candidate,
