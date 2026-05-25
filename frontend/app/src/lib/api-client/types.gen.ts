@@ -472,9 +472,7 @@ export type DocumentStatementDetailRead = {
     /**
      * Line Regions
      */
-    line_regions?: Array<{
-        [key: string]: unknown;
-    }>;
+    line_regions?: Array<LineRegion>;
     /**
      * Markdown End Line
      */
@@ -494,15 +492,11 @@ export type DocumentStatementDetailRead = {
     /**
      * Pdf Regions
      */
-    pdf_regions?: Array<{
-        [key: string]: unknown;
-    }>;
+    pdf_regions?: Array<PdfRegion>;
     /**
      * Proof Line Regions
      */
-    proof_line_regions?: Array<{
-        [key: string]: unknown;
-    }>;
+    proof_line_regions?: Array<LineRegion>;
     /**
      * Proof Markdown End Line
      */
@@ -518,9 +512,7 @@ export type DocumentStatementDetailRead = {
     /**
      * Proof Pdf Regions
      */
-    proof_pdf_regions?: Array<{
-        [key: string]: unknown;
-    }>;
+    proof_pdf_regions?: Array<PdfRegion>;
     /**
      * Proof Text
      */
@@ -589,6 +581,37 @@ export type HttpValidationError = {
 };
 
 /**
+ * LineRegion
+ */
+export type LineRegion = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d?: [
+        number,
+        number,
+        number,
+        number
+    ] | null;
+    /**
+     * Block Index
+     */
+    block_index?: number | null;
+    /**
+     * Global Line Index
+     */
+    global_line_index?: number | null;
+    /**
+     * Line Index
+     */
+    line_index?: number | null;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
  * LinkExistingDocumentsRequest
  */
 export type LinkExistingDocumentsRequest = {
@@ -596,6 +619,25 @@ export type LinkExistingDocumentsRequest = {
      * Document Ids
      */
     document_ids: Array<string>;
+};
+
+/**
+ * PdfRegion
+ */
+export type PdfRegion = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: [
+        number,
+        number,
+        number,
+        number
+    ];
+    /**
+     * Page Index
+     */
+    page_index: number;
 };
 
 /**
@@ -687,9 +729,7 @@ export type ResolvedSelectionResponse = {
     /**
      * Line Regions
      */
-    line_regions: Array<{
-        [key: string]: unknown;
-    }>;
+    line_regions: Array<LineRegion>;
     /**
      * Matched Blocks By Page
      */

@@ -195,6 +195,7 @@ async def list_document_statement_catalog(
 @router.get(
     "/documents/{document_id}/statements/{statement_index}",
     response_model=DocumentStatementDetailRead,
+    response_model_exclude_unset=True,
     operation_id="getDocumentStatementDetail",
 )
 async def get_document_statement_detail(
@@ -391,6 +392,7 @@ async def retry_document_ocr(
 @router.post(
     "/documents/{document_id}/selection/resolve",
     response_model=ResolvedSelectionResponse,
+    response_model_exclude_unset=True,
     operation_id="resolveDocumentSelection",
 )
 async def resolve_document_selection(

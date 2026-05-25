@@ -963,8 +963,7 @@
           },
           "line_regions": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/LineRegion"
             },
             "title": "Line Regions",
             "type": "array"
@@ -1011,16 +1010,14 @@
           },
           "pdf_regions": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/PdfRegion"
             },
             "title": "Pdf Regions",
             "type": "array"
           },
           "proof_line_regions": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/LineRegion"
             },
             "title": "Proof Line Regions",
             "type": "array"
@@ -1056,8 +1053,7 @@
           },
           "proof_pdf_regions": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/PdfRegion"
             },
             "title": "Proof Pdf Regions",
             "type": "array"
@@ -1189,6 +1185,69 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "LineRegion": {
+        "properties": {
+          "bbox_2d": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 4,
+                "minItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox 2D"
+          },
+          "block_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Index"
+          },
+          "global_line_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Global Line Index"
+          },
+          "line_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Index"
+          },
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page_index"
+        ],
+        "title": "LineRegion",
+        "type": "object"
+      },
       "LinkExistingDocumentsRequest": {
         "properties": {
           "document_ids": {
@@ -1205,6 +1264,30 @@
           "document_ids"
         ],
         "title": "LinkExistingDocumentsRequest",
+        "type": "object"
+      },
+      "PdfRegion": {
+        "properties": {
+          "bbox_2d": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Bbox 2D",
+            "type": "array"
+          },
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page_index",
+          "bbox_2d"
+        ],
+        "title": "PdfRegion",
         "type": "object"
       },
       "ProjectCreate": {
@@ -1327,8 +1410,7 @@
           },
           "line_regions": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/LineRegion"
             },
             "title": "Line Regions",
             "type": "array"

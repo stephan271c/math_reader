@@ -1,6 +1,9 @@
 export interface RegionGeometry {
   page_index: number;
   bbox_2d?: [number, number, number, number] | number[] | null;
+  global_line_index?: number | null;
+  block_index?: number | null;
+  line_index?: number | null;
 }
 
 export interface DocumentHighlightTarget {

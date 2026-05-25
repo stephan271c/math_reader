@@ -453,6 +453,163 @@ def test_statement_reference_pointer_migration_normalizes_existing_rows(
     ]
 
 
+def test_app_region_schema_migration_normalizes_existing_region_blobs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "legacy-region-schema.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0025_rename_statement_list_columns")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4()
+    documents = sa.table(
+        "documents",
+        sa.column("id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("original_filename", sa.String()),
+        sa.column("content_type", sa.String()),
+        sa.column("file_size", sa.Integer()),
+        sa.column("checksum_sha256", sa.String()),
+        sa.column("status", sa.String()),
+    )
+    statements = sa.table(
+        "document_statements",
+        sa.column("id", sa.Uuid()),
+        sa.column("document_id", sa.Uuid()),
+        sa.column("statement_index", sa.Integer()),
+        sa.column("statement_text", sa.Text()),
+        sa.column("pdf_regions_json", sa.JSON()),
+        sa.column("line_regions_json", sa.JSON()),
+        sa.column("proof_pdf_regions_json", sa.JSON()),
+        sa.column("proof_line_regions_json", sa.JSON()),
+    )
+    chunks = sa.table(
+        "document_chunks",
+        sa.column("id", sa.Uuid()),
+        sa.column("document_id", sa.Uuid()),
+        sa.column("chunk_id", sa.String()),
+        sa.column("text", sa.Text()),
+        sa.column("pdf_regions_json", sa.JSON()),
+        sa.column("line_regions_json", sa.JSON()),
+        sa.column("is_oversized", sa.Boolean()),
+    )
+    rich_pdf_region = {
+        "page_index": 2,
+        "page_number": 3,
+        "bbox_2d": [1, 2, 3, 4],
+        "x0": 1,
+        "y0": 2,
+        "x1": 3,
+        "y1": 4,
+        "source": "statement_highlight",
+    }
+    rich_line_region = {
+        "page": 2,
+        "page_number": 3,
+        "bbox_2d": [5, 6, 7, 8],
+        "block_index": 9,
+        "line_index": 10,
+        "global_line_index": 11,
+        "global_block_index": 12,
+        "text_excerpt": "drop me",
+        "source": "alignment",
+    }
+    with engine.begin() as connection:
+        connection.execute(
+            documents.insert().values(
+                id=document_id,
+                title="Legacy",
+                original_filename="legacy.pdf",
+                content_type="application/pdf",
+                file_size=1,
+                checksum_sha256="a" * 64,
+                status="statements_ready",
+            )
+        )
+        connection.execute(
+            statements.insert().values(
+                id=uuid4(),
+                document_id=document_id,
+                statement_index=0,
+                statement_text="Lemma 1.",
+                pdf_regions_json=[
+                    rich_pdf_region,
+                    {"page_index": 4},
+                    {"page_index": -1, "bbox_2d": [9, 9, 9, 9]},
+                    {"page": -2, "bbox_2d": [9, 9, 9, 9]},
+                ],
+                line_regions_json=[
+                    rich_line_region,
+                    {"page_index": 4},
+                    {"page_index": -1, "global_line_index": 99},
+                    {"page": -2, "bbox_2d": [9, 9, 9, 9]},
+                ],
+                proof_pdf_regions_json=[{**rich_pdf_region, "page_index": 3}],
+                proof_line_regions_json=[
+                    {"page_index": 3, "global_line_index": 7, "source": "alignment"}
+                ],
+            )
+        )
+        connection.execute(
+            chunks.insert().values(
+                id=uuid4(),
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Chunk text.",
+                pdf_regions_json=[
+                    rich_pdf_region,
+                    {"page_index": -1, "bbox_2d": [9, 9, 9, 9]},
+                ],
+                line_regions_json=[
+                    rich_line_region,
+                    {"page": -2, "bbox_2d": [9, 9, 9, 9]},
+                ],
+                is_oversized=False,
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        statement = connection.execute(select(statements)).one()
+        chunk = connection.execute(select(chunks)).one()
+
+    assert statement.pdf_regions_json == [
+        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert statement.line_regions_json == [
+        {
+            "page_index": 2,
+            "bbox_2d": [5.0, 6.0, 7.0, 8.0],
+            "global_line_index": 11,
+            "block_index": 9,
+            "line_index": 10,
+        }
+    ]
+    assert statement.proof_pdf_regions_json == [
+        {"page_index": 3, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert statement.proof_line_regions_json == [
+        {"page_index": 3, "bbox_2d": None, "global_line_index": 7}
+    ]
+    assert chunk.pdf_regions_json == [
+        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert chunk.line_regions_json == [
+        {
+            "page_index": 2,
+            "bbox_2d": [5.0, 6.0, 7.0, 8.0],
+            "global_line_index": 11,
+            "block_index": 9,
+            "line_index": 10,
+        }
+    ]
+
+
 def test_generated_context_metadata_migration_backfills_human_message_fk(
     tmp_path: Path, monkeypatch
 ) -> None:

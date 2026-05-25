@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, Required, TypedDict
 
 
 class RectInput(TypedDict):
@@ -14,6 +14,19 @@ class RectInput(TypedDict):
 class SelectionPageInput(TypedDict):
     page_index: int
     rects: list[RectInput]
+
+
+class PdfRegion(TypedDict):
+    page_index: int
+    bbox_2d: list[float]
+
+
+class LineRegion(TypedDict, total=False):
+    page_index: Required[int]
+    bbox_2d: list[float] | None
+    global_line_index: int
+    block_index: int
+    line_index: int
 
 
 class SelectionInput(TypedDict):
@@ -117,8 +130,8 @@ class RetrievalStatementContextResult(TypedDict):
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
-    pdf_regions: list[dict[str, Any]]
-    line_regions: list[dict[str, Any]]
+    pdf_regions: list[PdfRegion]
+    line_regions: list[LineRegion]
     snippet: str | None
     matched_parts: NotRequired[list[str]]
     coverage: NotRequired[float]
@@ -135,8 +148,8 @@ class RetrievalContextResult(TypedDict):
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
-    pdf_regions: list[dict[str, Any]]
-    line_regions: list[dict[str, Any]]
+    pdf_regions: list[PdfRegion]
+    line_regions: list[LineRegion]
     statement_indices: list[int]
     statements: list[RetrievalStatementContextResult]
     math_spans: list[str]

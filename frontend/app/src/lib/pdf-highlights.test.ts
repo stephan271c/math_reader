@@ -8,7 +8,14 @@ import {
 
 test("preferRegions chooses line regions before bbox regions", () => {
   const regions = preferRegions({
-    line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+    line_regions: [
+      {
+        page_index: 2,
+        page_number: 3,
+        bbox_2d: [1, 2, 3, 4],
+        source: "alignment",
+      },
+    ],
     pdf_regions: [{ page_index: 2, bbox_2d: [9, 9, 9, 9] }],
   });
 

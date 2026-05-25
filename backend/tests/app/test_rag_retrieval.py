@@ -238,8 +238,8 @@ async def test_retrieval_fallback_returns_explicit_citation_fields(
     assert result.markdown_start_line == 3
     assert result.markdown_end_line == 5
     assert result.page_indices == [1]
-    assert result.pdf_regions[0]["source"] == "ocr_block"
-    assert result.line_regions[0]["source"] == "alignment"
+    assert result.pdf_regions == [{"page_index": 1, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
+    assert result.line_regions == [{"page_index": 1, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}]
     assert result.statement_indices == [7]
     assert result.math_spans == ["inline_math"]
 

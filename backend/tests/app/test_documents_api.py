@@ -653,13 +653,21 @@ async def test_get_document_statement_detail_returns_rich_context(
     assert payload["references"] == [3]
     assert payload["used_by"] == [5]
     assert payload["page_indices"] == [2]
-    assert payload["pdf_regions"][0]["source"] == "statement_highlight"
-    assert payload["line_regions"][0]["source"] == "alignment"
+    assert payload["pdf_regions"] == [
+        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert payload["line_regions"] == [
+        {"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
+    ]
     assert payload["markdown_start_line"] == 12
     assert payload["markdown_end_line"] == 14
     assert payload["proof_page_indices"] == [3]
-    assert payload["proof_pdf_regions"][0]["source"] == "statement_highlight"
-    assert payload["proof_line_regions"][0]["source"] == "alignment"
+    assert payload["proof_pdf_regions"] == [
+        {"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
+    ]
+    assert payload["proof_line_regions"] == [
+        {"page_index": 3, "bbox_2d": [6.0, 7.0, 8.0, 9.0]}
+    ]
     assert payload["proof_markdown_start_line"] == 15
     assert payload["proof_markdown_end_line"] == 18
 

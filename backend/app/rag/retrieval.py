@@ -14,6 +14,12 @@ from app.core.config import get_settings
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.embeddings import embed_query
+from app.region_geometry import (
+    AppLineRegion,
+    AppPdfRegion,
+    normalize_line_regions_for_app,
+    normalize_pdf_regions_for_app,
+)
 
 RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
@@ -33,8 +39,8 @@ class RetrievalResult:
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
-    pdf_regions: list[dict[str, Any]]
-    line_regions: list[dict[str, Any]]
+    pdf_regions: list[AppPdfRegion]
+    line_regions: list[AppLineRegion]
     statement_indices: list[int]
     math_spans: list[str]
 
@@ -323,8 +329,8 @@ def _retrieval_result_from_chunk(
         markdown_start_line=chunk.markdown_start_line,
         markdown_end_line=chunk.markdown_end_line,
         page_indices=_list_of_ints(chunk.page_indices_json),
-        pdf_regions=_list_of_dicts(chunk.pdf_regions_json),
-        line_regions=_list_of_dicts(chunk.line_regions_json),
+        pdf_regions=normalize_pdf_regions_for_app(chunk.pdf_regions_json),
+        line_regions=normalize_line_regions_for_app(chunk.line_regions_json),
         statement_indices=_list_of_ints(chunk.statement_indices_json),
         math_spans=_list_of_strings(chunk.math_spans_json),
     )

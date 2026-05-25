@@ -17,6 +17,23 @@ class Rect(BaseModel):
     y1: float
 
 
+class PdfRegion(BaseModel):
+    page_index: int = Field(ge=0)
+    bbox_2d: list[float] = Field(min_length=4, max_length=4)
+
+
+class LineRegion(BaseModel):
+    page_index: int = Field(ge=0)
+    bbox_2d: list[float] | None = Field(
+        default=None,
+        min_length=4,
+        max_length=4,
+    )
+    global_line_index: int | None = None
+    block_index: int | None = None
+    line_index: int | None = None
+
+
 class SelectionPageRequest(BaseModel):
     page_index: int = Field(ge=0)
     rects: list[Rect] = Field(min_length=1)
@@ -59,7 +76,7 @@ class ResolvedSelectionResponse(BaseModel):
     sentence_indices: list[int]
     source_offsets: dict[str, int | None]
     matched_page_indices: list[int]
-    line_regions: list[dict[str, Any]]
+    line_regions: list[LineRegion]
     matched_blocks_by_page: list[dict[str, Any]]
     text_match_score: float
     resolution_method: str
@@ -111,13 +128,13 @@ class DocumentStatementDetailRead(BaseModel):
     references: list[int] = Field(default_factory=list)
     used_by: list[int] = Field(default_factory=list)
     page_indices: list[int] = Field(default_factory=list)
-    pdf_regions: list[dict[str, Any]] = Field(default_factory=list)
-    line_regions: list[dict[str, Any]] = Field(default_factory=list)
+    pdf_regions: list[PdfRegion] = Field(default_factory=list)
+    line_regions: list[LineRegion] = Field(default_factory=list)
     markdown_start_line: int | None = None
     markdown_end_line: int | None = None
     proof_page_indices: list[int] = Field(default_factory=list)
-    proof_pdf_regions: list[dict[str, Any]] = Field(default_factory=list)
-    proof_line_regions: list[dict[str, Any]] = Field(default_factory=list)
+    proof_pdf_regions: list[PdfRegion] = Field(default_factory=list)
+    proof_line_regions: list[LineRegion] = Field(default_factory=list)
     proof_markdown_start_line: int | None = None
     proof_markdown_end_line: int | None = None
 

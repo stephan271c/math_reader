@@ -11,6 +11,10 @@ from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
 from app.rag.models import DocumentChunk
+from app.region_geometry import (
+    normalize_line_regions_for_app,
+    normalize_pdf_regions_for_app,
+)
 
 
 class RAGRepository:
@@ -44,8 +48,12 @@ class RAGRepository:
                     page_start_index=chunk.get("page_start_index"),
                     page_end_index=chunk.get("page_end_index"),
                     page_indices_json=chunk.get("page_indices"),
-                    pdf_regions_json=chunk.get("pdf_regions"),
-                    line_regions_json=chunk.get("line_regions"),
+                    pdf_regions_json=normalize_pdf_regions_for_app(
+                        chunk.get("pdf_regions")
+                    ),
+                    line_regions_json=normalize_line_regions_for_app(
+                        chunk.get("line_regions")
+                    ),
                     statement_indices_json=chunk.get("statement_indices"),
                     math_spans_json=chunk.get("math_spans"),
                     is_oversized=bool(chunk.get("oversized", False)),

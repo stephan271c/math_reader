@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
+
+from app.region_geometry import AppLineRegion, AppPdfRegion
 
 
 @dataclass(slots=True, frozen=True)
@@ -23,8 +24,8 @@ class StatementIndexRecord:
     page_start_index: int | None
     page_end_index: int | None
     page_indices: list[int]
-    pdf_regions: list[dict[str, Any]]
-    line_regions: list[dict[str, Any]]
+    pdf_regions: list[AppPdfRegion]
+    line_regions: list[AppLineRegion]
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
@@ -32,8 +33,8 @@ class StatementIndexRecord:
     proof_page_start_index: int | None
     proof_page_end_index: int | None
     proof_page_indices: list[int]
-    proof_pdf_regions: list[dict[str, Any]]
-    proof_line_regions: list[dict[str, Any]]
+    proof_pdf_regions: list[AppPdfRegion]
+    proof_line_regions: list[AppLineRegion]
     equations: list[str]
     references: list[int]
     used_by: list[int]

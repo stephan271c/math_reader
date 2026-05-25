@@ -1233,8 +1233,12 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["markdown_start_line"] == 2
     assert project_results[0]["markdown_end_line"] == 3
     assert project_results[0]["page_indices"] == [0]
-    assert project_results[0]["pdf_regions"][0]["source"] == "ocr_block"
-    assert project_results[0]["line_regions"][0]["source"] == "alignment"
+    assert project_results[0]["pdf_regions"] == [
+        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert project_results[0]["line_regions"] == [
+        {"page_index": 0, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
+    ]
     assert project_results[0]["statement_indices"] == [9]
     assert project_results[0]["statements"][0]["name"] == "Theorem 9"
     assert "canonicalName" not in project_results[0]["statements"][0]
@@ -1246,13 +1250,12 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["statements"][0]["markdown_start_line"] == 11
     assert project_results[0]["statements"][0]["markdown_end_line"] == 13
     assert project_results[0]["statements"][0]["page_indices"] == [4]
-    assert (
-        project_results[0]["statements"][0]["line_regions"][0]["source"] == "alignment"
-    )
-    assert (
-        project_results[0]["statements"][0]["pdf_regions"][0]["source"]
-        == "statement_highlight"
-    )
+    assert project_results[0]["statements"][0]["line_regions"] == [
+        {"page_index": 4, "bbox_2d": [11.0, 21.0, 31.0, 41.0]}
+    ]
+    assert project_results[0]["statements"][0]["pdf_regions"] == [
+        {"page_index": 4, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}
+    ]
     assert project_results[0]["statements"][0]["references"] == [8]
     assert project_results[0]["statements"][0]["used_by"] == [10]
     assert project_results[0]["math_spans"] == ["inline_math"]

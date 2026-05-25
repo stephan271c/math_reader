@@ -314,16 +314,17 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.page_indices == [0]
         assert lemma.page_start_index == 0
         assert lemma.page_end_index == 0
-        assert lemma.pdf_regions[0]["source"] == "statement_highlight"
-        assert lemma.pdf_regions[0]["page_number"] == 1
-        assert lemma.line_regions[0]["source"] == "alignment"
+        assert lemma.pdf_regions == [{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
+        assert lemma.line_regions == []
         assert lemma.proof_markdown_start_offset == 12
         assert lemma.proof_markdown_end_offset == 29
         assert lemma.proof_markdown_start_line == 2
         assert lemma.proof_markdown_end_line == 2
         assert lemma.proof_page_indices == [0]
-        assert lemma.proof_pdf_regions[0]["source"] == "statement_highlight"
-        assert lemma.proof_line_regions[0]["source"] == "alignment"
+        assert lemma.proof_pdf_regions == [
+            {"page_index": 0, "bbox_2d": [1.0, 5.0, 3.0, 6.0]}
+        ]
+        assert lemma.proof_line_regions == []
         assert lemma.equations == ["1.1"]
         assert lemma.used_by == [1]
 
@@ -372,7 +373,9 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert payload_statement["markdown_start_offset"] == 0
         assert payload_statement["markdown_start_line"] == 1
         assert payload_statement["page_indices"] == [0]
-        assert payload_statement["pdf_regions"][0]["source"] == "statement_highlight"
+        assert payload_statement["pdf_regions"] == [
+            {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+        ]
         assert payload_statement["proof_markdown_start_offset"] == 12
         assert payload_statement["proof_page_indices"] == [0]
         assert "source_chunk" not in payload_statement
@@ -493,7 +496,11 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
                 "author_label": "1\x00",
                 "statement": "A\x00 statement.",
                 "proof_highlight_regions": [
-                    {"page": 0, "text_excerpt": "Bad\x00 proof region"}
+                    {
+                        "page": 0,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "text_excerpt": "Bad\x00 proof region",
+                    }
                 ],
                 "references": [{"raw": "Bad\x00 ref"}],
             }
@@ -512,7 +519,9 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
         assert row is not None
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
-        assert row.proof_pdf_regions_json[0]["text_excerpt"] == "Bad proof region"
+        assert row.proof_pdf_regions_json == [
+            {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+        ]
         assert row.references == []
 
 
