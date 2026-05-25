@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
@@ -168,6 +169,115 @@ def test_pipeline_tasks_use_dedicated_time_limits() -> None:
         == settings.rag_task_soft_time_limit_seconds
     )
     assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
+
+
+def test_process_document_statements_task_uses_task_scoped_session_factory(
+    monkeypatch,
+) -> None:
+    captured: dict[str, object] = {"factories": [], "exits": 0}
+    factories = iter(["factory-a", "factory-b"])
+
+    @asynccontextmanager
+    async def fake_context():
+        factory = next(factories)
+        captured["factories"].append(factory)
+        try:
+            yield factory
+        finally:
+            captured["exits"] += 1
+
+    class _FakeService:
+        def __init__(self, session_factory_arg) -> None:
+            captured["service_factory"] = session_factory_arg
+
+        async def run_statement_extraction(
+            self, *, document_id: UUID, config, extraction_payloads=None
+        ):
+            captured["document_id"] = document_id
+            captured["config_model"] = config.extraction.model
+
+    async def fake_update_document_status(session_factory_arg, document_id, status):
+        captured["last_status_factory"] = session_factory_arg
+        captured["last_status"] = status
+
+    def fail_get_session_factory():
+        raise AssertionError("global factory was reused")
+
+    monkeypatch.setattr(
+        "app.ingestion.tasks.task_session_factory_context", fake_context
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", fail_get_session_factory
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tasks.update_document_status", fake_update_document_status
+    )
+    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.enqueue_document_rag", lambda document_id: None
+    )
+
+    extraction_config = {
+        "api_key": "frontend-key",
+        "model": "openrouter/owl-alpha",
+        "base_url": "https://openrouter.ai/api/v1",
+    }
+    first_document_id = uuid4()
+    second_document_id = uuid4()
+
+    process_document_statements_task.run(str(first_document_id), extraction_config)
+    process_document_statements_task.run(str(second_document_id), extraction_config)
+
+    assert captured["factories"] == ["factory-a", "factory-b"]
+    assert captured["exits"] == 2
+    assert captured["last_status_factory"] == "factory-b"
+    assert captured["last_status"] == DocumentStatus.statements_pending
+    assert captured["service_factory"] == "factory-b"
+    assert captured["document_id"] == second_document_id
+    assert captured["config_model"] == "openrouter/owl-alpha"
+
+
+def test_process_document_rag_task_uses_task_scoped_session_factory(
+    monkeypatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def fake_context():
+        yield "rag-factory"
+
+    class _FakeService:
+        def __init__(self, session_factory_arg) -> None:
+            captured["service_factory"] = session_factory_arg
+
+        async def run_rag_chunking(self, *, document_id: UUID, config):
+            captured["document_id"] = document_id
+            captured["config_type"] = type(config).__name__
+
+    async def fake_update_document_status(session_factory_arg, document_id, status):
+        captured["status_factory"] = session_factory_arg
+        captured["status"] = status
+
+    def fail_get_session_factory():
+        raise AssertionError("global factory was reused")
+
+    monkeypatch.setattr("app.rag.tasks.task_session_factory_context", fake_context)
+    monkeypatch.setattr("app.rag.tasks.get_session_factory", fail_get_session_factory)
+    monkeypatch.setattr(
+        "app.rag.tasks.update_document_status", fake_update_document_status
+    )
+    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
+
+    document_id = uuid4()
+    process_document_rag_task.run(str(document_id))
+
+    assert captured == {
+        "status_factory": "rag-factory",
+        "status": DocumentStatus.indexing_pending,
+        "service_factory": "rag-factory",
+        "document_id": document_id,
+        "config_type": "RAGChunkingConfig",
+    }
 
 
 async def test_process_document_statements_task_delegates_config_and_enqueues_rag(

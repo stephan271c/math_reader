@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from app.celery_app import celery_app
 from app.core.config import get_settings
-from app.db.session import get_session_factory
+from app.db.session import get_session_factory, task_session_factory_context
 from app.documents.enums import DocumentStatus
 from app.documents.repository import update_document_status
 from app.rag.indexing import RAGIndexingService
@@ -15,22 +17,30 @@ from doc_processing.retrieval.contracts import RAGChunkingConfig
 settings = get_settings()
 
 
-async def process_document_rag(document_id: UUID | str) -> None:
-    session_factory = get_session_factory()
+async def process_document_rag(
+    document_id: UUID | str,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> None:
+    resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
     try:
         await update_document_status(
-            session_factory, document_uuid, DocumentStatus.indexing_pending
+            resolved_session_factory, document_uuid, DocumentStatus.indexing_pending
         )
-        await RAGIndexingService(session_factory).run_rag_chunking(
+        await RAGIndexingService(resolved_session_factory).run_rag_chunking(
             document_id=document_uuid,
             config=RAGChunkingConfig(),
         )
     except Exception:
         await update_document_status(
-            session_factory, document_uuid, DocumentStatus.indexing_failed
+            resolved_session_factory, document_uuid, DocumentStatus.indexing_failed
         )
         raise
+
+
+async def _run_document_rag_task(document_id: str) -> None:
+    async with task_session_factory_context() as session_factory:
+        await process_document_rag(document_id, session_factory=session_factory)
 
 
 @celery_app.task(
@@ -40,7 +50,7 @@ async def process_document_rag(document_id: UUID | str) -> None:
     lazy=False,
 )
 def process_document_rag_task(document_id: str) -> None:
-    asyncio.run(process_document_rag(document_id))
+    asyncio.run(_run_document_rag_task(document_id))
 
 
 def enqueue_document_rag(document_id: UUID | str) -> None:

@@ -28,12 +28,12 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_ops={"embedding": "vector_ip_ops"},
             postgresql_with={"m": 16, "ef_construction": 64},
             postgresql_where=text("embedding IS NOT NULL"),
-        ),
+        ).ddl_if(dialect="postgresql"),
         Index(
             "ix_document_chunks_text_search_gin",
             text("to_tsvector('simple', text)"),
             postgresql_using="gin",
-        ),
+        ).ddl_if(dialect="postgresql"),
     )
 
     document_id: Mapped[object] = mapped_column(

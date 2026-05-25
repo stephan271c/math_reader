@@ -4,9 +4,11 @@ import asyncio
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from app.celery_app import celery_app
 from app.core.config import get_settings
-from app.db.session import get_session_factory
+from app.db.session import get_session_factory, task_session_factory_context
 from app.documents.enums import DocumentStatus
 from app.documents.repository import update_document_status
 from app.ingestion.ocr import DocumentOcrService
@@ -23,6 +25,30 @@ from doc_processing.extraction.contracts import (
 settings = get_settings()
 
 
+async def _run_document_ocr_task(
+    document_id: str, extraction_config: dict[str, Any] | None = None
+) -> None:
+    async with task_session_factory_context() as session_factory:
+        document_uuid = UUID(document_id)
+        service = DocumentOcrService(
+            session_factory,
+            settings=settings,
+            runtime_manager=OcrRuntimeManager(settings),
+        )
+        await service.process_document(document_uuid)
+        if extraction_config is None:
+            return
+        try:
+            enqueue_document_statements(document_id, extraction_config)
+        except Exception:
+            await update_document_status(
+                session_factory,
+                document_uuid,
+                DocumentStatus.statement_failed,
+            )
+            raise
+
+
 @celery_app.task(
     name="app.ingestion.tasks.process_document_ocr_task",
     soft_time_limit=settings.ocr_task_soft_time_limit_seconds,
@@ -32,26 +58,7 @@ settings = get_settings()
 def process_document_ocr_task(
     document_id: str, extraction_config: dict[str, Any] | None = None
 ) -> None:
-    document_uuid = UUID(document_id)
-    service = DocumentOcrService(
-        get_session_factory(),
-        settings=settings,
-        runtime_manager=OcrRuntimeManager(settings),
-    )
-    asyncio.run(service.process_document(document_uuid))
-    if extraction_config is None:
-        return
-    try:
-        enqueue_document_statements(document_id, extraction_config)
-    except Exception:
-        asyncio.run(
-            update_document_status(
-                get_session_factory(),
-                document_uuid,
-                DocumentStatus.statement_failed,
-            )
-        )
-        raise
+    asyncio.run(_run_document_ocr_task(document_id, extraction_config))
 
 
 def enqueue_document_ocr(
@@ -90,30 +97,44 @@ def _build_statement_pipeline_config(
 async def process_document_statements(
     document_id: UUID | str,
     extraction_config: dict[str, Any] | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
-    session_factory = get_session_factory()
+    resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
     try:
         await update_document_status(
-            session_factory, document_uuid, DocumentStatus.statements_pending
+            resolved_session_factory, document_uuid, DocumentStatus.statements_pending
         )
         parsed_config = _normalize_extraction_config(extraction_config)
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            resolved_session_factory
+        ).run_statement_extraction(
             document_id=document_uuid,
             config=_build_statement_pipeline_config(parsed_config),
         )
     except Exception:
         await update_document_status(
-            session_factory, document_uuid, DocumentStatus.statement_failed
+            resolved_session_factory, document_uuid, DocumentStatus.statement_failed
         )
         raise
     try:
         enqueue_document_rag(document_uuid)
     except Exception:
         await update_document_status(
-            session_factory, document_uuid, DocumentStatus.indexing_failed
+            resolved_session_factory, document_uuid, DocumentStatus.indexing_failed
         )
         raise
+
+
+async def _run_document_statements_task(
+    document_id: str, extraction_config: dict[str, Any] | None = None
+) -> None:
+    async with task_session_factory_context() as session_factory:
+        await process_document_statements(
+            document_id,
+            extraction_config,
+            session_factory=session_factory,
+        )
 
 
 @celery_app.task(
@@ -125,7 +146,7 @@ async def process_document_statements(
 def process_document_statements_task(
     document_id: str, extraction_config: dict[str, Any] | None = None
 ) -> None:
-    asyncio.run(process_document_statements(document_id, extraction_config))
+    asyncio.run(_run_document_statements_task(document_id, extraction_config))
 
 
 def enqueue_document_statements(
