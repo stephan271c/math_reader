@@ -34,7 +34,7 @@ class StatementIndexRecord:
     proof_page_indices: list[int]
     proof_pdf_regions: list[dict[str, Any]]
     proof_line_regions: list[dict[str, Any]]
-    equations: list[Any]
+    equations: list[str]
     references: list[int]
     used_by: list[int]
 

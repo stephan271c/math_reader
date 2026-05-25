@@ -625,8 +625,8 @@ async def test_get_document_statement_detail_returns_rich_context(
                             "source": "alignment",
                         }
                     ],
-                    references_json=[3],
-                    used_by_json=[5],
+                    references=[3],
+                    used_by=[5],
                 ),
                 DocumentStatement(
                     document_id=document.id,

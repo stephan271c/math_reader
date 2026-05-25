@@ -6,7 +6,13 @@ from sqlalchemy import ForeignKey, Index, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
+from app.db.types import (
+    NulStrippingIntegerList,
+    NulStrippingJSON,
+    NulStrippingString,
+    NulStrippingStringList,
+    NulStrippingText,
+)
 
 if TYPE_CHECKING:
     from app.documents.models import Document
@@ -81,14 +87,14 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     proof_line_regions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    equations_json: Mapped[list[Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
+    equations: Mapped[list[str] | None] = mapped_column(
+        NulStrippingStringList(), nullable=True
     )
-    references_json: Mapped[list[int] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
+    references: Mapped[list[int] | None] = mapped_column(
+        "references", NulStrippingIntegerList(), nullable=True, quote=True
     )
-    used_by_json: Mapped[list[int] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
+    used_by: Mapped[list[int] | None] = mapped_column(
+        NulStrippingIntegerList(), nullable=True
     )
     source_resolved_statements_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True

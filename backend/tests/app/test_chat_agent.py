@@ -1185,8 +1185,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                             "source": "alignment",
                         }
                     ],
-                    references_json=[8],
-                    used_by_json=[10],
+                    references=[8],
+                    used_by=[10],
                 ),
                 DocumentStatement(
                     document_id=UUID(second_document["id"]),

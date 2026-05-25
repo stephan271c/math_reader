@@ -232,7 +232,7 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
                     {"resolved_index": True},
                     "malformed",
                 ],
-                "used_by": [],
+                "used_by": [{"statement_index": 0}],
             },
             {
                 "index": 2,
@@ -267,12 +267,12 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
             )
         ).all()
         rows_by_index = {row.statement_index: row for row in rows}
-        assert rows_by_index[0].references_json == []
-        assert rows_by_index[0].used_by_json == [1]
-        assert rows_by_index[1].references_json == [0]
-        assert rows_by_index[1].used_by_json == []
-        assert rows_by_index[2].used_by_json == [3]
-        assert rows_by_index[3].references_json == [2]
+        assert rows_by_index[0].references == []
+        assert rows_by_index[0].used_by == [1]
+        assert rows_by_index[1].references == [0]
+        assert rows_by_index[1].used_by == []
+        assert rows_by_index[2].used_by == [3]
+        assert rows_by_index[3].references == [2]
 
         statements = await StatementIndexService(session).list_by_document(
             document_id=document_id
@@ -364,6 +364,9 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
 
         resolved_payload = await service.get_resolved_payload(document_id=document_id)
         payload_statement = resolved_payload["statements"][0]
+        assert not hasattr(DocumentStatement, "equations_json")
+        assert not hasattr(DocumentStatement, "references_json")
+        assert not hasattr(DocumentStatement, "used_by_json")
         assert not hasattr(DocumentStatement, "programmatic_references_json")
         assert not hasattr(DocumentStatement, "reference_audit_json")
         assert payload_statement["markdown_start_offset"] == 0
@@ -510,7 +513,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
         assert row.proof_pdf_regions_json[0]["text_excerpt"] == "Bad proof region"
-        assert row.references_json == []
+        assert row.references == []
 
 
 async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> None:
@@ -551,8 +554,8 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         original_hash = row.source_resolved_statements_sha256
         assert original_hash == expected_hash
         assert row.statement_text == "A statement."
-        assert row.references_json == []
-        assert row.used_by_json == []
+        assert row.references == []
+        assert row.used_by == []
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(

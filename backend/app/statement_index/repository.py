@@ -44,8 +44,10 @@ def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _list_or_none(value: Any) -> list[Any] | None:
-    return value if isinstance(value, list) else None
+def _list_of_strings_or_none(value: Any) -> list[str] | None:
+    if not isinstance(value, list):
+        return None
+    return [item for item in value if isinstance(item, str)]
 
 
 def _list_of_ints(value: Any) -> list[int]:
@@ -187,23 +189,6 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
         resolved_index = _strict_int_or_none(reference.get("resolved_index"))
         if resolved_index is not None:
             indices.append(resolved_index)
-    return _dedupe_ints(indices)
-
-
-def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
-    if not isinstance(raw_used_by, list):
-        return []
-    indices: list[int] = []
-    for reference in raw_used_by:
-        direct_index = _strict_int_or_none(reference)
-        if direct_index is not None:
-            indices.append(direct_index)
-            continue
-        if not isinstance(reference, dict):
-            continue
-        source_index = _strict_int_or_none(reference.get("statement_index"))
-        if source_index is not None:
-            indices.append(source_index)
     return _dedupe_ints(indices)
 
 
@@ -425,11 +410,9 @@ class StatementIndexRepository:
                 proof_page_indices_json=proof_page_indices,
                 proof_pdf_regions_json=proof_pdf_regions,
                 proof_line_regions_json=proof_line_regions,
-                equations_json=_list_or_none(raw_statement.get("equations")),
-                references_json=_reference_pointer_indices(
-                    raw_statement.get("references")
-                ),
-                used_by_json=_used_by_pointer_indices(raw_statement.get("used_by")),
+                equations=_list_of_strings_or_none(raw_statement.get("equations")),
+                references=_reference_pointer_indices(raw_statement.get("references")),
+                used_by=[],
                 source_resolved_statements_sha256=source_hash,
             )
             row.labels = _build_label_rows(document_id=document_id, statement=row)
@@ -439,23 +422,20 @@ class StatementIndexRepository:
         row_by_index = _statement_index_map(rows)
         known_indices = set(row_by_index)
         for row in rows:
-            row.references_json = _known_pointer_indices(
-                row.references_json,
+            row.references = _known_pointer_indices(
+                row.references,
                 known_indices,
             )
-            row.used_by_json = _known_pointer_indices(
-                row.used_by_json,
-                known_indices,
-            )
+            row.used_by = []
 
         for source in rows:
-            for target_index in _stored_pointer_indices(source.references_json):
+            for target_index in _stored_pointer_indices(source.references):
                 target = row_by_index.get(target_index)
                 if target is None:
                     continue
-                target.used_by_json = _dedupe_ints(
+                target.used_by = _dedupe_ints(
                     [
-                        *_stored_pointer_indices(target.used_by_json),
+                        *_stored_pointer_indices(target.used_by),
                         source.statement_index,
                     ]
                 )
@@ -694,9 +674,9 @@ def serialize_statement_index_record(
         proof_page_indices=_list_of_ints(statement.proof_page_indices_json),
         proof_pdf_regions=_list_of_dicts(statement.proof_pdf_regions_json),
         proof_line_regions=_list_of_dicts(statement.proof_line_regions_json),
-        equations=statement.equations_json or [],
-        references=_stored_pointer_indices(statement.references_json),
-        used_by=_stored_pointer_indices(statement.used_by_json),
+        equations=statement.equations or [],
+        references=_stored_pointer_indices(statement.references),
+        used_by=_stored_pointer_indices(statement.used_by),
     )
 
 
@@ -732,9 +712,9 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "proof_page_indices": _list_of_ints(statement.proof_page_indices_json),
         "proof_pdf_regions": _list_of_dicts(statement.proof_pdf_regions_json),
         "proof_line_regions": _list_of_dicts(statement.proof_line_regions_json),
-        "equations": statement.equations_json or [],
-        "references": _stored_pointer_indices(statement.references_json),
-        "used_by": _stored_pointer_indices(statement.used_by_json),
+        "equations": statement.equations or [],
+        "references": _stored_pointer_indices(statement.references),
+        "used_by": _stored_pointer_indices(statement.used_by),
     }
 
 

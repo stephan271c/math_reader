@@ -69,23 +69,6 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
     return _dedupe_ints(indices)
 
 
-def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
-    if not isinstance(raw_used_by, list):
-        return []
-    indices: list[int] = []
-    for reference in raw_used_by:
-        direct_index = _strict_int_or_none(reference)
-        if direct_index is not None:
-            indices.append(direct_index)
-            continue
-        if not isinstance(reference, dict):
-            continue
-        source_index = _strict_int_or_none(reference.get("statement_index"))
-        if source_index is not None:
-            indices.append(source_index)
-    return _dedupe_ints(indices)
-
-
 def upgrade() -> None:
     bind = op.get_bind()
     statements = _document_statements_table(_json_type(bind.dialect.name))
@@ -113,14 +96,7 @@ def upgrade() -> None:
             ]
             for row in document_rows
         }
-        used_by_by_id = {
-            row.id: [
-                source_index
-                for source_index in _used_by_pointer_indices(row.used_by_json)
-                if source_index in known_indices
-            ]
-            for row in document_rows
-        }
+        used_by_by_id = {row.id: [] for row in document_rows}
         row_by_index = {row.statement_index: row for row in document_rows}
 
         for source in document_rows:

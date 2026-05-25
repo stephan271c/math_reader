@@ -1,7 +1,7 @@
 from typing import Any
 
-from sqlalchemy import JSON, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import JSON, Integer, String, Text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from app.core.config import get_settings
@@ -43,6 +43,32 @@ class NulStrippingJSON(TypeDecorator[Any]):
     def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
         if dialect.name == "postgresql":
             return dialect.type_descriptor(JSONB())
+        return dialect.type_descriptor(JSON())
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return strip_nul_chars(value)
+
+
+class NulStrippingStringList(TypeDecorator[list[str]]):
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(ARRAY(Text()))
+        return dialect.type_descriptor(JSON())
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        return strip_nul_chars(value)
+
+
+class NulStrippingIntegerList(TypeDecorator[list[int]]):
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> TypeEngine[Any]:
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(ARRAY(Integer()))
         return dialect.type_descriptor(JSON())
 
     def process_bind_param(self, value: Any, dialect: Any) -> Any:

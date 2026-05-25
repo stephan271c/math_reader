@@ -162,8 +162,9 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "proof_page_indices_json",
         "proof_pdf_regions_json",
         "proof_line_regions_json",
-        "references_json",
-        "used_by_json",
+        "equations",
+        "references",
+        "used_by",
         "source_resolved_statements_sha256",
     }.issubset(statement_columns)
     assert {
@@ -180,6 +181,9 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "proof_document_start_offset",
         "proof_document_end_offset",
         "proof_highlight_regions_json",
+        "equations_json",
+        "references_json",
+        "used_by_json",
         "programmatic_references_json",
         "reference_audit_json",
     }.isdisjoint(statement_columns)
@@ -311,7 +315,7 @@ def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
         sa.column("statement_index", sa.Integer()),
         sa.column("statement_text", sa.Text()),
         sa.column("markdown_start_line", sa.Integer()),
-        sa.column("references_json", sa.JSON()),
+        sa.column("references", sa.JSON()),
     )
     labels = sa.table(
         "document_statement_labels",
@@ -332,7 +336,7 @@ def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
     assert statement.statement_index == 0
     assert statement.statement_text == "Lemma 1. A."
     assert statement.markdown_start_line == 1
-    assert statement.references_json == []
+    assert statement._mapping["references"] == []
     assert ("lemma", "1") in label_rows
 
 
@@ -409,7 +413,7 @@ def test_statement_reference_pointer_migration_normalizes_existing_rows(
                         {"raw": "Missing", "resolved_index": 99},
                         {"raw": "Unresolved"},
                     ],
-                    "used_by_json": [{"note": "malformed"}],
+                    "used_by_json": [{"statement_index": 0}],
                 },
                 {
                     "id": uuid4(),
@@ -424,18 +428,25 @@ def test_statement_reference_pointer_migration_normalizes_existing_rows(
 
     command.upgrade(config, "head")
 
+    migrated_statements = sa.table(
+        "document_statements",
+        sa.column("document_id", sa.Uuid()),
+        sa.column("statement_index", sa.Integer()),
+        sa.column("references", sa.JSON()),
+        sa.column("used_by", sa.JSON()),
+    )
     with engine.connect() as connection:
         rows = connection.execute(
             select(
-                statements.c.statement_index,
-                statements.c.references_json,
-                statements.c.used_by_json,
+                migrated_statements.c.statement_index,
+                migrated_statements.c["references"],
+                migrated_statements.c.used_by,
             )
-            .where(statements.c.document_id == document_id)
-            .order_by(statements.c.statement_index)
+            .where(migrated_statements.c.document_id == document_id)
+            .order_by(migrated_statements.c.statement_index)
         ).all()
 
-    assert [(row.references_json, row.used_by_json) for row in rows] == [
+    assert [(row._mapping["references"], row.used_by) for row in rows] == [
         ([], [1]),
         ([0, 2], []),
         ([], [1]),

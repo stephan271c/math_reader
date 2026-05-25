@@ -110,7 +110,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     "type": "Corollary",
                     "author_label": "4",
                     "statement": "Corollary 4.",
-                    "references": [],
+                    "references": [{"raw": "Lemma 1", "resolved_index": 3}],
                     "used_by": [],
                 },
             ]
