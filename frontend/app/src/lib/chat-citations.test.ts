@@ -12,6 +12,8 @@ import {
   extractCitationTargetsFromToolPayload,
   fallbackSourceRow,
   nextCitationDocumentIdsToLoad,
+  sourceRowTargetLabel,
+  sourceRowTargetLabels,
   type CitationTarget,
 } from "@/lib/chat-citations";
 import { findStatementReferenceMatches } from "@/lib/statement-reference-matcher";
@@ -537,6 +539,129 @@ test("fallback source row appears when chunks exist without source tokens", () =
   assert.deepEqual(
     row?.targets.map((target) => target.id),
     ["doc-1:chunk:chunk_001"],
+  );
+});
+
+test("source row labels use numeric chunk suffixes without leading zeroes", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      chunk_id: "chunk_001",
+      text: "First chunk",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-1",
+      chunk_id: "chunk_009",
+      text: "Ninth chunk",
+      page_indices: [1],
+    },
+  ]);
+
+  assert.equal(sourceRowTargetLabel(targets[0], 10), "1");
+  assert.equal(sourceRowTargetLabel(targets[1], 10), "9");
+});
+
+test("source row labels fall back to target label and index", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      chunk_id: "appendix",
+      text: "Appendix chunk",
+      page_indices: [0],
+    },
+  ]);
+  const targetWithoutLabel: CitationTarget = {
+    ...targets[0],
+    chunkId: undefined,
+    label: "",
+  };
+
+  assert.equal(sourceRowTargetLabel(targets[0], 7), "appendix");
+  assert.equal(sourceRowTargetLabel(targetWithoutLabel, 7), "7");
+});
+
+test("source row labels add document discriminators for duplicate chunk suffixes across documents", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      chunk_id: "chunk_001",
+      text: "First document",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      chunk_id: "chunk_001",
+      text: "Second document",
+      page_indices: [1],
+    },
+  ]);
+
+  assert.deepEqual(
+    sourceRowTargetLabels(targets, (_target, index) => index + 1),
+    ["D1:1", "D2:1"],
+  );
+});
+
+test("chunk targets ignore non-canonical citation ids and dedupe by document chunk", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      chunk_id: "chunk_001",
+      citation_id: "doc-1:chunk:chunk_001-a",
+      text: "First chunk copy",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-1",
+      chunk_id: "chunk_001",
+      citation_id: "doc-1:chunk:chunk_001-b",
+      text: "Second chunk copy",
+      page_indices: [1],
+    },
+  ]);
+
+  assert.deepEqual(
+    targets.map((target) => target.id),
+    ["doc-1:chunk:chunk_001"],
+  );
+  assert.deepEqual(
+    sourceRowTargetLabels(targets, (_target, index) => index + 1),
+    ["1"],
+  );
+});
+
+test("source row labels leave unique and non-canonical labels unchanged", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      chunk_id: "chunk_001",
+      text: "First chunk",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      chunk_id: "chunk_002",
+      text: "Second chunk",
+      page_indices: [1],
+    },
+    {
+      document_id: "doc-3",
+      chunk_id: "section_001",
+      text: "Appendix chunk",
+      page_indices: [2],
+    },
+    {
+      document_id: "doc-4",
+      chunk_id: "first-chunk",
+      text: "Named chunk",
+      page_indices: [3],
+    },
+  ]);
+
+  assert.deepEqual(
+    sourceRowTargetLabels(targets, (_target, index) => index + 1),
+    ["1", "2", "section_001", "first-chunk"],
   );
 });
 

@@ -95,14 +95,12 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
   const documentId = stringValue(payload.document_id);
   const chunkId = stringValue(payload.chunk_id);
   if (!documentId || !chunkId) return null;
-  const citationId =
-    stringValue(payload.citation_id) ?? `${documentId}:chunk:${chunkId}`;
   const pages = pageIndices(payload.page_indices);
   const regions = preferRegions(payload);
   if (!pages.length && !regions.length) return null;
 
   return {
-    id: citationId,
+    id: `${documentId}:chunk:${chunkId}`,
     kind: "chunk",
     label: chunkId,
     documentId,
@@ -523,6 +521,46 @@ export function fallbackSourceRow(
   return remainingTargets.length
     ? { label: "Other sources", targets: remainingTargets }
     : null;
+}
+
+export function sourceRowTargetLabel(
+  target: CitationTarget,
+  fallbackIndex: number,
+): string {
+  const chunkId = target.chunkId?.trim();
+  const canonicalChunkNumber = chunkId?.match(/^chunk_(\d+)$/)?.[1];
+  if (canonicalChunkNumber) {
+    return canonicalChunkNumber.replace(/^0+/, "") || "0";
+  }
+
+  const label = target.label.trim();
+  return label || String(fallbackIndex);
+}
+
+export function sourceRowTargetLabels(
+  targets: CitationTarget[],
+  fallbackIndexForTarget: (target: CitationTarget, index: number) => number,
+): string[] {
+  const baseLabels = targets.map((target, index) =>
+    sourceRowTargetLabel(target, fallbackIndexForTarget(target, index)),
+  );
+  const labelCounts = new Map<string, number>();
+  for (const label of baseLabels) {
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+
+  const documentLabels = new Map<string, string>();
+  for (const target of targets) {
+    if (!documentLabels.has(target.documentId)) {
+      documentLabels.set(target.documentId, `D${documentLabels.size + 1}`);
+    }
+  }
+
+  return baseLabels.map((label, index) =>
+    (labelCounts.get(label) ?? 0) > 1
+      ? `${documentLabels.get(targets[index].documentId)}:${label}`
+      : label,
+  );
 }
 
 export function mergeCitationTargets(

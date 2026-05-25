@@ -10,6 +10,8 @@ import {
   citationTargetsFromMessageParts,
   fallbackSourceRow,
   mergeCitationTargets,
+  sourceRowTargetLabel,
+  sourceRowTargetLabels,
   type CitationTarget,
 } from "@/lib/chat-citations";
 import { cn } from "@/lib/utils";
@@ -113,9 +115,33 @@ function AssistantMessageBody({
       ),
     [annotations],
   );
-  const sourceRow = fallbackSourceRow(citationTargets, {
-    explicitChunkTargetIds,
-  });
+  const sourceRow = useMemo(
+    () =>
+      fallbackSourceRow(citationTargets, {
+        explicitChunkTargetIds,
+      }),
+    [citationTargets, explicitChunkTargetIds],
+  );
+  const sourceRowFallbackIndexes = useMemo(
+    () =>
+      sourceRow?.targets.map((target, index) => {
+        const displayIndex = citationTargets.findIndex(
+          (candidate) => candidate.id === target.id,
+        );
+        return displayIndex >= 0 ? displayIndex + 1 : index + 1;
+      }) ?? [],
+    [citationTargets, sourceRow],
+  );
+  const sourceRowLabels = useMemo(
+    () =>
+      sourceRow
+        ? sourceRowTargetLabels(
+            sourceRow.targets,
+            (_target, index) => sourceRowFallbackIndexes[index] ?? index + 1,
+          )
+        : [],
+    [sourceRow, sourceRowFallbackIndexes],
+  );
 
   const handleCitationClick = (target: CitationTarget) => {
     setSelectedCitationId(target.id);
@@ -165,11 +191,15 @@ function AssistantMessageBody({
         {sourceRow && (
           <div className="flex flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
             <span className="font-medium">{sourceRow.label}</span>
-            {sourceRow.targets.map((target) => {
-              const displayIndex = citationTargets.findIndex(
-                (candidate) => candidate.id === target.id,
-              );
+            {sourceRow.targets.map((target, index) => {
               const selected = selectedCitationId === target.id;
+              const label = sourceRowLabels[index] ?? String(index + 1);
+              const baseLabel = sourceRowTargetLabel(
+                target,
+                sourceRowFallbackIndexes[index] ?? index + 1,
+              );
+              const title = target.snippet ?? target.label;
+              const hasDocumentDiscriminator = label !== baseLabel;
               return (
                 <button
                   key={target.id}
@@ -180,10 +210,14 @@ function AssistantMessageBody({
                       ? "border-amber-600 bg-amber-500 text-white"
                       : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
                   )}
-                  title={target.snippet ?? target.label}
+                  title={
+                    hasDocumentDiscriminator
+                      ? `${target.documentId} - ${title}`
+                      : title
+                  }
                   onClick={() => handleCitationClick(target)}
                 >
-                  [{displayIndex + 1}]
+                  [{label}]
                 </button>
               );
             })}
