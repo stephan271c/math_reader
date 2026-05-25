@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import (
     StatementIndexRepository,
     serialize_statement_index_record,
@@ -16,6 +18,14 @@ from app.statement_index.schemas import StatementIndexRecord
 class StatementIndexService:
     def __init__(self, session: AsyncSession) -> None:
         self.repository = StatementIndexRepository(session)
+
+    async def _statement_index_map(
+        self,
+        *,
+        document_id: UUID,
+    ) -> dict[int, DocumentStatement]:
+        statements = await self.repository.list_all_by_document(document_id=document_id)
+        return {statement.statement_index: statement for statement in statements}
 
     async def replace_for_document(
         self,
@@ -43,7 +53,37 @@ class StatementIndexService:
             document_id=document_id,
             statement_index=statement_index,
         )
-        return serialize_statement_index_record(statement) if statement else None
+        if statement is None:
+            return None
+        return serialize_statement_index_record(
+            statement,
+            statement_by_index=await self._statement_index_map(document_id=document_id),
+        )
+
+    async def get_statements_by_indices(
+        self,
+        *,
+        document_id: UUID,
+        statement_indices: Sequence[int],
+    ) -> list[StatementIndexRecord]:
+        requested_indices = list(dict.fromkeys(statement_indices))
+        if not requested_indices:
+            return []
+        statements = await self.repository.list_by_indices(
+            document_id=document_id,
+            statement_indices=requested_indices,
+        )
+        statement_by_index = await self._statement_index_map(document_id=document_id)
+        records = serialize_statement_index_records(
+            statements,
+            statement_by_index=statement_by_index,
+        )
+        serialized_by_index = {record.statement_index: record for record in records}
+        return [
+            serialized_by_index[index]
+            for index in requested_indices
+            if index in serialized_by_index
+        ]
 
     async def find_by_label(
         self,
@@ -57,7 +97,12 @@ class StatementIndexService:
             statement_type=statement_type,
             label=label,
         )
-        return serialize_statement_index_records(statements)
+        if not statements:
+            return []
+        return serialize_statement_index_records(
+            statements,
+            statement_by_index=await self._statement_index_map(document_id=document_id),
+        )
 
     async def find_overlapping_offsets(
         self,
@@ -71,7 +116,12 @@ class StatementIndexService:
             start=start,
             end=end,
         )
-        return serialize_statement_index_records(statements)
+        if not statements:
+            return []
+        return serialize_statement_index_records(
+            statements,
+            statement_by_index=await self._statement_index_map(document_id=document_id),
+        )
 
     async def list_by_document(
         self,
@@ -85,7 +135,12 @@ class StatementIndexService:
             limit=limit,
             offset=offset,
         )
-        return serialize_statement_index_records(statements)
+        if not statements:
+            return []
+        return serialize_statement_index_records(
+            statements,
+            statement_by_index=await self._statement_index_map(document_id=document_id),
+        )
 
     async def get_resolved_payload(self, *, document_id: UUID) -> dict[str, Any]:
         return {

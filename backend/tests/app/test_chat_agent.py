@@ -243,8 +243,8 @@ def test_generated_context_messages_precede_human_message() -> None:
             {
                 "statement_index": 2,
                 "name": "Theorem 2",
-                "references": [{"raw": "Lemma 1", "resolved_index": 1}],
-                "used_by": [{"statement_index": 3}],
+                "references": ["Lemma 1"],
+                "used_by": ["Corollary 3"],
                 "matched_parts": ["statement"],
                 "coverage": 0.75,
             }
@@ -281,8 +281,8 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert isinstance(messages[1], SystemMessage)
     assert "<active_selection>" in str(messages[1].content)
     assert "Theorem 2" in str(messages[1].content)
-    assert "Lemma 1 -> 1" in str(messages[1].content)
-    assert "used_by: 3" in str(messages[1].content)
+    assert "references: Lemma 1" in str(messages[1].content)
+    assert "used_by: Corollary 3" in str(messages[1].content)
     assert "Selected theorem text" in str(messages[1].content)
     assert isinstance(messages[2], HumanMessage)
     assert messages[2].content == "Explain this"
@@ -1155,6 +1155,13 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                 ),
                 DocumentStatement(
                     document_id=UUID(second_document["id"]),
+                    statement_index=8,
+                    statement_type="Lemma",
+                    author_label="8",
+                    statement_text="Lemma 8. Referenced metadata.",
+                ),
+                DocumentStatement(
+                    document_id=UUID(second_document["id"]),
                     statement_index=9,
                     statement_type="Theorem",
                     author_label="9",
@@ -1180,6 +1187,13 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     ],
                     references_json=[{"raw": "Lemma 8", "resolved_index": 8}],
                     used_by_json=[{"statement_index": 10}],
+                ),
+                DocumentStatement(
+                    document_id=UUID(second_document["id"]),
+                    statement_index=10,
+                    statement_type="Corollary",
+                    author_label="10",
+                    statement_text="Corollary 10. Uses theorem 9.",
                 ),
             ]
         )
@@ -1239,10 +1253,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         project_results[0]["statements"][0]["pdf_regions"][0]["source"]
         == "statement_highlight"
     )
-    assert project_results[0]["statements"][0]["references"] == [
-        {"raw": "Lemma 8", "resolved_index": 8}
-    ]
-    assert project_results[0]["statements"][0]["used_by"] == [{"statement_index": 10}]
+    assert project_results[0]["statements"][0]["references"] == ["Lemma 8"]
+    assert project_results[0]["statements"][0]["used_by"] == ["Corollary 10"]
     assert project_results[0]["math_spans"] == ["inline_math"]
     assert "metadata" not in project_results[0]
 

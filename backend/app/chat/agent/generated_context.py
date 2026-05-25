@@ -198,21 +198,7 @@ def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
 
 
 def _format_statement_links(values: list[Any]) -> str:
-    rendered: list[str] = []
-    for value in values[:8]:
-        if isinstance(value, dict):
-            target = value.get("resolved_index", value.get("statement_index"))
-            raw = value.get("raw")
-            if target is not None and raw is not None:
-                rendered.append(f"{raw} -> {target}")
-            elif target is not None:
-                rendered.append(str(target))
-            elif raw is not None:
-                rendered.append(str(raw))
-            else:
-                rendered.append(str(value))
-        else:
-            rendered.append(str(value))
+    rendered = [str(value) for value in values[:8]]
     if len(values) > len(rendered):
         rendered.append(f"... {len(values) - len(rendered)} more")
     return "; ".join(rendered)

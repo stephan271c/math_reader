@@ -44,8 +44,8 @@ export interface RetrievalStatementResult {
   system_number?: string | null;
   labels?: Array<Record<string, string>>;
   aliases?: string[];
-  references?: unknown[];
-  used_by?: unknown[];
+  references?: string[];
+  used_by?: string[];
   markdown_start_line?: number | null;
   markdown_end_line?: number | null;
   page_indices?: number[];

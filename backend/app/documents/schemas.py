@@ -39,8 +39,8 @@ class SelectionStatementContext(BaseModel):
     author_label: str | None = None
     system_number: str | None = None
     labels: list[dict[str, Any]] = Field(default_factory=list)
-    references: list[Any] = Field(default_factory=list)
-    used_by: list[Any] = Field(default_factory=list)
+    references: list[str] = Field(default_factory=list)
+    used_by: list[str] = Field(default_factory=list)
     matched_parts: list[str] = Field(default_factory=list)
     coverage: float | None = None
 

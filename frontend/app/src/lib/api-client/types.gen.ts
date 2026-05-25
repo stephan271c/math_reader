@@ -802,7 +802,7 @@ export type SelectionStatementContext = {
     /**
      * References
      */
-    references?: Array<unknown>;
+    references?: Array<string>;
     /**
      * Statement Index
      */
@@ -818,7 +818,7 @@ export type SelectionStatementContext = {
     /**
      * Used By
      */
-    used_by?: Array<unknown>;
+    used_by?: Array<string>;
 };
 
 /**

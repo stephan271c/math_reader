@@ -1524,7 +1524,9 @@
             "title": "Name"
           },
           "references": {
-            "items": {},
+            "items": {
+              "type": "string"
+            },
             "title": "References",
             "type": "array"
           },
@@ -1555,7 +1557,9 @@
             "title": "System Number"
           },
           "used_by": {
-            "items": {},
+            "items": {
+              "type": "string"
+            },
             "title": "Used By",
             "type": "array"
           }

@@ -198,6 +198,81 @@ def test_statement_context_name_uses_only_type_and_label_metadata() -> None:
     assert metadata_empty["name"] is None
 
 
+async def test_statement_index_app_serialization_normalizes_reference_names(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1. A.",
+                "references": [],
+                "used_by": [
+                    {"statement_index": 1},
+                    {"statement_index": 1},
+                    {"statement_index": 42},
+                    {"note": "malformed"},
+                ],
+            },
+            {
+                "index": 1,
+                "type": "Theorem",
+                "author_label": "2",
+                "statement": "Theorem 2. By Lemma 1.",
+                "references": [
+                    {"raw": "Lemma 1", "resolved_index": 0},
+                    {"raw": "Lemma 1 duplicate", "resolved_index": 0},
+                    {"raw": "  Unresolved   Ref  ", "resolved_index": 99},
+                    {"raw": "   "},
+                    {"resolved_index": True},
+                    "malformed",
+                ],
+                "used_by": [],
+            },
+            {
+                "index": 2,
+                "statement": "Unlabeled statement.",
+                "references": [],
+                "used_by": [],
+            },
+            {
+                "index": 3,
+                "type": "Corollary",
+                "author_label": "3",
+                "statement": "Corollary 3. Uses the unlabeled statement.",
+                "references": [{"resolved_index": 2}],
+                "used_by": [],
+            },
+        ]
+    }
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=payload,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        statements = await StatementIndexService(session).list_by_document(
+            document_id=document_id
+        )
+
+    by_index = {statement.statement_index: statement for statement in statements}
+    assert by_index[0].used_by == ["Theorem 2", "Statement 42"]
+    assert by_index[1].references == ["Lemma 1", "Unresolved Ref"]
+    assert by_index[3].references == ["Statement 2"]
+    assert all(
+        isinstance(name, str)
+        for statement in statements
+        for name in [*statement.references, *statement.used_by]
+    )
+
+
 async def test_statement_index_replace_and_query_methods(session_factory) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
@@ -234,7 +309,7 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.proof_pdf_regions[0]["source"] == "statement_highlight"
         assert lemma.proof_line_regions[0]["source"] == "alignment"
         assert lemma.equations == ["1.1"]
-        assert lemma.used_by[0]["statement_index"] == 1
+        assert lemma.used_by == ["Theorem 2"]
 
         by_label = await service.find_by_label(
             document_id=document_id,

@@ -153,10 +153,8 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
     assert result["selection_expansion"] is None
     assert result["statements"][0]["statement_index"] == 3
     assert result["statements"][0]["name"] == "Lemma 1"
-    assert result["statements"][0]["references"] == [
-        {"raw": "Theorem 0", "resolved_index": 0}
-    ]
-    assert result["statements"][0]["used_by"] == [{"statement_index": 4}]
+    assert result["statements"][0]["references"] == ["Theorem 0"]
+    assert result["statements"][0]["used_by"] == ["Statement 4"]
     assert result["statements"][0]["matched_parts"] == ["statement"]
 
 

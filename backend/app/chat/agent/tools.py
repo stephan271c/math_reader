@@ -408,19 +408,30 @@ async def _statement_contexts_for_retrieval_results(
     results: list[RetrievalResult],
 ) -> dict[tuple[UUID, str], list[dict[str, Any]]]:
     service = StatementIndexService(session)
-    cache: dict[tuple[UUID, int], dict[str, Any] | None] = {}
+    indices_by_document: dict[UUID, list[int]] = {}
+    for item in results:
+        indices = indices_by_document.setdefault(item.document_id, [])
+        for statement_index in item.statement_indices:
+            if statement_index not in indices:
+                indices.append(statement_index)
+
+    cache: dict[tuple[UUID, int], dict[str, Any]] = {}
+    for document_id, statement_indices in indices_by_document.items():
+        statements = await service.get_statements_by_indices(
+            document_id=document_id,
+            statement_indices=statement_indices,
+        )
+        for statement in statements:
+            cache[(document_id, statement.statement_index)] = statement_context(
+                statement
+            )
+
     output: dict[tuple[UUID, str], list[dict[str, Any]]] = {}
     for item in results:
         contexts: list[dict[str, Any]] = []
         for statement_index in item.statement_indices:
             key = (item.document_id, statement_index)
-            if key not in cache:
-                statement = await service.get_statement(
-                    document_id=item.document_id,
-                    statement_index=statement_index,
-                )
-                cache[key] = statement_context(statement) if statement else None
-            context = cache[key]
+            context = cache.get(key)
             if context is not None:
                 contexts.append(context)
         output[(item.document_id, item.chunk_id)] = contexts
