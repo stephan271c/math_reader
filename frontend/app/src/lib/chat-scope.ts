@@ -14,6 +14,7 @@ export type AgentReasoningEffort =
   | "high"
   | "xhigh";
 export const LITELLM_CHAT_PROVIDERS = [
+  "zai",
   "openai",
   "openai_like",
   "bytez",

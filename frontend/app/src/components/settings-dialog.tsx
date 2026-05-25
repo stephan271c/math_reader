@@ -84,7 +84,7 @@ export function SettingsDialog() {
                   <Label htmlFor="agentModel">Model Name</Label>
                   <Input
                     id="agentModel"
-                    placeholder="e.g. gpt-4o, claude-3-5-sonnet-20241022"
+                    placeholder="e.g. glm-5.1, gpt-4o, claude-3-5-sonnet-20241022"
                     value={agentModel}
                     onChange={(e) =>
                       setAgentSettings({ agentModel: e.target.value })
@@ -117,7 +117,7 @@ export function SettingsDialog() {
                   <Label htmlFor="agentBaseUrl">Base URL</Label>
                   <Input
                     id="agentBaseUrl"
-                    placeholder="e.g. https://openrouter.ai/api/v1"
+                    placeholder="e.g. https://api.z.ai/api/paas/v4/, https://openrouter.ai/api/v1"
                     value={agentBaseUrl}
                     onChange={(e) =>
                       setAgentSettings({ agentBaseUrl: e.target.value })

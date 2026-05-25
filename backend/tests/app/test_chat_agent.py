@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 import warnings
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 import app.chat.agent.pdf_chat as pdf_chat_module
+import app.chat.agent.zai_chat_model as zai_chat_model_module
 from app.chat.agent.chat_model import EchoChatModel, create_chat_model
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.generated_context import (
@@ -49,6 +51,7 @@ from app.chat.agent.tools import (
     statement_search_impl,
 )
 from app.chat.agent.types import PdfChatContext, SelectionInput
+from app.chat.agent.zai_chat_model import ZaiChatModel, messages_to_zai_payload
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.core.config import Settings
@@ -864,6 +867,72 @@ def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
     assert model.model_kwargs == {"drop_params": True}
 
 
+def test_create_chat_model_routes_zai_provider_to_custom_adapter() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "glm-5.1",
+            "agentApiKey": "key",
+            "agentProvider": "zai",
+            "agentBaseUrl": "https://api.z.ai/api/paas/v4/",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.model == "glm-5.1"
+    assert model.api_key == "key"
+    assert model.base_url == "https://api.z.ai/api/paas/v4/"
+    assert model.request_timeout == 1200.0
+    assert model.max_retries == 3
+    assert model.extra_body == {
+        "thinking": {"type": "enabled", "clear_thinking": False}
+    }
+
+
+def test_create_chat_model_routes_zai_base_url_to_custom_adapter() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "glm-5.1",
+            "agentApiKey": "key",
+            "agentProvider": "openai",
+            "agentBaseUrl": "https://api.z.ai/api/paas/v4/",
+            "agentReasoningEffort": "none",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.extra_body == {"thinking": {"type": "disabled"}}
+
+
+def test_create_chat_model_merges_raw_zai_extra_body() -> None:
+    model = create_chat_model(
+        settings=Settings(
+            llm_model="glm-5.1",
+            llm_api_key="key",
+            llm_provider="zai",
+            llm_base_url="https://api.z.ai/api/paas/v4/",
+            llm_model_kwargs_json='{"thinking": {"type": "enabled"}, "top_p": 0.9}',
+        )
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.extra_body == {
+        "thinking": {"type": "enabled"},
+        "top_p": 0.9,
+    }
+
+
 def test_create_chat_model_uses_explicit_frontend_provider() -> None:
     model = create_chat_model(
         context={
@@ -1090,6 +1159,276 @@ def test_create_chat_model_rejects_unknown_reasoning_values() -> None:
                 llm_reasoning_effort="extreme",
             )
         )
+
+
+def test_zai_message_serialization_preserves_reasoning_outside_content() -> None:
+    messages = [
+        SystemMessage(content="system"),
+        HumanMessage(content="question"),
+        AIMessage(
+            content=[
+                {"type": "thinking", "thinking": "think-1"},
+                {"type": "reasoning", "reasoning": "think-2"},
+                {"type": "text", "text": "visible"},
+            ],
+            tool_calls=[
+                {
+                    "name": "read_file",
+                    "args": {"document_id": "doc-1", "offset": 35, "limit": 29},
+                    "id": "call-read",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(content='{"ok": true}', tool_call_id="call-read"),
+    ]
+
+    assert messages_to_zai_payload(messages) == [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "question"},
+        {
+            "role": "assistant",
+            "content": "visible",
+            "reasoning_content": "think-1think-2",
+            "tool_calls": [
+                {
+                    "id": "call-read",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": ('{"document_id":"doc-1","offset":35,"limit":29}'),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-read", "content": '{"ok": true}'},
+    ]
+
+
+def test_zai_request_payload_uses_raw_litellm_fields() -> None:
+    model = ZaiChatModel(
+        model="glm-5.1",
+        api_key="key",
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=1200,
+        max_retries=5,
+        extra_body={"thinking": {"type": "enabled", "clear_thinking": False}},
+    )
+
+    payload = model._request_payload(
+        [HumanMessage(content="question")],
+        stop=None,
+        stream=True,
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read file",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ],
+        tool_choice="auto",
+    )
+
+    assert payload == {
+        "model": "glm-5.1",
+        "messages": [{"role": "user", "content": "question"}],
+        "custom_llm_provider": "zai",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "api_key": "key",
+        "timeout": 1200.0,
+        "max_retries": 5,
+        "stream": True,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read file",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ],
+        "tool_choice": "auto",
+        "extra_body": {
+            "thinking": {"type": "enabled", "clear_thinking": False},
+            "tool_stream": True,
+        },
+    }
+
+
+def test_zai_generate_calls_raw_litellm_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_payload: dict[str, Any] = {}
+
+    def fake_completion(**payload: Any) -> SimpleNamespace:
+        recorded_payload.update(payload)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="visible",
+                        reasoning_content="private",
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr(zai_chat_model_module, "completion", fake_completion)
+    model = ZaiChatModel(
+        model="glm-5.1",
+        api_key="key",
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=1200,
+        max_retries=5,
+        extra_body={"thinking": {"type": "enabled", "clear_thinking": False}},
+    )
+
+    result = model._generate([HumanMessage(content="question")], stop=["END"])
+
+    assert recorded_payload == {
+        "model": "glm-5.1",
+        "messages": [{"role": "user", "content": "question"}],
+        "custom_llm_provider": "zai",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "api_key": "key",
+        "timeout": 1200.0,
+        "max_retries": 5,
+        "stop": ["END"],
+        "extra_body": {"thinking": {"type": "enabled", "clear_thinking": False}},
+    }
+    assert result.generations[0].message.content == [
+        {"type": "reasoning", "reasoning": "private"},
+        {"type": "text", "text": "visible"},
+    ]
+
+
+async def test_zai_astream_calls_raw_litellm_acompletion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_payload: dict[str, Any] = {}
+
+    async def fake_stream():
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "reasoning_content": "private",
+                        "content": "visible",
+                    }
+                }
+            ]
+        }
+
+    async def fake_acompletion(**payload: Any):
+        recorded_payload.update(payload)
+        return fake_stream()
+
+    monkeypatch.setattr(zai_chat_model_module, "acompletion", fake_acompletion)
+    model = ZaiChatModel(
+        model="glm-5.1",
+        api_key="key",
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=1200,
+        max_retries=5,
+        extra_body={"thinking": {"type": "enabled", "clear_thinking": False}},
+    )
+
+    chunks = [
+        chunk async for chunk in model._astream([HumanMessage(content="question")])
+    ]
+
+    assert recorded_payload == {
+        "model": "glm-5.1",
+        "messages": [{"role": "user", "content": "question"}],
+        "custom_llm_provider": "zai",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "api_key": "key",
+        "timeout": 1200.0,
+        "max_retries": 5,
+        "stream": True,
+        "extra_body": {"thinking": {"type": "enabled", "clear_thinking": False}},
+    }
+    assert chunks[0].message.content_blocks == [
+        {"type": "reasoning", "reasoning": "private"}
+    ]
+    assert chunks[1].text == "visible"
+
+
+def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:
+    message = SimpleNamespace(
+        content="visible",
+        reasoning_content="private",
+        tool_calls=[
+            SimpleNamespace(
+                id="call-read",
+                function=SimpleNamespace(
+                    name="read_file",
+                    arguments='{"document_id": "doc-1"}',
+                ),
+            )
+        ],
+    )
+
+    parsed = zai_chat_model_module._message_from_zai_response(message)
+
+    assert parsed.content == [
+        {"type": "reasoning", "reasoning": "private"},
+        {"type": "text", "text": "visible"},
+    ]
+    assert parsed.additional_kwargs == {"reasoning_content": "private"}
+    assert parsed.tool_calls == [
+        {
+            "name": "read_file",
+            "args": {"document_id": "doc-1"},
+            "id": "call-read",
+            "type": "tool_call",
+        }
+    ]
+
+
+def test_zai_streaming_chunk_parses_reasoning_text_and_tool_call_chunks() -> None:
+    chunk = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(
+                    reasoning_content="private",
+                    content="visible",
+                    tool_calls=[
+                        SimpleNamespace(
+                            id="call-read",
+                            index=0,
+                            function=SimpleNamespace(
+                                name="read_file",
+                                arguments='{"document_id"',
+                            ),
+                        )
+                    ],
+                )
+            )
+        ]
+    )
+
+    chunks = zai_chat_model_module._generation_chunks_from_zai_chunk(chunk)
+
+    assert len(chunks) == 3
+    assert chunks[0].message.content_blocks == [
+        {"type": "reasoning", "reasoning": "private"}
+    ]
+    assert chunks[1].text == "visible"
+    assert chunks[1].message.content_blocks == [{"type": "text", "text": "visible"}]
+    assert chunks[2].message.tool_call_chunks == [
+        {
+            "name": "read_file",
+            "args": '{"document_id"',
+            "id": "call-read",
+            "index": 0,
+            "type": "tool_call_chunk",
+        }
+    ]
 
 
 async def test_list_project_documents_returns_project_documents(

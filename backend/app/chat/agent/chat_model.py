@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlparse
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -10,6 +11,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_litellm import ChatLiteLLM
 from litellm import LITELLM_CHAT_PROVIDERS
 
+from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.chat.agent.types import PdfChatContext
 from app.core.config import Settings, get_settings
 
@@ -17,6 +19,7 @@ from app.core.config import Settings, get_settings
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 _DISABLED_REASONING_EFFORTS = {"default", "none"}
 _PROVIDER_ALIASES = {"openai-compatible": "openai", "openai_compatible": "openai"}
+_CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 
 
@@ -88,6 +91,19 @@ def create_chat_model(
     api_key = frontend_api_key or settings.llm_api_key
     if not api_key:
         raise ValueError("An API key must be provided from the frontend configuration.")
+
+    if _is_zai_route(custom_llm_provider, base_url):
+        return ZaiChatModel(
+            model=model_name,
+            api_key=str(api_key),
+            base_url=base_url,
+            request_timeout=settings.llm_timeout_seconds,
+            max_retries=3,
+            extra_body=_zai_extra_body(
+                reasoning_effort=reasoning_effort,
+                raw_model_kwargs_json=settings.llm_model_kwargs_json,
+            ),
+        )
 
     return ChatLiteLLM(
         model=model_name,
@@ -197,8 +213,8 @@ def _normalize_provider(provider: str) -> str:
     normalized = _PROVIDER_ALIASES.get(normalized, normalized)
     if normalized == "auto":
         raise ValueError("Unsupported LLM provider: 'auto'. Provider must be explicit.")
-    if normalized not in _LITELLM_CHAT_PROVIDER_SET:
-        allowed = ", ".join(sorted(_LITELLM_CHAT_PROVIDER_SET))
+    if normalized not in _LITELLM_CHAT_PROVIDER_SET | _CUSTOM_CHAT_PROVIDERS:
+        allowed = ", ".join(sorted(_LITELLM_CHAT_PROVIDER_SET | _CUSTOM_CHAT_PROVIDERS))
         raise ValueError(
             f"Unsupported LLM provider: {provider!r}. Expected one of: {allowed}."
         )
@@ -221,3 +237,33 @@ def _validate_choice(name: str, value: str | None, allowed_values: set[str]) -> 
     if value is not None and value not in allowed_values:
         allowed = ", ".join(sorted(allowed_values))
         raise ValueError(f"Unsupported {name}: {value!r}. Expected one of: {allowed}.")
+
+
+def _is_zai_route(provider: str, base_url: str) -> bool:
+    if provider == "zai":
+        return True
+    if provider not in {"openai", "openai_like", "custom_openai"}:
+        return False
+    hostname = urlparse(base_url).hostname or ""
+    return hostname == "z.ai" or hostname.endswith(".z.ai")
+
+
+def _zai_extra_body(
+    *,
+    reasoning_effort: str | None,
+    raw_model_kwargs_json: str | None,
+) -> dict[str, Any]:
+    raw_kwargs = _raw_model_kwargs(raw_model_kwargs_json)
+    # Z.ai uses a provider-specific `thinking` object instead of LiteLLM/OpenAI
+    # `reasoning_effort`; `clear_thinking: False` enables preserved thinking for
+    # tool/agent flows. See:
+    # https://docs.z.ai/guides/overview/concept-param#thinking
+    # https://docs.z.ai/guides/capabilities/thinking-mode#preserved-thinking
+    thinking = (
+        {"type": "disabled"}
+        if reasoning_effort == "none"
+        else {"type": "enabled", "clear_thinking": False}
+    )
+    extra_body: dict[str, Any] = {"thinking": thinking}
+    extra_body.update(raw_kwargs)
+    return extra_body
