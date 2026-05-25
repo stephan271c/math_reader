@@ -35,5 +35,16 @@ class StatementIndexRecord:
     proof_pdf_regions: list[dict[str, Any]]
     proof_line_regions: list[dict[str, Any]]
     equations: list[Any]
-    references: list[str]
-    used_by: list[str]
+    references: list[int]
+    used_by: list[int]
+
+
+@dataclass(slots=True, frozen=True)
+class StatementCatalogRecord:
+    document_id: UUID
+    statement_index: int
+    name: str | None
+    statement_type: str | None
+    author_label: str | None
+    system_number: str | None
+    aliases: list[str]

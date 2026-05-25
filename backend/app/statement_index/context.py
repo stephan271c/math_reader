@@ -60,6 +60,7 @@ def _statement_markdown_end_line(statement: StatementIndexRecord) -> int | None:
 def _aliases(statement: StatementIndexRecord) -> list[str]:
     aliases: list[str] = []
     for value in (
+        statement_display_name(statement),
         statement.author_label,
         statement.system_number,
         *[

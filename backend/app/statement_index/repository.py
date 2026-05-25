@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
@@ -51,7 +51,7 @@ def _list_or_none(value: Any) -> list[Any] | None:
 def _list_of_ints(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
-    return [item for item in value if isinstance(item, int)]
+    return [item for item in value if _strict_int_or_none(item) is not None]
 
 
 def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
@@ -102,18 +102,15 @@ def _statement_text(statement: dict[str, Any]) -> str:
     return content if isinstance(content, str) else ""
 
 
-def _statement_display_name_from_row(statement: DocumentStatement) -> str:
-    label = statement.author_label or statement.system_number
-    if statement.statement_type and label:
-        return f"{statement.statement_type} {label}"
-    return f"Statement {statement.statement_index}"
-
-
-def _clean_reference_raw(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = " ".join(value.split())
-    return cleaned or None
+def _statement_display_name_from_parts(
+    statement_type: str | None,
+    author_label: str | None,
+    system_number: str | None,
+) -> str | None:
+    label = author_label or system_number
+    if statement_type and label:
+        return f"{statement_type} {label}"
+    return None
 
 
 def _dedupe_names(values: list[str]) -> list[str]:
@@ -127,60 +124,103 @@ def _dedupe_names(values: list[str]) -> list[str]:
     return output
 
 
+def _dedupe_ints(values: list[int]) -> list[int]:
+    output: list[int] = []
+    seen: set[int] = set()
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        output.append(value)
+    return output
+
+
+def _labels_for_statement(statement: DocumentStatement) -> list[dict[str, str]]:
+    return [
+        {
+            "kind": label.label_kind,
+            "type": label.normalized_type,
+            "label": label.normalized_label,
+        }
+        for label in sorted(
+            statement.labels,
+            key=lambda item: (
+                item.label_kind,
+                item.normalized_type,
+                item.normalized_label,
+            ),
+        )
+    ]
+
+
+def _aliases_from_parts(
+    *,
+    display_name: str | None,
+    author_label: str | None,
+    system_number: str | None,
+    labels: Sequence[str],
+) -> list[str]:
+    values: list[str] = []
+    for value in (display_name, author_label, system_number, *labels):
+        if isinstance(value, str) and value:
+            values.append(value)
+    return _dedupe_names(values)
+
+
 def _statement_index_map(
     statements: Sequence[DocumentStatement],
 ) -> dict[int, DocumentStatement]:
     return {statement.statement_index: statement for statement in statements}
 
 
-def _reference_names_for_statement(
-    statement: DocumentStatement,
-    statement_by_index: dict[int, DocumentStatement],
-) -> list[str]:
-    names: list[str] = []
-    references = statement.references_json
-    if not isinstance(references, list):
-        return names
-
-    for reference in references:
+def _reference_pointer_indices(raw_references: Any) -> list[int]:
+    if not isinstance(raw_references, list):
+        return []
+    indices: list[int] = []
+    for reference in raw_references:
+        direct_index = _strict_int_or_none(reference)
+        if direct_index is not None:
+            indices.append(direct_index)
+            continue
         if not isinstance(reference, dict):
             continue
         resolved_index = _strict_int_or_none(reference.get("resolved_index"))
-        target = (
-            statement_by_index.get(resolved_index)
-            if resolved_index is not None
-            else None
-        )
-        if target is not None:
-            names.append(_statement_display_name_from_row(target))
+        if resolved_index is not None:
+            indices.append(resolved_index)
+    return _dedupe_ints(indices)
+
+
+def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
+    if not isinstance(raw_used_by, list):
+        return []
+    indices: list[int] = []
+    for reference in raw_used_by:
+        direct_index = _strict_int_or_none(reference)
+        if direct_index is not None:
+            indices.append(direct_index)
             continue
-        raw = _clean_reference_raw(reference.get("raw"))
-        if raw is not None:
-            names.append(raw)
-    return _dedupe_names(names)
-
-
-def _used_by_names_for_statement(
-    statement: DocumentStatement,
-    statement_by_index: dict[int, DocumentStatement],
-) -> list[str]:
-    names: list[str] = []
-    used_by = statement.used_by_json
-    if not isinstance(used_by, list):
-        return names
-
-    for reference in used_by:
         if not isinstance(reference, dict):
             continue
         source_index = _strict_int_or_none(reference.get("statement_index"))
-        if source_index is None:
-            continue
-        source = statement_by_index.get(source_index)
-        if source is not None:
-            names.append(_statement_display_name_from_row(source))
-        else:
-            names.append(f"Statement {source_index}")
-    return _dedupe_names(names)
+        if source_index is not None:
+            indices.append(source_index)
+    return _dedupe_ints(indices)
+
+
+def _stored_pointer_indices(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    return _dedupe_ints(
+        [item for item in value if _strict_int_or_none(item) is not None]
+    )
+
+
+def _known_pointer_indices(value: Any, known_indices: set[int]) -> list[int]:
+    return [
+        pointer_index
+        for pointer_index in _stored_pointer_indices(value)
+        if pointer_index in known_indices
+    ]
 
 
 def _build_label_rows(
@@ -386,13 +426,39 @@ class StatementIndexRepository:
                 proof_pdf_regions_json=proof_pdf_regions,
                 proof_line_regions_json=proof_line_regions,
                 equations_json=_list_or_none(raw_statement.get("equations")),
-                references_json=_list_or_none(raw_statement.get("references")),
-                used_by_json=_list_or_none(raw_statement.get("used_by")),
+                references_json=_reference_pointer_indices(
+                    raw_statement.get("references")
+                ),
+                used_by_json=_used_by_pointer_indices(raw_statement.get("used_by")),
                 source_resolved_statements_sha256=source_hash,
             )
             row.labels = _build_label_rows(document_id=document_id, statement=row)
             self.session.add(row)
             rows.append(row)
+
+        row_by_index = _statement_index_map(rows)
+        known_indices = set(row_by_index)
+        for row in rows:
+            row.references_json = _known_pointer_indices(
+                row.references_json,
+                known_indices,
+            )
+            row.used_by_json = _known_pointer_indices(
+                row.used_by_json,
+                known_indices,
+            )
+
+        for source in rows:
+            for target_index in _stored_pointer_indices(source.references_json):
+                target = row_by_index.get(target_index)
+                if target is None:
+                    continue
+                target.used_by_json = _dedupe_ints(
+                    [
+                        *_stored_pointer_indices(target.used_by_json),
+                        source.statement_index,
+                    ]
+                )
 
         await self.session.flush()
         return rows
@@ -479,23 +545,6 @@ class StatementIndexRepository:
         )
         return list(result.all())
 
-    async def list_by_document(
-        self,
-        *,
-        document_id: UUID,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[DocumentStatement]:
-        result = await self.session.scalars(
-            select(DocumentStatement)
-            .options(selectinload(DocumentStatement.labels))
-            .where(DocumentStatement.document_id == document_id)
-            .order_by(DocumentStatement.statement_index.asc())
-            .offset(max(offset, 0))
-            .limit(max(limit, 0))
-        )
-        return list(result.all())
-
     async def list_all_by_document(
         self,
         *,
@@ -508,6 +557,77 @@ class StatementIndexRepository:
             .order_by(DocumentStatement.statement_index.asc())
         )
         return list(result.all())
+
+    async def list_catalog_by_document(
+        self,
+        *,
+        document_id: UUID,
+    ) -> list[StatementCatalogRecord]:
+        result = await self.session.execute(
+            select(
+                DocumentStatement.id,
+                DocumentStatement.document_id,
+                DocumentStatement.statement_index,
+                DocumentStatement.statement_type,
+                DocumentStatement.author_label,
+                DocumentStatement.system_number,
+            )
+            .where(DocumentStatement.document_id == document_id)
+            .order_by(DocumentStatement.statement_index.asc())
+        )
+        rows = list(result.all())
+        if not rows:
+            return []
+
+        statement_id_to_index = {row.id: row.statement_index for row in rows}
+        statement_ids = list(statement_id_to_index)
+        label_result = await self.session.execute(
+            select(
+                DocumentStatementLabel.document_statement_id,
+                DocumentStatementLabel.normalized_label,
+            )
+            .where(DocumentStatementLabel.document_statement_id.in_(statement_ids))
+            .order_by(
+                DocumentStatementLabel.label_kind.asc(),
+                DocumentStatementLabel.normalized_type.asc(),
+                DocumentStatementLabel.normalized_label.asc(),
+            )
+        )
+        labels_by_statement_index: dict[int, list[str]] = {}
+        for statement_id, normalized_label in label_result.all():
+            if not isinstance(normalized_label, str):
+                continue
+            statement_index = statement_id_to_index.get(statement_id)
+            if statement_index is None:
+                continue
+            labels_by_statement_index.setdefault(statement_index, []).append(
+                normalized_label
+            )
+
+        output: list[StatementCatalogRecord] = []
+        for row in rows:
+            name = _statement_display_name_from_parts(
+                row.statement_type,
+                row.author_label,
+                row.system_number,
+            )
+            output.append(
+                StatementCatalogRecord(
+                    document_id=UUID(str(row.document_id)),
+                    statement_index=row.statement_index,
+                    name=name,
+                    statement_type=row.statement_type,
+                    author_label=row.author_label,
+                    system_number=row.system_number,
+                    aliases=_aliases_from_parts(
+                        display_name=name,
+                        author_label=row.author_label,
+                        system_number=row.system_number,
+                        labels=labels_by_statement_index.get(row.statement_index, []),
+                    ),
+                )
+            )
+        return output
 
     async def list_by_indices(
         self,
@@ -544,25 +664,8 @@ class StatementIndexRepository:
 
 def serialize_statement_index_record(
     statement: DocumentStatement,
-    *,
-    statement_by_index: dict[int, DocumentStatement] | None = None,
 ) -> StatementIndexRecord:
-    statement_by_index = statement_by_index or {statement.statement_index: statement}
-    labels = [
-        {
-            "kind": label.label_kind,
-            "type": label.normalized_type,
-            "label": label.normalized_label,
-        }
-        for label in sorted(
-            statement.labels,
-            key=lambda item: (
-                item.label_kind,
-                item.normalized_type,
-                item.normalized_label,
-            ),
-        )
-    ]
+    labels = _labels_for_statement(statement)
     return StatementIndexRecord(
         id=statement.id,
         document_id=UUID(str(statement.document_id)),
@@ -592,24 +695,15 @@ def serialize_statement_index_record(
         proof_pdf_regions=_list_of_dicts(statement.proof_pdf_regions_json),
         proof_line_regions=_list_of_dicts(statement.proof_line_regions_json),
         equations=statement.equations_json or [],
-        references=_reference_names_for_statement(statement, statement_by_index),
-        used_by=_used_by_names_for_statement(statement, statement_by_index),
+        references=_stored_pointer_indices(statement.references_json),
+        used_by=_stored_pointer_indices(statement.used_by_json),
     )
 
 
 def serialize_statement_index_records(
     statements: Sequence[DocumentStatement],
-    *,
-    statement_by_index: dict[int, DocumentStatement] | None = None,
 ) -> list[StatementIndexRecord]:
-    statement_by_index = statement_by_index or _statement_index_map(statements)
-    return [
-        serialize_statement_index_record(
-            statement,
-            statement_by_index=statement_by_index,
-        )
-        for statement in statements
-    ]
+    return [serialize_statement_index_record(statement) for statement in statements]
 
 
 def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
@@ -639,8 +733,8 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "proof_pdf_regions": _list_of_dicts(statement.proof_pdf_regions_json),
         "proof_line_regions": _list_of_dicts(statement.proof_line_regions_json),
         "equations": statement.equations_json or [],
-        "references": statement.references_json or [],
-        "used_by": statement.used_by_json or [],
+        "references": _stored_pointer_indices(statement.references_json),
+        "used_by": _stored_pointer_indices(statement.used_by_json),
     }
 
 

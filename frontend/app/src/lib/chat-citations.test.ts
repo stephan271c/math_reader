@@ -5,8 +5,9 @@ import {
   annotateMarkdownWithCitations,
   citationDocumentIdsFromMessages,
   citationDocumentIdsKey,
+  citationTargetFromStatementDetail,
   citationUrlTransform,
-  citationTargetsFromStatementCitations,
+  citationTargetsFromStatementCatalog,
   citationTargetsFromMessageParts,
   extractCitationTargetsFromToolPayload,
   fallbackSourceRow,
@@ -219,13 +220,12 @@ test("statement names match with flexible whitespace", () => {
 });
 
 test("statement names fall back to exact name matching without statement type", () => {
-  const targets = citationTargetsFromStatementCitations([
+  const targets = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-current",
       statement_index: 4,
       name: "Statement 4",
       statement_type: null,
-      page_indices: [0],
     },
   ]);
 
@@ -242,7 +242,7 @@ test("statement names fall back to exact name matching without statement type", 
 });
 
 test("statement targets without names do not use statement index fallbacks", () => {
-  const targets = citationTargetsFromStatementCitations([
+  const targets = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-current",
       statement_index: 4,
@@ -250,15 +250,12 @@ test("statement targets without names do not use statement index fallbacks", () 
       statement_type: "Theorem",
       author_label: null,
       system_number: null,
-      page_indices: [0],
     },
   ]);
 
-  const annotation = annotateMarkdownWithCitations(
-    "Use Theorem 4.",
-    targets,
-    { currentStatementDocumentId: "doc-current" },
-  );
+  const annotation = annotateMarkdownWithCitations("Use Theorem 4.", targets, {
+    currentStatementDocumentId: "doc-current",
+  });
 
   assert.equal(targets[0]?.label, "Statement");
   assert.equal(annotation.markdown, "Use Theorem 4.");
@@ -266,14 +263,13 @@ test("statement targets without names do not use statement index fallbacks", () 
 });
 
 test("statement names tolerate minor statement type spelling errors", () => {
-  const targets = citationTargetsFromStatementCitations([
+  const targets = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-current",
       statement_index: 4,
       name: "Theorem 4.5",
       statement_type: "Theorem",
       author_label: "4.5",
-      page_indices: [0],
     },
     {
       document_id: "doc-current",
@@ -281,7 +277,6 @@ test("statement names tolerate minor statement type spelling errors", () => {
       name: "Lemma 2",
       statement_type: "Lemma",
       author_label: "2",
-      page_indices: [0],
     },
   ]);
 
@@ -317,7 +312,7 @@ test("statement names match system numbers and aliases after statement type", ()
     { currentStatementDocumentId: "doc-1" },
   );
 
-  const targetsWithAlias = citationTargetsFromStatementCitations([
+  const targetsWithAlias = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-current",
       statement_index: 4,
@@ -325,7 +320,6 @@ test("statement names match system numbers and aliases after statement type", ()
       statement_type: "Theorem",
       author_label: "4.5",
       aliases: ["T4.5"],
-      page_indices: [0],
     },
   ]);
   const aliasAnnotation = annotateMarkdownWithCitations(
@@ -651,15 +645,13 @@ test("unique bare chunk source token still resolves", () => {
 });
 
 test("current-document statement target gets a marker without RAG output", () => {
-  const targets = citationTargetsFromStatementCitations([
+  const targets = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-current",
       statement_index: 4,
       name: "Theorem 4.5",
       statement_type: "Theorem",
       author_label: "4.5",
-      page_indices: [0],
-      line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
     },
   ]);
 
@@ -675,17 +667,50 @@ test("current-document statement target gets a marker without RAG output", () =>
     annotation.markdown,
     "Use Theorem 4.5 [1](citation:doc-current%3Astatement%3A4).",
   );
+  assert.deepEqual(targets[0]?.pageIndices, []);
+  assert.deepEqual(targets[0]?.regions, []);
+});
+
+test("statement detail hydrates citation target geometry with proof fallback", () => {
+  const target = citationTargetFromStatementDetail({
+    document_id: "doc-current",
+    statement_index: 4,
+    name: "Theorem 4.5",
+    statement_type: "Theorem",
+    author_label: "4.5",
+    system_number: "T4.5",
+    aliases: ["Theorem 4.5", "4.5", "T4.5"],
+    statement_text: "Theorem 4.5. A useful result.",
+    proof_text: "Proof.",
+    references: [],
+    used_by: [],
+    page_indices: [],
+    pdf_regions: [],
+    line_regions: [],
+    markdown_start_line: null,
+    markdown_end_line: null,
+    proof_page_indices: [2],
+    proof_pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
+    proof_line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+    proof_markdown_start_line: 12,
+    proof_markdown_end_line: 14,
+  });
+
+  assert.equal(target.id, "doc-current:statement:4");
+  assert.deepEqual(target.pageIndices, [2]);
+  assert.deepEqual(target.regions, [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }]);
+  assert.equal(target.markdownStartLine, 12);
+  assert.equal(target.markdownEndLine, 14);
 });
 
 test("statement from non-current document does not get an automatic marker", () => {
-  const targets = citationTargetsFromStatementCitations([
+  const targets = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-other",
       statement_index: 4,
       name: "Theorem 4.5",
       statement_type: "Theorem",
       author_label: "4.5",
-      page_indices: [0],
     },
   ]);
 
@@ -702,14 +727,13 @@ test("statement from non-current document does not get an automatic marker", () 
 });
 
 test("statement target does not get an automatic marker without message document context", () => {
-  const targets = citationTargetsFromStatementCitations([
+  const targets = citationTargetsFromStatementCatalog([
     {
       document_id: "doc-current",
       statement_index: 4,
       name: "Theorem 4.5",
       statement_type: "Theorem",
       author_label: "4.5",
-      page_indices: [0],
     },
   ]);
 

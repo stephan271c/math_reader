@@ -243,8 +243,8 @@ def test_generated_context_messages_precede_human_message() -> None:
             {
                 "statement_index": 2,
                 "name": "Theorem 2",
-                "references": ["Lemma 1"],
-                "used_by": ["Corollary 3"],
+                "references": [1],
+                "used_by": [3],
                 "matched_parts": ["statement"],
                 "coverage": 0.75,
             }
@@ -281,8 +281,8 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert isinstance(messages[1], SystemMessage)
     assert "<active_selection>" in str(messages[1].content)
     assert "Theorem 2" in str(messages[1].content)
-    assert "references: Lemma 1" in str(messages[1].content)
-    assert "used_by: Corollary 3" in str(messages[1].content)
+    assert "references: 1" in str(messages[1].content)
+    assert "used_by: 3" in str(messages[1].content)
     assert "Selected theorem text" in str(messages[1].content)
     assert isinstance(messages[2], HumanMessage)
     assert messages[2].content == "Explain this"
@@ -1185,8 +1185,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                             "source": "alignment",
                         }
                     ],
-                    references_json=[{"raw": "Lemma 8", "resolved_index": 8}],
-                    used_by_json=[{"statement_index": 10}],
+                    references_json=[8],
+                    used_by_json=[10],
                 ),
                 DocumentStatement(
                     document_id=UUID(second_document["id"]),
@@ -1253,8 +1253,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         project_results[0]["statements"][0]["pdf_regions"][0]["source"]
         == "statement_highlight"
     )
-    assert project_results[0]["statements"][0]["references"] == ["Lemma 8"]
-    assert project_results[0]["statements"][0]["used_by"] == ["Corollary 10"]
+    assert project_results[0]["statements"][0]["references"] == [8]
+    assert project_results[0]["statements"][0]["used_by"] == [10]
     assert project_results[0]["math_spans"] == ["inline_math"]
     assert "metadata" not in project_results[0]
 

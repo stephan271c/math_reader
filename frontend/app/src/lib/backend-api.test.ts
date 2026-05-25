@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import {
   createDocumentChatAnchor,
   deleteDocumentChatAnchor,
+  getDocumentStatementDetail,
   listDocumentChatAnchors,
+  listDocumentStatementCatalog,
   resolveDocumentSelection,
   retryDocumentOcr,
   saveAnnotatedDocumentPdf,
@@ -73,7 +75,10 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
     assert.ok(body instanceof FormData);
     assert.equal(body.get("extraction_api_key"), "frontend-key");
     assert.equal(body.get("extraction_model"), "openrouter/owl-alpha");
-    assert.equal(body.get("extraction_base_url"), "https://openrouter.ai/api/v1");
+    assert.equal(
+      body.get("extraction_base_url"),
+      "https://openrouter.ai/api/v1",
+    );
     assert.equal(body.get("extraction_chunk_limit"), "10000");
   } finally {
     globalThis.fetch = originalFetch;
@@ -124,7 +129,10 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
     });
 
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "http://api.test/api/v1/documents/doc-1/ocr/retry");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/ocr/retry",
+    );
     assert.deepEqual(JSON.parse(calls[0].bodyText), {
       api_key: "frontend-key",
       model: "openrouter/owl-alpha",
@@ -298,6 +306,91 @@ test("document chat anchor helpers create and list anchors", async () => {
       calls[1].url,
       "http://api.test/api/v1/documents/doc-1/chat-anchors",
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("listDocumentStatementCatalog loads the document statement catalog", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse([
+      {
+        document_id: "doc-1",
+        statement_index: 4,
+        name: "Theorem 4.5",
+        statement_type: "Theorem",
+        author_label: "4.5",
+        system_number: "T4.5",
+        aliases: ["Theorem 4.5", "4.5", "T4.5"],
+      },
+    ]);
+  };
+
+  try {
+    const result = await listDocumentStatementCatalog(
+      "http://api.test",
+      "doc-1",
+    );
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "GET");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/statement-catalog",
+    );
+    assert.equal(result[0].name, "Theorem 4.5");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("getDocumentStatementDetail loads rich statement metadata", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({
+      document_id: "doc-1",
+      statement_index: 4,
+      name: "Theorem 4.5",
+      statement_type: "Theorem",
+      author_label: "4.5",
+      system_number: "T4.5",
+      aliases: ["Theorem 4.5", "4.5", "T4.5"],
+      statement_text: "Theorem 4.5. A useful result.",
+      proof_text: "Proof.",
+      references: ["Lemma 4.4"],
+      used_by: [],
+      page_indices: [2],
+      pdf_regions: [],
+      line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      markdown_start_line: 12,
+      markdown_end_line: 14,
+      proof_page_indices: [],
+      proof_pdf_regions: [],
+      proof_line_regions: [],
+      proof_markdown_start_line: null,
+      proof_markdown_end_line: null,
+    });
+  };
+
+  try {
+    const result = await getDocumentStatementDetail(
+      "http://api.test",
+      "doc-1",
+      4,
+    );
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "GET");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/statements/4",
+    );
+    assert.equal(result.statement_text, "Theorem 4.5. A useful result.");
   } finally {
     globalThis.fetch = originalFetch;
   }

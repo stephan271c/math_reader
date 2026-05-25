@@ -865,7 +865,78 @@
         "title": "DocumentRead",
         "type": "object"
       },
-      "DocumentStatementCitationRead": {
+      "DocumentStatementCatalogItem": {
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "author_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Label"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "statement_index": {
+            "title": "Statement Index",
+            "type": "integer"
+          },
+          "statement_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Type"
+          },
+          "system_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Number"
+          }
+        },
+        "required": [
+          "document_id",
+          "statement_index",
+          "name"
+        ],
+        "title": "DocumentStatementCatalogItem",
+        "type": "object"
+      },
+      "DocumentStatementDetailRead": {
         "properties": {
           "aliases": {
             "items": {
@@ -946,7 +1017,52 @@
             "title": "Pdf Regions",
             "type": "array"
           },
-          "snippet": {
+          "proof_line_regions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Proof Line Regions",
+            "type": "array"
+          },
+          "proof_markdown_end_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof Markdown End Line"
+          },
+          "proof_markdown_start_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof Markdown Start Line"
+          },
+          "proof_page_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Proof Page Indices",
+            "type": "array"
+          },
+          "proof_pdf_regions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Proof Pdf Regions",
+            "type": "array"
+          },
+          "proof_text": {
             "anyOf": [
               {
                 "type": "string"
@@ -955,11 +1071,22 @@
                 "type": "null"
               }
             ],
-            "title": "Snippet"
+            "title": "Proof Text"
+          },
+          "references": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "References",
+            "type": "array"
           },
           "statement_index": {
             "title": "Statement Index",
             "type": "integer"
+          },
+          "statement_text": {
+            "title": "Statement Text",
+            "type": "string"
           },
           "statement_type": {
             "anyOf": [
@@ -982,14 +1109,22 @@
               }
             ],
             "title": "System Number"
+          },
+          "used_by": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Used By",
+            "type": "array"
           }
         },
         "required": [
           "document_id",
           "statement_index",
-          "name"
+          "name",
+          "statement_text"
         ],
-        "title": "DocumentStatementCitationRead",
+        "title": "DocumentStatementDetailRead",
         "type": "object"
       },
       "DocumentStatus": {
@@ -1525,7 +1660,7 @@
           },
           "references": {
             "items": {
-              "type": "string"
+              "type": "integer"
             },
             "title": "References",
             "type": "array"
@@ -1558,7 +1693,7 @@
           },
           "used_by": {
             "items": {
-              "type": "string"
+              "type": "integer"
             },
             "title": "Used By",
             "type": "array"
@@ -2447,9 +2582,9 @@
         ]
       }
     },
-    "/api/v1/documents/{document_id}/statement-citations": {
+    "/api/v1/documents/{document_id}/statement-catalog": {
       "get": {
-        "operationId": "listDocumentStatementCitations",
+        "operationId": "listDocumentStatementCatalog",
         "parameters": [
           {
             "in": "path",
@@ -2468,9 +2603,9 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/DocumentStatementCitationRead"
+                    "$ref": "#/components/schemas/DocumentStatementCatalogItem"
                   },
-                  "title": "Response Listdocumentstatementcitations",
+                  "title": "Response Listdocumentstatementcatalog",
                   "type": "array"
                 }
               }
@@ -2488,7 +2623,59 @@
             "description": "Validation Error"
           }
         },
-        "summary": "List Document Statement Citations",
+        "summary": "List Document Statement Catalog",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/documents/{document_id}/statements/{statement_index}": {
+      "get": {
+        "operationId": "getDocumentStatementDetail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "statement_index",
+            "required": true,
+            "schema": {
+              "title": "Statement Index",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentStatementDetailRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Document Statement Detail",
         "tags": [
           "documents"
         ]

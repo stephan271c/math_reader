@@ -14,7 +14,7 @@ from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifa
 from app.documents.repository import set_artifact_source_hashes
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
-from app.statement_index.models import DocumentStatement
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
@@ -434,7 +434,7 @@ async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
     assert response.json()["detail"] == "Document PDF not found."
 
 
-async def test_list_document_statement_citations_returns_public_statement_targets(
+async def test_list_document_statement_catalog_returns_lightweight_items(
     client,
     session_factory,
 ) -> None:
@@ -449,39 +449,48 @@ async def test_list_document_statement_citations_returns_public_statement_target
         )
         session.add(document)
         await session.flush()
+        statement = DocumentStatement(
+            document_id=document.id,
+            statement_index=4,
+            statement_type="Theorem",
+            author_label="4.5",
+            system_number="T4.5",
+            statement_text="Theorem 4.5. A useful result.",
+            markdown_start_line=12,
+            markdown_end_line=14,
+            page_indices_json=[2],
+            pdf_regions_json=[
+                {
+                    "page_index": 2,
+                    "page_number": 3,
+                    "bbox_2d": [1, 2, 3, 4],
+                    "source": "statement_highlight",
+                }
+            ],
+            line_regions_json=[
+                {
+                    "page_index": 2,
+                    "page_number": 3,
+                    "bbox_2d": [2, 3, 4, 5],
+                    "source": "alignment",
+                }
+            ],
+        )
+        session.add(statement)
+        await session.flush()
         session.add(
-            DocumentStatement(
+            DocumentStatementLabel(
+                document_statement_id=statement.id,
                 document_id=document.id,
-                statement_index=4,
-                statement_type="Theorem",
-                author_label="4.5",
-                system_number="T4.5",
-                statement_text="Theorem 4.5. A useful result.",
-                markdown_start_line=12,
-                markdown_end_line=14,
-                page_indices_json=[2],
-                pdf_regions_json=[
-                    {
-                        "page_index": 2,
-                        "page_number": 3,
-                        "bbox_2d": [1, 2, 3, 4],
-                        "source": "statement_highlight",
-                    }
-                ],
-                line_regions_json=[
-                    {
-                        "page_index": 2,
-                        "page_number": 3,
-                        "bbox_2d": [2, 3, 4, 5],
-                        "source": "alignment",
-                    }
-                ],
+                label_kind="latex",
+                normalized_type="theorem",
+                normalized_label="thm:main",
             )
         )
         await session.commit()
         document_id = document.id
 
-    response = await client.get(f"/api/v1/documents/{document_id}/statement-citations")
+    response = await client.get(f"/api/v1/documents/{document_id}/statement-catalog")
 
     assert response.status_code == 200
     payload = response.json()
@@ -493,32 +502,24 @@ async def test_list_document_statement_citations_returns_public_statement_target
             "statement_type": "Theorem",
             "author_label": "4.5",
             "system_number": "T4.5",
-            "page_indices": [2],
-            "line_regions": [
-                {
-                    "page_index": 2,
-                    "page_number": 3,
-                    "bbox_2d": [2, 3, 4, 5],
-                    "source": "alignment",
-                }
-            ],
-            "pdf_regions": [
-                {
-                    "page_index": 2,
-                    "page_number": 3,
-                    "bbox_2d": [1, 2, 3, 4],
-                    "source": "statement_highlight",
-                }
-            ],
-            "markdown_start_line": 12,
-            "markdown_end_line": 14,
-            "snippet": "Theorem 4.5. A useful result.",
-            "aliases": ["4.5", "T4.5"],
+            "aliases": ["Theorem 4.5", "4.5", "T4.5", "thm:main"],
         }
     ]
+    assert {
+        "statement_text",
+        "proof_text",
+        "references",
+        "used_by",
+        "page_indices",
+        "markdown_start_line",
+        "markdown_end_line",
+        "snippet",
+        "line_regions",
+        "pdf_regions",
+    }.isdisjoint(payload[0])
 
 
-async def test_list_document_statement_citations_returns_empty_list_without_index(
+async def test_list_document_statement_catalog_returns_empty_list_without_index(
     client,
     session_factory,
 ) -> None:
@@ -535,23 +536,155 @@ async def test_list_document_statement_citations_returns_empty_list_without_inde
         await session.commit()
         document_id = document.id
 
-    response = await client.get(f"/api/v1/documents/{document_id}/statement-citations")
+    response = await client.get(f"/api/v1/documents/{document_id}/statement-catalog")
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-async def test_list_document_statement_citations_returns_404_for_missing_document(
+async def test_list_document_statement_catalog_returns_404_for_missing_document(
     client,
 ) -> None:
     missing_document_id = uuid4()
 
     response = await client.get(
-        f"/api/v1/documents/{missing_document_id}/statement-citations"
+        f"/api/v1/documents/{missing_document_id}/statement-catalog"
     )
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Document not found."
+
+
+async def test_get_document_statement_detail_returns_rich_context(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Statement Detail",
+            original_filename="detail.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="4" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add_all(
+            [
+                DocumentStatement(
+                    document_id=document.id,
+                    statement_index=3,
+                    statement_type="Lemma",
+                    author_label="4.4",
+                    statement_text="Lemma 4.4. Supporting result.",
+                ),
+                DocumentStatement(
+                    document_id=document.id,
+                    statement_index=4,
+                    statement_type="Theorem",
+                    author_label="4.5",
+                    system_number="T4.5",
+                    statement_text="Theorem 4.5. A useful result.",
+                    proof_text="Proof of Theorem 4.5.",
+                    markdown_start_line=12,
+                    markdown_end_line=14,
+                    page_indices_json=[2],
+                    pdf_regions_json=[
+                        {
+                            "page_index": 2,
+                            "page_number": 3,
+                            "bbox_2d": [1, 2, 3, 4],
+                            "source": "statement_highlight",
+                        }
+                    ],
+                    line_regions_json=[
+                        {
+                            "page_index": 2,
+                            "page_number": 3,
+                            "bbox_2d": [2, 3, 4, 5],
+                            "source": "alignment",
+                        }
+                    ],
+                    proof_markdown_start_line=15,
+                    proof_markdown_end_line=18,
+                    proof_page_indices_json=[3],
+                    proof_pdf_regions_json=[
+                        {
+                            "page_index": 3,
+                            "page_number": 4,
+                            "bbox_2d": [5, 6, 7, 8],
+                            "source": "statement_highlight",
+                        }
+                    ],
+                    proof_line_regions_json=[
+                        {
+                            "page_index": 3,
+                            "page_number": 4,
+                            "bbox_2d": [6, 7, 8, 9],
+                            "source": "alignment",
+                        }
+                    ],
+                    references_json=[3],
+                    used_by_json=[5],
+                ),
+                DocumentStatement(
+                    document_id=document.id,
+                    statement_index=5,
+                    statement_type="Corollary",
+                    author_label="4.6",
+                    statement_text="Corollary 4.6. Uses theorem.",
+                ),
+            ]
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(f"/api/v1/documents/{document_id}/statements/4")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["document_id"] == str(document_id)
+    assert payload["statement_index"] == 4
+    assert payload["name"] == "Theorem 4.5"
+    assert payload["aliases"] == ["Theorem 4.5", "4.5", "T4.5"]
+    assert payload["statement_text"] == "Theorem 4.5. A useful result."
+    assert payload["proof_text"] == "Proof of Theorem 4.5."
+    assert payload["references"] == [3]
+    assert payload["used_by"] == [5]
+    assert payload["page_indices"] == [2]
+    assert payload["pdf_regions"][0]["source"] == "statement_highlight"
+    assert payload["line_regions"][0]["source"] == "alignment"
+    assert payload["markdown_start_line"] == 12
+    assert payload["markdown_end_line"] == 14
+    assert payload["proof_page_indices"] == [3]
+    assert payload["proof_pdf_regions"][0]["source"] == "statement_highlight"
+    assert payload["proof_line_regions"][0]["source"] == "alignment"
+    assert payload["proof_markdown_start_line"] == 15
+    assert payload["proof_markdown_end_line"] == 18
+
+
+async def test_get_document_statement_detail_returns_404_for_missing_statement(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="No Detail",
+            original_filename="missing-detail.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="5" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(f"/api/v1/documents/{document_id}/statements/99")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Statement not found."
 
 
 async def test_link_existing_document_into_new_project(

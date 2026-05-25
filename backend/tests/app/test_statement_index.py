@@ -227,6 +227,7 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
                     {"raw": "Lemma 1", "resolved_index": 0},
                     {"raw": "Lemma 1 duplicate", "resolved_index": 0},
                     {"raw": "  Unresolved   Ref  ", "resolved_index": 99},
+                    {"raw": "Raw unresolved"},
                     {"raw": "   "},
                     {"resolved_index": True},
                     "malformed",
@@ -258,18 +259,33 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
         await session.commit()
 
     async with session_factory() as session:
+        rows = (
+            await session.scalars(
+                select(DocumentStatement)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index.asc())
+            )
+        ).all()
+        rows_by_index = {row.statement_index: row for row in rows}
+        assert rows_by_index[0].references_json == []
+        assert rows_by_index[0].used_by_json == [1]
+        assert rows_by_index[1].references_json == [0]
+        assert rows_by_index[1].used_by_json == []
+        assert rows_by_index[2].used_by_json == [3]
+        assert rows_by_index[3].references_json == [2]
+
         statements = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )
 
     by_index = {statement.statement_index: statement for statement in statements}
-    assert by_index[0].used_by == ["Theorem 2", "Statement 42"]
-    assert by_index[1].references == ["Lemma 1", "Unresolved Ref"]
-    assert by_index[3].references == ["Statement 2"]
+    assert by_index[0].used_by == [1]
+    assert by_index[1].references == [0]
+    assert by_index[3].references == [2]
     assert all(
-        isinstance(name, str)
+        isinstance(pointer_index, int) and not isinstance(pointer_index, bool)
         for statement in statements
-        for name in [*statement.references, *statement.used_by]
+        for pointer_index in [*statement.references, *statement.used_by]
     )
 
 
@@ -309,7 +325,7 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.proof_pdf_regions[0]["source"] == "statement_highlight"
         assert lemma.proof_line_regions[0]["source"] == "alignment"
         assert lemma.equations == ["1.1"]
-        assert lemma.used_by == ["Theorem 2"]
+        assert lemma.used_by == [1]
 
         by_label = await service.find_by_label(
             document_id=document_id,
@@ -335,6 +351,17 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         listed = await service.list_by_document(document_id=document_id)
         assert [item.statement_index for item in listed] == [0, 1]
 
+        catalog = await service.list_catalog_by_document(document_id=document_id)
+        assert [item.statement_index for item in catalog] == [0, 1]
+        assert catalog[0].name == "Lemma 1"
+        assert catalog[0].aliases == ["Lemma 1", "1"]
+        assert not hasattr(catalog[0], "references")
+        assert not hasattr(catalog[0], "used_by")
+        assert not hasattr(catalog[0], "pdf_regions")
+        assert not hasattr(catalog[0], "line_regions")
+        assert not hasattr(catalog[0], "page_indices")
+        assert not hasattr(catalog[0], "snippet")
+
         resolved_payload = await service.get_resolved_payload(document_id=document_id)
         payload_statement = resolved_payload["statements"][0]
         assert not hasattr(DocumentStatement, "programmatic_references_json")
@@ -357,7 +384,64 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert "programmatic_references" not in payload_statement
         assert "reference_audit" not in payload_statement
         assert payload_statement["equations"] == ["1.1"]
-        assert payload_statement["used_by"][0]["statement_index"] == 1
+        assert payload_statement["references"] == []
+        assert payload_statement["used_by"] == [1]
+        assert resolved_payload["statements"][1]["references"] == [0]
+
+
+async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "statement": "Lemma 1.",
+                "references": [1, 1, 99, True, "malformed"],
+                "used_by": [1, 1, 99, True, "malformed"],
+            },
+            {
+                "index": 1,
+                "statement": "Theorem 2.",
+                "references": [
+                    0,
+                    {"resolved_index": 0},
+                    {"resolved_index": 99},
+                    {"resolved_index": True},
+                ],
+                "used_by": [],
+            },
+        ]
+    }
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=payload,
+        )
+        first_export = await StatementIndexService(session).get_resolved_payload(
+            document_id=document_id
+        )
+        await repository.replace_for_document(
+            document_id=document_id,
+            resolved_statements_json=first_export,
+        )
+        second_export = await StatementIndexService(session).get_resolved_payload(
+            document_id=document_id
+        )
+        await session.commit()
+
+    assert first_export["statements"][0]["references"] == [1]
+    assert first_export["statements"][0]["used_by"] == [1]
+    assert first_export["statements"][1]["references"] == [0]
+    assert first_export["statements"][1]["used_by"] == [0]
+    assert second_export["statements"][0]["references"] == [1]
+    assert second_export["statements"][0]["used_by"] == [1]
+    assert second_export["statements"][1]["references"] == [0]
+    assert second_export["statements"][1]["used_by"] == [0]
 
 
 async def test_statement_index_replacement_is_idempotent_and_dedupes_label_results(
@@ -426,7 +510,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
         assert row.proof_pdf_regions_json[0]["text_excerpt"] == "Bad proof region"
-        assert row.references_json == [{"raw": "Bad ref"}]
+        assert row.references_json == []
 
 
 async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> None:
@@ -467,8 +551,8 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         original_hash = row.source_resolved_statements_sha256
         assert original_hash == expected_hash
         assert row.statement_text == "A statement."
-        assert row.references_json == [{"raw": "Bad ref"}]
-        assert row.used_by_json == [{"note": "Used later"}]
+        assert row.references_json == []
+        assert row.used_by_json == []
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(

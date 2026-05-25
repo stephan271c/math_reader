@@ -1,6 +1,7 @@
 import { defaultUrlTransform } from "react-markdown";
 import { preferRegions, type RegionGeometry } from "@/lib/pdf-highlights";
 import { findStatementReferenceMatches } from "@/lib/statement-reference-matcher";
+import type { DocumentStatementDetailRead } from "@/lib/backend-api";
 
 export type CitationTarget = {
   id: string;
@@ -117,6 +118,7 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
 function statementTarget(
   statement: Record<string, unknown>,
   fallbackDocumentId?: string,
+  options: { requireLocation?: boolean } = {},
 ): CitationTarget | null {
   const documentId =
     stringValue(statement.document_id) ?? stringValue(fallbackDocumentId);
@@ -125,7 +127,9 @@ function statementTarget(
 
   const regions = preferRegions(statement);
   const pages = pageIndices(statement.page_indices);
-  if (!regions.length && !pages.length) return null;
+  if (options.requireLocation !== false && !regions.length && !pages.length) {
+    return null;
+  }
 
   const name = stringValue(statement.name);
 
@@ -527,15 +531,59 @@ export function mergeCitationTargets(
   return uniqueTargets(targetGroups.flat());
 }
 
-export function citationTargetsFromStatementCitations(
+export function citationTargetsFromStatementCatalog(
   payload: unknown,
 ): CitationTarget[] {
   if (!Array.isArray(payload)) return [];
   return uniqueTargets(
     payload.flatMap((item) => {
       if (!isObject(item)) return [];
-      const target = statementTarget(item);
+      const target = statementTarget(item, undefined, {
+        requireLocation: false,
+      });
       return target ? [target] : [];
     }),
   );
+}
+
+export function citationTargetFromStatementDetail(
+  statement: DocumentStatementDetailRead,
+): CitationTarget {
+  const statementRegions = preferRegions({
+    line_regions: statement.line_regions,
+    pdf_regions: statement.pdf_regions,
+  });
+  const proofRegions = preferRegions({
+    line_regions: statement.proof_line_regions,
+    pdf_regions: statement.proof_pdf_regions,
+  });
+  const statementPages = pageIndices(statement.page_indices);
+  const proofPages = pageIndices(statement.proof_page_indices);
+  const regions = statementRegions.length ? statementRegions : proofRegions;
+  const pages = statementPages.length ? statementPages : proofPages;
+  const name = stringValue(statement.name);
+
+  return {
+    id: `${statement.document_id}:statement:${statement.statement_index}`,
+    kind: "statement",
+    label: name ?? "Statement",
+    documentId: statement.document_id,
+    statementIndex: statement.statement_index,
+    name,
+    statementType: stringValue(statement.statement_type) ?? null,
+    authorLabel: stringValue(statement.author_label) ?? null,
+    systemNumber: stringValue(statement.system_number) ?? null,
+    aliases: aliasesValue(statement.aliases),
+    pageIndices: pages,
+    markdownStartLine:
+      numberValue(statement.markdown_start_line) ??
+      numberValue(statement.proof_markdown_start_line) ??
+      null,
+    markdownEndLine:
+      numberValue(statement.markdown_end_line) ??
+      numberValue(statement.proof_markdown_end_line) ??
+      null,
+    regions,
+    snippet: null,
+  };
 }

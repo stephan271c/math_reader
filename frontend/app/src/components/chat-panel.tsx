@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from "uuid";
 import {
   FormEvent,
   ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -36,12 +37,16 @@ import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
-import { listDocumentStatementCitations } from "@/lib/backend-api";
 import {
+  getDocumentStatementDetail,
+  listDocumentStatementCatalog,
+} from "@/lib/backend-api";
+import {
+  citationTargetFromStatementDetail,
   citationDocumentIdsFromKey,
   citationDocumentIdsFromMessages,
   citationDocumentIdsKey,
-  citationTargetsFromStatementCitations,
+  citationTargetsFromStatementCatalog,
   nextCitationDocumentIdsToLoad,
   type CitationTarget,
 } from "@/lib/chat-citations";
@@ -127,6 +132,10 @@ export function ChatPanel() {
   const lastError = useRef<string | undefined>(undefined);
   const statementCitationLoadedDocumentIds = useRef<Set<string>>(new Set());
   const statementCitationInFlightDocumentIds = useRef<Set<string>>(new Set());
+  const statementDetailTargets = useRef<Map<string, CitationTarget>>(new Map());
+  const statementDetailRequests = useRef<Map<string, Promise<CitationTarget>>>(
+    new Map(),
+  );
   const statementCitationApiGeneration = useRef(0);
   const currentPdfName = viewerState.activeDocumentId
     ? (viewerState.documents[viewerState.activeDocumentId]?.name ?? null)
@@ -160,6 +169,8 @@ export function ChatPanel() {
   useEffect(() => {
     statementCitationLoadedDocumentIds.current.clear();
     statementCitationInFlightDocumentIds.current.clear();
+    statementDetailTargets.current.clear();
+    statementDetailRequests.current.clear();
     statementCitationApiGeneration.current += 1;
     setStatementCitationTargetsByDocument({});
   }, [apiUrl]);
@@ -191,13 +202,10 @@ export function ChatPanel() {
     Promise.all(
       pendingDocumentIds.map(async (documentId) => {
         try {
-          const items = await listDocumentStatementCitations(
-            apiUrl,
-            documentId,
-          );
+          const items = await listDocumentStatementCatalog(apiUrl, documentId);
           return [
             documentId,
-            citationTargetsFromStatementCitations(items),
+            citationTargetsFromStatementCatalog(items),
           ] as const;
         } catch (error) {
           console.error(error);
@@ -231,6 +239,67 @@ export function ChatPanel() {
       cancelled = true;
     };
   }, [apiUrl, statementCitationDocumentIdKey]);
+
+  const hydrateStatementCitationTarget = useCallback(
+    async (target: CitationTarget): Promise<CitationTarget> => {
+      if (
+        target.kind !== "statement" ||
+        target.statementIndex === undefined ||
+        target.regions.length > 0 ||
+        target.pageIndices.length > 0
+      ) {
+        return target;
+      }
+
+      const cacheKey = `${target.documentId}:${target.statementIndex}`;
+      const cachedTarget = statementDetailTargets.current.get(cacheKey);
+      if (cachedTarget) return cachedTarget;
+
+      const generation = statementCitationApiGeneration.current;
+      let request = statementDetailRequests.current.get(cacheKey);
+      if (!request) {
+        const detailRequest = getDocumentStatementDetail(
+          apiUrl,
+          target.documentId,
+          target.statementIndex,
+        )
+          .then((detail) => {
+            const hydratedTarget = citationTargetFromStatementDetail(detail);
+            if (generation === statementCitationApiGeneration.current) {
+              statementDetailTargets.current.set(cacheKey, hydratedTarget);
+              setStatementCitationTargetsByDocument((current) => {
+                const documentTargets = current[target.documentId] ?? [];
+                if (!documentTargets.some((item) => item.id === target.id)) {
+                  return current;
+                }
+                return {
+                  ...current,
+                  [target.documentId]: documentTargets.map((item) =>
+                    item.id === target.id ? hydratedTarget : item,
+                  ),
+                };
+              });
+            }
+            return hydratedTarget;
+          })
+          .finally(() => {
+            if (statementDetailRequests.current.get(cacheKey) === detailRequest) {
+              statementDetailRequests.current.delete(cacheKey);
+            }
+          });
+        request = detailRequest;
+        statementDetailRequests.current.set(cacheKey, request);
+      }
+
+      try {
+        return await request;
+      } catch (error) {
+        console.error(error);
+        return target;
+      }
+    },
+    [apiUrl],
+  );
 
   useEffect(() => {
     if (!stream.error) {
@@ -439,6 +508,7 @@ export function ChatPanel() {
                     statementCitationTargetsByDocument={
                       statementCitationTargetsByDocument
                     }
+                    hydrateCitationTarget={hydrateStatementCitationTarget}
                   />
                 ),
               )}

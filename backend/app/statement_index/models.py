@@ -84,10 +84,10 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     equations_json: Mapped[list[Any] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    references_json: Mapped[list[Any] | None] = mapped_column(
+    references_json: Mapped[list[int] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
-    used_by_json: Mapped[list[Any] | None] = mapped_column(
+    used_by_json: Mapped[list[int] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
     source_resolved_statements_sha256: Mapped[str | None] = mapped_column(

@@ -332,8 +332,114 @@ def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
     assert statement.statement_index == 0
     assert statement.statement_text == "Lemma 1. A."
     assert statement.markdown_start_line == 1
-    assert statement.references_json == [{"raw": "Theorem 2"}]
+    assert statement.references_json == []
     assert ("lemma", "1") in label_rows
+
+
+def test_statement_reference_pointer_migration_normalizes_existing_rows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "legacy-reference-pointers.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0023_normalize_chat_generated_context_metadata")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4()
+    documents = sa.table(
+        "documents",
+        sa.column("id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("original_filename", sa.String()),
+        sa.column("content_type", sa.String()),
+        sa.column("file_size", sa.Integer()),
+        sa.column("checksum_sha256", sa.String()),
+        sa.column("status", sa.String()),
+    )
+    statements = sa.table(
+        "document_statements",
+        sa.column("id", sa.Uuid()),
+        sa.column("document_id", sa.Uuid()),
+        sa.column("statement_index", sa.Integer()),
+        sa.column("statement_text", sa.Text()),
+        sa.column("references_json", sa.JSON()),
+        sa.column("used_by_json", sa.JSON()),
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            documents.insert().values(
+                id=document_id,
+                title="Legacy",
+                original_filename="legacy.pdf",
+                content_type="application/pdf",
+                file_size=1,
+                checksum_sha256="a" * 64,
+                status="statements_ready",
+            )
+        )
+        connection.execute(
+            statements.insert(),
+            [
+                {
+                    "id": uuid4(),
+                    "document_id": document_id,
+                    "statement_index": 0,
+                    "statement_text": "Lemma 1.",
+                    "references_json": [],
+                    "used_by_json": [
+                        {"statement_index": 1},
+                        {"statement_index": 1},
+                        {"statement_index": 99},
+                        {"statement_index": True},
+                    ],
+                },
+                {
+                    "id": uuid4(),
+                    "document_id": document_id,
+                    "statement_index": 1,
+                    "statement_text": "Theorem 2.",
+                    "references_json": [
+                        {"raw": "Lemma 1", "resolved_index": 0},
+                        {"raw": "Lemma 1 again", "resolved_index": 0},
+                        2,
+                        {"raw": "Corollary 3", "resolved_index": 2},
+                        {"raw": "Missing", "resolved_index": 99},
+                        {"raw": "Unresolved"},
+                    ],
+                    "used_by_json": [{"note": "malformed"}],
+                },
+                {
+                    "id": uuid4(),
+                    "document_id": document_id,
+                    "statement_index": 2,
+                    "statement_text": "Corollary 3.",
+                    "references_json": [{"resolved_index": True}],
+                    "used_by_json": [],
+                },
+            ],
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        rows = connection.execute(
+            select(
+                statements.c.statement_index,
+                statements.c.references_json,
+                statements.c.used_by_json,
+            )
+            .where(statements.c.document_id == document_id)
+            .order_by(statements.c.statement_index)
+        ).all()
+
+    assert [(row.references_json, row.used_by_json) for row in rows] == [
+        ([], [1]),
+        ([0, 2], []),
+        ([], [1]),
+    ]
 
 
 def test_generated_context_metadata_migration_backfills_human_message_fk(

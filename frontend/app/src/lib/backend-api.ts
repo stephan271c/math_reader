@@ -3,8 +3,9 @@ import {
   createProject as createProjectRequest,
   deleteDocumentChatAnchor as deleteDocumentChatAnchorRequest,
   getDocumentPdf,
+  getDocumentStatementDetail as getDocumentStatementDetailRequest,
   listDocumentChatAnchors as listDocumentChatAnchorsRequest,
-  listDocumentStatementCitations as listDocumentStatementCitationsRequest,
+  listDocumentStatementCatalog as listDocumentStatementCatalogRequest,
   listProjectDocuments as listProjectDocumentsRequest,
   listProjects as listProjectsRequest,
   resolveDocumentSelection as resolveDocumentSelectionRequest,
@@ -17,7 +18,8 @@ import type {
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
   DocumentRead,
-  DocumentStatementCitationRead,
+  DocumentStatementCatalogItem,
+  DocumentStatementDetailRead,
   ExtractionPipelineConfig,
   ProjectRead,
   ResolvedSelectionResponse,
@@ -29,7 +31,8 @@ export type {
   DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
-  DocumentStatementCitationRead,
+  DocumentStatementCatalogItem,
+  DocumentStatementDetailRead,
 };
 export type ExtractionPipelineSettings = {
   apiKey: string;
@@ -236,14 +239,28 @@ export async function listDocumentChatAnchors(
   );
 }
 
-export async function listDocumentStatementCitations(
+export async function listDocumentStatementCatalog(
   apiUrl: string,
   documentId: string,
-): Promise<DocumentStatementCitationRead[]> {
-  return withRequestError("Failed to load statement citations", () =>
-    listDocumentStatementCitationsRequest({
+): Promise<DocumentStatementCatalogItem[]> {
+  return withRequestError("Failed to load statement catalog", () =>
+    listDocumentStatementCatalogRequest({
       baseUrl: apiUrl,
       path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function getDocumentStatementDetail(
+  apiUrl: string,
+  documentId: string,
+  statementIndex: number,
+): Promise<DocumentStatementDetailRead> {
+  return withRequestError("Failed to load statement detail", () =>
+    getDocumentStatementDetailRequest({
+      baseUrl: apiUrl,
+      path: { document_id: documentId, statement_index: statementIndex },
       throwOnError: true,
     }),
   );

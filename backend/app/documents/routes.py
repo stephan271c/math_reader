@@ -21,7 +21,8 @@ from app.documents.schemas import (
     DocumentChatAnchorCreate,
     DocumentChatAnchorRead,
     DocumentRead,
-    DocumentStatementCitationRead,
+    DocumentStatementCatalogItem,
+    DocumentStatementDetailRead,
     ResolvedSelectionResponse,
     SelectionResolveRequest,
 )
@@ -29,6 +30,7 @@ from app.documents.selection_resolution import SelectionResolutionService
 from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
 from app.ingestion.schemas import ExtractionPipelineConfig
 from app.statement_index.context import statement_context
+from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
 
 router = APIRouter()
@@ -64,22 +66,46 @@ def _serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
     )
 
 
-def _serialize_statement_citation(statement) -> DocumentStatementCitationRead:
+def _serialize_statement_catalog_item(
+    statement: StatementCatalogRecord,
+) -> DocumentStatementCatalogItem:
+    return DocumentStatementCatalogItem(
+        document_id=statement.document_id,
+        statement_index=statement.statement_index,
+        name=statement.name,
+        statement_type=statement.statement_type,
+        author_label=statement.author_label,
+        system_number=statement.system_number,
+        aliases=statement.aliases,
+    )
+
+
+def _serialize_statement_detail(
+    statement: StatementIndexRecord,
+) -> DocumentStatementDetailRead:
     context = statement_context(statement)
-    return DocumentStatementCitationRead(
+    return DocumentStatementDetailRead(
         document_id=UUID(context["document_id"]),
         statement_index=context["statement_index"],
         name=context["name"],
         statement_type=context["statement_type"],
         author_label=context["author_label"],
         system_number=context["system_number"],
-        page_indices=context["page_indices"],
-        line_regions=context["line_regions"],
-        pdf_regions=context["pdf_regions"],
-        markdown_start_line=context["markdown_start_line"],
-        markdown_end_line=context["markdown_end_line"],
-        snippet=context["snippet"],
         aliases=context["aliases"],
+        statement_text=statement.statement_text,
+        proof_text=statement.proof_text,
+        references=statement.references,
+        used_by=statement.used_by,
+        page_indices=statement.page_indices,
+        pdf_regions=statement.pdf_regions,
+        line_regions=statement.line_regions,
+        markdown_start_line=statement.markdown_start_line,
+        markdown_end_line=statement.markdown_end_line,
+        proof_page_indices=statement.proof_page_indices,
+        proof_pdf_regions=statement.proof_pdf_regions,
+        proof_line_regions=statement.proof_line_regions,
+        proof_markdown_start_line=statement.proof_markdown_start_line,
+        proof_markdown_end_line=statement.proof_markdown_end_line,
     )
 
 
@@ -146,14 +172,14 @@ async def get_document(
 
 
 @router.get(
-    "/documents/{document_id}/statement-citations",
-    response_model=list[DocumentStatementCitationRead],
-    operation_id="listDocumentStatementCitations",
+    "/documents/{document_id}/statement-catalog",
+    response_model=list[DocumentStatementCatalogItem],
+    operation_id="listDocumentStatementCatalog",
 )
-async def list_document_statement_citations(
+async def list_document_statement_catalog(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
-) -> list[DocumentStatementCitationRead]:
+) -> list[DocumentStatementCatalogItem]:
     repository = DocumentsRepository(session)
     document = await repository.get_basic(document_id)
     if document is None:
@@ -162,24 +188,37 @@ async def list_document_statement_citations(
         )
 
     service = StatementIndexService(session)
-    output: list[DocumentStatementCitationRead] = []
-    limit = 500
-    offset = 0
-    while True:
-        statements = await service.list_by_document(
-            document_id=document_id,
-            limit=limit,
-            offset=offset,
+    statements = await service.list_catalog_by_document(document_id=document_id)
+    return [_serialize_statement_catalog_item(statement) for statement in statements]
+
+
+@router.get(
+    "/documents/{document_id}/statements/{statement_index}",
+    response_model=DocumentStatementDetailRead,
+    operation_id="getDocumentStatementDetail",
+)
+async def get_document_statement_detail(
+    document_id: UUID,
+    statement_index: int,
+    session: AsyncSession = Depends(get_session),
+) -> DocumentStatementDetailRead:
+    repository = DocumentsRepository(session)
+    document = await repository.get_basic(document_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
         )
-        if not statements:
-            break
-        output.extend(
-            _serialize_statement_citation(statement) for statement in statements
+
+    service = StatementIndexService(session)
+    statement = await service.get_statement_detail(
+        document_id=document_id,
+        statement_index=statement_index,
+    )
+    if statement is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Statement not found."
         )
-        if len(statements) < limit:
-            break
-        offset += limit
-    return output
+    return _serialize_statement_detail(statement)
 
 
 @router.get(

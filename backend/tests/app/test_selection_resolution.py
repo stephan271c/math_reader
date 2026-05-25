@@ -66,6 +66,14 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
         resolved_payload={
             "statements": [
                 {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "0",
+                    "statement": "Theorem 0.",
+                    "references": [],
+                    "used_by": [],
+                },
+                {
                     "index": 3,
                     "type": "Lemma",
                     "author_label": "1",
@@ -96,7 +104,15 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     ],
                     "references": [{"raw": "Theorem 0", "resolved_index": 0}],
                     "used_by": [{"statement_index": 4}],
-                }
+                },
+                {
+                    "index": 4,
+                    "type": "Corollary",
+                    "author_label": "4",
+                    "statement": "Corollary 4.",
+                    "references": [],
+                    "used_by": [],
+                },
             ]
         },
     )
@@ -153,8 +169,8 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
     assert result["selection_expansion"] is None
     assert result["statements"][0]["statement_index"] == 3
     assert result["statements"][0]["name"] == "Lemma 1"
-    assert result["statements"][0]["references"] == ["Theorem 0"]
-    assert result["statements"][0]["used_by"] == ["Statement 4"]
+    assert result["statements"][0]["references"] == [0]
+    assert result["statements"][0]["used_by"] == [4]
     assert result["statements"][0]["matched_parts"] == ["statement"]
 
 

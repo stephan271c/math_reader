@@ -6,26 +6,17 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import (
     StatementIndexRepository,
     serialize_statement_index_record,
     serialize_statement_index_records,
 )
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 
 
 class StatementIndexService:
     def __init__(self, session: AsyncSession) -> None:
         self.repository = StatementIndexRepository(session)
-
-    async def _statement_index_map(
-        self,
-        *,
-        document_id: UUID,
-    ) -> dict[int, DocumentStatement]:
-        statements = await self.repository.list_all_by_document(document_id=document_id)
-        return {statement.statement_index: statement for statement in statements}
 
     async def replace_for_document(
         self,
@@ -49,16 +40,31 @@ class StatementIndexService:
         document_id: UUID,
         statement_index: int,
     ) -> StatementIndexRecord | None:
+        return await self.get_statement_detail(
+            document_id=document_id,
+            statement_index=statement_index,
+        )
+
+    async def get_statement_detail(
+        self,
+        *,
+        document_id: UUID,
+        statement_index: int,
+    ) -> StatementIndexRecord | None:
         statement = await self.repository.get_statement(
             document_id=document_id,
             statement_index=statement_index,
         )
         if statement is None:
             return None
-        return serialize_statement_index_record(
-            statement,
-            statement_by_index=await self._statement_index_map(document_id=document_id),
-        )
+        return serialize_statement_index_record(statement)
+
+    async def list_catalog_by_document(
+        self,
+        *,
+        document_id: UUID,
+    ) -> list[StatementCatalogRecord]:
+        return await self.repository.list_catalog_by_document(document_id=document_id)
 
     async def get_statements_by_indices(
         self,
@@ -73,11 +79,7 @@ class StatementIndexService:
             document_id=document_id,
             statement_indices=requested_indices,
         )
-        statement_by_index = await self._statement_index_map(document_id=document_id)
-        records = serialize_statement_index_records(
-            statements,
-            statement_by_index=statement_by_index,
-        )
+        records = serialize_statement_index_records(statements)
         serialized_by_index = {record.statement_index: record for record in records}
         return [
             serialized_by_index[index]
@@ -99,10 +101,7 @@ class StatementIndexService:
         )
         if not statements:
             return []
-        return serialize_statement_index_records(
-            statements,
-            statement_by_index=await self._statement_index_map(document_id=document_id),
-        )
+        return serialize_statement_index_records(statements)
 
     async def find_overlapping_offsets(
         self,
@@ -118,29 +117,24 @@ class StatementIndexService:
         )
         if not statements:
             return []
-        return serialize_statement_index_records(
-            statements,
-            statement_by_index=await self._statement_index_map(document_id=document_id),
-        )
+        return serialize_statement_index_records(statements)
+
+    async def list_statement_details_by_document(
+        self,
+        *,
+        document_id: UUID,
+    ) -> list[StatementIndexRecord]:
+        statements = await self.repository.list_all_by_document(document_id=document_id)
+        if not statements:
+            return []
+        return serialize_statement_index_records(statements)
 
     async def list_by_document(
         self,
         *,
         document_id: UUID,
-        limit: int = 100,
-        offset: int = 0,
     ) -> list[StatementIndexRecord]:
-        statements = await self.repository.list_by_document(
-            document_id=document_id,
-            limit=limit,
-            offset=offset,
-        )
-        if not statements:
-            return []
-        return serialize_statement_index_records(
-            statements,
-            statement_by_index=await self._statement_index_map(document_id=document_id),
-        )
+        return await self.list_statement_details_by_document(document_id=document_id)
 
     async def get_resolved_payload(self, *, document_id: UUID) -> dict[str, Any]:
         return {

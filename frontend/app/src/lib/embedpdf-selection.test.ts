@@ -169,8 +169,8 @@ test("builds pending selection from resolved OCR markdown", () => {
         {
           statement_index: 2,
           name: "Theorem 2",
-          references: ["Lemma 1"],
-          used_by: ["Corollary 3"],
+          references: [1],
+          used_by: [3],
           matched_parts: ["statement"],
           coverage: 0.75,
         },
@@ -198,8 +198,8 @@ test("builds pending selection from resolved OCR markdown", () => {
         {
           statement_index: 2,
           name: "Theorem 2",
-          references: ["Lemma 1"],
-          used_by: ["Corollary 3"],
+          references: [1],
+          used_by: [3],
           matched_parts: ["statement"],
           coverage: 0.75,
         },

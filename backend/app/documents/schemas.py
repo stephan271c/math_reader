@@ -39,8 +39,8 @@ class SelectionStatementContext(BaseModel):
     author_label: str | None = None
     system_number: str | None = None
     labels: list[dict[str, Any]] = Field(default_factory=list)
-    references: list[str] = Field(default_factory=list)
-    used_by: list[str] = Field(default_factory=list)
+    references: list[int] = Field(default_factory=list)
+    used_by: list[int] = Field(default_factory=list)
     matched_parts: list[str] = Field(default_factory=list)
     coverage: float | None = None
 
@@ -88,20 +88,38 @@ class DocumentAnnotationMetadata(BaseModel):
     has_annotated_pdf: bool
 
 
-class DocumentStatementCitationRead(BaseModel):
+class DocumentStatementCatalogItem(BaseModel):
     document_id: UUID
     statement_index: int
     name: str | None
     statement_type: str | None = None
     author_label: str | None = None
     system_number: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+
+
+class DocumentStatementDetailRead(BaseModel):
+    document_id: UUID
+    statement_index: int
+    name: str | None
+    statement_type: str | None = None
+    author_label: str | None = None
+    system_number: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+    statement_text: str
+    proof_text: str | None = None
+    references: list[int] = Field(default_factory=list)
+    used_by: list[int] = Field(default_factory=list)
     page_indices: list[int] = Field(default_factory=list)
-    line_regions: list[dict[str, Any]] = Field(default_factory=list)
     pdf_regions: list[dict[str, Any]] = Field(default_factory=list)
+    line_regions: list[dict[str, Any]] = Field(default_factory=list)
     markdown_start_line: int | None = None
     markdown_end_line: int | None = None
-    snippet: str | None = None
-    aliases: list[str] = Field(default_factory=list)
+    proof_page_indices: list[int] = Field(default_factory=list)
+    proof_pdf_regions: list[dict[str, Any]] = Field(default_factory=list)
+    proof_line_regions: list[dict[str, Any]] = Field(default_factory=list)
+    proof_markdown_start_line: int | None = None
+    proof_markdown_end_line: int | None = None
 
 
 class DocumentChatAnchorCreate(BaseModel):

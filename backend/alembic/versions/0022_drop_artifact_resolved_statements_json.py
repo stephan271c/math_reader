@@ -186,12 +186,61 @@ def _int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _strict_int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
 def _list_or_none(value: Any) -> list[Any] | None:
     return value if isinstance(value, list) else None
+
+
+def _dedupe_ints(values: list[int]) -> list[int]:
+    output: list[int] = []
+    seen: set[int] = set()
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        output.append(value)
+    return output
+
+
+def _reference_pointer_indices(raw_references: Any) -> list[int]:
+    if not isinstance(raw_references, list):
+        return []
+    indices: list[int] = []
+    for reference in raw_references:
+        direct_index = _strict_int_or_none(reference)
+        if direct_index is not None:
+            indices.append(direct_index)
+            continue
+        if not isinstance(reference, dict):
+            continue
+        resolved_index = _strict_int_or_none(reference.get("resolved_index"))
+        if resolved_index is not None:
+            indices.append(resolved_index)
+    return _dedupe_ints(indices)
+
+
+def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
+    if not isinstance(raw_used_by, list):
+        return []
+    indices: list[int] = []
+    for reference in raw_used_by:
+        direct_index = _strict_int_or_none(reference)
+        if direct_index is not None:
+            indices.append(direct_index)
+            continue
+        if not isinstance(reference, dict):
+            continue
+        source_index = _strict_int_or_none(reference.get("statement_index"))
+        if source_index is not None:
+            indices.append(source_index)
+    return _dedupe_ints(indices)
 
 
 def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
@@ -409,12 +458,54 @@ def _backfill_legacy_artifact_json(bind, json_type: sa.types.TypeEngine[Any]) ->
 
         source_hash = _canonical_json_sha256(payload)
         line_starts = _line_starts(row.ocr_markdown)
+        output_indices: set[int] = set()
+        references_by_index: dict[int, list[int]] = {}
+        used_by_by_index: dict[int, list[int]] = {}
+        for fallback_index, raw_statement in enumerate(raw_statements):
+            if not isinstance(raw_statement, dict):
+                continue
+            statement_index = _int_or_none(raw_statement.get("index"))
+            output_index = (
+                statement_index if statement_index is not None else fallback_index
+            )
+            output_indices.add(output_index)
+            references_by_index[output_index] = _reference_pointer_indices(
+                raw_statement.get("references")
+            )
+            used_by_by_index[output_index] = _used_by_pointer_indices(
+                raw_statement.get("used_by")
+            )
+        references_by_index = {
+            source_index: [
+                target_index
+                for target_index in reference_indices
+                if target_index in output_indices
+            ]
+            for source_index, reference_indices in references_by_index.items()
+        }
+        used_by_by_index = {
+            target_index: [
+                source_index
+                for source_index in source_indices
+                if source_index in output_indices
+            ]
+            for target_index, source_indices in used_by_by_index.items()
+        }
+        for source_index, reference_indices in references_by_index.items():
+            for target_index in reference_indices:
+                used_by_by_index[target_index] = _dedupe_ints(
+                    [*used_by_by_index.get(target_index, []), source_index]
+                )
+
         for fallback_index, raw_statement in enumerate(raw_statements):
             if not isinstance(raw_statement, dict):
                 continue
             document_offsets = raw_statement.get("document_offsets")
             proof_document_offsets = raw_statement.get("proof_document_offsets")
             statement_index = _int_or_none(raw_statement.get("index"))
+            output_index = (
+                statement_index if statement_index is not None else fallback_index
+            )
             markdown_start_offset = (
                 _int_or_none(raw_statement.get("markdown_start_offset"))
                 if "markdown_start_offset" in raw_statement
@@ -502,11 +593,7 @@ def _backfill_legacy_artifact_json(bind, json_type: sa.types.TypeEngine[Any]) ->
                 statements.insert().values(
                     id=statement_id,
                     document_id=row.document_id,
-                    statement_index=(
-                        statement_index
-                        if statement_index is not None
-                        else fallback_index
-                    ),
+                    statement_index=output_index,
                     statement_type=statement_type,
                     author_label=author_label,
                     system_number=system_number,
@@ -531,8 +618,8 @@ def _backfill_legacy_artifact_json(bind, json_type: sa.types.TypeEngine[Any]) ->
                     proof_pdf_regions_json=proof_pdf_regions,
                     proof_line_regions_json=proof_line_regions,
                     equations_json=_list_or_none(raw_statement.get("equations")),
-                    references_json=_list_or_none(raw_statement.get("references")),
-                    used_by_json=_list_or_none(raw_statement.get("used_by")),
+                    references_json=references_by_index.get(output_index, []),
+                    used_by_json=used_by_by_index.get(output_index, []),
                     source_resolved_statements_sha256=source_hash,
                 )
             )

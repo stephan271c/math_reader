@@ -189,8 +189,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
             document_id=document_id
         )
         assert stored["statements"][0]["statement"] == "Statement text."
-        assert stored["statements"][0]["references"] == [{"raw": "Bad ref"}]
-        assert stored["statements"][0]["used_by"] == [{"note": "Used later"}]
+        assert stored["statements"][0]["references"] == []
+        assert stored["statements"][0]["used_by"] == []
         assert "programmatic_references" not in stored["statements"][0]
         assert "reference_audit" not in stored["statements"][0]
         statement_row = await session.scalar(

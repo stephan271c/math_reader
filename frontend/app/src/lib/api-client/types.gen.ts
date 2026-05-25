@@ -420,9 +420,43 @@ export type DocumentRead = {
 };
 
 /**
- * DocumentStatementCitationRead
+ * DocumentStatementCatalogItem
  */
-export type DocumentStatementCitationRead = {
+export type DocumentStatementCatalogItem = {
+    /**
+     * Aliases
+     */
+    aliases?: Array<string>;
+    /**
+     * Author Label
+     */
+    author_label?: string | null;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Name
+     */
+    name: string | null;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Statement Type
+     */
+    statement_type?: string | null;
+    /**
+     * System Number
+     */
+    system_number?: string | null;
+};
+
+/**
+ * DocumentStatementDetailRead
+ */
+export type DocumentStatementDetailRead = {
     /**
      * Aliases
      */
@@ -464,13 +498,45 @@ export type DocumentStatementCitationRead = {
         [key: string]: unknown;
     }>;
     /**
-     * Snippet
+     * Proof Line Regions
      */
-    snippet?: string | null;
+    proof_line_regions?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Proof Markdown End Line
+     */
+    proof_markdown_end_line?: number | null;
+    /**
+     * Proof Markdown Start Line
+     */
+    proof_markdown_start_line?: number | null;
+    /**
+     * Proof Page Indices
+     */
+    proof_page_indices?: Array<number>;
+    /**
+     * Proof Pdf Regions
+     */
+    proof_pdf_regions?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Proof Text
+     */
+    proof_text?: string | null;
+    /**
+     * References
+     */
+    references?: Array<number>;
     /**
      * Statement Index
      */
     statement_index: number;
+    /**
+     * Statement Text
+     */
+    statement_text: string;
     /**
      * Statement Type
      */
@@ -479,6 +545,10 @@ export type DocumentStatementCitationRead = {
      * System Number
      */
     system_number?: string | null;
+    /**
+     * Used By
+     */
+    used_by?: Array<number>;
 };
 
 /**
@@ -802,7 +872,7 @@ export type SelectionStatementContext = {
     /**
      * References
      */
-    references?: Array<string>;
+    references?: Array<number>;
     /**
      * Statement Index
      */
@@ -818,7 +888,7 @@ export type SelectionStatementContext = {
     /**
      * Used By
      */
-    used_by?: Array<string>;
+    used_by?: Array<number>;
 };
 
 /**
@@ -1366,7 +1436,7 @@ export type ResolveDocumentSelectionResponses = {
 
 export type ResolveDocumentSelectionResponse = ResolveDocumentSelectionResponses[keyof ResolveDocumentSelectionResponses];
 
-export type ListDocumentStatementCitationsData = {
+export type ListDocumentStatementCatalogData = {
     body?: never;
     path: {
         /**
@@ -1375,28 +1445,62 @@ export type ListDocumentStatementCitationsData = {
         document_id: string;
     };
     query?: never;
-    url: '/api/v1/documents/{document_id}/statement-citations';
+    url: '/api/v1/documents/{document_id}/statement-catalog';
 };
 
-export type ListDocumentStatementCitationsErrors = {
+export type ListDocumentStatementCatalogErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type ListDocumentStatementCitationsError = ListDocumentStatementCitationsErrors[keyof ListDocumentStatementCitationsErrors];
+export type ListDocumentStatementCatalogError = ListDocumentStatementCatalogErrors[keyof ListDocumentStatementCatalogErrors];
 
-export type ListDocumentStatementCitationsResponses = {
+export type ListDocumentStatementCatalogResponses = {
     /**
-     * Response Listdocumentstatementcitations
+     * Response Listdocumentstatementcatalog
      *
      * Successful Response
      */
-    200: Array<DocumentStatementCitationRead>;
+    200: Array<DocumentStatementCatalogItem>;
 };
 
-export type ListDocumentStatementCitationsResponse = ListDocumentStatementCitationsResponses[keyof ListDocumentStatementCitationsResponses];
+export type ListDocumentStatementCatalogResponse = ListDocumentStatementCatalogResponses[keyof ListDocumentStatementCatalogResponses];
+
+export type GetDocumentStatementDetailData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+        /**
+         * Statement Index
+         */
+        statement_index: number;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/statements/{statement_index}';
+};
+
+export type GetDocumentStatementDetailErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetDocumentStatementDetailError = GetDocumentStatementDetailErrors[keyof GetDocumentStatementDetailErrors];
+
+export type GetDocumentStatementDetailResponses = {
+    /**
+     * Successful Response
+     */
+    200: DocumentStatementDetailRead;
+};
+
+export type GetDocumentStatementDetailResponse = GetDocumentStatementDetailResponses[keyof GetDocumentStatementDetailResponses];
 
 export type ListProjectsData = {
     body?: never;

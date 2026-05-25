@@ -23,6 +23,7 @@ export function AssistantMessage({
   showReasoning = false,
   hideToolCalls = false,
   statementCitationTargetsByDocument = {},
+  hydrateCitationTarget,
 }: {
   message: Message | undefined;
   isLoading: boolean;
@@ -31,6 +32,7 @@ export function AssistantMessage({
   showReasoning?: boolean;
   hideToolCalls?: boolean;
   statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
+  hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
 }) {
   if (!message) return null;
   return (
@@ -42,6 +44,7 @@ export function AssistantMessage({
       showReasoning={showReasoning}
       hideToolCalls={hideToolCalls}
       statementCitationTargetsByDocument={statementCitationTargetsByDocument}
+      hydrateCitationTarget={hydrateCitationTarget}
     />
   );
 }
@@ -54,6 +57,7 @@ function AssistantMessageBody({
   showReasoning = false,
   hideToolCalls = false,
   statementCitationTargetsByDocument = {},
+  hydrateCitationTarget,
 }: {
   message: Message;
   isLoading: boolean;
@@ -62,6 +66,7 @@ function AssistantMessageBody({
   showReasoning?: boolean;
   hideToolCalls?: boolean;
   statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
+  hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
 }) {
   const contentString = getContentString(message);
   const { clearDocumentHighlights, highlightDocumentRegions } = usePdfViewer();
@@ -82,7 +87,8 @@ function AssistantMessageBody({
     [messageStatementDocumentId, statementCitationTargetsByDocument],
   );
   const citationTargets = useMemo(
-    () => mergeCitationTargets(ragCitationTargets, messageStatementCitationTargets),
+    () =>
+      mergeCitationTargets(ragCitationTargets, messageStatementCitationTargets),
     [messageStatementCitationTargets, ragCitationTargets],
   );
   const annotations = useMemo(
@@ -99,18 +105,33 @@ function AssistantMessageBody({
   const explicitChunkTargetIds = useMemo(
     () =>
       Array.from(
-        new Set(annotations.flatMap((annotation) => annotation?.explicitChunkTargetIds ?? [])),
+        new Set(
+          annotations.flatMap(
+            (annotation) => annotation?.explicitChunkTargetIds ?? [],
+          ),
+        ),
       ),
     [annotations],
   );
-  const sourceRow = fallbackSourceRow(citationTargets, { explicitChunkTargetIds });
+  const sourceRow = fallbackSourceRow(citationTargets, {
+    explicitChunkTargetIds,
+  });
 
   const handleCitationClick = (target: CitationTarget) => {
     setSelectedCitationId(target.id);
     clearDocumentHighlights();
-    void highlightDocumentRegions(target.documentId, target.regions, {
-      pageIndices: target.pageIndices,
-    });
+    void (async () => {
+      const hydratedTarget = hydrateCitationTarget
+        ? await hydrateCitationTarget(target)
+        : target;
+      await highlightDocumentRegions(
+        hydratedTarget.documentId,
+        hydratedTarget.regions,
+        {
+          pageIndices: hydratedTarget.pageIndices,
+        },
+      );
+    })();
   };
 
   if (!contentString && isLoading) return null;

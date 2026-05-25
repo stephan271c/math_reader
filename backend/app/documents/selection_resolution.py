@@ -95,9 +95,8 @@ class SelectionResolutionService:
             line_regions = _list_of_dicts(result.get("line_regions"))
             if not line_regions:
                 return _ensure_statement_fields(result)
-            candidates = await service.list_by_document(
-                document_id=document.id,
-                limit=10_000,
+            candidates = await service.list_statement_details_by_document(
+                document_id=document.id
             )
             scored = [
                 _score_statement_by_line_regions(
