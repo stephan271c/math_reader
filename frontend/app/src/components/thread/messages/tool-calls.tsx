@@ -3,7 +3,7 @@ import { CheckCircle2, ChevronDown, ChevronUp, Highlighter, LoaderCircle, XCircl
 import { getToolName, type UIMessagePart } from "ai";
 
 import { Button } from "@/components/ui/button";
-import { extractHighlightTargetsFromToolPayload } from "@/lib/pdf-highlights";
+import { extractCitationTargetsFromToolPayload } from "@/lib/chat-citations";
 import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -42,7 +42,9 @@ export function ToolResult({ part }: { part: ToolPart }) {
         : `${contentLines.slice(0, 4).join("\n")}\n...`
       : content;
   const highlightTargets = isDone
-    ? extractHighlightTargetsFromToolPayload(part.output)
+    ? extractCitationTargetsFromToolPayload(part.output).filter(
+        (target) => target.regions.length > 0,
+      )
     : [];
 
   return (
@@ -76,7 +78,9 @@ export function ToolResult({ part }: { part: ToolPart }) {
               size="sm"
               className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
               onClick={() =>
-                void highlightDocumentRegions(target.documentId, target.regions)
+                void highlightDocumentRegions(target.documentId, target.regions, {
+                  pageIndices: target.pageIndices,
+                })
               }
             >
               <Highlighter className="mr-1 size-4" />

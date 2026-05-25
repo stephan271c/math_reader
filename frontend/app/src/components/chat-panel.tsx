@@ -1,7 +1,14 @@
 "use client";
 
 import { v4 as uuidv4 } from "uuid";
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import {
+  FormEvent,
+  ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ArrowDown, LoaderCircle, SquarePen } from "lucide-react";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
@@ -29,6 +36,15 @@ import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext, type StateType } from "@/providers/Stream";
 import { useSettingsStore } from "@/lib/settings-store";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
+import { listDocumentStatementCitations } from "@/lib/backend-api";
+import {
+  citationDocumentIdsFromKey,
+  citationDocumentIdsFromMessages,
+  citationDocumentIdsKey,
+  citationTargetsFromStatementCitations,
+  nextCitationDocumentIdsToLoad,
+  type CitationTarget,
+} from "@/lib/chat-citations";
 
 const STREAM_STALL_MS = 500;
 
@@ -82,9 +98,13 @@ export function ChatPanel() {
   );
   const [input, setInput] = useState("");
   const [assistantTextReceived, setAssistantTextReceived] = useState(false);
+  const [
+    statementCitationTargetsByDocument,
+    setStatementCitationTargetsByDocument,
+  ] = useState<Record<string, CitationTarget[]>>({});
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
-  const { projectId } = useProject();
+  const { apiUrl, projectId } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const {
     agentApiKey,
@@ -105,6 +125,9 @@ export function ChatPanel() {
   const isLoading = stream.isLoading;
 
   const lastError = useRef<string | undefined>(undefined);
+  const statementCitationLoadedDocumentIds = useRef<Set<string>>(new Set());
+  const statementCitationInFlightDocumentIds = useRef<Set<string>>(new Set());
+  const statementCitationApiGeneration = useRef(0);
   const currentPdfName = viewerState.activeDocumentId
     ? (viewerState.documents[viewerState.activeDocumentId]?.name ?? null)
     : null;
@@ -128,6 +151,86 @@ export function ChatPanel() {
           page_number: currentPdfPageNumber,
         }
       : null;
+
+  const statementCitationDocumentIdKey = useMemo(
+    () => citationDocumentIdsKey(citationDocumentIdsFromMessages(messages)),
+    [messages],
+  );
+
+  useEffect(() => {
+    statementCitationLoadedDocumentIds.current.clear();
+    statementCitationInFlightDocumentIds.current.clear();
+    statementCitationApiGeneration.current += 1;
+    setStatementCitationTargetsByDocument({});
+  }, [apiUrl]);
+
+  useEffect(() => {
+    const documentIds = citationDocumentIdsFromKey(
+      statementCitationDocumentIdKey,
+    );
+    if (!documentIds.length) {
+      statementCitationLoadedDocumentIds.current.clear();
+      statementCitationInFlightDocumentIds.current.clear();
+      setStatementCitationTargetsByDocument({});
+      return;
+    }
+
+    const pendingDocumentIds = nextCitationDocumentIdsToLoad(
+      documentIds,
+      statementCitationLoadedDocumentIds.current,
+      statementCitationInFlightDocumentIds.current,
+    );
+    if (!pendingDocumentIds.length) return;
+
+    const generation = statementCitationApiGeneration.current;
+    pendingDocumentIds.forEach((documentId) => {
+      statementCitationInFlightDocumentIds.current.add(documentId);
+    });
+
+    let cancelled = false;
+    Promise.all(
+      pendingDocumentIds.map(async (documentId) => {
+        try {
+          const items = await listDocumentStatementCitations(
+            apiUrl,
+            documentId,
+          );
+          return [
+            documentId,
+            citationTargetsFromStatementCitations(items),
+          ] as const;
+        } catch (error) {
+          console.error(error);
+          return [documentId, []] as const;
+        }
+      }),
+    )
+      .then((entries) => {
+        if (
+          cancelled ||
+          generation !== statementCitationApiGeneration.current
+        ) {
+          return;
+        }
+        setStatementCitationTargetsByDocument((current) => ({
+          ...current,
+          ...Object.fromEntries(entries),
+        }));
+        entries.forEach(([documentId]) => {
+          statementCitationLoadedDocumentIds.current.add(documentId);
+        });
+      })
+      .finally(() => {
+        if (generation !== statementCitationApiGeneration.current) return;
+        pendingDocumentIds.forEach((documentId) => {
+          statementCitationInFlightDocumentIds.current.delete(documentId);
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiUrl, statementCitationDocumentIdKey]);
 
   useEffect(() => {
     if (!stream.error) {
@@ -333,6 +436,9 @@ export function ChatPanel() {
                     handleRegenerate={handleRegenerate}
                     hideToolCalls={hideToolCalls ?? false}
                     showReasoning={showReasoning ?? false}
+                    statementCitationTargetsByDocument={
+                      statementCitationTargetsByDocument
+                    }
                   />
                 ),
               )}

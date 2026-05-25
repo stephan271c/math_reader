@@ -425,9 +425,11 @@ def _serialize_retrieval_result(
     *,
     statements: list[dict[str, Any]] | None = None,
 ) -> RetrievalContextResult:
+    document_id = str(item.document_id)
     return {
-        "document_id": str(item.document_id),
+        "document_id": document_id,
         "chunk_id": item.chunk_id,
+        "citation_id": f"{document_id}:chunk:{item.chunk_id}",
         "score": item.score,
         "text": item.text,
         "markdown_start_offset": item.markdown_start_offset,

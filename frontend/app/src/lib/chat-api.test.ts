@@ -60,7 +60,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     uiStream([
-      'data: {"type":"start","messageId":"a1"}\n\n',
+      'data: {"type":"start","messageId":"a1","messageMetadata":{"citation_context":{"current_pdf_document_id":"doc-active"}}}\n\n',
       'data: {"type":"start-step"}\n\n',
       'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_project_documents","input":{},"title":"Listing documents"}\n\n',
       'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
@@ -88,6 +88,10 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
     const final = snapshots.at(-1);
     assert.equal(final?.id, "a1");
     assert.equal(final?.role, "assistant");
+    assert.equal(
+      final?.metadata?.citation_context?.current_pdf_document_id,
+      "doc-active",
+    );
     assert.deepEqual(
       final?.parts.map((part) => part.type),
       ["step-start", "tool-list_project_documents", "text"],
@@ -174,6 +178,9 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
           role: "ai",
           content: "Answer",
           metadata_json: {
+            citation_context: {
+              current_pdf_document_id: "doc-1",
+            },
             ui_parts: [
               { type: "step-start" },
               { type: "text", text: 42 },
@@ -219,6 +226,10 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
     assert.equal(messages[0].metadata?.selection?.text, "Selected text");
     assert.deepEqual(messages[0].parts, [{ type: "text", text: "Explain this" }]);
     assert.equal(messages[1].role, "assistant");
+    assert.equal(
+      messages[1].metadata?.citation_context?.current_pdf_document_id,
+      "doc-1",
+    );
     assert.deepEqual(
       messages[1].parts.map((part) => part.type),
       [

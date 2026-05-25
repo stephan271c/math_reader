@@ -20,6 +20,7 @@ import type { ChatRunContext } from "./chat-scope";
 import type {
   ChatMessageSelection,
   ChatThread,
+  PdfChatMetadata,
   PdfChatMessage,
 } from "./chat-types";
 
@@ -139,6 +140,20 @@ function persistedUiParts(message: ChatMessageRead): PdfChatMessage["parts"] {
     : [];
 }
 
+function citationContext(
+  message: ChatMessageRead,
+): PdfChatMetadata["citation_context"] | undefined {
+  const context = message.metadata_json?.citation_context;
+  if (typeof context !== "object" || context === null) {
+    return undefined;
+  }
+  const documentId = (context as { current_pdf_document_id?: unknown })
+    .current_pdf_document_id;
+  return typeof documentId === "string" && documentId.trim()
+    ? { current_pdf_document_id: documentId.trim() }
+    : undefined;
+}
+
 function toMessage(message: ChatMessageRead): PdfChatMessage {
   const selection = messageSelection(message);
   if (message.role === "human") {
@@ -152,10 +167,16 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
       parts: [{ type: "text", text: message.content }],
     };
   }
+  const assistantCitationContext = citationContext(message);
   return {
     id: message.id,
     role: "assistant",
-    metadata: { backend_message_id: message.id },
+    metadata: {
+      backend_message_id: message.id,
+      ...(assistantCitationContext
+        ? { citation_context: assistantCitationContext }
+        : {}),
+    },
     parts: [
       ...persistedUiParts(message),
       ...(message.content

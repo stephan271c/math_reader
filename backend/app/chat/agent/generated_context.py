@@ -176,12 +176,10 @@ def render_active_selection_context(selection: SelectionInput) -> str:
 def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
     name = statement.get("name")
     statement_index = statement.get("statement_index")
-    label = (
-        str(name) if isinstance(name, str) and name else f"Statement {statement_index}"
-    )
+    label = str(name) if isinstance(name, str) and name else None
     coverage = statement.get("coverage")
     matched_parts = statement.get("matched_parts")
-    attrs = [f"- {label}"]
+    attrs = [f"- {label}" if label else "-"]
     if isinstance(statement_index, int):
         attrs.append(f"(index {statement_index})")
     if isinstance(coverage, (int, float)):

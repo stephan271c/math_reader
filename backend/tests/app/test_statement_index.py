@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from sqlalchemy import func, select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.statement_index.context import statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
@@ -20,6 +22,33 @@ OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
 def _canonical_json_sha256(payload: Any) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _context_statement(**overrides: Any) -> SimpleNamespace:
+    values: dict[str, Any] = {
+        "document_id": uuid4(),
+        "statement_index": 4,
+        "statement_type": None,
+        "author_label": None,
+        "system_number": None,
+        "statement_text": "Statement text.",
+        "proof_text": None,
+        "labels": [],
+        "references": [],
+        "used_by": [],
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "page_indices": [],
+        "pdf_regions": [],
+        "line_regions": [],
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+        "proof_page_indices": [],
+        "proof_pdf_regions": [],
+        "proof_line_regions": [],
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
 
 
 async def _seed_document(
@@ -155,6 +184,18 @@ def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
     assert "programmatic_references" not in statement
     assert "reference_audit" not in statement
     assert sanitized["summary"] == {"statements_total": 1, "note": "keep me"}
+
+
+def test_statement_context_name_uses_only_type_and_label_metadata() -> None:
+    metadata_backed = statement_context(
+        _context_statement(statement_type="Theorem", author_label="4.5")
+    )
+    type_only = statement_context(_context_statement(statement_type="Theorem"))
+    metadata_empty = statement_context(_context_statement())
+
+    assert metadata_backed["name"] == "Theorem 4.5"
+    assert type_only["name"] is None
+    assert metadata_empty["name"] is None
 
 
 async def test_statement_index_replace_and_query_methods(session_factory) -> None:

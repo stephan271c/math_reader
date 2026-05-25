@@ -4,6 +4,7 @@ import {
   deleteDocumentChatAnchor as deleteDocumentChatAnchorRequest,
   getDocumentPdf,
   listDocumentChatAnchors as listDocumentChatAnchorsRequest,
+  listDocumentStatementCitations as listDocumentStatementCitationsRequest,
   listProjectDocuments as listProjectDocumentsRequest,
   listProjects as listProjectsRequest,
   resolveDocumentSelection as resolveDocumentSelectionRequest,
@@ -16,6 +17,7 @@ import type {
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
   DocumentRead,
+  DocumentStatementCitationRead,
   ExtractionPipelineConfig,
   ProjectRead,
   ResolvedSelectionResponse,
@@ -27,6 +29,7 @@ export type {
   DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
+  DocumentStatementCitationRead,
 };
 export type ExtractionPipelineSettings = {
   apiKey: string;
@@ -226,6 +229,19 @@ export async function listDocumentChatAnchors(
 ): Promise<DocumentChatAnchorRead[]> {
   return withRequestError("Failed to load chat anchors", () =>
     listDocumentChatAnchorsRequest({
+      baseUrl: apiUrl,
+      path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function listDocumentStatementCitations(
+  apiUrl: string,
+  documentId: string,
+): Promise<DocumentStatementCitationRead[]> {
+  return withRequestError("Failed to load statement citations", () =>
+    listDocumentStatementCitationsRequest({
       baseUrl: apiUrl,
       path: { document_id: documentId },
       throwOnError: true,

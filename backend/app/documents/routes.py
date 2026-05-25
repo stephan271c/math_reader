@@ -21,12 +21,15 @@ from app.documents.schemas import (
     DocumentChatAnchorCreate,
     DocumentChatAnchorRead,
     DocumentRead,
+    DocumentStatementCitationRead,
     ResolvedSelectionResponse,
     SelectionResolveRequest,
 )
 from app.documents.selection_resolution import SelectionResolutionService
 from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
 from app.ingestion.schemas import ExtractionPipelineConfig
+from app.statement_index.context import statement_context
+from app.statement_index.service import StatementIndexService
 
 router = APIRouter()
 
@@ -58,6 +61,25 @@ def _serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
         sentence_indices=anchor.sentence_indices_json,
         created_at=anchor.created_at,
         updated_at=anchor.updated_at,
+    )
+
+
+def _serialize_statement_citation(statement) -> DocumentStatementCitationRead:
+    context = statement_context(statement)
+    return DocumentStatementCitationRead(
+        document_id=UUID(context["document_id"]),
+        statement_index=context["statement_index"],
+        name=context["name"],
+        statement_type=context["statement_type"],
+        author_label=context["author_label"],
+        system_number=context["system_number"],
+        page_indices=context["page_indices"],
+        line_regions=context["line_regions"],
+        pdf_regions=context["pdf_regions"],
+        markdown_start_line=context["markdown_start_line"],
+        markdown_end_line=context["markdown_end_line"],
+        snippet=context["snippet"],
+        aliases=context["aliases"],
     )
 
 
@@ -121,6 +143,43 @@ async def get_document(
         )
     project_ids = [link.project_id for link in document.project_links]
     return _serialize_document(document, project_ids)
+
+
+@router.get(
+    "/documents/{document_id}/statement-citations",
+    response_model=list[DocumentStatementCitationRead],
+    operation_id="listDocumentStatementCitations",
+)
+async def list_document_statement_citations(
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> list[DocumentStatementCitationRead]:
+    repository = DocumentsRepository(session)
+    document = await repository.get_basic(document_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
+        )
+
+    service = StatementIndexService(session)
+    output: list[DocumentStatementCitationRead] = []
+    limit = 500
+    offset = 0
+    while True:
+        statements = await service.list_by_document(
+            document_id=document_id,
+            limit=limit,
+            offset=offset,
+        )
+        if not statements:
+            break
+        output.extend(
+            _serialize_statement_citation(statement) for statement in statements
+        )
+        if len(statements) < limit:
+            break
+        offset += limit
+    return output
 
 
 @router.get(

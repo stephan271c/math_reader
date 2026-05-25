@@ -420,6 +420,68 @@ export type DocumentRead = {
 };
 
 /**
+ * DocumentStatementCitationRead
+ */
+export type DocumentStatementCitationRead = {
+    /**
+     * Aliases
+     */
+    aliases?: Array<string>;
+    /**
+     * Author Label
+     */
+    author_label?: string | null;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Line Regions
+     */
+    line_regions?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Markdown End Line
+     */
+    markdown_end_line?: number | null;
+    /**
+     * Markdown Start Line
+     */
+    markdown_start_line?: number | null;
+    /**
+     * Name
+     */
+    name: string | null;
+    /**
+     * Page Indices
+     */
+    page_indices?: Array<number>;
+    /**
+     * Pdf Regions
+     */
+    pdf_regions?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Snippet
+     */
+    snippet?: string | null;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Statement Type
+     */
+    statement_type?: string | null;
+    /**
+     * System Number
+     */
+    system_number?: string | null;
+};
+
+/**
  * DocumentStatus
  */
 export type DocumentStatus = 'uploaded' | 'ocr_pending' | 'ocr_ready' | 'statements_pending' | 'statements_ready' | 'indexing_pending' | 'chunks_pending' | 'indexed' | 'failed' | 'statement_failed' | 'indexing_failed';
@@ -736,7 +798,7 @@ export type SelectionStatementContext = {
     /**
      * Name
      */
-    name: string;
+    name: string | null;
     /**
      * References
      */
@@ -1303,6 +1365,38 @@ export type ResolveDocumentSelectionResponses = {
 };
 
 export type ResolveDocumentSelectionResponse = ResolveDocumentSelectionResponses[keyof ResolveDocumentSelectionResponses];
+
+export type ListDocumentStatementCitationsData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/statement-citations';
+};
+
+export type ListDocumentStatementCitationsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListDocumentStatementCitationsError = ListDocumentStatementCitationsErrors[keyof ListDocumentStatementCitationsErrors];
+
+export type ListDocumentStatementCitationsResponses = {
+    /**
+     * Response Listdocumentstatementcitations
+     *
+     * Successful Response
+     */
+    200: Array<DocumentStatementCitationRead>;
+};
+
+export type ListDocumentStatementCitationsResponse = ListDocumentStatementCitationsResponses[keyof ListDocumentStatementCitationsResponses];
 
 export type ListProjectsData = {
     body?: never;

@@ -680,10 +680,80 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
         "finish",
         "[DONE]",
     ]
+    chunks = _ui_chunks(response.text)
+    start_chunk = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "start"
+    )
+    metadata_chunk = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "message-metadata"
+    )
+    assert "citation_context" not in start_chunk["messageMetadata"]
+    assert "citation_context" not in metadata_chunk["messageMetadata"]
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
     assert messages[-1]["content"] == "Hello stream"
+    assert messages[-1]["metadata_json"] is None
+
+
+async def test_chat_stream_persists_citation_context_for_current_pdf(
+    client, app
+) -> None:
+    class ChunkedAgent:
+        async def astream(
+            self,
+            agent_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del agent_input, config, context, stream_mode, version
+            yield _message_stream_part("Cited answer")
+
+    app.state.pdf_chat_agent = ChunkedAgent()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Citation context"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={
+            "message": "Stream this",
+            "currentPdfDocumentId": "doc-active",
+        },
+    )
+
+    assert response.status_code == 200
+    chunks = _ui_chunks(response.text)
+    start_chunk = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "start"
+    )
+    metadata_chunk = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "message-metadata"
+    )
+    assert start_chunk["messageMetadata"]["citation_context"] == {
+        "current_pdf_document_id": "doc-active"
+    }
+    assert metadata_chunk["messageMetadata"]["citation_context"] == {
+        "current_pdf_document_id": "doc-active"
+    }
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert messages[-1]["metadata_json"] == {
+        "citation_context": {"current_pdf_document_id": "doc-active"}
+    }
 
 
 async def test_chat_streams_reasoning_without_persisting_reasoning_text(

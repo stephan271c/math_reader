@@ -6,11 +6,12 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
-import { FC, memo, useState } from "react";
+import { FC, memo, useMemo, useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { SyntaxHighlighter } from "@/components/thread/syntax-highlighter";
 
 import { TooltipIconButton } from "@/components/thread/tooltip-icon-button";
+import { citationUrlTransform, type CitationTarget } from "@/lib/chat-citations";
 import { cn } from "@/lib/utils";
 
 import "katex/dist/katex.min.css";
@@ -56,6 +57,24 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
     </div>
   );
 };
+
+interface MarkdownTextProps {
+  children: string;
+  citationTargets?: CitationTarget[];
+  selectedCitationId?: string | null;
+  onCitationClick?: (target: CitationTarget) => void;
+}
+
+const citationHrefPrefix = "citation:";
+
+function decodeCitationHref(href: string | undefined): string | null {
+  if (!href?.startsWith(citationHrefPrefix)) return null;
+  try {
+    return decodeURIComponent(href.slice(citationHrefPrefix.length));
+  } catch {
+    return null;
+  }
+}
 
 const defaultComponents: any = {
   h1: ({ className, ...props }: { className?: string }) => (
@@ -228,13 +247,63 @@ const defaultComponents: any = {
   },
 };
 
-const MarkdownTextImpl: FC<{ children: string }> = ({ children }) => {
+const MarkdownTextImpl: FC<MarkdownTextProps> = ({
+  children,
+  citationTargets = [],
+  selectedCitationId,
+  onCitationClick,
+}) => {
+  const citationTargetById = useMemo(
+    () => new Map(citationTargets.map((target) => [target.id, target] as const)),
+    [citationTargets],
+  );
+  const components = useMemo(
+    () => ({
+      ...defaultComponents,
+      a: ({
+        className,
+        href,
+        children: linkChildren,
+        ...props
+      }: {
+        className?: string;
+        href?: string;
+        children?: React.ReactNode;
+      }) => {
+        const citationId = decodeCitationHref(href);
+        const target = citationId ? citationTargetById.get(citationId) : undefined;
+        if (target) {
+          const selected = selectedCitationId === target.id;
+          return (
+            <button
+              type="button"
+              className={cn(
+                "mx-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 text-[11px] font-semibold leading-none align-baseline transition-colors",
+                selected
+                  ? "border-amber-600 bg-amber-500 text-white"
+                  : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
+                className,
+              )}
+              title={target.snippet ?? target.label}
+              onClick={() => onCitationClick?.(target)}
+            >
+              {linkChildren}
+            </button>
+          );
+        }
+        return defaultComponents.a({ className, href, children: linkChildren, ...props });
+      },
+    }),
+    [citationTargetById, onCitationClick, selectedCitationId],
+  );
+
   return (
     <div className="markdown-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
-        components={defaultComponents}
+        components={components}
+        urlTransform={citationUrlTransform}
       >
         {children}
       </ReactMarkdown>

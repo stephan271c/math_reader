@@ -1,9 +1,19 @@
+import { useMemo, useState } from "react";
 import type { Message } from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
 import { getContentString } from "../utils";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { CommandBar } from "./shared";
+import {
+  annotateMarkdownWithCitations,
+  citationTargetsFromMessageParts,
+  fallbackSourceRow,
+  mergeCitationTargets,
+  type CitationTarget,
+} from "@/lib/chat-citations";
+import { cn } from "@/lib/utils";
+import { usePdfViewer } from "@/providers/PdfViewer";
 
 export function AssistantMessage({
   message,
@@ -12,6 +22,7 @@ export function AssistantMessage({
   handleRegenerate,
   showReasoning = false,
   hideToolCalls = false,
+  statementCitationTargetsByDocument = {},
 }: {
   message: Message | undefined;
   isLoading: boolean;
@@ -19,19 +30,105 @@ export function AssistantMessage({
   handleRegenerate?: () => void;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
+  statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
 }) {
   if (!message) return null;
+  return (
+    <AssistantMessageBody
+      message={message}
+      isLoading={isLoading}
+      canRegenerate={canRegenerate}
+      handleRegenerate={handleRegenerate}
+      showReasoning={showReasoning}
+      hideToolCalls={hideToolCalls}
+      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
+    />
+  );
+}
 
+function AssistantMessageBody({
+  message,
+  isLoading,
+  canRegenerate,
+  handleRegenerate,
+  showReasoning = false,
+  hideToolCalls = false,
+  statementCitationTargetsByDocument = {},
+}: {
+  message: Message;
+  isLoading: boolean;
+  canRegenerate?: boolean;
+  handleRegenerate?: () => void;
+  showReasoning?: boolean;
+  hideToolCalls?: boolean;
+  statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
+}) {
   const contentString = getContentString(message);
+  const { clearDocumentHighlights, highlightDocumentRegions } = usePdfViewer();
+  const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
+    null,
+  );
+  const ragCitationTargets = useMemo(
+    () => citationTargetsFromMessageParts(message.parts),
+    [message.parts],
+  );
+  const messageStatementDocumentId =
+    message.metadata?.citation_context?.current_pdf_document_id ?? null;
+  const messageStatementCitationTargets = useMemo(
+    () =>
+      messageStatementDocumentId
+        ? (statementCitationTargetsByDocument[messageStatementDocumentId] ?? [])
+        : [],
+    [messageStatementDocumentId, statementCitationTargetsByDocument],
+  );
+  const citationTargets = useMemo(
+    () => mergeCitationTargets(ragCitationTargets, messageStatementCitationTargets),
+    [messageStatementCitationTargets, ragCitationTargets],
+  );
+  const annotations = useMemo(
+    () =>
+      message.parts.map((part) =>
+        part.type === "text" && part.text
+          ? annotateMarkdownWithCitations(part.text, citationTargets, {
+              currentStatementDocumentId: messageStatementDocumentId,
+            })
+          : null,
+      ),
+    [citationTargets, messageStatementDocumentId, message.parts],
+  );
+  const explicitChunkTargetIds = useMemo(
+    () =>
+      Array.from(
+        new Set(annotations.flatMap((annotation) => annotation?.explicitChunkTargetIds ?? [])),
+      ),
+    [annotations],
+  );
+  const sourceRow = fallbackSourceRow(citationTargets, { explicitChunkTargetIds });
+
+  const handleCitationClick = (target: CitationTarget) => {
+    setSelectedCitationId(target.id);
+    clearDocumentHighlights();
+    void highlightDocumentRegions(target.documentId, target.regions, {
+      pageIndices: target.pageIndices,
+    });
+  };
+
   if (!contentString && isLoading) return null;
 
   return (
     <div className="flex items-start mr-auto gap-2 group">
       <div className="flex flex-col gap-2">
-        {message.parts.map((part, index) =>
-          part.type === "text" && part.text ? (
+        {message.parts.map((part, index) => {
+          const annotation = annotations[index];
+          return part.type === "text" && part.text ? (
             <div key={`${message.id}-text-${index}`} className="py-1">
-              <MarkdownText>{part.text}</MarkdownText>
+              <MarkdownText
+                citationTargets={citationTargets}
+                selectedCitationId={selectedCitationId}
+                onCitationClick={handleCitationClick}
+              >
+                {annotation?.markdown ?? part.text}
+              </MarkdownText>
             </div>
           ) : part.type === "reasoning" && showReasoning ? (
             <div
@@ -42,7 +139,34 @@ export function AssistantMessage({
             </div>
           ) : isToolUIPart(part) && !hideToolCalls ? (
             <ToolResult key={`${message.id}-${part.toolCallId}`} part={part} />
-          ) : null,
+          ) : null;
+        })}
+        {sourceRow && (
+          <div className="flex flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
+            <span className="font-medium">{sourceRow.label}</span>
+            {sourceRow.targets.map((target) => {
+              const displayIndex = citationTargets.findIndex(
+                (candidate) => candidate.id === target.id,
+              );
+              const selected = selectedCitationId === target.id;
+              return (
+                <button
+                  key={target.id}
+                  type="button"
+                  className={cn(
+                    "inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 text-[11px] font-semibold leading-none transition-colors",
+                    selected
+                      ? "border-amber-600 bg-amber-500 text-white"
+                      : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
+                  )}
+                  title={target.snippet ?? target.label}
+                  onClick={() => handleCitationClick(target)}
+                >
+                  [{displayIndex + 1}]
+                </button>
+              );
+            })}
+          </div>
         )}
         {contentString.length > 0 && canRegenerate && !isLoading && (
           <div className="opacity-0 transition-opacity group-hover:opacity-100">

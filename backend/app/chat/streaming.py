@@ -156,10 +156,14 @@ async def _stream_agent_chunks(
     agent = await get_pdf_chat_agent(request)
     thread_id = prepared.thread_id
     state = _AssistantStreamState()
+    message_metadata = _stream_message_metadata(
+        assistant_message_id=state.assistant_message_id,
+        context=prepared.context,
+    )
 
     yield StartChunk(
         message_id=str(state.assistant_message_id),
-        message_metadata={"backend_message_id": str(state.assistant_message_id)},
+        message_metadata=message_metadata,
     )
 
     try:
@@ -196,12 +200,11 @@ async def _stream_agent_chunks(
             emitted_text=state.emitted_text,
             persisted_ui_parts=state.persisted_ui_parts.parts,
             title_text=prepared.title_text,
+            citation_context=_citation_context_from_chat_context(prepared.context),
             replacement_plan=prepared.replacement_plan,
         )
 
-        yield MessageMetadataChunk(
-            message_metadata={"backend_message_id": str(state.assistant_message_id)}
-        )
+        yield MessageMetadataChunk(message_metadata=message_metadata)
         yield FinishChunk(finish_reason="stop")
     except Exception as exc:
         logger.exception("PDF chat stream failed for thread %s", thread_id)
@@ -344,6 +347,7 @@ async def _persist_assistant_message(
     emitted_text: str,
     persisted_ui_parts: list[PersistedUiPart],
     title_text: str,
+    citation_context: dict[str, str | None] | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
 ) -> None:
     session_factory = get_session_factory()
@@ -362,6 +366,7 @@ async def _persist_assistant_message(
             metadata_json=_assistant_metadata(
                 emitted_text=emitted_text,
                 persisted_ui_parts=persisted_ui_parts,
+                citation_context=citation_context,
             ),
             turn_id=turn_id,
         )
@@ -450,12 +455,37 @@ def _assistant_metadata(
     *,
     emitted_text: str,
     persisted_ui_parts: list[PersistedUiPart],
+    citation_context: dict[str, str | None] | None = None,
 ) -> ChatMessageMetadata | None:
+    metadata: ChatMessageMetadata = {}
     if persisted_ui_parts:
-        return {"ui_parts": persisted_ui_parts}
+        metadata["ui_parts"] = persisted_ui_parts
+    if citation_context is not None:
+        metadata["citation_context"] = citation_context
     if not emitted_text:
-        return {"empty_response": True}
-    return None
+        metadata["empty_response"] = True
+    return metadata or None
+
+
+def _citation_context_from_chat_context(
+    context: dict[str, Any],
+) -> dict[str, str | None] | None:
+    document_id = context.get("currentPdfDocumentId")
+    if not isinstance(document_id, str) or not document_id.strip():
+        return None
+    return {"current_pdf_document_id": document_id.strip()}
+
+
+def _stream_message_metadata(
+    *,
+    assistant_message_id: UUID,
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    metadata: dict[str, Any] = {"backend_message_id": str(assistant_message_id)}
+    citation_context = _citation_context_from_chat_context(context)
+    if citation_context is not None:
+        metadata["citation_context"] = citation_context
+    return metadata
 
 
 def _messages_from_update(step_update: Any) -> list[BaseMessage]:

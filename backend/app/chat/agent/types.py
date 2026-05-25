@@ -103,9 +103,31 @@ class ProjectDocumentToolResult(TypedDict):
     has_ocr: bool
 
 
+class RetrievalStatementContextResult(TypedDict):
+    document_id: str
+    statement_index: int
+    name: str | None
+    statement_type: str | None
+    author_label: str | None
+    system_number: str | None
+    labels: list[dict[str, str]]
+    aliases: list[str]
+    references: list[Any]
+    used_by: list[Any]
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    page_indices: list[int]
+    pdf_regions: list[dict[str, Any]]
+    line_regions: list[dict[str, Any]]
+    snippet: str | None
+    matched_parts: NotRequired[list[str]]
+    coverage: NotRequired[float]
+
+
 class RetrievalContextResult(TypedDict):
     document_id: str
     chunk_id: str
+    citation_id: str
     score: float
     text: str
     markdown_start_offset: int | None
@@ -116,7 +138,7 @@ class RetrievalContextResult(TypedDict):
     pdf_regions: list[dict[str, Any]]
     line_regions: list[dict[str, Any]]
     statement_indices: list[int]
-    statements: list[dict[str, Any]]
+    statements: list[RetrievalStatementContextResult]
     math_spans: list[str]
 
 
@@ -157,6 +179,7 @@ class ChatMessageMetadata(TypedDict, total=False):
     selection: SelectionInput | None
     ui_parts: list[PersistedUiPart]
     empty_response: bool
+    citation_context: dict[str, str | None]
     generated_context: bool
     context_event: Literal[
         "active_selection",

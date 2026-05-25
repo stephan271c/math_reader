@@ -14,6 +14,7 @@ from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifa
 from app.documents.repository import set_artifact_source_hashes
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
+from app.statement_index.models import DocumentStatement
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
@@ -431,6 +432,126 @@ async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
     response = await client.post(f"/api/v1/documents/{document_id}/ocr/retry")
     assert response.status_code == 404
     assert response.json()["detail"] == "Document PDF not found."
+
+
+async def test_list_document_statement_citations_returns_public_statement_targets(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Statement Document",
+            original_filename="statements.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="1" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=4,
+                statement_type="Theorem",
+                author_label="4.5",
+                system_number="T4.5",
+                statement_text="Theorem 4.5. A useful result.",
+                markdown_start_line=12,
+                markdown_end_line=14,
+                page_indices_json=[2],
+                pdf_regions_json=[
+                    {
+                        "page_index": 2,
+                        "page_number": 3,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "source": "statement_highlight",
+                    }
+                ],
+                line_regions_json=[
+                    {
+                        "page_index": 2,
+                        "page_number": 3,
+                        "bbox_2d": [2, 3, 4, 5],
+                        "source": "alignment",
+                    }
+                ],
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(f"/api/v1/documents/{document_id}/statement-citations")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload == [
+        {
+            "document_id": str(document_id),
+            "statement_index": 4,
+            "name": "Theorem 4.5",
+            "statement_type": "Theorem",
+            "author_label": "4.5",
+            "system_number": "T4.5",
+            "page_indices": [2],
+            "line_regions": [
+                {
+                    "page_index": 2,
+                    "page_number": 3,
+                    "bbox_2d": [2, 3, 4, 5],
+                    "source": "alignment",
+                }
+            ],
+            "pdf_regions": [
+                {
+                    "page_index": 2,
+                    "page_number": 3,
+                    "bbox_2d": [1, 2, 3, 4],
+                    "source": "statement_highlight",
+                }
+            ],
+            "markdown_start_line": 12,
+            "markdown_end_line": 14,
+            "snippet": "Theorem 4.5. A useful result.",
+            "aliases": ["4.5", "T4.5"],
+        }
+    ]
+
+
+async def test_list_document_statement_citations_returns_empty_list_without_index(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="No Statements",
+            original_filename="empty.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(f"/api/v1/documents/{document_id}/statement-citations")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+async def test_list_document_statement_citations_returns_404_for_missing_document(
+    client,
+) -> None:
+    missing_document_id = uuid4()
+
+    response = await client.get(
+        f"/api/v1/documents/{missing_document_id}/statement-citations"
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Document not found."
 
 
 async def test_link_existing_document_into_new_project(

@@ -13,6 +13,7 @@ import {
   type SetStateAction,
 } from "react";
 import { PdfAnnotationSubtype } from "@embedpdf/models";
+import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast } from "sonner";
 
 import {
@@ -155,6 +156,7 @@ interface PdfViewerContextType {
   highlightDocumentRegions: (
     documentId: string,
     regions: RegionGeometry[],
+    options?: { pageIndices?: number[] },
   ) => Promise<void>;
   clearDocumentHighlights: (documentId?: string) => void;
 }
@@ -285,6 +287,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const viewerRef = useRef<unknown | null>(null);
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
   const annotationRef = useRef<AnnotationCapability | null>(null);
+  const scrollRef = useRef<ScrollCapability | null>(null);
   const exportRef = useRef<ExportCapability | null>(null);
   const unsubscribeRef = useRef<(() => void)[]>([]);
   const autosaveTimersRef = useRef<Record<string, number>>({});
@@ -509,6 +512,23 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     },
     [clearDocumentHighlights],
   );
+
+  const scrollDocumentToPage = useCallback((documentId: string, pageIndex: number) => {
+    if (!Number.isInteger(pageIndex) || pageIndex < 0) {
+      return;
+    }
+    const scroll = scrollRef.current;
+    if (!scroll) {
+      return;
+    }
+    const scope = scroll.forDocument?.(documentId) ?? scroll;
+    scope.scrollToPage({
+      pageNumber: pageIndex + 1,
+      behavior: "smooth",
+      alignX: 50,
+      alignY: 50,
+    });
+  }, []);
 
   const saveDocumentAnnotations = useCallback(
     async (viewerDocumentId: string) => {
@@ -872,6 +892,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         (
           registry.getPlugin("annotation") as {
             provides(): AnnotationCapability;
+          } | null
+        )?.provides() ?? null;
+      scrollRef.current =
+        (
+          registry.getPlugin("scroll") as {
+            provides(): ScrollCapability;
           } | null
         )?.provides() ?? null;
       exportRef.current =
@@ -1275,10 +1301,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   );
 
   const highlightDocumentRegions = useCallback(
-    async (documentId: string, regions: RegionGeometry[]) => {
+    async (
+      documentId: string,
+      regions: RegionGeometry[],
+      options?: { pageIndices?: number[] },
+    ) => {
       const docManager = docManagerRef.current;
       const annotation = annotationRef.current;
-      if (!docManager || !annotation) {
+      if (!docManager) {
         toast.error("PDF viewer is still initializing.");
         return;
       }
@@ -1297,10 +1327,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           } => item.rect !== null,
         );
 
-      if (!normalized.length) {
-        toast.error("No usable highlight geometry was available.");
-        return;
-      }
+      const firstPageIndex =
+        normalized[0]?.pageIndex ??
+        options?.pageIndices?.find((pageIndex) => Number.isInteger(pageIndex));
 
       if (!docManager.isDocumentOpen(documentId)) {
         const document = projectDocuments.find(
@@ -1315,6 +1344,27 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       docManager.setActiveDocument(documentId);
       clearDocumentHighlights(documentId);
+      setViewerState((current) =>
+        applyViewerActiveDocument(current, documentId),
+      );
+
+      if (!normalized.length) {
+        if (firstPageIndex !== undefined) {
+          scrollDocumentToPage(documentId, firstPageIndex);
+          toast.warning("No usable highlight geometry was available.");
+          return;
+        }
+        toast.error("No usable highlight geometry was available.");
+        return;
+      }
+
+      if (!annotation) {
+        if (firstPageIndex !== undefined) {
+          scrollDocumentToPage(documentId, firstPageIndex);
+        }
+        toast.error("PDF annotations are still initializing.");
+        return;
+      }
 
       const scope = annotation.forDocument(documentId);
       const refs: ViewerHighlightAnnotationRef[] = [];
@@ -1351,11 +1401,17 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       });
 
       highlightRefs.current[documentId] = refs;
-      setViewerState((current) =>
-        applyViewerActiveDocument(current, documentId),
-      );
+      if (firstPageIndex !== undefined) {
+        scrollDocumentToPage(documentId, firstPageIndex);
+      }
     },
-    [clearDocumentHighlights, openDocument, projectDocuments, setViewerState],
+    [
+      clearDocumentHighlights,
+      openDocument,
+      projectDocuments,
+      scrollDocumentToPage,
+      setViewerState,
+    ],
   );
 
   const activateDocument = useCallback((documentId: string) => {
@@ -1392,6 +1448,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearAutosaveTimers();
     docManagerRef.current = null;
     exportRef.current = null;
+    scrollRef.current = null;
     openingRef.current.clear();
     hydratedProjectRef.current = null;
     selectionRequestRef.current += 1;

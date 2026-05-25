@@ -1144,6 +1144,25 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     statement_type="Theorem",
                     author_label="9",
                     statement_text="Theorem 9. Retrieval metadata.",
+                    markdown_start_line=11,
+                    markdown_end_line=13,
+                    page_indices_json=[4],
+                    pdf_regions_json=[
+                        {
+                            "page_index": 4,
+                            "page_number": 5,
+                            "bbox_2d": [10, 20, 30, 40],
+                            "source": "statement_highlight",
+                        }
+                    ],
+                    line_regions_json=[
+                        {
+                            "page_index": 4,
+                            "page_number": 5,
+                            "bbox_2d": [11, 21, 31, 41],
+                            "source": "alignment",
+                        }
+                    ],
                     references_json=[{"raw": "Lemma 8", "resolved_index": 8}],
                     used_by_json=[{"statement_index": 10}],
                 ),
@@ -1178,6 +1197,10 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         "first-chunk",
     ]
     assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
+    assert (
+        project_results[0]["citation_id"]
+        == f"{second_document['id']}:chunk:second-chunk"
+    )
     assert project_results[0]["markdown_start_line"] == 2
     assert project_results[0]["markdown_end_line"] == 3
     assert project_results[0]["page_indices"] == [0]
@@ -1185,6 +1208,22 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["line_regions"][0]["source"] == "alignment"
     assert project_results[0]["statement_indices"] == [9]
     assert project_results[0]["statements"][0]["name"] == "Theorem 9"
+    assert "canonicalName" not in project_results[0]["statements"][0]
+    assert project_results[0]["statements"][0]["document_id"] == second_document["id"]
+    assert project_results[0]["statements"][0]["statement_index"] == 9
+    assert project_results[0]["statements"][0]["snippet"] == (
+        "Theorem 9. Retrieval metadata."
+    )
+    assert project_results[0]["statements"][0]["markdown_start_line"] == 11
+    assert project_results[0]["statements"][0]["markdown_end_line"] == 13
+    assert project_results[0]["statements"][0]["page_indices"] == [4]
+    assert (
+        project_results[0]["statements"][0]["line_regions"][0]["source"] == "alignment"
+    )
+    assert (
+        project_results[0]["statements"][0]["pdf_regions"][0]["source"]
+        == "statement_highlight"
+    )
     assert project_results[0]["statements"][0]["references"] == [
         {"raw": "Lemma 8", "resolved_index": 8}
     ]

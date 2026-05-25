@@ -4,6 +4,7 @@ import type {
   ChatThreadRead,
   SelectionInput,
 } from "./api-client/types.gen";
+import type { RegionGeometry } from "./pdf-highlights";
 
 export type { ChatMessageRead };
 export type ChatMessageSelection = SelectionInput;
@@ -19,8 +20,38 @@ export interface DocumentSummary {
 export interface RetrievalResult {
   document_id: string;
   chunk_id: string;
+  citation_id?: string;
   score: number;
   text: string;
+  markdown_start_offset?: number | null;
+  markdown_end_offset?: number | null;
+  markdown_start_line?: number | null;
+  markdown_end_line?: number | null;
+  page_indices?: number[];
+  pdf_regions?: RegionGeometry[];
+  line_regions?: RegionGeometry[];
+  statement_indices?: number[];
+  statements?: RetrievalStatementResult[];
+  math_spans?: string[];
+}
+
+export interface RetrievalStatementResult {
+  document_id: string;
+  statement_index: number;
+  name: string | null;
+  statement_type?: string | null;
+  author_label?: string | null;
+  system_number?: string | null;
+  labels?: Array<Record<string, string>>;
+  aliases?: string[];
+  references?: unknown[];
+  used_by?: unknown[];
+  markdown_start_line?: number | null;
+  markdown_end_line?: number | null;
+  page_indices?: number[];
+  pdf_regions?: RegionGeometry[];
+  line_regions?: RegionGeometry[];
+  snippet?: string | null;
 }
 
 export interface DocumentMarkdownRead {
@@ -42,6 +73,9 @@ export interface DocumentMarkdownRead {
 export interface PdfChatMetadata {
   backend_message_id?: string;
   selection?: ChatMessageSelection;
+  citation_context?: {
+    current_pdf_document_id?: string | null;
+  };
 }
 
 export interface PublicCitationSource {
