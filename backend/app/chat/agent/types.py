@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, Required, TypedDict
 
+from app.selection_debug_metrics import SelectionDebugMetrics
+
 
 class RectInput(TypedDict):
     x0: float
@@ -36,6 +38,7 @@ class SelectionInput(TypedDict):
     raw_pdf_text: NotRequired[str | None]
     statements: NotRequired[list[dict[str, Any]]]
     selection_expansion: NotRequired[dict[str, Any] | None]
+    debug_metrics: NotRequired[SelectionDebugMetrics | None]
 
 
 @dataclass(slots=True)

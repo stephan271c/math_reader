@@ -280,6 +280,8 @@ def resolve_from_alignment_index(
     matched_sentence_seen: set[int] = set()
     mapped_line_count = 0
     raw_line_count = 0
+    partial_line_expanded = False
+    partial_line_expansion_count = 0
     sentence_spans = split_markdown_sentences(markdown_text) if markdown_text else []
 
     fragments_by_line_id: dict[int, list[dict[str, Any]]] = {}
@@ -323,6 +325,36 @@ def resolve_from_alignment_index(
         if not isinstance(start, int) or not isinstance(end, int) or start >= end:
             return None
         return start, end
+
+    def partial_line_expansion_candidate() -> (
+        tuple[dict[str, Any], dict[str, Any]] | None
+    ):
+        if len(selected_lines) != 1:
+            return None
+        raw_compact = _compact_normalized_text(raw_text)
+        if not raw_compact:
+            return None
+
+        candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for line in selected_lines:
+            line_text = str(line.get("text") or line.get("text_excerpt") or "")
+            line_compact = _compact_normalized_text(line_text)
+            if not line_compact or len(raw_compact) >= len(line_compact):
+                continue
+            if len(selected_lines) > 1 and raw_compact not in line_compact:
+                continue
+
+            matching_fragments = [
+                fragment
+                for fragment in line_fragments(line)
+                if raw_compact in _compact_normalized_text(fragment_text(fragment))
+            ]
+            if len(matching_fragments) == 1:
+                candidates.append((line, matching_fragments[0]))
+
+        if len(candidates) != 1:
+            return None
+        return candidates[0]
 
     def grouped_selected_lines() -> list[list[dict[str, Any]]]:
         groups: list[list[dict[str, Any]]] = []
@@ -451,48 +483,58 @@ def resolve_from_alignment_index(
                         matched_sentence_seen.add(sentence_id)
                         matched_sentence_indices.append(sentence_id)
 
-    for group in grouped_selected_lines():
-        for line in group:
-            add_line_metadata(line)
+    partial_expansion = partial_line_expansion_candidate()
+    if partial_expansion is not None:
+        line, fragment = partial_expansion
+        add_line_metadata(line)
+        mapped_line_count += 1
+        partial_line_expanded = True
+        partial_line_expansion_count = 1
+        result_parts.append(fragment_text(fragment).strip())
+        add_fragment_metadata([fragment])
+    else:
+        for group in grouped_selected_lines():
+            for line in group:
+                add_line_metadata(line)
 
-        group_span = markdown_span_for_group(group)
-        if group_span is not None and markdown_text is not None:
-            start, end, first_mapped_index, last_mapped_index, bounded_fragments = (
-                group_span
-            )
-            for line in group[:first_mapped_index]:
-                text = line.get("text", "")
-                if text.strip():
-                    raw_line_count += 1
-                    result_parts.append(text)
-
-            mapped_line_count += last_mapped_index - first_mapped_index + 1
-            result_parts.append(markdown_text[start:end].strip())
-            add_fragment_metadata(bounded_fragments)
-
-            for line in group[last_mapped_index + 1 :]:
-                text = line.get("text", "")
-                if text.strip():
-                    raw_line_count += 1
-                    result_parts.append(text)
-            continue
-
-        for line in group:
-            fragments = line_fragments(line)
-
-            if fragments:
-                mapped_line_count += 1
-                result_parts.append(
-                    " ".join(
-                        fragment_text(fragment).strip() for fragment in fragments
-                    ).strip()
+            group_span = markdown_span_for_group(group)
+            if group_span is not None and markdown_text is not None:
+                start, end, first_mapped_index, last_mapped_index, bounded_fragments = (
+                    group_span
                 )
-                add_fragment_metadata(fragments)
-            else:
-                text = line.get("text", "")
-                if text.strip():
-                    raw_line_count += 1
-                    result_parts.append(text)
+                for line in group[:first_mapped_index]:
+                    text = line.get("text", "")
+                    if text.strip():
+                        raw_line_count += 1
+                        result_parts.append(text)
+
+                mapped_line_count += last_mapped_index - first_mapped_index + 1
+                result_parts.append(markdown_text[start:end].strip())
+                add_fragment_metadata(bounded_fragments)
+
+                for line in group[last_mapped_index + 1 :]:
+                    text = line.get("text", "")
+                    if text.strip():
+                        raw_line_count += 1
+                        result_parts.append(text)
+                continue
+
+            for line in group:
+                fragments = line_fragments(line)
+
+                if fragments:
+                    mapped_line_count += 1
+                    result_parts.append(
+                        " ".join(
+                            fragment_text(fragment).strip() for fragment in fragments
+                        ).strip()
+                    )
+                    add_fragment_metadata(fragments)
+                else:
+                    text = line.get("text", "")
+                    if text.strip():
+                        raw_line_count += 1
+                        result_parts.append(text)
 
     result_text = " ".join(p.strip() for p in result_parts if p.strip())
     if not result_text:
@@ -552,6 +594,25 @@ def resolve_from_alignment_index(
         "matched_blocks_by_page": matched_blocks_by_page_list,
         "text_match_score": round(best_text_score, 4),
         "resolution_method": resolution_method,
+        "debug_metrics": {
+            "resolution_method": resolution_method,
+            "final_resolution_method": resolution_method,
+            "text_match_score": round(best_text_score, 4),
+            "raw_text_length": len(raw_text),
+            "resolved_text_length": len(result_text),
+            "selected_line_count": len(selected_lines),
+            "mapped_line_count": mapped_line_count,
+            "raw_line_count": raw_line_count,
+            "selected_page_indices": sorted(page_rects),
+            "preserved_raw_edges": preserved_raw_edges,
+            "fell_back_to_raw": fell_back_to_raw,
+            "partial_line_expanded": partial_line_expanded,
+            "partial_line_expansion_count": partial_line_expansion_count,
+            "has_source_offsets": isinstance(source_start, int)
+            and isinstance(source_end, int)
+            and source_start < source_end,
+            "statement_expanded": False,
+        },
     }
 
 

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus
+from app.selection_debug_metrics import SelectionDebugMetrics
 
 
 class Rect(BaseModel):
@@ -91,6 +92,7 @@ class ResolvedSelectionResponse(BaseModel):
     statements: list[SelectionStatementContext] = Field(default_factory=list)
     selection_expansion: SelectionExpansion | None = None
     resolved_pages: list[SelectionPageRequest] | None = None
+    debug_metrics: SelectionDebugMetrics | None = None
 
 
 class DocumentRead(ORMModel):

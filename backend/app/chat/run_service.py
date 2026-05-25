@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -44,6 +45,9 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+from app.selection_debug_metrics import sanitize_selection_debug_metrics
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -129,6 +133,12 @@ class ChatRunService:
             payload=payload,
             document_loader=document_loader,
         )
+        selection = _selection_without_debug_metrics(payload.selection)
+        _log_selection_debug_metrics(
+            selection=payload.selection,
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+        )
         current_pdf = _current_pdf_with_page(current_pdf, current_page)
         baseline = await _ensure_context_baseline(
             thread=loaded.thread,
@@ -160,7 +170,7 @@ class ChatRunService:
         )
         context_messages = build_turn_generated_context(
             human_message_id=human_message_id,
-            selection=payload.selection,
+            selection=selection,
             current_pdf=current_pdf,
             include_reading_position=_should_add_new_reading_position(
                 page=current_page,
@@ -177,7 +187,7 @@ class ChatRunService:
             role=ChatMessageRole.human,
             content=payload.message,
             message_id=human_message_id,
-            metadata_json=_message_metadata_from_selection(payload.selection),
+            metadata_json=_message_metadata_from_selection(selection),
             turn_id=turn_id,
         )
         await self.repository.replace_context_messages_for_human(
@@ -190,7 +200,7 @@ class ChatRunService:
 
         chat_context = _chat_context(
             project_id=loaded.project_id,
-            selection=payload.selection,
+            selection=selection,
             current_pdf=current_pdf,
             current_page=current_page,
             project_documents=project_documents,
@@ -518,7 +528,38 @@ async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedTh
 def _message_metadata_from_selection(
     selection: SelectionInput | None,
 ) -> ChatMessageMetadata | None:
+    selection = _selection_without_debug_metrics(selection)
     return {"selection": selection} if selection is not None else None
+
+
+def _selection_without_debug_metrics(
+    selection: SelectionInput | None,
+) -> SelectionInput | None:
+    if selection is None:
+        return None
+    clean = dict(selection)
+    clean.pop("debug_metrics", None)
+    return cast(SelectionInput, clean)
+
+
+def _log_selection_debug_metrics(
+    *,
+    selection: SelectionInput | None,
+    thread_id: UUID,
+    human_message_id: UUID,
+) -> None:
+    if selection is None:
+        return
+    metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))
+    if metrics is None:
+        return
+    payload = {
+        "thread_id": str(thread_id),
+        "human_message_id": str(human_message_id),
+        "document_id": selection.get("document_id"),
+        "metrics": metrics,
+    }
+    logger.info("selection_debug_metrics", extra={"selection_debug_metrics": payload})
 
 
 def _build_agent_input(
@@ -943,7 +984,7 @@ def _edited_message_metadata(
 ) -> ChatMessageMetadata | None:
     if "selection" not in payload.model_fields_set:
         return _coerce_chat_message_metadata(human_message.metadata_json)
-    return {"selection": payload.selection} if payload.selection else None
+    return _message_metadata_from_selection(payload.selection)
 
 
 def _payload_selection_or_message_selection(
@@ -951,8 +992,8 @@ def _payload_selection_or_message_selection(
     human_message: ChatMessage,
 ) -> SelectionInput | None:
     if "selection" in payload.model_fields_set:
-        return payload.selection
-    return _message_selection(human_message)
+        return _selection_without_debug_metrics(payload.selection)
+    return _selection_without_debug_metrics(_message_selection(human_message))
 
 
 def _current_pdf_for_turn(

@@ -749,6 +749,7 @@ export type RectInput = {
  * ResolvedSelectionResponse
  */
 export type ResolvedSelectionResponse = {
+    debug_metrics?: SelectionDebugMetrics | null;
     /**
      * Document Id
      */
@@ -805,6 +806,76 @@ export type ResolvedSelectionResponse = {
 };
 
 /**
+ * SelectionDebugMetrics
+ */
+export type SelectionDebugMetrics = {
+    /**
+     * Expanded Statement Indices
+     */
+    expanded_statement_indices?: Array<number>;
+    /**
+     * Fell Back To Raw
+     */
+    fell_back_to_raw?: boolean;
+    /**
+     * Final Resolution Method
+     */
+    final_resolution_method?: 'selection_alignment' | 'selection_alignment_mixed' | 'raw_pdf_text' | 'selection_alignment_statement_expanded' | 'selection_alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
+    /**
+     * Has Source Offsets
+     */
+    has_source_offsets?: boolean;
+    /**
+     * Mapped Line Count
+     */
+    mapped_line_count?: number;
+    /**
+     * Partial Line Expanded
+     */
+    partial_line_expanded?: boolean;
+    /**
+     * Partial Line Expansion Count
+     */
+    partial_line_expansion_count?: number;
+    /**
+     * Preserved Raw Edges
+     */
+    preserved_raw_edges?: boolean;
+    /**
+     * Raw Line Count
+     */
+    raw_line_count?: number;
+    /**
+     * Raw Text Length
+     */
+    raw_text_length?: number;
+    /**
+     * Resolution Method
+     */
+    resolution_method?: 'selection_alignment' | 'selection_alignment_mixed' | 'raw_pdf_text' | 'selection_alignment_statement_expanded' | 'selection_alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
+    /**
+     * Resolved Text Length
+     */
+    resolved_text_length?: number;
+    /**
+     * Selected Line Count
+     */
+    selected_line_count?: number;
+    /**
+     * Selected Page Indices
+     */
+    selected_page_indices?: Array<number>;
+    /**
+     * Statement Expanded
+     */
+    statement_expanded?: boolean;
+    /**
+     * Text Match Score
+     */
+    text_match_score?: number;
+};
+
+/**
  * SelectionExpansion
  */
 export type SelectionExpansion = {
@@ -834,6 +905,7 @@ export type SelectionExpansion = {
  * SelectionInput
  */
 export type SelectionInput = {
+    debug_metrics?: SelectionDebugMetrics | null;
     /**
      * Document Id
      */

@@ -1,5 +1,8 @@
 import type { Message } from "@/lib/chat-types";
-import type { SelectionInput } from "@/lib/api-client/types.gen";
+import type {
+  SelectionDebugMetrics,
+  SelectionInput,
+} from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
   | ""
@@ -121,6 +124,7 @@ export interface PendingSelection extends SelectionInput {
   text: string;
   sentence_indices?: number[];
   source_offsets?: { start: number | null; end: number | null };
+  debug_metrics?: SelectionDebugMetrics | null;
 }
 
 export interface CurrentPdfPageContext {

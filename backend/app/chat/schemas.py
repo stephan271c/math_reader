@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.chat.agent.types import SelectionInput
 from app.chat.enums import ChatMessageRole
 from app.core.schemas import ORMModel
+from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 
@@ -60,6 +61,19 @@ class CurrentPdfPageInput(BaseModel):
     page_number: int = Field(ge=1)
 
 
+def _selection_with_sanitized_debug_metrics(value: object) -> object:
+    if not isinstance(value, dict):
+        return value
+    clean = dict(value)
+    if "debug_metrics" in clean:
+        metrics = sanitize_selection_debug_metrics(clean.get("debug_metrics"))
+        if metrics is None:
+            clean.pop("debug_metrics", None)
+        else:
+            clean["debug_metrics"] = metrics
+    return clean
+
+
 class ChatRunRequest(BaseModel):
     message: str
     message_id: UUID | None = None
@@ -73,6 +87,11 @@ class ChatRunRequest(BaseModel):
     agentBaseUrl: str | None = None
     agentReasoningEffort: str | None = None
 
+    @field_validator("selection", mode="before")
+    @classmethod
+    def sanitize_selection_debug_metrics(cls, value: object) -> object:
+        return _selection_with_sanitized_debug_metrics(value)
+
 
 class ChatRerunRequest(BaseModel):
     selection: SelectionInput | None = None
@@ -84,6 +103,11 @@ class ChatRerunRequest(BaseModel):
     agentProvider: str | None = None
     agentBaseUrl: str | None = None
     agentReasoningEffort: str | None = None
+
+    @field_validator("selection", mode="before")
+    @classmethod
+    def sanitize_selection_debug_metrics(cls, value: object) -> object:
+        return _selection_with_sanitized_debug_metrics(value)
 
 
 class ChatEditRequest(ChatRunRequest):

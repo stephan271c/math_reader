@@ -149,6 +149,14 @@ class SelectionResolutionService:
                     result["resolution_method"] = (
                         f"{result.get('resolution_method')}_statement_expanded"
                     )
+                _update_debug_metrics(
+                    result,
+                    final_resolution_method=result["resolution_method"],
+                    statement_expanded=True,
+                    expanded_statement_indices=[
+                        item["statement"].statement_index for item in expanded
+                    ],
+                )
 
         result["statements"] = [
             statement_context(
@@ -175,6 +183,23 @@ class SelectionResolutionService:
             "statements": [],
             "selection_expansion": None,
             "resolved_pages": None,
+            "debug_metrics": {
+                "resolution_method": "raw_pdf_text",
+                "final_resolution_method": "raw_pdf_text",
+                "text_match_score": 0.0,
+                "raw_text_length": len(raw_text),
+                "resolved_text_length": len(raw_text),
+                "selected_line_count": 0,
+                "mapped_line_count": 0,
+                "raw_line_count": 0,
+                "selected_page_indices": [],
+                "preserved_raw_edges": False,
+                "fell_back_to_raw": True,
+                "partial_line_expanded": False,
+                "partial_line_expansion_count": 0,
+                "has_source_offsets": False,
+                "statement_expanded": False,
+            },
         }
 
 
@@ -182,7 +207,38 @@ def _ensure_statement_fields(result: dict[str, Any]) -> dict[str, Any]:
     result.setdefault("statements", [])
     result.setdefault("selection_expansion", None)
     result.setdefault("resolved_pages", None)
+    metrics = result.get("debug_metrics")
+    _update_debug_metrics(
+        result,
+        final_resolution_method=str(result.get("resolution_method") or ""),
+        statement_expanded=bool(
+            metrics.get("statement_expanded") if isinstance(metrics, dict) else False
+        ),
+    )
     return result
+
+
+def _update_debug_metrics(
+    result: dict[str, Any],
+    *,
+    final_resolution_method: str,
+    statement_expanded: bool,
+    expanded_statement_indices: list[int] | None = None,
+) -> None:
+    metrics = result.get("debug_metrics")
+    if not isinstance(metrics, dict):
+        return
+    metrics["final_resolution_method"] = final_resolution_method
+    metrics["statement_expanded"] = statement_expanded
+    metrics["resolved_text_length"] = len(str(result.get("text") or ""))
+    offsets = result.get("source_offsets")
+    start = offsets.get("start") if isinstance(offsets, dict) else None
+    end = offsets.get("end") if isinstance(offsets, dict) else None
+    metrics["has_source_offsets"] = (
+        isinstance(start, int) and isinstance(end, int) and start < end
+    )
+    if expanded_statement_indices is not None:
+        metrics["expanded_statement_indices"] = expanded_statement_indices
 
 
 def _list_of_dicts(value: object) -> list[dict[str, Any]]:

@@ -186,6 +186,10 @@ test("builds pending selection from resolved OCR markdown", () => {
       matched_blocks_by_page: [],
       text_match_score: 0.95,
       resolution_method: "selection_alignment",
+      debug_metrics: {
+        resolution_method: "selection_alignment",
+        text_match_score: 0.95,
+      },
     }),
     {
       document_id: "doc-1",
@@ -209,6 +213,10 @@ test("builds pending selection from resolved OCR markdown", () => {
         expanded_offsets: { start: 10, end: 60 },
         threshold: 0.5,
         expanded_statement_indices: [2],
+      },
+      debug_metrics: {
+        resolution_method: "selection_alignment",
+        text_match_score: 0.95,
       },
     },
   );

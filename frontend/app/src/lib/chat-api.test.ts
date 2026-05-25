@@ -341,6 +341,55 @@ test("streamChatRun posts optional client human message id", async () => {
   }
 });
 
+test("streamChatRun posts selection debug metrics with user selection", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: FetchCall[] = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push(await captureJsonCall(input, init));
+    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
+  };
+
+  try {
+    await drain(
+      await streamChatRun("http://api.test", "thread-1", "With selection", {
+        ...context,
+        selection: {
+          document_id: "doc-1",
+          pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+          text: "resolved markdown",
+          debug_metrics: {
+            resolution_method: "selection_alignment",
+            partial_line_expanded: true,
+          },
+        },
+      }),
+    );
+
+    assert.deepEqual(calls[0].body, {
+      message: "With selection",
+      selection: {
+        document_id: "doc-1",
+        pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+        text: "resolved markdown",
+        debug_metrics: {
+          resolution_method: "selection_alignment",
+          partial_line_expanded: true,
+        },
+      },
+      currentPdfName: "Active Paper.pdf",
+      currentPdfDocumentId: "doc-active",
+      currentPdfPage: null,
+      agentModel: null,
+      agentApiKey: null,
+      agentProvider: null,
+      agentBaseUrl: null,
+      agentReasoningEffort: null,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("rerunChatMessage posts rewritten run settings without selection", async () => {
   const originalFetch = globalThis.fetch;
   const calls: FetchCall[] = [];

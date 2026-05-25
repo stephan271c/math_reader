@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -465,6 +466,83 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     }
     assert messages[1].metadata_json == {"selection": selection}
     assert messages[1].turn_id == prepared.turn_id
+
+
+async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(
+        session_factory,
+        project_id=project_id,
+    )
+    message_id = uuid4()
+    selection = {
+        "document_id": str(document_id),
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        "debug_metrics": {
+            "resolution_method": "selection_alignment",
+            "final_resolution_method": "selection_alignment_statement_expanded",
+            "text_match_score": 0.95,
+            "raw_text_length": 13,
+            "selected_page_indices": [0],
+            "partial_line_expanded": True,
+            "unknown_field": "ignored",
+            "fell_back_to_raw": "false",
+            "resolved_text_length": -1,
+            "partial_line_expansion_count": True,
+            "expanded_statement_indices": list(range(101)),
+        },
+    }
+    expected_selection = {
+        "document_id": str(document_id),
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
+        async with session_factory() as session:
+            prepared = await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run(
+                thread_id=thread_id,
+                payload=ChatRunRequest(
+                    message="Explain the proof",
+                    message_id=message_id,
+                    selection=selection,
+                ),
+            )
+
+    assert prepared.context["selection"] == expected_selection
+    assert "debug_metrics" not in prepared.agent_input["messages"][0].content
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert messages[0].metadata_json is not None
+    assert messages[0].metadata_json["selection"] == expected_selection
+    assert messages[1].metadata_json == {"selection": expected_selection}
+
+    records = [
+        record
+        for record in caplog.records
+        if record.message == "selection_debug_metrics"
+    ]
+    assert len(records) == 1
+    logged = records[0].selection_debug_metrics
+    assert logged["thread_id"] == str(thread_id)
+    assert logged["human_message_id"] == str(message_id)
+    assert logged["document_id"] == str(document_id)
+    assert logged["metrics"] == {
+        "resolution_method": "selection_alignment",
+        "final_resolution_method": "selection_alignment_statement_expanded",
+        "text_match_score": 0.95,
+        "raw_text_length": 13,
+        "selected_page_indices": [0],
+        "partial_line_expanded": True,
+    }
 
 
 async def test_prepare_new_run_does_not_load_full_message_list(

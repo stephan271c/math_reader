@@ -278,6 +278,11 @@ async def test_selection_resolution_expands_statement_and_proof(
         "threshold": 0.5,
         "expanded_statement_indices": [8],
     }
+    assert result["debug_metrics"]["final_resolution_method"].endswith(
+        "_statement_expanded"
+    )
+    assert result["debug_metrics"]["statement_expanded"] is True
+    assert result["debug_metrics"]["expanded_statement_indices"] == [8]
     assert result["resolved_pages"] == [
         {
             "page_index": 0,
@@ -397,6 +402,11 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
     assert result["matched_page_indices"] == [0]
     assert result["matched_blocks_by_page"] == [{"page_index": 0, "block_indices": [7]}]
     assert result["resolution_method"] == "selection_alignment"
+    assert result["debug_metrics"]["resolution_method"] == "selection_alignment"
+    assert result["debug_metrics"]["selected_line_count"] == 1
+    assert result["debug_metrics"]["mapped_line_count"] == 1
+    assert result["debug_metrics"]["raw_line_count"] == 0
+    assert result["debug_metrics"]["partial_line_expanded"] is False
 
 
 def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
@@ -459,6 +469,9 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     assert result["matched_page_indices"] == [0]
     assert result["source_offsets"] == {"start": 10, "end": 40}
     assert result["resolution_method"] == "selection_alignment_mixed"
+    assert result["debug_metrics"]["resolution_method"] == "selection_alignment_mixed"
+    assert result["debug_metrics"]["mapped_line_count"] == 1
+    assert result["debug_metrics"]["raw_line_count"] == 2
 
 
 def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped():
@@ -502,6 +515,200 @@ def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped
     assert result["sentence_indices"] == []
     assert result["source_offsets"] == {"start": None, "end": None}
     assert result["resolution_method"] == "raw_pdf_text"
+    assert result["debug_metrics"]["resolution_method"] == "raw_pdf_text"
+    assert result["debug_metrics"]["has_source_offsets"] is False
+
+
+def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment():
+    fragment = (
+        "We denote by $\\mathbb{G}$ the synthetic glim indices, "
+        "by $\\mathbb{G}^{+}$ the positive glim indices."
+    )
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 300, 20],
+                "text": (
+                    "We denote by G the synthetic glim indices, "
+                    "by G+ the positive glim indices."
+                ),
+                "markdown_fragments": [
+                    {
+                        "text": fragment,
+                        "markdown_offsets": {"start": 0, "end": len(fragment)},
+                        "sentence_indices": [0],
+                    }
+                ],
+            }
+        ],
+    }
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=80, y0=0, x1=180, y1=20)],
+            )
+        ],
+        raw_text="G the synthetic glim indices",
+        markdown_text=fragment,
+    )
+
+    assert result is not None
+    assert result["text"] == fragment
+    assert result["source_offsets"] == {"start": 0, "end": len(fragment)}
+    assert result["resolution_method"] == "selection_alignment"
+    assert result["debug_metrics"]["partial_line_expanded"] is True
+    assert result["debug_metrics"]["partial_line_expansion_count"] == 1
+
+
+def test_resolve_from_alignment_index_keeps_multi_line_partial_selection_grouped():
+    markdown = "First line with middle text.\nSecond selected line."
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 300, 20],
+                "text": "First line with middle text.",
+                "markdown_fragments": [
+                    {
+                        "text": "First line with middle text.",
+                        "markdown_offsets": {"start": 0, "end": 28},
+                        "sentence_indices": [0],
+                    }
+                ],
+            },
+            {
+                "global_line_index": 1,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 1,
+                "bbox_2d": [0, 20, 300, 40],
+                "text": "Second selected line.",
+                "markdown_fragments": [
+                    {
+                        "text": "Second selected line.",
+                        "markdown_offsets": {"start": 29, "end": len(markdown)},
+                        "sentence_indices": [1],
+                    }
+                ],
+            },
+        ],
+    }
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=300, y1=40)],
+            )
+        ],
+        raw_text="middle text",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == markdown
+    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["debug_metrics"]["mapped_line_count"] == 2
+    assert result["debug_metrics"]["partial_line_expanded"] is False
+
+
+def test_resolve_from_alignment_index_skips_partial_expansion_when_unrelated():
+    fragment = "We denote by $\\mathbb{G}$ the synthetic glim indices."
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 300, 20],
+                "text": "We denote by G the synthetic glim indices.",
+                "markdown_fragments": [
+                    {
+                        "text": fragment,
+                        "markdown_offsets": {"start": 0, "end": len(fragment)},
+                        "sentence_indices": [0],
+                    }
+                ],
+            }
+        ],
+    }
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=80, y0=0, x1=180, y1=20)],
+            )
+        ],
+        raw_text="unrelated selected text",
+        markdown_text=fragment,
+    )
+
+    assert result is not None
+    assert result["text"] == "unrelated selected text"
+    assert result["resolution_method"] == "raw_pdf_text"
+    assert result["debug_metrics"]["partial_line_expanded"] is False
+
+
+def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
+    markdown = "Alpha term. Another alpha term."
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 300, 20],
+                "text": "Alpha term. Another alpha term.",
+                "markdown_fragments": [
+                    {
+                        "text": "Alpha term.",
+                        "markdown_offsets": {"start": 0, "end": 11},
+                        "sentence_indices": [0],
+                    },
+                    {
+                        "text": "Another alpha term.",
+                        "markdown_offsets": {"start": 12, "end": len(markdown)},
+                        "sentence_indices": [1],
+                    },
+                ],
+            }
+        ],
+    }
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=300, y1=20)],
+            )
+        ],
+        raw_text="alpha",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result["text"] == "Alpha term. Another alpha term."
+    assert result["debug_metrics"]["partial_line_expanded"] is False
 
 
 def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once():

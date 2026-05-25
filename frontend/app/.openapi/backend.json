@@ -1470,6 +1470,16 @@
       },
       "ResolvedSelectionResponse": {
         "properties": {
+          "debug_metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionDebugMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "document_id": {
             "format": "uuid",
             "title": "Document Id",
@@ -1581,6 +1591,99 @@
         "title": "ResolvedSelectionResponse",
         "type": "object"
       },
+      "SelectionDebugMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "expanded_statement_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Expanded Statement Indices",
+            "type": "array"
+          },
+          "fell_back_to_raw": {
+            "title": "Fell Back To Raw",
+            "type": "boolean"
+          },
+          "final_resolution_method": {
+            "enum": [
+              "selection_alignment",
+              "selection_alignment_mixed",
+              "raw_pdf_text",
+              "selection_alignment_statement_expanded",
+              "selection_alignment_mixed_statement_expanded",
+              "raw_pdf_text_statement_expanded"
+            ],
+            "title": "Final Resolution Method",
+            "type": "string"
+          },
+          "has_source_offsets": {
+            "title": "Has Source Offsets",
+            "type": "boolean"
+          },
+          "mapped_line_count": {
+            "title": "Mapped Line Count",
+            "type": "integer"
+          },
+          "partial_line_expanded": {
+            "title": "Partial Line Expanded",
+            "type": "boolean"
+          },
+          "partial_line_expansion_count": {
+            "title": "Partial Line Expansion Count",
+            "type": "integer"
+          },
+          "preserved_raw_edges": {
+            "title": "Preserved Raw Edges",
+            "type": "boolean"
+          },
+          "raw_line_count": {
+            "title": "Raw Line Count",
+            "type": "integer"
+          },
+          "raw_text_length": {
+            "title": "Raw Text Length",
+            "type": "integer"
+          },
+          "resolution_method": {
+            "enum": [
+              "selection_alignment",
+              "selection_alignment_mixed",
+              "raw_pdf_text",
+              "selection_alignment_statement_expanded",
+              "selection_alignment_mixed_statement_expanded",
+              "raw_pdf_text_statement_expanded"
+            ],
+            "title": "Resolution Method",
+            "type": "string"
+          },
+          "resolved_text_length": {
+            "title": "Resolved Text Length",
+            "type": "integer"
+          },
+          "selected_line_count": {
+            "title": "Selected Line Count",
+            "type": "integer"
+          },
+          "selected_page_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Selected Page Indices",
+            "type": "array"
+          },
+          "statement_expanded": {
+            "title": "Statement Expanded",
+            "type": "boolean"
+          },
+          "text_match_score": {
+            "title": "Text Match Score",
+            "type": "number"
+          }
+        },
+        "title": "SelectionDebugMetrics",
+        "type": "object"
+      },
       "SelectionExpansion": {
         "properties": {
           "expanded_offsets": {
@@ -1634,6 +1737,16 @@
       },
       "SelectionInput": {
         "properties": {
+          "debug_metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionDebugMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "document_id": {
             "title": "Document Id",
             "type": "string"

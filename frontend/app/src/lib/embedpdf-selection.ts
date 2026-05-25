@@ -109,6 +109,9 @@ export function pendingSelectionFromResolvedSelection(
     ...(resolved.selection_expansion
       ? { selection_expansion: resolved.selection_expansion }
       : {}),
+    ...(resolved.debug_metrics
+      ? { debug_metrics: resolved.debug_metrics }
+      : {}),
   };
 }
 
