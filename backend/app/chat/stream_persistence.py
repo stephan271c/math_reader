@@ -17,6 +17,7 @@ from app.chat.langchain_stream_adapter import _content_to_text
 from app.chat.replacement import ChatReplacementPlan, apply_replacement_plan
 from app.chat.repository import ChatRepository
 from app.chat.stream_protocol import (
+    DataRagSourcesChunk,
     DataStatementSearchSourceChunk,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
@@ -148,11 +149,32 @@ def _statement_search_source_chunk(
     )
 
 
-def _persisted_data_part(chunk: DataStatementSearchSourceChunk) -> PersistedUiPart:
+def _rag_sources_chunk(
+    tool_call_id: str,
+    output_result: _ToolOutputResult,
+) -> DataRagSourcesChunk | None:
+    if output_result.status == "error" or not isinstance(output_result.artifact, dict):
+        return None
+    sources = output_result.artifact.get("sources")
+    if not isinstance(sources, list):
+        return None
+    data = dict(output_result.artifact)
+    data["toolCallId"] = tool_call_id
+    return DataRagSourcesChunk(
+        id=tool_call_id,
+        data=data,
+    )
+
+
+def _persisted_data_part(
+    chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
+) -> PersistedUiPart:
     return {
         "type": chunk.type,
         **({"id": chunk.id} if chunk.id is not None else {}),
-        "data": chunk.data,
+        "data": chunk.data.model_dump(by_alias=True)
+        if hasattr(chunk.data, "model_dump")
+        else chunk.data,
     }
 
 

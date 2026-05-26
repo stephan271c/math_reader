@@ -142,6 +142,33 @@ class DataStatementSearchSourceChunk(StreamChunkModel):
     transient: bool | None = None
 
 
+class RagCitationSource(StreamChunkModel):
+    source_id: str = Field(alias="sourceId")
+    document_id: str = Field(alias="documentId")
+    document_title: str = Field(alias="documentTitle")
+    chunk_id: str = Field(alias="chunkId")
+    citation_id: str = Field(alias="citationId")
+    title: str
+    page_indices: list[int] = Field(alias="pageIndices")
+    markdown_start_line: int | None = Field(alias="markdownStartLine")
+    markdown_end_line: int | None = Field(alias="markdownEndLine")
+    line_regions: list[dict[str, Any]]
+    pdf_regions: list[dict[str, Any]]
+    snippet: str | None = None
+
+
+class RagSourcesData(StreamChunkModel):
+    tool_call_id: str = Field(alias="toolCallId")
+    sources: list[RagCitationSource]
+
+
+class DataRagSourcesChunk(StreamChunkModel):
+    type: Literal["data-rag-sources"] = "data-rag-sources"
+    id: str | None = None
+    data: RagSourcesData
+    transient: bool | None = None
+
+
 StreamChunk = Annotated[
     StartChunk
     | TextStartChunk
@@ -161,7 +188,8 @@ StreamChunk = Annotated[
     | SourceUrlChunk
     | SourceDocumentChunk
     | DataSourcesChunk
-    | DataStatementSearchSourceChunk,
+    | DataStatementSearchSourceChunk
+    | DataRagSourcesChunk,
     Field(discriminator="type"),
 ]
 

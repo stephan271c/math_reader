@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.chat.stream_protocol import (
+    DataRagSourcesChunk,
     DataSourcesChunk,
     PublicCitationSource,
     StartChunk,
@@ -91,6 +92,57 @@ def test_protocol_ready_sources_chunk_serializes_camel_case_metadata() -> None:
                 "snippet": "Sanitized excerpt",
             }
         ],
+    }
+
+
+def test_rag_sources_chunk_serializes_artifact_metadata() -> None:
+    frame = encode_ui_sse_chunk(
+        DataRagSourcesChunk(
+            id="call-rag",
+            data={
+                "toolCallId": "call-rag",
+                "sources": [
+                    {
+                        "sourceId": "doc-1:chunk:chunk_001",
+                        "documentId": "doc-1",
+                        "documentTitle": "Paper",
+                        "chunkId": "chunk_001",
+                        "citationId": "doc-1:chunk:chunk_001",
+                        "title": "Paper",
+                        "pageIndices": [3],
+                        "markdownStartLine": 20,
+                        "markdownEndLine": 30,
+                        "line_regions": [{"page_index": 3, "bbox_2d": [1, 2, 3, 4]}],
+                        "pdf_regions": [],
+                        "snippet": "Sanitized excerpt",
+                    }
+                ],
+            },
+        )
+    )
+
+    assert _payload(frame) == {
+        "type": "data-rag-sources",
+        "id": "call-rag",
+        "data": {
+            "toolCallId": "call-rag",
+            "sources": [
+                {
+                    "sourceId": "doc-1:chunk:chunk_001",
+                    "documentId": "doc-1",
+                    "documentTitle": "Paper",
+                    "chunkId": "chunk_001",
+                    "citationId": "doc-1:chunk:chunk_001",
+                    "title": "Paper",
+                    "pageIndices": [3],
+                    "markdownStartLine": 20,
+                    "markdownEndLine": 30,
+                    "line_regions": [{"page_index": 3, "bbox_2d": [1, 2, 3, 4]}],
+                    "pdf_regions": [],
+                    "snippet": "Sanitized excerpt",
+                }
+            ],
+        },
     }
 
 

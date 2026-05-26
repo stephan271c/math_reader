@@ -16,7 +16,7 @@ from app.chat.agent.types import (
     PdfChatContext,
     ProjectDocumentToolResult,
     ReadFileResult,
-    RetrievalContextResult,
+    RetrievalModelResult,
     StatementSearchResult,
 )
 from app.documents.models import Document
@@ -32,6 +32,7 @@ DEFAULT_READ_FILE_LIMIT = 200
 MAX_READ_FILE_LIMIT = 2000
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
+RETRIEVAL_SNIPPET_MAX_CHARS = 320
 OCR_READY_STATUSES = {
     "ocr_ready",
     "statements_pending",
@@ -93,7 +94,8 @@ async def retrieve_project_context_impl(
     query: str,
     document_id: str | None = None,
     limit: int = 5,
-) -> list[RetrievalContextResult]:
+    tool_call_id: str | None = None,
+) -> tuple[list[RetrievalModelResult], dict[str, Any]]:
     scoped_document_id = UUID(document_id) if document_id else None
     async with session_factory() as session:
         if scoped_document_id is not None:
@@ -118,8 +120,8 @@ async def retrieve_project_context_impl(
             results=retrieval_results,
             document_titles=document_titles,
         )
-        return [
-            _serialize_retrieval_result(
+        model_result = [
+            retrieval_model_result(
                 item,
                 document_title=document_titles.get(item.document_id, "Untitled"),
                 statements=statement_contexts.get(
@@ -129,6 +131,12 @@ async def retrieve_project_context_impl(
             )
             for item in retrieval_results
         ]
+        artifact = retrieval_source_artifact(
+            retrieval_results,
+            document_titles=document_titles,
+            tool_call_id=tool_call_id,
+        )
+        return model_result, artifact
 
 
 async def statement_search_impl(
@@ -275,14 +283,14 @@ def build_pdf_chat_tools(
             for document in documents
         ]
 
-    @tool
+    @tool(response_format="content_and_artifact")
     async def retrieve_project_context(
         query: str,
         runtime: ToolRuntime[PdfChatContext],
         scope: RetrievalScope | None = None,
         document_id: str | None = None,
         limit: int = 5,
-    ) -> list[RetrievalContextResult]:
+    ) -> tuple[str, dict[str, Any]]:
         """Retrieve project chunks using scope='project', 'current_pdf', or 'document'.
 
         Write the query for document retrieval, not conversation. Preserve the
@@ -296,13 +304,15 @@ def build_pdf_chat_tools(
             context, scope, document_id
         )
         chat_scope = context_to_scope(context)
-        return await retrieve_project_context_impl(
+        model_result, artifact = await retrieve_project_context_impl(
             session_factory=session_factory_provider(),
             scope=chat_scope,
             query=query,
             document_id=resolved_document_id,
             limit=limit,
+            tool_call_id=runtime.tool_call_id,
         )
+        return json.dumps(model_result), artifact
 
     @tool(response_format="content_and_artifact")
     async def statement_search(
@@ -588,28 +598,99 @@ async def _document_titles_for_retrieval_results(
     return {UUID(str(document_id)): title for document_id, title in rows.all()}
 
 
-def _serialize_retrieval_result(
+def _citation_id(document_id: str, chunk_id: str) -> str:
+    return f"{document_id}:chunk:{chunk_id}"
+
+
+def retrieval_model_result(
     item: RetrievalResult,
     *,
     document_title: str,
     statements: list[dict[str, Any]] | None = None,
-) -> RetrievalContextResult:
+) -> RetrievalModelResult:
     document_id = str(item.document_id)
     return {
         "document_id": document_id,
         "document_title": document_title,
         "chunk_id": item.chunk_id,
-        "citation_id": f"{document_id}:chunk:{item.chunk_id}",
+        "citation_id": _citation_id(document_id, item.chunk_id),
         "score": item.score,
         "text": item.text,
-        "markdown_start_offset": item.markdown_start_offset,
-        "markdown_end_offset": item.markdown_end_offset,
-        "markdown_start_line": item.markdown_start_line,
-        "markdown_end_line": item.markdown_end_line,
-        "page_indices": item.page_indices,
-        "pdf_regions": item.pdf_regions,
-        "line_regions": item.line_regions,
-        "statement_indices": item.statement_indices,
-        "statements": statements or [],
-        "math_spans": item.math_spans,
+        "markdown_location": {
+            "start_line": item.markdown_start_line,
+            "end_line": item.markdown_end_line,
+            "start_offset": item.markdown_start_offset,
+            "end_offset": item.markdown_end_offset,
+        },
+        "statements": [
+            retrieval_model_statement_context(statement)
+            for statement in (statements or [])
+        ],
     }
+
+
+def retrieval_model_statement_context(
+    statement: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "name": statement.get("name"),
+        "statement_type": statement.get("statement_type"),
+        "author_label": statement.get("author_label"),
+        "system_number": statement.get("system_number"),
+        "reference_names": statement.get("reference_names", []),
+        "used_by_names": statement.get("used_by_names", []),
+        "markdown_location": {
+            "start_line": statement.get("markdown_start_line"),
+            "end_line": statement.get("markdown_end_line"),
+        },
+    }
+
+
+def retrieval_source_artifact(
+    results: list[RetrievalResult],
+    *,
+    document_titles: dict[UUID, str],
+    tool_call_id: str | None,
+) -> dict[str, Any]:
+    return {
+        "toolCallId": tool_call_id,
+        "sources": [
+            retrieval_artifact_source(
+                item,
+                document_title=document_titles.get(item.document_id, "Untitled"),
+            )
+            for item in results
+        ],
+    }
+
+
+def retrieval_artifact_source(
+    item: RetrievalResult,
+    *,
+    document_title: str,
+) -> dict[str, Any]:
+    document_id = str(item.document_id)
+    citation_id = _citation_id(document_id, item.chunk_id)
+    return {
+        "sourceId": citation_id,
+        "documentId": document_id,
+        "documentTitle": document_title,
+        "chunkId": item.chunk_id,
+        "citationId": citation_id,
+        "title": document_title,
+        "pageIndices": item.page_indices,
+        "markdownStartLine": item.markdown_start_line,
+        "markdownEndLine": item.markdown_end_line,
+        "line_regions": item.line_regions,
+        "pdf_regions": item.pdf_regions,
+        "snippet": _retrieval_snippet(item.text),
+    }
+
+
+def _retrieval_snippet(text: str | None) -> str | None:
+    if not text:
+        return None
+    normalized = " ".join(text.split())
+    if len(normalized) <= RETRIEVAL_SNIPPET_MAX_CHARS:
+        return normalized
+    return f"{normalized[: RETRIEVAL_SNIPPET_MAX_CHARS - 3].rstrip()}..."

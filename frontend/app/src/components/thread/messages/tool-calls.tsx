@@ -75,6 +75,7 @@ function statementSearchHighlightTargets(
 
 function fallbackHighlightTargets(part: ToolPart): ToolHighlightTarget[] {
   if (part.state !== "output-available") return [];
+  if (getToolName(part) === "retrieve_project_context") return [];
   return extractCitationTargetsFromToolPayload(part.output)
     .filter((target) => target.regions.length > 0)
     .map((target) => ({

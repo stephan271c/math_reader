@@ -18,6 +18,7 @@ from app.chat.stream_persistence import (
     _citation_context_from_chat_context,
     _persist_assistant_message,
     _persisted_data_part,
+    _rag_sources_chunk,
     _statement_search_source_chunk,
     _stream_message_metadata,
     _tool_output_result,
@@ -164,6 +165,49 @@ def test_statement_search_data_part_persistence() -> None:
         "data": {
             **artifact,
             "toolCallId": "call-statement",
+        },
+    }
+
+
+def test_rag_sources_data_part_persistence() -> None:
+    artifact = {
+        "toolCallId": None,
+        "sources": [
+            {
+                "sourceId": "doc-1:chunk:chunk_001",
+                "documentId": "doc-1",
+                "documentTitle": "Doc One",
+                "chunkId": "chunk_001",
+                "citationId": "doc-1:chunk:chunk_001",
+                "title": "Doc One",
+                "pageIndices": [2],
+                "markdownStartLine": 20,
+                "markdownEndLine": 30,
+                "line_regions": [{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
+                "pdf_regions": [],
+                "snippet": "Chunk preview",
+            }
+        ],
+    }
+    output_result = _tool_output_result(
+        ToolMessage(
+            content='[{"chunk_id":"chunk_001","statements":[]}]',
+            name="retrieve_project_context",
+            tool_call_id="call-rag",
+            artifact=artifact,
+        )
+    )
+
+    source_chunk = _rag_sources_chunk("call-rag", output_result)
+
+    assert source_chunk is not None
+    assert source_chunk.id == "call-rag"
+    assert _persisted_data_part(source_chunk) == {
+        "type": "data-rag-sources",
+        "id": "call-rag",
+        "data": {
+            **artifact,
+            "toolCallId": "call-rag",
         },
     }
 

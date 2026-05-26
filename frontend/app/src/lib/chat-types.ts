@@ -21,39 +21,29 @@ export interface RetrievalResult {
   document_id: string;
   document_title: string;
   chunk_id: string;
-  citation_id?: string;
+  citation_id: string;
   score: number;
   text: string;
-  markdown_start_offset?: number | null;
-  markdown_end_offset?: number | null;
-  markdown_start_line?: number | null;
-  markdown_end_line?: number | null;
-  page_indices?: number[];
-  pdf_regions?: RegionGeometry[];
-  line_regions?: RegionGeometry[];
-  statement_indices?: number[];
+  markdown_location: {
+    start_line: number | null;
+    end_line: number | null;
+    start_offset: number | null;
+    end_offset: number | null;
+  };
   statements?: RetrievalStatementResult[];
-  math_spans?: string[];
 }
 
 export interface RetrievalStatementResult {
-  document_id: string;
-  document_title?: string | null;
-  statement_index: number;
   name: string;
   statement_type?: string | null;
   author_label?: string | null;
   system_number?: string | null;
-  labels?: Array<Record<string, string>>;
-  aliases?: string[];
-  references?: number[];
-  used_by?: number[];
-  markdown_start_line?: number | null;
-  markdown_end_line?: number | null;
-  page_indices?: number[];
-  pdf_regions?: RegionGeometry[];
-  line_regions?: RegionGeometry[];
-  snippet?: string | null;
+  reference_names: string[];
+  used_by_names: string[];
+  markdown_location: {
+    start_line: number | null;
+    end_line: number | null;
+  };
 }
 
 export interface DocumentMarkdownRead {
@@ -130,9 +120,30 @@ export interface StatementSearchSourceData {
   targets: StatementSearchSourceTarget[];
 }
 
+export interface RagSourceData {
+  sourceId: string;
+  documentId: string;
+  documentTitle: string;
+  chunkId: string;
+  citationId: string;
+  title: string;
+  pageIndices: number[];
+  markdownStartLine: number | null;
+  markdownEndLine: number | null;
+  line_regions: RegionGeometry[];
+  pdf_regions: RegionGeometry[];
+  snippet: string | null;
+}
+
+export interface RagSourcesData {
+  toolCallId: string;
+  sources: RagSourceData[];
+}
+
 export type PdfChatDataParts = {
   sources: PublicCitationSource[];
   "statement-search-source": StatementSearchSourceData;
+  "rag-sources": RagSourcesData;
 };
 
 export interface PdfChatTools extends UITools {

@@ -81,6 +81,58 @@ const multiChunkOutput = [
   },
 ];
 
+const ragSourcesPart = {
+  type: "data-rag-sources",
+  id: "call-rag",
+  data: {
+    toolCallId: "call-rag",
+    sources: [
+      {
+        sourceId: "doc-1:chunk:chunk_001",
+        documentId: "doc-1",
+        documentTitle: "Alpha Notes",
+        chunkId: "chunk_001",
+        citationId: "doc-1:chunk:chunk_001",
+        title: "Alpha Notes",
+        pageIndices: [0],
+        markdownStartLine: 10,
+        markdownEndLine: 12,
+        line_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+        pdf_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+        snippet: "Chunk one text",
+      },
+    ],
+  },
+};
+
+const compactRetrievalOutput = [
+  {
+    document_id: "doc-1",
+    document_title: "Alpha Notes",
+    chunk_id: "chunk_001",
+    citation_id: "doc-1:chunk:chunk_001",
+    score: 0.1,
+    text: "Chunk one text",
+    markdown_location: {
+      start_line: 10,
+      end_line: 12,
+      start_offset: 100,
+      end_offset: 200,
+    },
+    statements: [
+      {
+        name: "Theorem 4.5",
+        statement_type: "Theorem",
+        author_label: "4.5",
+        system_number: "T4.5",
+        reference_names: ["Lemma 4.1"],
+        used_by_names: [],
+        markdown_location: { start_line: 11, end_line: 12 },
+      },
+    ],
+  },
+];
+
 test("citation URL transform preserves citation hrefs and sanitizes unsafe urls", () => {
   assert.equal(
     citationUrlTransform("citation:doc-1%3Astatement%3A4", "href"),
@@ -134,7 +186,48 @@ test("extractCitationTargetsFromToolPayload builds chunk and statement targets",
   });
 });
 
-test("citationTargetsFromMessageParts reads retrieve_project_context tool output", () => {
+test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "tool-retrieve_project_context",
+      state: "output-available",
+      output: compactRetrievalOutput,
+    },
+    ragSourcesPart,
+  ]);
+
+  assert.deepEqual(
+    targets.map((target) => target.id),
+    ["doc-1:chunk:chunk_001"],
+  );
+  assert.deepEqual(targets[0], {
+    id: "doc-1:chunk:chunk_001",
+    kind: "chunk",
+    label: "chunk_001",
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_001",
+    pageIndices: [0],
+    markdownStartLine: 10,
+    markdownEndLine: 12,
+    regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+    snippet: "Chunk one text",
+  });
+});
+
+test("citationTargetsFromMessageParts ignores compact RAG tool output geometry", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "tool-retrieve_project_context",
+      state: "output-available",
+      output: compactRetrievalOutput,
+    },
+  ]);
+
+  assert.deepEqual(targets, []);
+});
+
+test("citationTargetsFromMessageParts keeps legacy retrieve_project_context output support", () => {
   const targets = citationTargetsFromMessageParts([
     {
       type: "tool-retrieve_project_context",

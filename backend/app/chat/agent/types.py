@@ -141,6 +141,39 @@ class RetrievalStatementContextResult(TypedDict):
     coverage: NotRequired[float]
 
 
+class RetrievalMarkdownLocation(TypedDict):
+    start_line: int | None
+    end_line: int | None
+    start_offset: int | None
+    end_offset: int | None
+
+
+class RetrievalStatementMarkdownLocation(TypedDict):
+    start_line: int | None
+    end_line: int | None
+
+
+class RetrievalModelStatementContextResult(TypedDict):
+    name: str
+    statement_type: str | None
+    author_label: str | None
+    system_number: str | None
+    reference_names: list[str]
+    used_by_names: list[str]
+    markdown_location: RetrievalStatementMarkdownLocation
+
+
+class RetrievalModelResult(TypedDict):
+    document_id: str
+    document_title: str
+    chunk_id: str
+    citation_id: str
+    score: float
+    text: str
+    markdown_location: RetrievalMarkdownLocation
+    statements: list[RetrievalModelStatementContextResult]
+
+
 class RetrievalContextResult(TypedDict):
     document_id: str
     document_title: str

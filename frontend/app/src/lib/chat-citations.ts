@@ -115,6 +115,33 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
   };
 }
 
+function ragSourceTarget(payload: Record<string, unknown>): CitationTarget | null {
+  const documentId = stringValue(payload.documentId);
+  const chunkId = stringValue(payload.chunkId);
+  if (!documentId || !chunkId) return null;
+  const pages = pageIndices(payload.pageIndices);
+  const regions = preferRegions(payload);
+  if (!pages.length && !regions.length) return null;
+
+  return {
+    id:
+      stringValue(payload.sourceId) ??
+      stringValue(payload.citationId) ??
+      `${documentId}:chunk:${chunkId}`,
+    kind: "chunk",
+    label: chunkId,
+    documentId,
+    documentTitle:
+      stringValue(payload.documentTitle) ?? stringValue(payload.title),
+    chunkId,
+    pageIndices: pages,
+    markdownStartLine: numberValue(payload.markdownStartLine) ?? null,
+    markdownEndLine: numberValue(payload.markdownEndLine) ?? null,
+    regions,
+    snippet: snippetValue(payload.snippet),
+  };
+}
+
 function statementTarget(
   statement: Record<string, unknown>,
   fallbackDocumentId?: string,
@@ -195,6 +222,25 @@ export function extractCitationTargetsFromToolPayload(
 export function citationTargetsFromMessageParts(
   parts: unknown[],
 ): CitationTarget[] {
+  const ragSourceTargets: CitationTarget[] = [];
+  let hasRagSourcesPart = false;
+  for (const part of parts) {
+    if (!isObject(part)) continue;
+    if (part.type === "data-rag-sources") {
+      hasRagSourcesPart = true;
+      const data = part.data;
+      if (!isObject(data) || !Array.isArray(data.sources)) continue;
+      for (const source of data.sources) {
+        if (!isObject(source)) continue;
+        const target = ragSourceTarget(source);
+        if (target) ragSourceTargets.push(target);
+      }
+    }
+  }
+  if (hasRagSourcesPart) {
+    return uniqueTargets(ragSourceTargets);
+  }
+
   const targets: CitationTarget[] = [];
   for (const part of parts) {
     if (!isObject(part)) continue;

@@ -69,6 +69,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
       'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_project_documents","input":{},"title":"Listing documents"}\n\n',
       'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
       'data: {"type":"data-statement-search-source","id":"call-1","data":{"toolCallId":"call-1","document_id":"doc-active","document_title":"Active Notes","statement_index":4,"name":"Lemma 4.4","targets":[{"kind":"statement","label":"Highlight statement","page_indices":[2],"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[]}]}}\n\n',
+      'data: {"type":"data-rag-sources","id":"call-rag","data":{"toolCallId":"call-rag","sources":[{"sourceId":"doc-active:chunk:chunk_001","documentId":"doc-active","documentTitle":"Active Notes","chunkId":"chunk_001","citationId":"doc-active:chunk:chunk_001","title":"Active Notes","pageIndices":[2],"markdownStartLine":20,"markdownEndLine":30,"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[],"snippet":"Chunk preview"}]}}\n\n',
       'data: {"type":"finish-step"}\n\n',
       'data: {"type":"text-start","id":"text-1"}\n\n',
       'data: {"type":"text-delta","id":"text-1","delta":"Hello"}\n\n',
@@ -103,6 +104,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
         "step-start",
         "tool-list_project_documents",
         "data-statement-search-source",
+        "data-rag-sources",
         "text",
       ],
     );
@@ -114,6 +116,13 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
         ? sourcePart.data.toolCallId
         : "",
       "call-1",
+    );
+    const ragPart = final?.parts.find((part) => part.type === "data-rag-sources");
+    assert.equal(
+      ragPart?.type === "data-rag-sources"
+        ? ragPart.data.sources[0]?.sourceId
+        : "",
+      "doc-active:chunk:chunk_001",
     );
     const finalPart = final?.parts.at(-1);
     assert.equal(finalPart?.type, "text");
@@ -242,6 +251,29 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
                   targets: [],
                 },
               },
+              {
+                type: "data-rag-sources",
+                id: "call-rag",
+                data: {
+                  toolCallId: "call-rag",
+                  sources: [
+                    {
+                      sourceId: "doc-1:chunk:chunk_001",
+                      documentId: "doc-1",
+                      documentTitle: "Alpha Notes",
+                      chunkId: "chunk_001",
+                      citationId: "doc-1:chunk:chunk_001",
+                      title: "Alpha Notes",
+                      pageIndices: [0],
+                      markdownStartLine: 10,
+                      markdownEndLine: 12,
+                      line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+                      pdf_regions: [],
+                      snippet: "Chunk preview",
+                    },
+                  ],
+                },
+              },
               { type: "text", text: "Persisted text", state: "done" },
               { type: "reasoning", text: "Private note", state: "done" },
             ],
@@ -275,6 +307,7 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
         "step-start",
         "tool-list_project_documents",
         "data-statement-search-source",
+        "data-rag-sources",
         "text",
         "reasoning",
         "text",
@@ -287,12 +320,18 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
       "call-1",
     );
     assert.equal(
-      messages[1].parts[3]?.type === "text" ? messages[1].parts[3].text : "",
+      messages[1].parts[3]?.type === "data-rag-sources"
+        ? messages[1].parts[3].data.sources[0]?.sourceId
+        : "",
+      "doc-1:chunk:chunk_001",
+    );
+    assert.equal(
+      messages[1].parts[4]?.type === "text" ? messages[1].parts[4].text : "",
       "Persisted text",
     );
     assert.equal(
-      messages[1].parts[4]?.type === "reasoning"
-        ? messages[1].parts[4].text
+      messages[1].parts[5]?.type === "reasoning"
+        ? messages[1].parts[5].text
         : "",
       "Private note",
     );

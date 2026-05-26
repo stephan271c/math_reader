@@ -14,6 +14,7 @@ from app.chat.langchain_stream_adapter import (
 from app.chat.stream_persistence import (
     _PersistedUiParts,
     _persisted_data_part,
+    _rag_sources_chunk,
     _statement_search_source_chunk,
     _stream_tool_input_chunk,
     _stream_tool_output_chunk,
@@ -175,6 +176,12 @@ class _StreamEventMapper:
             events.append(source_chunk)
             self.state.persisted_ui_parts.parts.append(
                 _persisted_data_part(source_chunk)
+            )
+        rag_sources_chunk = _rag_sources_chunk(tool_call_id, output_result)
+        if rag_sources_chunk is not None:
+            events.append(rag_sources_chunk)
+            self.state.persisted_ui_parts.parts.append(
+                _persisted_data_part(rag_sources_chunk)
             )
         events.extend(self.finish_active_content_parts())
         events.append(FinishStepChunk())

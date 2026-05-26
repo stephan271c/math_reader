@@ -1602,13 +1602,14 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         }
     )
 
-    project_results = await retrieve_project_context_impl(
+    project_results, project_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
         scope=scope,
         query="context",
         limit=2,
+        tool_call_id="call-rag",
     )
-    document_results = await retrieve_project_context_impl(
+    document_results, document_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
         scope=scope,
         query="context",
@@ -1621,43 +1622,66 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         "first-chunk",
     ]
     assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
+    assert project_artifact["toolCallId"] == "call-rag"
+    assert [source["chunkId"] for source in project_artifact["sources"]] == [
+        "second-chunk",
+        "first-chunk",
+    ]
+    assert [source["chunkId"] for source in document_artifact["sources"]] == [
+        "second-chunk"
+    ]
     assert (
         project_results[0]["citation_id"]
         == f"{second_document['id']}:chunk:second-chunk"
     )
     assert project_results[0]["document_title"] == "second"
-    assert project_results[0]["markdown_start_line"] == 2
-    assert project_results[0]["markdown_end_line"] == 3
-    assert project_results[0]["page_indices"] == [0]
-    assert project_results[0]["pdf_regions"] == [
+    assert project_results[0]["markdown_location"] == {
+        "start_line": 2,
+        "end_line": 3,
+        "start_offset": 5,
+        "end_offset": 28,
+    }
+    assert "page_indices" not in project_results[0]
+    assert "pdf_regions" not in project_results[0]
+    assert "line_regions" not in project_results[0]
+    assert "statement_indices" not in project_results[0]
+    assert "math_spans" not in project_results[0]
+    assert project_artifact["sources"][0]["sourceId"] == (
+        f"{second_document['id']}:chunk:second-chunk"
+    )
+    assert project_artifact["sources"][0]["documentId"] == second_document["id"]
+    assert project_artifact["sources"][0]["documentTitle"] == "second"
+    assert project_artifact["sources"][0]["citationId"] == (
+        f"{second_document['id']}:chunk:second-chunk"
+    )
+    assert project_artifact["sources"][0]["title"] == "second"
+    assert project_artifact["sources"][0]["pageIndices"] == [0]
+    assert project_artifact["sources"][0]["pdf_regions"] == [
         {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
     ]
-    assert project_results[0]["line_regions"] == [
+    assert project_artifact["sources"][0]["line_regions"] == [
         {"page_index": 0, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
     ]
-    assert project_results[0]["statement_indices"] == [9]
+    assert project_artifact["sources"][0]["markdownStartLine"] == 2
+    assert project_artifact["sources"][0]["markdownEndLine"] == 3
+    assert project_artifact["sources"][0]["snippet"] == "Second document context."
     assert project_results[0]["statements"][0]["name"] == "Theorem 9"
     assert "canonicalName" not in project_results[0]["statements"][0]
-    assert project_results[0]["statements"][0]["document_id"] == second_document["id"]
-    assert project_results[0]["statements"][0]["document_title"] == "second"
-    assert project_results[0]["statements"][0]["statement_index"] == 9
-    assert project_results[0]["statements"][0]["snippet"] == (
-        "Theorem 9. Retrieval metadata."
-    )
-    assert project_results[0]["statements"][0]["markdown_start_line"] == 11
-    assert project_results[0]["statements"][0]["markdown_end_line"] == 13
-    assert project_results[0]["statements"][0]["page_indices"] == [4]
-    assert project_results[0]["statements"][0]["line_regions"] == [
-        {"page_index": 4, "bbox_2d": [11.0, 21.0, 31.0, 41.0]}
-    ]
-    assert project_results[0]["statements"][0]["pdf_regions"] == [
-        {"page_index": 4, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}
-    ]
+    assert "document_id" not in project_results[0]["statements"][0]
+    assert "document_title" not in project_results[0]["statements"][0]
+    assert "statement_index" not in project_results[0]["statements"][0]
+    assert "snippet" not in project_results[0]["statements"][0]
+    assert project_results[0]["statements"][0]["markdown_location"] == {
+        "start_line": 11,
+        "end_line": 13,
+    }
+    assert "page_indices" not in project_results[0]["statements"][0]
+    assert "line_regions" not in project_results[0]["statements"][0]
+    assert "pdf_regions" not in project_results[0]["statements"][0]
     assert "references" not in project_results[0]["statements"][0]
     assert "used_by" not in project_results[0]["statements"][0]
     assert project_results[0]["statements"][0]["reference_names"] == ["Lemma 8"]
     assert project_results[0]["statements"][0]["used_by_names"] == ["Corollary 10"]
-    assert project_results[0]["math_spans"] == ["inline_math"]
     assert "metadata" not in project_results[0]
 
     with pytest.raises(ValueError, match="not linked"):
@@ -1733,7 +1757,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         )
         await session.commit()
 
-    results = await retrieve_project_context_impl(
+    results, artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
         scope=extract_scope({"configurable": {"project_id": project["id"]}}),
         query="lemma",
@@ -1746,6 +1770,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
     assert statement["used_by_names"] == ["Theorem 4.7"]
     assert "references" not in statement
     assert "used_by" not in statement
+    assert artifact["sources"][0]["chunkId"] == "relationship-chunk"
 
 
 async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(

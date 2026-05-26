@@ -338,6 +338,87 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     }
 
 
+async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
+    persisted_ui_parts = [
+        {"type": "step-start"},
+        {
+            "type": "tool-retrieve_project_context",
+            "toolCallId": "call-rag",
+            "state": "input-available",
+            "input": {"query": "compactness"},
+            "title": "Retrieving context",
+        },
+    ]
+    artifact = {
+        "toolCallId": None,
+        "sources": [
+            {
+                "sourceId": "doc-1:chunk:chunk_001",
+                "documentId": "doc-1",
+                "documentTitle": "Doc One",
+                "chunkId": "chunk_001",
+                "citationId": "doc-1:chunk:chunk_001",
+                "title": "Doc One",
+                "pageIndices": [2],
+                "markdownStartLine": 20,
+                "markdownEndLine": 30,
+                "line_regions": [
+                    {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
+                ],
+                "pdf_regions": [],
+                "snippet": "Chunk preview",
+            }
+        ],
+    }
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content='[{"chunk_id":"chunk_001","statements":[]}]',
+                            name="retrieve_project_context",
+                            tool_call_id="call-rag",
+                            artifact=artifact,
+                        )
+                    ]
+                }
+            },
+            active_steps={"call-rag": "Retrieving context"},
+            active_tool_part_indexes={"call-rag": 1},
+            completed_steps=set(),
+            persisted_ui_parts=persisted_ui_parts,
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
+        "tool-output-available",
+        "data-rag-sources",
+        "finish-step",
+    ]
+    data_part = chunks[1]
+    assert isinstance(data_part, dict)
+    assert data_part["id"] == "call-rag"
+    assert data_part["data"]["toolCallId"] == "call-rag"
+    assert data_part["data"]["sources"][0]["line_regions"] == [
+        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
+    ]
+    assert persisted_ui_parts[1]["state"] == "output-available"
+    assert persisted_ui_parts[1]["output"] == [
+        {"chunk_id": "chunk_001", "statements": []}
+    ]
+    assert persisted_ui_parts[2] == {
+        "type": "data-rag-sources",
+        "id": "call-rag",
+        "data": {
+            **artifact,
+            "toolCallId": "call-rag",
+        },
+    }
+
+
 async def test_step_events_title_read_file_tool() -> None:
     events = [
         event

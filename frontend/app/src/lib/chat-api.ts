@@ -108,11 +108,24 @@ const persistedStatementSearchSourcePartSchema = z
       .passthrough(),
   })
   .passthrough();
+const persistedRagSourcesPartSchema = z
+  .object({
+    type: z.literal("data-rag-sources"),
+    id: z.string().optional(),
+    data: z
+      .object({
+        toolCallId: z.string().min(1),
+        sources: z.array(z.unknown()),
+      })
+      .passthrough(),
+  })
+  .passthrough();
 const persistedUiPartSchema = z.union([
   persistedStepStartPartSchema,
   persistedTextPartSchema,
   persistedToolPartSchema,
   persistedStatementSearchSourcePartSchema,
+  persistedRagSourcesPartSchema,
 ]);
 
 function isPersistedUiPart(part: unknown): boolean {
