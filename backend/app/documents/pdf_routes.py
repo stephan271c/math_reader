@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Response, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import get_session
+from app.documents.pdf_helpers import (
+    annotation_metadata,
+    pdf_response,
+    validate_pdf_upload,
+)
+from app.documents.repository import DocumentsRepository
+from app.documents.route_helpers import (
+    require_current_pdf_document,
+    require_source_pdf_document,
+)
+from app.documents.schemas import DocumentAnnotationMetadata
+
+router = APIRouter()
+
+
+@router.get(
+    "/documents/{document_id}/pdf",
+    operation_id="getDocumentPdf",
+    response_class=Response,
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Document PDF bytes.",
+            "content": {
+                "application/pdf": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+    },
+)
+async def get_document_pdf(
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    repository = DocumentsRepository(session)
+    document, content = await require_current_pdf_document(repository, document_id)
+    return pdf_response(document=document, content=content)
+
+
+@router.get(
+    "/documents/{document_id}/pdf/original",
+    operation_id="getOriginalDocumentPdf",
+    response_class=Response,
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Original uploaded PDF bytes.",
+            "content": {
+                "application/pdf": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+    },
+)
+async def get_original_document_pdf(
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    repository = DocumentsRepository(session)
+    document, content = await require_source_pdf_document(repository, document_id)
+    return pdf_response(document=document, content=content)
+
+
+@router.put(
+    "/documents/{document_id}/pdf/annotated",
+    response_model=DocumentAnnotationMetadata,
+    operation_id="saveAnnotatedDocumentPdf",
+)
+async def save_annotated_document_pdf(
+    document_id: UUID,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_session),
+) -> DocumentAnnotationMetadata:
+    repository = DocumentsRepository(session)
+    await require_source_pdf_document(repository, document_id)
+
+    payload = await file.read()
+    validate_pdf_upload(file, payload)
+    artifact = await repository.store_annotated_pdf(
+        document_id=document_id,
+        annotated_pdf=payload,
+    )
+    await session.commit()
+    return annotation_metadata(document_id, artifact)
+
+
+@router.delete(
+    "/documents/{document_id}/pdf/annotated",
+    response_model=DocumentAnnotationMetadata,
+    operation_id="resetAnnotatedDocumentPdf",
+)
+async def reset_annotated_document_pdf(
+    document_id: UUID,
+    session: AsyncSession = Depends(get_session),
+) -> DocumentAnnotationMetadata:
+    repository = DocumentsRepository(session)
+    await require_source_pdf_document(repository, document_id)
+
+    artifact = await repository.clear_annotated_pdf(document_id=document_id)
+    await session.commit()
+    return annotation_metadata(document_id, artifact)

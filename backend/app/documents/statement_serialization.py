@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from app.documents.schemas import (
+    DocumentStatementCatalogItem,
+    DocumentStatementDetailRead,
+)
+from app.statement_index.context import statement_context
+from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
+
+
+def serialize_statement_catalog_item(
+    statement: StatementCatalogRecord,
+    *,
+    document_title: str,
+) -> DocumentStatementCatalogItem:
+    return DocumentStatementCatalogItem(
+        document_id=statement.document_id,
+        document_title=document_title,
+        statement_index=statement.statement_index,
+        name=statement.name,
+        statement_type=statement.statement_type,
+        author_label=statement.author_label,
+        system_number=statement.system_number,
+        aliases=statement.aliases,
+    )
+
+
+def serialize_statement_detail(
+    statement: StatementIndexRecord,
+    *,
+    document_title: str,
+) -> DocumentStatementDetailRead:
+    context = statement_context(statement)
+    return DocumentStatementDetailRead(
+        document_id=UUID(context["document_id"]),
+        document_title=document_title,
+        statement_index=context["statement_index"],
+        name=context["name"],
+        statement_type=context["statement_type"],
+        author_label=context["author_label"],
+        system_number=context["system_number"],
+        aliases=context["aliases"],
+        statement_text=statement.statement_text,
+        proof_text=statement.proof_text,
+        references=statement.references,
+        used_by=statement.used_by,
+        page_indices=statement.page_indices,
+        pdf_regions=statement.pdf_regions,
+        line_regions=statement.line_regions,
+        markdown_start_line=statement.markdown_start_line,
+        markdown_end_line=statement.markdown_end_line,
+        proof_page_indices=statement.proof_page_indices,
+        proof_pdf_regions=statement.proof_pdf_regions,
+        proof_line_regions=statement.proof_line_regions,
+        proof_markdown_start_line=statement.proof_markdown_start_line,
+        proof_markdown_end_line=statement.proof_markdown_end_line,
+    )

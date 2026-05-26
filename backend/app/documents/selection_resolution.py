@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, TypedDict
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,19 @@ from app.statement_index.service import StatementIndexService
 from doc_processing.selection.resolution import resolve_from_alignment_index
 
 _STATEMENT_EXPANSION_THRESHOLD = 0.5
+
+
+class ExpandedOffsets(TypedDict):
+    start: int | None
+    end: int | None
+
+
+@dataclass(frozen=True)
+class ScoredStatement:
+    statement: StatementIndexRecord
+    coverage: float
+    matched_parts: list[str]
+    expanded_offsets: ExpandedOffsets
 
 
 class SelectionResolutionService:
@@ -48,20 +62,19 @@ class SelectionResolutionService:
             ]
         }
 
-        if alignment is not None:
-            result = resolve_from_alignment_index(
-                alignment=alignment,
-                pages=pages,
-                raw_text=raw_text,
-                markdown_text=artifact.ocr_markdown,
+        result = resolve_from_alignment_index(
+            alignment=alignment,
+            pages=pages,
+            raw_text=raw_text,
+            markdown_text=artifact.ocr_markdown,
+        )
+        if result is not None:
+            result["document_id"] = document.id
+            return await self._with_statement_context(
+                document=document,
+                result=result,
+                session=session,
             )
-            if result is not None:
-                result["document_id"] = document.id
-                return await self._with_statement_context(
-                    document=document,
-                    result=result,
-                    session=session,
-                )
 
         return self._raw_fallback(document.id, raw_text)
 
@@ -107,7 +120,7 @@ class SelectionResolutionService:
                 for statement in candidates
             ]
 
-        scored = [item for item in scored if item is not None and item["coverage"] > 0]
+        scored = [item for item in scored if item is not None and item.coverage > 0]
         if not scored:
             return _ensure_statement_fields(result)
 
@@ -118,60 +131,24 @@ class SelectionResolutionService:
         expanded = [
             item
             for item in scored
-            if item["coverage"] >= _STATEMENT_EXPANSION_THRESHOLD
-            and item["expanded_offsets"]["start"] is not None
-            and item["expanded_offsets"]["end"] is not None
+            if item.coverage >= _STATEMENT_EXPANSION_THRESHOLD
+            and item.expanded_offsets["start"] is not None
+            and item.expanded_offsets["end"] is not None
         ]
-        if expanded:
-            expand_start = min(item["expanded_offsets"]["start"] for item in expanded)
-            expand_end = max(item["expanded_offsets"]["end"] for item in expanded)
-            if isinstance(expand_start, int) and isinstance(expand_end, int):
-                result["text"] = markdown_text[expand_start:expand_end].strip()
-                result["source_offsets"] = {"start": expand_start, "end": expand_end}
-                result["line_regions"] = _merge_line_regions(
-                    statement for item in expanded for statement in [item["statement"]]
-                )
-                result["matched_page_indices"] = _page_indices_from_line_regions(
-                    result["line_regions"]
-                )
-                result["matched_blocks_by_page"] = _blocks_by_page_from_line_regions(
-                    result["line_regions"]
-                )
-                result["resolved_pages"] = _selection_pages_from_line_regions(
-                    result["line_regions"]
-                )
-                result["selection_expansion"] = {
-                    "original_offsets": {"start": start, "end": end},
-                    "expanded_offsets": {"start": expand_start, "end": expand_end},
-                    "threshold": _STATEMENT_EXPANSION_THRESHOLD,
-                    "expanded_statement_indices": [
-                        item["statement"].statement_index for item in expanded
-                    ],
-                    "expanded_statement_names": _statement_names(
-                        item["statement"] for item in expanded
-                    ),
-                }
-                if not str(result.get("resolution_method", "")).endswith(
-                    "_statement_expanded"
-                ):
-                    result["resolution_method"] = (
-                        f"{result.get('resolution_method')}_statement_expanded"
-                    )
-                _update_debug_metrics(
-                    result,
-                    final_resolution_method=result["resolution_method"],
-                    statement_expanded=True,
-                    expanded_statement_indices=[
-                        item["statement"].statement_index for item in expanded
-                    ],
-                )
+        _apply_statement_expansion(
+            result=result,
+            markdown_text=markdown_text,
+            expanded=expanded,
+            original_start=start,
+            original_end=end,
+        )
 
         result["statements"] = [
             _selection_statement_context(
-                item["statement"],
+                item.statement,
                 statement_names_by_index=statement_names_by_index,
-                matched_parts=item["matched_parts"],
-                coverage=item["coverage"],
+                matched_parts=item.matched_parts,
+                coverage=item.coverage,
             )
             for item in scored
         ]
@@ -248,6 +225,60 @@ def _update_debug_metrics(
     )
     if expanded_statement_indices is not None:
         metrics["expanded_statement_indices"] = expanded_statement_indices
+
+
+def _apply_statement_expansion(
+    *,
+    result: dict[str, Any],
+    markdown_text: str,
+    expanded: list[ScoredStatement],
+    original_start: object,
+    original_end: object,
+) -> None:
+    ranges = [
+        (start, end)
+        for item in expanded
+        if isinstance((start := item.expanded_offsets["start"]), int)
+        and isinstance((end := item.expanded_offsets["end"]), int)
+    ]
+    if not ranges:
+        return
+
+    expand_start = min(start for start, _end in ranges)
+    expand_end = max(end for _start, end in ranges)
+    result["text"] = markdown_text[expand_start:expand_end].strip()
+    result["source_offsets"] = {"start": expand_start, "end": expand_end}
+    result["line_regions"] = _merge_line_regions(item.statement for item in expanded)
+    result["matched_page_indices"] = _page_indices_from_line_regions(
+        result["line_regions"]
+    )
+    result["matched_blocks_by_page"] = _blocks_by_page_from_line_regions(
+        result["line_regions"]
+    )
+    result["resolved_pages"] = _selection_pages_from_line_regions(
+        result["line_regions"]
+    )
+
+    expanded_statement_indices = [item.statement.statement_index for item in expanded]
+    result["selection_expansion"] = {
+        "original_offsets": {"start": original_start, "end": original_end},
+        "expanded_offsets": {"start": expand_start, "end": expand_end},
+        "threshold": _STATEMENT_EXPANSION_THRESHOLD,
+        "expanded_statement_indices": expanded_statement_indices,
+        "expanded_statement_names": _statement_names(
+            item.statement for item in expanded
+        ),
+    }
+    if not str(result.get("resolution_method", "")).endswith("_statement_expanded"):
+        result["resolution_method"] = (
+            f"{result.get('resolution_method')}_statement_expanded"
+        )
+    _update_debug_metrics(
+        result,
+        final_resolution_method=result["resolution_method"],
+        statement_expanded=True,
+        expanded_statement_indices=expanded_statement_indices,
+    )
 
 
 def _list_of_dicts(value: object) -> list[dict[str, Any]]:
@@ -354,8 +385,7 @@ def _statement_part_spans(
     return spans
 
 
-def _expanded_offsets(statement: StatementIndexRecord) -> dict[str, int | None]:
-    spans = _statement_part_spans(statement)
+def _expanded_offsets(spans: list[tuple[str, int, int]]) -> ExpandedOffsets:
     if not spans:
         return {"start": None, "end": None}
     return {
@@ -369,7 +399,7 @@ def _score_statement_by_offsets(
     *,
     start: int,
     end: int,
-) -> dict[str, Any] | None:
+) -> ScoredStatement | None:
     spans = _statement_part_spans(statement)
     if not spans:
         return None
@@ -384,19 +414,19 @@ def _score_statement_by_offsets(
             matched_parts.append(part)
     if total <= 0:
         return None
-    return {
-        "statement": statement,
-        "coverage": covered / total,
-        "matched_parts": matched_parts,
-        "expanded_offsets": _expanded_offsets(statement),
-    }
+    return ScoredStatement(
+        statement=statement,
+        coverage=covered / total,
+        matched_parts=matched_parts,
+        expanded_offsets=_expanded_offsets(spans),
+    )
 
 
 def _score_statement_by_line_regions(
     statement: StatementIndexRecord,
     *,
     selection_line_regions: list[dict[str, Any]],
-) -> dict[str, Any] | None:
+) -> ScoredStatement | None:
     statement_regions = statement.line_regions
     proof_regions = statement.proof_line_regions
     all_regions = [*statement_regions, *proof_regions]
@@ -421,12 +451,12 @@ def _score_statement_by_line_regions(
             )
         )
 
-    return {
-        "statement": statement,
-        "coverage": covered / len(all_regions),
-        "matched_parts": matched_parts,
-        "expanded_offsets": _expanded_offsets(statement),
-    }
+    return ScoredStatement(
+        statement=statement,
+        coverage=covered / len(all_regions),
+        matched_parts=matched_parts,
+        expanded_offsets=_expanded_offsets(_statement_part_spans(statement)),
+    )
 
 
 def _line_region_key(region: dict[str, Any]) -> tuple[Any, ...] | None:
@@ -490,7 +520,7 @@ def _rect_overlap_ratio(
 
 
 def _merge_line_regions(
-    statements: Any,
+    statements: Iterable[StatementIndexRecord],
 ) -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()

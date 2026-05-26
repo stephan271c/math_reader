@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-import hashlib
-import json
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -11,6 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
+from app.documents.artifact_repository import (
+    DocumentArtifactRepository,
+    artifact_source_hashes as artifact_source_hashes,
+    set_artifact_source_hashes as set_artifact_source_hashes,
+)
 from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
 from app.documents.models import (
     Document,
@@ -24,42 +27,6 @@ from doc_processing.selection.alignment import SelectionAlignmentPageShard
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage, ChatThread
-
-
-def _sha256(data: bytes | str | None) -> str | None:
-    if data is None:
-        return None
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    return hashlib.sha256(data).hexdigest()
-
-
-def _canonical_json_sha256(payload: Any) -> str | None:
-    if payload is None:
-        return None
-    return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-
-
-def artifact_source_hashes(
-    artifact: DocumentArtifact | None,
-) -> dict[str, str | None]:
-    if artifact is None:
-        return {
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-            "source_pdf_sha256": None,
-        }
-    return {
-        "ocr_markdown_sha256": getattr(artifact, "ocr_markdown_sha256", None),
-        "ocr_blocks_sha256": getattr(artifact, "ocr_blocks_sha256", None),
-        "source_pdf_sha256": getattr(artifact, "source_pdf_sha256", None),
-    }
-
-
-def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
-    artifact.ocr_markdown_sha256 = _sha256(artifact.ocr_markdown)
-    artifact.ocr_blocks_sha256 = _canonical_json_sha256(artifact.ocr_blocks_json)
-    artifact.source_pdf_sha256 = _sha256(artifact.source_pdf)
 
 
 async def update_document_status(
@@ -91,6 +58,12 @@ def statement_extraction_progress(
 class DocumentsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    async def _get_document_or_raise(self, document_id: UUID) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+        return document
 
     async def create_document(
         self,
@@ -124,37 +97,26 @@ class DocumentsRepository:
         ocr_blocks_json: dict[str, Any] | list[Any] | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
-        artifact = DocumentArtifact(
+        return await DocumentArtifactRepository(self.session).create_artifact(
             document_id=document_id,
             source_pdf=source_pdf,
             ocr_markdown=ocr_markdown,
             ocr_blocks_json=ocr_blocks_json,
             rag_manifest_json=rag_manifest_json,
         )
-        set_artifact_source_hashes(artifact)
-        self.session.add(artifact)
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact
 
     async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:
-        return await self.session.get(DocumentArtifact, document_id)
+        return await DocumentArtifactRepository(self.session).get_artifact(document_id)
 
     async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
-        artifact = await self.get_artifact(document_id)
-        if artifact is None:
-            artifact = DocumentArtifact(document_id=document_id)
-            self.session.add(artifact)
-            await self.session.flush()
-            await self.session.refresh(artifact)
-        return artifact
+        return await DocumentArtifactRepository(self.session).get_or_create_artifact(
+            document_id
+        )
 
     async def update_status(
         self, document_id: UUID, status: DocumentStatus
     ) -> Document:
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
+        document = await self._get_document_or_raise(document_id)
         document.status = status
         if status != DocumentStatus.statement_failed:
             document.processing_progress_json = None
@@ -168,9 +130,7 @@ class DocumentsRepository:
         document_id: UUID,
         progress: dict[str, Any] | None,
     ) -> Document:
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
+        document = await self._get_document_or_raise(document_id)
         document.processing_progress_json = progress
         await self.session.flush()
         await self.session.refresh(document)
@@ -200,12 +160,9 @@ class DocumentsRepository:
         *,
         document_id: UUID,
     ) -> DocumentArtifact | None:
-        artifact = await self.get_artifact(document_id)
-        if artifact is None:
-            return None
-        set_artifact_source_hashes(artifact)
-        await self.session.flush()
-        return artifact
+        return await DocumentArtifactRepository(
+            self.session
+        ).refresh_artifact_source_hashes(document_id=document_id)
 
     async def replace_alignment_pages(
         self,
@@ -262,22 +219,15 @@ class DocumentsRepository:
         document_id: UUID,
         annotated_pdf: bytes,
     ) -> DocumentArtifact:
-        artifact = await self.get_or_create_artifact(document_id)
-        artifact.annotated_pdf = annotated_pdf
-        artifact.annotated_pdf_sha256 = hashlib.sha256(annotated_pdf).hexdigest()
-        artifact.annotation_revision += 1
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact
+        return await DocumentArtifactRepository(self.session).store_annotated_pdf(
+            document_id=document_id,
+            annotated_pdf=annotated_pdf,
+        )
 
     async def clear_annotated_pdf(self, *, document_id: UUID) -> DocumentArtifact:
-        artifact = await self.get_or_create_artifact(document_id)
-        artifact.annotated_pdf = None
-        artifact.annotated_pdf_sha256 = None
-        artifact.annotation_revision += 1
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact
+        return await DocumentArtifactRepository(self.session).clear_annotated_pdf(
+            document_id=document_id
+        )
 
     async def store_statement_pipeline_result(
         self,

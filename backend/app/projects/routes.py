@@ -11,13 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.core.config import get_settings
 from app.documents.repository import DocumentsRepository
-from app.projects.repository import ProjectsRepository
 from app.documents.schemas import DocumentRead
+from app.documents.serialization import serialize_document
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
     ResolvedExtractionPipelineConfig,
     resolve_extraction_pipeline_config,
 )
+from app.projects.repository import ProjectsRepository
 from app.projects.schemas import (
     LinkExistingDocumentsRequest,
     ProjectCreate,
@@ -83,17 +84,17 @@ def _resolve_extraction_config(
         raise RequestValidationError(exc.errors()) from exc
 
 
-async def _serialize_document(session: AsyncSession, document_id: UUID) -> DocumentRead:
+async def _read_document_response(
+    session: AsyncSession,
+    document_id: UUID,
+) -> DocumentRead:
     documents = DocumentsRepository(session)
     document = await documents.get_for_read(document_id)
     if document is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
         )
-    project_ids = [link.project_id for link in document.project_links]
-    return DocumentRead.model_validate(document).model_copy(
-        update={"project_ids": project_ids}
-    )
+    return serialize_document(document)
 
 
 @router.post(
@@ -196,12 +197,7 @@ async def list_project_documents(
     documents = await repository.list_documents(project_id)
     result: list[DocumentRead] = []
     for document in documents:
-        project_ids = [link.project_id for link in document.project_links]
-        result.append(
-            DocumentRead.model_validate(document).model_copy(
-                update={"project_ids": project_ids}
-            )
-        )
+        result.append(serialize_document(document))
     return result
 
 
@@ -243,7 +239,7 @@ async def upload_project_document(
             )
         ),
     )
-    return await _serialize_document(session, document.id)
+    return await _read_document_response(session, document.id)
 
 
 @router.post(
@@ -275,7 +271,7 @@ async def link_existing_documents(
 
     serialized: list[DocumentRead] = []
     for document in documents:
-        serialized.append(await _serialize_document(session, document.id))
+        serialized.append(await _read_document_response(session, document.id))
     return serialized
 
 
