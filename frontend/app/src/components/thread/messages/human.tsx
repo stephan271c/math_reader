@@ -1,27 +1,38 @@
-import { Check, Pencil, X } from "lucide-react";
+import { Check, ChevronDown, Pencil, X } from "lucide-react";
 import { useState } from "react";
 
 import type { Message } from "@/lib/chat-types";
-import { formatSelectionPages } from "@/lib/chat-scope";
+import {
+  formatSelectionPages,
+  selectionDocumentTitle,
+  type SelectionDocumentTitleSource,
+} from "@/lib/chat-scope";
 import { getContentString } from "../utils";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
+import { MarkdownText } from "../markdown-text";
 
 export function HumanMessage({
   message,
   isLoading,
   canEdit,
   onSubmitEdit,
+  projectDocuments = [],
 }: {
   message: Message;
   isLoading: boolean;
   canEdit?: boolean;
   onSubmitEdit?: (content: string) => void;
+  projectDocuments?: SelectionDocumentTitleSource[];
 }) {
   const contentString = getContentString(message);
   const selection = message.metadata?.selection;
   const [isEditing, setIsEditing] = useState(false);
+  const [isSelectionExpanded, setIsSelectionExpanded] = useState(false);
   const [draft, setDraft] = useState(contentString);
+  const selectionTitle = selection
+    ? selectionDocumentTitle(selection, projectDocuments)
+    : null;
 
   const submitEdit = () => {
     const nextContent = draft.trim();
@@ -82,16 +93,40 @@ export function HumanMessage({
         )}
         {selection && (
           <div className="ml-auto min-w-0 max-w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-3 py-2 text-xs text-slate-600 sm:max-w-sm">
-            <p className="font-semibold uppercase tracking-[0.16em] text-[#2F6868]">
-              Selection sent
-            </p>
-            <p className="mt-1 break-words">
-              Document {selection.document_id},{" "}
-              {formatSelectionPages(selection.pages)}
-            </p>
-            <p className="mt-1 line-clamp-2 whitespace-pre-wrap leading-5 text-slate-700">
-              {selection.text}
-            </p>
+            <button
+              type="button"
+              className="flex w-full min-w-0 items-start justify-between gap-3 text-left"
+              aria-expanded={isSelectionExpanded}
+              onClick={() => setIsSelectionExpanded((current) => !current)}
+            >
+              <span className="min-w-0">
+                <span className="block font-semibold uppercase tracking-[0.16em] text-[#2F6868]">
+                  Selection sent
+                </span>
+                <span className="mt-1 block break-words text-slate-600">
+                  {selectionTitle}, {formatSelectionPages(selection.pages)}
+                </span>
+              </span>
+              <ChevronDown
+                className={cn(
+                  "mt-0.5 size-4 shrink-0 text-[#2F6868] transition-transform",
+                  isSelectionExpanded && "rotate-180",
+                )}
+              />
+            </button>
+            <div
+              className={cn(
+                "mt-2 min-w-0 text-slate-700",
+                !isSelectionExpanded && "line-clamp-2",
+              )}
+            >
+              <MarkdownText
+                suppressLinksAndImages
+                className="text-xs leading-5 [&_blockquote]:my-1 [&_blockquote]:pl-3 [&_h1]:my-1 [&_h1]:text-sm [&_h2]:my-1 [&_h2]:text-sm [&_h3]:my-1 [&_h3]:text-sm [&_h4]:my-1 [&_h4]:text-sm [&_li]:mt-0 [&_ol]:my-1 [&_ol]:ml-4 [&_p]:my-0 [&_p]:leading-5 [&_pre]:my-1 [&_table]:my-1 [&_ul]:my-1 [&_ul]:ml-4"
+              >
+                {selection.text}
+              </MarkdownText>
+            </div>
           </div>
         )}
         {!isEditing && canEdit && (

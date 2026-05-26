@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from html import escape
+from typing import Any, cast
 
+from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.types import (
     CurrentPdfPageContext,
     ProjectDocumentContextItem,
@@ -78,8 +80,7 @@ def render_project_documents_context(
         attrs = [
             f'title="{_xml_attr(item["title"])}"',
             f'document_id="{_xml_attr(item["id"])}"',
-            f'status="{_xml_attr(item["status"])}"',
-            f'has_ocr="{_xml_bool(item["has_ocr"])}"',
+            f'status="{_xml_attr(_model_status_for_context_item(item))}"',
         ]
         if item["is_current"]:
             attrs.append('current="true"')
@@ -127,8 +128,7 @@ def render_project_document_added_context(item: ProjectDocumentContextItem) -> s
             (
                 f'title="{_xml_attr(item["title"])}" '
                 f'document_id="{_xml_attr(item["id"])}" '
-                f'status="{_xml_attr(item["status"])}" '
-                f'has_ocr="{_xml_bool(item["has_ocr"])}"'
+                f'status="{_xml_attr(_model_status_for_context_item(item))}"'
             ),
             "</project_document_added>",
         ]
@@ -142,8 +142,7 @@ def render_project_document_changed_context(item: ProjectDocumentContextItem) ->
             (
                 f'title="{_xml_attr(item["title"])}" '
                 f'document_id="{_xml_attr(item["id"])}" '
-                f'status="{_xml_attr(item["status"])}" '
-                f'has_ocr="{_xml_bool(item["has_ocr"])}"'
+                f'status="{_xml_attr(_model_status_for_context_item(item))}"'
             ),
             "</project_document_changed>",
         ]
@@ -210,6 +209,16 @@ def _clean_text(value: str | None) -> str | None:
     return stripped or None
 
 
+def _model_status_for_context_item(item: ProjectDocumentContextItem) -> str:
+    raw_item = cast(dict[str, Any], item)
+    raw_status = raw_item.get("status")
+    legacy_has_ocr = raw_item.get("has_ocr")
+    return model_document_status(
+        raw_status if isinstance(raw_status, str) else None,
+        legacy_has_ocr=legacy_has_ocr if isinstance(legacy_has_ocr, bool) else None,
+    )
+
+
 def build_project_document_context_item(
     document: ProjectDocumentSnapshot,
     *,
@@ -218,8 +227,11 @@ def build_project_document_context_item(
     return {
         "id": document.id,
         "title": document.title,
-        "status": document.status,
-        "has_ocr": document.has_ocr,
+        "status": model_document_status(
+            document.status,
+            has_ocr_markdown=bool(document.ocr_markdown_sha256),
+            legacy_has_ocr=document.has_ocr,
+        ),
         "is_current": bool(current_document_id and document.id == current_document_id),
     }
 

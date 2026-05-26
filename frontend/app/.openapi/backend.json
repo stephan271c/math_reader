@@ -1832,6 +1832,17 @@
             "title": "Document Id",
             "type": "string"
           },
+          "document_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Title"
+          },
           "pages": {
             "items": {
               "$ref": "#/components/schemas/SelectionPageInput"

@@ -9,12 +9,15 @@ import type { RegionGeometry } from "./pdf-highlights";
 export type { ChatMessageRead };
 export type ChatMessageSelection = SelectionInput;
 export type ChatThread = ChatThreadRead;
+export type ModelDocumentStatus =
+  | "no_ocr_markdown"
+  | "ocr_markdown_no_rag_chunks"
+  | "fully_indexed";
 
 export interface DocumentSummary {
   id: string;
   title: string;
-  status: string;
-  has_ocr: boolean;
+  status: ModelDocumentStatus;
 }
 
 export interface RetrievalResult {

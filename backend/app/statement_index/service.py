@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.chat.agent.types import StatementSearchResult, StatementSearchSourceArtifact
 from app.statement_index.context import (
     statement_search_model_result,
     statement_search_result,
@@ -159,7 +160,7 @@ class StatementIndexService:
         *,
         document_id: UUID,
         query: str,
-    ) -> dict[str, Any] | None:
+    ) -> StatementSearchResult | None:
         record = await self._search_document_statement_record(
             document_id=document_id,
             query=query,
@@ -174,7 +175,7 @@ class StatementIndexService:
         document_id: UUID,
         query: str,
         tool_call_id: str | None = None,
-    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    ) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
         record = await self._search_document_statement_record(
             document_id=document_id,
             query=query,

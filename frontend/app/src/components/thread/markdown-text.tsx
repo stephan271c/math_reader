@@ -60,7 +60,9 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
 
 interface MarkdownTextProps {
   children: string;
+  className?: string;
   citationTargets?: CitationTarget[];
+  suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
   onCitationClick?: (target: CitationTarget) => void;
 }
@@ -249,7 +251,9 @@ const defaultComponents: any = {
 
 const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   children,
+  className,
   citationTargets = [],
+  suppressLinksAndImages = false,
   selectedCitationId,
   onCitationClick,
 }) => {
@@ -270,6 +274,9 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
         href?: string;
         children?: React.ReactNode;
       }) => {
+        if (suppressLinksAndImages) {
+          return <span className={className}>{linkChildren}</span>;
+        }
         const citationId = decodeCitationHref(href);
         const target = citationId ? citationTargetById.get(citationId) : undefined;
         if (target) {
@@ -293,12 +300,23 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
         }
         return defaultComponents.a({ className, href, children: linkChildren, ...props });
       },
+      ...(suppressLinksAndImages
+        ? {
+            img: ({ alt }: { alt?: string }) =>
+              alt ? <span>{alt}</span> : null,
+          }
+        : {}),
     }),
-    [citationTargetById, onCitationClick, selectedCitationId],
+    [
+      citationTargetById,
+      onCitationClick,
+      selectedCitationId,
+      suppressLinksAndImages,
+    ],
   );
 
   return (
-    <div className="markdown-content min-w-0 max-w-full">
+    <div className={cn("markdown-content min-w-0 max-w-full", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}

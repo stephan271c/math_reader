@@ -31,9 +31,11 @@ test("maps EmbedPDF selection geometry and selected text into chat payload", () 
         },
       ],
       ["First line", "Second line"],
+      "Active Paper.pdf",
     ),
     {
       document_id: "doc-1",
+      document_title: "Active Paper.pdf",
       pages: [
         {
           page_index: 2,
@@ -44,6 +46,33 @@ test("maps EmbedPDF selection geometry and selected text into chat payload", () 
         },
       ],
       text: "First line\nSecond line",
+    },
+  );
+});
+
+test("omits blank EmbedPDF document titles", () => {
+  assert.deepEqual(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-blank-title",
+      [
+        {
+          pageIndex: 0,
+          rect: {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+          },
+          segmentRects: [],
+        },
+      ],
+      ["Selected text"],
+      " \n\t ",
+    ),
+    {
+      document_id: "doc-blank-title",
+      pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 4, y1: 6 }] }],
+      text: "Selected text",
     },
   );
 });
@@ -151,6 +180,7 @@ test("returns null when EmbedPDF selection data is incomplete", () => {
 test("builds pending selection from resolved OCR markdown", () => {
   const rawSelection = {
     document_id: "viewer-doc",
+    document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     text: "raw pdf text",
   };
@@ -196,6 +226,7 @@ test("builds pending selection from resolved OCR markdown", () => {
     }),
     {
       document_id: "doc-1",
+      document_title: "Active Paper.pdf",
       pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
       text: "resolved markdown",
       raw_pdf_text: "raw pdf text",
@@ -244,6 +275,7 @@ test("falls back to raw pending selection when resolution fails", () => {
 test("falls back to raw pending selection with a resolved backend document id", () => {
   const rawSelection = {
     document_id: "viewer-doc",
+    document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     text: "raw pdf text",
   };
@@ -252,6 +284,7 @@ test("falls back to raw pending selection with a resolved backend document id", 
     pendingSelectionFromResolutionFailure(rawSelection, "doc-1"),
     {
       document_id: "doc-1",
+      document_title: "Active Paper.pdf",
       pages: rawSelection.pages,
       text: "raw pdf text",
     },

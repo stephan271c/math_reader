@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.context_rendering import build_project_document_context_item
 from app.chat.agent.generated_context import context_event
+from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.types import (
     PdfChatContextBaseline,
     ProjectDocumentContextEvent,
@@ -187,13 +188,15 @@ def _coerce_project_document_context_item(value: object) -> dict[str, Any] | Non
     if not isinstance(value, dict) or not isinstance(value.get("id"), str):
         return None
     item: dict[str, Any] = {"id": value["id"]}
-    for key in ("title", "status"):
-        candidate = value.get(key)
-        if isinstance(candidate, str):
-            item[key] = candidate
+    title = value.get("title")
+    if isinstance(title, str):
+        item["title"] = title
+    status = value.get("status")
     has_ocr = value.get("has_ocr")
-    if isinstance(has_ocr, bool):
-        item["has_ocr"] = has_ocr
+    item["status"] = model_document_status(
+        status if isinstance(status, str) else None,
+        legacy_has_ocr=has_ocr if isinstance(has_ocr, bool) else None,
+    )
     return item
 
 
@@ -205,7 +208,6 @@ def _project_document_snapshot_changed(
     for key in (
         "title",
         "status",
-        "has_ocr",
         "checksum_sha256",
         "source_pdf_sha256",
         "ocr_markdown_sha256",

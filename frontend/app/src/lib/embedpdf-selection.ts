@@ -57,6 +57,7 @@ export function buildPendingSelectionFromEmbedPdf(
   documentId: string,
   selections: EmbedPdfFormattedSelection[],
   textSegments: string[],
+  documentTitle?: string | null,
 ): PendingSelection | null {
   const pages = selections
     .map((selection): SelectionPage | null => {
@@ -88,6 +89,7 @@ export function buildPendingSelectionFromEmbedPdf(
 
   return {
     document_id: documentId,
+    ...(documentTitle?.trim() ? { document_title: documentTitle.trim() } : {}),
     pages,
     text,
   };
@@ -100,6 +102,9 @@ export function pendingSelectionFromResolvedSelection(
 ): PendingSelection {
   return {
     document_id: resolvedDocId,
+    ...(rawSelection.document_title
+      ? { document_title: rawSelection.document_title }
+      : {}),
     pages: resolved.resolved_pages ?? rawSelection.pages,
     text: resolved.text,
     raw_pdf_text: resolved.raw_pdf_text,

@@ -7,6 +7,7 @@ import {
   buildRunContext,
   buildSubmitPayload,
   parseDocumentIds,
+  selectionDocumentTitle,
   serializeDocumentIds,
 } from "./chat-scope";
 
@@ -33,6 +34,7 @@ test("run context includes transient selection and model settings", () => {
       "project-1",
       {
         document_id: "doc-1",
+        document_title: "Active Paper.pdf",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
         text: "Selected text",
       },
@@ -51,6 +53,7 @@ test("run context includes transient selection and model settings", () => {
       project_id: "project-1",
       selection: {
         document_id: "doc-1",
+        document_title: "Active Paper.pdf",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
         text: "Selected text",
       },
@@ -64,6 +67,24 @@ test("run context includes transient selection and model settings", () => {
       agentReasoningEffort: "high",
     },
   );
+});
+
+test("selectionDocumentTitle prefers selection title, project title, then id", () => {
+  assert.equal(
+    selectionDocumentTitle(
+      { document_id: "doc-1", document_title: "  Selection Title  " },
+      [{ id: "doc-1", title: "Project Title" }],
+    ),
+    "Selection Title",
+  );
+  assert.equal(
+    selectionDocumentTitle(
+      { document_id: "doc-1", document_title: "" },
+      [{ id: "doc-1", title: "Project Title" }],
+    ),
+    "Project Title",
+  );
+  assert.equal(selectionDocumentTitle({ document_id: "doc-1" }), "doc-1");
 });
 
 test("submit payload contains only graph input", () => {
@@ -81,6 +102,7 @@ test("submit payload contains only graph input", () => {
 test("human message includes sent selection metadata", () => {
   const message = buildHumanMessage("m1", "Explain this", {
     document_id: "doc-1",
+    document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Selected text",
   });
@@ -93,6 +115,7 @@ test("human message includes sent selection metadata", () => {
       backend_message_id: "m1",
       selection: {
         document_id: "doc-1",
+        document_title: "Active Paper.pdf",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
         text: "Selected text",
       },

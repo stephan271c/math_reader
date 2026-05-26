@@ -37,6 +37,8 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 
+MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
+
 
 class ProjectDocumentLoader(Protocol):
     session: AsyncSession
@@ -120,6 +122,48 @@ def chat_context(
     return context
 
 
+def _normalize_selection_document_title(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    title = " ".join(value.split())
+    if not title:
+        return None
+    return title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS]
+
+
+def _trusted_selection_document_title(
+    selection: SelectionInput,
+    baseline: PdfChatContextBaseline,
+) -> str | None:
+    snapshots = baseline.get("projectDocumentSnapshots")
+    if not isinstance(snapshots, list):
+        return None
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            continue
+        if snapshot.get("id") == selection["document_id"]:
+            return _normalize_selection_document_title(snapshot.get("title"))
+    return None
+
+
+def selection_with_trusted_document_title(
+    selection: SelectionInput | None,
+    baseline: PdfChatContextBaseline,
+) -> SelectionInput | None:
+    if selection is None:
+        return None
+    document_title = _trusted_selection_document_title(
+        selection,
+        baseline,
+    ) or _normalize_selection_document_title(selection.get("document_title"))
+    enriched = dict(selection)
+    if document_title is None:
+        enriched.pop("document_title", None)
+    else:
+        enriched["document_title"] = document_title
+    return cast(SelectionInput, enriched)
+
+
 async def resolve_new_turn_context(
     *,
     session: AsyncSession,
@@ -146,6 +190,7 @@ async def resolve_new_turn_context(
         current_page=current_page,
         document_loader=document_loader,
     )
+    selection = selection_with_trusted_document_title(selection, baseline)
     project_documents = baseline.get("projectDocuments")
     prior_document_context_messages = (
         await repository.list_prior_generated_document_context_messages(
@@ -235,6 +280,7 @@ async def resolve_replay_turn_context(
         current_page=current_page,
         document_loader=document_loader,
     )
+    selection = selection_with_trusted_document_title(selection, baseline)
     project_documents = baseline.get("projectDocuments")
     context_messages = build_turn_generated_context(
         human_message_id=human_message_id,

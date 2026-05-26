@@ -405,8 +405,13 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
+        "document_title": "Client\n</active_selection>",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+    enriched_selection = {
+        **selection,
+        "document_title": "Scoped document",
     }
 
     async with session_factory() as session:
@@ -426,7 +431,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.turn_id is not None
     assert prepared.title_text == "Explain the proof"
     assert prepared.context["project_id"] == str(project_id)
-    assert prepared.context["selection"] == selection
+    assert prepared.context["selection"] == enriched_selection
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfDocumentId"] == str(document_id)
     assert prepared.replacement_plan is None
@@ -457,7 +462,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert [(message.role, message.content) for message in messages] == [
         (
             ChatMessageRole.context,
-            f"<active_selection>\nDocument id: {document_id}\nPages: 1\nText:\n  selected text\n</active_selection>",
+            f"<active_selection>\nDocument id: {document_id}\nDocument title: Scoped document\nPages: 1\nText:\n  selected text\n</active_selection>",
         ),
         (ChatMessageRole.human, "Explain the proof"),
     ]
@@ -469,7 +474,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         "generated_context": True,
         "context_event": "active_selection",
         "human_message_id": str(message_id),
-        "selection": selection,
+        "selection": enriched_selection,
     }
     assert messages[1].metadata_json == {"selection": selection}
     assert messages[1].turn_id == prepared.turn_id
@@ -487,6 +492,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
+        "document_title": "Scoped document",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
         "debug_metrics": {
@@ -505,6 +511,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     }
     expected_selection = {
         "document_id": str(document_id),
+        "document_title": "Scoped document",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
@@ -1166,8 +1173,9 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
     assert isinstance(context_message, SystemMessage)
     assert "<project_document_changed>" in context_message.content
     assert str(document_id) in context_message.content
-    assert 'status="ocr_ready"' in context_message.content
-    assert 'has_ocr="true"' in context_message.content
+    assert 'status="ocr_markdown_no_rag_chunks"' in context_message.content
+    assert 'status="ocr_ready"' not in context_message.content
+    assert "has_ocr" not in context_message.content
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
@@ -1241,8 +1249,9 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     assert isinstance(changed_context, SystemMessage)
     assert "<project_document_changed>" in changed_context.content
     assert str(added_id) in changed_context.content
-    assert 'status="ocr_ready"' in changed_context.content
-    assert 'has_ocr="true"' in changed_context.content
+    assert 'status="ocr_markdown_no_rag_chunks"' in changed_context.content
+    assert 'status="ocr_ready"' not in changed_context.content
+    assert "has_ocr" not in changed_context.content
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
@@ -1417,6 +1426,8 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
     assert isinstance(context_message, SystemMessage)
     assert "<project_document_changed>" in context_message.content
     assert str(document_id) in context_message.content
+    assert 'status="ocr_markdown_no_rag_chunks"' in context_message.content
+    assert "has_ocr" not in context_message.content
 
 
 async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_added(

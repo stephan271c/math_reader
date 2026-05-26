@@ -474,6 +474,7 @@ test("streamChatRun posts selection debug metrics with user selection", async ()
         ...context,
         selection: {
           document_id: "doc-1",
+          document_title: "Active Paper.pdf",
           pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
           text: "resolved markdown",
           debug_metrics: {
@@ -488,6 +489,7 @@ test("streamChatRun posts selection debug metrics with user selection", async ()
       message: "With selection",
       selection: {
         document_id: "doc-1",
+        document_title: "Active Paper.pdf",
         pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
         text: "resolved markdown",
         debug_metrics: {

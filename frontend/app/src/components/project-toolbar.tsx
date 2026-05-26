@@ -3,8 +3,9 @@
 import { useProject, useSelection } from "@/providers/Project";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { formatSelectionPages } from "@/lib/chat-scope";
+import { formatSelectionPages, selectionDocumentTitle } from "@/lib/chat-scope";
 import { usePdfViewer } from "@/providers/PdfViewer";
+import { MarkdownText } from "@/components/thread/markdown-text";
 
 export function ProjectToolbar() {
   const {
@@ -18,6 +19,9 @@ export function ProjectToolbar() {
   } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewer();
+  const pendingSelectionTitle = pendingSelection
+    ? selectionDocumentTitle(pendingSelection, projectDocuments)
+    : null;
 
   return (
     <div className="border-b bg-slate-50 px-4 py-3">
@@ -82,9 +86,16 @@ export function ProjectToolbar() {
           <div className="mt-2 rounded-md border border-dashed border-slate-300 bg-white p-3 text-sm">
             {pendingSelection ? (
               <>
-                <p className="font-medium">{pendingSelection.text}</p>
+                <div className="font-medium">
+                  <MarkdownText
+                    suppressLinksAndImages
+                    className="text-sm leading-6 [&_blockquote]:my-1 [&_blockquote]:pl-3 [&_h1]:my-1 [&_h1]:text-base [&_h2]:my-1 [&_h2]:text-base [&_h3]:my-1 [&_h3]:text-base [&_h4]:my-1 [&_h4]:text-sm [&_li]:mt-0 [&_ol]:my-1 [&_ol]:ml-4 [&_p]:my-0 [&_p]:leading-6 [&_pre]:my-1 [&_table]:my-1 [&_ul]:my-1 [&_ul]:ml-4"
+                  >
+                    {pendingSelection.text}
+                  </MarkdownText>
+                </div>
                 <p className="mt-1 text-muted-foreground">
-                  Document {pendingSelection.document_id},{" "}
+                  {pendingSelectionTitle},{" "}
                   {formatSelectionPages(pendingSelection.pages)}
                 </p>
                 <Button

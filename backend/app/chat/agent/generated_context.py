@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from html import escape
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
@@ -37,6 +38,7 @@ CONTEXT_EVENT_ORDER: dict[str, int] = {
     "reading_position": 2,
     "active_selection": 3,
 }
+MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,8 +149,11 @@ def render_active_selection_context(selection: SelectionInput) -> str:
     lines = [
         "<active_selection>",
         f"Document id: {selection['document_id']}",
-        f"Pages: {_format_selection_pages(selection['pages'])}",
     ]
+    document_title = _render_selection_document_title(selection.get("document_title"))
+    if document_title is not None:
+        lines.append(f"Document title: {document_title}")
+    lines.append(f"Pages: {_format_selection_pages(selection['pages'])}")
     expansion = selection.get("selection_expansion")
     if isinstance(expansion, dict):
         expanded_names = _list_of_renderable_statement_links(
@@ -170,6 +175,15 @@ def render_active_selection_context(selection: SelectionInput) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def _render_selection_document_title(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    title = " ".join(value.split())
+    if not title:
+        return None
+    return escape(title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS], quote=True)
 
 
 def _render_selection_statement(statement: dict[str, Any]) -> list[str]:

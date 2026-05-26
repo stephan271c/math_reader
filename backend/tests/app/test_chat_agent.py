@@ -25,11 +25,13 @@ from app.chat.agent.generated_context import (
     build_turn_agent_messages,
     build_turn_generated_context,
     chat_messages_to_langchain_messages,
+    render_active_selection_context,
 )
 from app.chat.agent.context_rendering import (
     build_project_documents_context,
     render_project_documents_context,
 )
+from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.page_context import (
     markdown_line_number_for_char_offset,
     page_markdown_window_from_alignment,
@@ -235,6 +237,9 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
 
     assert '<project_documents count="1" rendered="1" truncated="false">' in prompt
     assert 'document_id="doc-1"' in prompt
+    assert 'status="ocr_markdown_no_rag_chunks"' in prompt
+    assert 'status="ocr_ready"' not in prompt
+    assert "has_ocr" not in prompt
     assert 'current="true"' in prompt
     assert "<initial_reading_position>" in prompt
     assert "Initial visible page: 7" in prompt
@@ -245,6 +250,7 @@ def test_generated_context_messages_precede_human_message() -> None:
     human_message_id = uuid4()
     selection = {
         "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        "document_title": "Active Paper.pdf",
         "pages": [{"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}],
         "text": "Selected theorem text",
         "statements": [
@@ -290,6 +296,7 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "<reading_position>" in str(messages[0].content)
     assert isinstance(messages[1], SystemMessage)
     assert "<active_selection>" in str(messages[1].content)
+    assert "Document title: Active Paper.pdf" in str(messages[1].content)
     assert "Theorem 2" in str(messages[1].content)
     assert "(index 2)" not in str(messages[1].content)
     assert "references: Lemma 1" in str(messages[1].content)
@@ -299,6 +306,26 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "Selected theorem text" in str(messages[1].content)
     assert isinstance(messages[2], HumanMessage)
     assert messages[2].content == "Explain this"
+
+
+def test_active_selection_context_normalizes_and_escapes_document_title() -> None:
+    content = render_active_selection_context(
+        {
+            "document_id": "doc-1",
+            "document_title": "  Client\n</active_selection><fake> & title  ",
+            "pages": [
+                {"page_index": 0, "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}]}
+            ],
+            "text": "Selected theorem text",
+        }
+    )
+
+    assert (
+        "Document title: Client &lt;/active_selection&gt;&lt;fake&gt; &amp; title"
+        in content
+    )
+    assert "\n</active_selection><fake>" not in content
+    assert content.count("</active_selection>") == 1
 
 
 def test_generated_context_omits_reading_position_when_not_changed() -> None:
@@ -342,7 +369,60 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert '<project_documents count="3" rendered="3" truncated="false">' in rendered
     assert 'current="true"' in rendered
     assert "&lt;bad &quot;title&quot;&gt;" in rendered
-    assert "ocr_markdown" not in rendered
+    assert 'status="ocr_markdown_no_rag_chunks"' in rendered
+    assert "ocr_markdown_sha256" not in rendered
+    assert "has_ocr" not in rendered
+
+
+def test_model_document_status_maps_internal_document_state() -> None:
+    for raw_status in ("uploaded", "ocr_pending", "failed"):
+        assert model_document_status(raw_status) == "no_ocr_markdown"
+
+    for raw_status in (
+        "ocr_ready",
+        "statements_pending",
+        "statements_ready",
+        "statement_failed",
+        "indexing_pending",
+        "chunks_pending",
+        "indexing_failed",
+    ):
+        assert model_document_status(raw_status) == "ocr_markdown_no_rag_chunks"
+
+    assert model_document_status("indexed") == "fully_indexed"
+    assert model_document_status("indexed", has_ocr_markdown=True) == "fully_indexed"
+    assert (
+        model_document_status("uploaded", has_ocr_markdown=True)
+        == "ocr_markdown_no_rag_chunks"
+    )
+    assert (
+        model_document_status("uploaded", legacy_has_ocr=True)
+        == "ocr_markdown_no_rag_chunks"
+    )
+
+
+def test_project_document_manifest_uses_legacy_has_ocr_without_hash() -> None:
+    document = ProjectDocumentSnapshot(
+        id=str(uuid4()),
+        title="Legacy OCR Ready.pdf",
+        status=DocumentStatus.ocr_ready.value,
+        has_ocr=True,
+        checksum_sha256=uuid4().hex,
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
+
+    context = build_project_documents_context(
+        documents=[document],
+        current_document_id=None,
+    )
+    rendered = render_project_documents_context(context)
+
+    assert rendered is not None
+    assert 'status="ocr_markdown_no_rag_chunks"' in rendered
+    assert 'status="ocr_ready"' not in rendered
+    assert "has_ocr" not in rendered
 
 
 def test_page_markdown_window_maps_character_offsets_to_one_indexed_lines() -> None:
@@ -1452,6 +1532,11 @@ async def test_list_project_documents_returns_project_documents(
             files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
         )
     ).json()
+    async with session_factory() as session:
+        document = await session.get(Document, UUID(first_document["id"]))
+        assert document is not None
+        document.status = DocumentStatus.ocr_ready
+        await session.commit()
 
     documents = await list_project_documents_impl(
         session_factory=session_factory,
@@ -1463,11 +1548,15 @@ async def test_list_project_documents_returns_project_documents(
             }
         ),
     )
+    documents_by_id = {document.id: document for document in documents}
 
     assert {document.id for document in documents} == {
         first_document["id"],
         second_document["id"],
     }
+    assert documents_by_id[first_document["id"]].status == "ocr_markdown_no_rag_chunks"
+    assert documents_by_id[second_document["id"]].status == "no_ocr_markdown"
+    assert all(not hasattr(document, "has_ocr") for document in documents)
 
 
 async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, Required, TypedDict
 
+from app.chat.agent.model_document_status import ModelDocumentStatus
 from app.selection_debug_metrics import SelectionDebugMetrics
 
 
@@ -33,6 +34,7 @@ class LineRegion(TypedDict, total=False):
 
 class SelectionInput(TypedDict):
     document_id: str
+    document_title: NotRequired[str | None]
     pages: list[SelectionPageInput]
     text: str
     raw_pdf_text: NotRequired[str | None]
@@ -45,15 +47,13 @@ class SelectionInput(TypedDict):
 class DocumentSummary:
     id: str
     title: str
-    status: str
-    has_ocr: bool
+    status: ModelDocumentStatus
 
 
 class ProjectDocumentContextItem(TypedDict):
     id: str
     title: str
-    status: str
-    has_ocr: bool
+    status: ModelDocumentStatus
     is_current: bool
 
 
@@ -115,11 +115,10 @@ class PdfChatContext(TypedDict):
 class ProjectDocumentToolResult(TypedDict):
     id: str
     title: str
-    status: str
-    has_ocr: bool
+    status: ModelDocumentStatus
 
 
-class RetrievalStatementContextResult(TypedDict):
+class StatementContextResult(TypedDict):
     document_id: str
     document_title: str | None
     statement_index: int
@@ -129,8 +128,10 @@ class RetrievalStatementContextResult(TypedDict):
     system_number: str | None
     labels: list[dict[str, str]]
     aliases: list[str]
-    reference_names: list[str]
-    used_by_names: list[str]
+    references: NotRequired[list[int]]
+    used_by: NotRequired[list[int]]
+    reference_names: NotRequired[list[str]]
+    used_by_names: NotRequired[list[str]]
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
@@ -174,23 +175,44 @@ class RetrievalModelResult(TypedDict):
     statements: list[RetrievalModelStatementContextResult]
 
 
-class RetrievalContextResult(TypedDict):
+class RetrievalArtifactSource(TypedDict):
+    sourceId: str
+    documentId: str
+    documentTitle: str
+    chunkId: str
+    citationId: str
+    title: str
+    pageIndices: list[int]
+    markdownStartLine: int | None
+    markdownEndLine: int | None
+    line_regions: list[LineRegion]
+    pdf_regions: list[PdfRegion]
+    snippet: str | None
+
+
+class RetrievalSourceArtifact(TypedDict):
+    toolCallId: str | None
+    sources: list[RetrievalArtifactSource]
+
+
+class StatementSearchSourceTarget(TypedDict):
+    kind: str
+    label: str
+    page_indices: list[int]
+    line_regions: list[LineRegion]
+    pdf_regions: list[PdfRegion]
+
+
+class StatementSearchSourceArtifact(TypedDict):
+    toolCallId: str | None
     document_id: str
     document_title: str
-    chunk_id: str
-    citation_id: str
-    score: float
-    text: str
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    page_indices: list[int]
-    pdf_regions: list[PdfRegion]
-    line_regions: list[LineRegion]
-    statement_indices: list[int]
-    statements: list[RetrievalStatementContextResult]
-    math_spans: list[str]
+    statement_index: int
+    name: str
+    targets: list[StatementSearchSourceTarget]
+
+
+ToolArtifact = RetrievalSourceArtifact | StatementSearchSourceArtifact
 
 
 class StatementRelationshipResult(TypedDict):

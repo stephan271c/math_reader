@@ -10,14 +10,20 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.session import get_session_factory
+from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.scope import ChatScope
 from app.chat.agent.types import (
     DocumentSummary,
     PdfChatContext,
     ProjectDocumentToolResult,
     ReadFileResult,
+    RetrievalArtifactSource,
+    RetrievalModelStatementContextResult,
     RetrievalModelResult,
+    RetrievalSourceArtifact,
+    StatementContextResult,
     StatementSearchResult,
+    StatementSearchSourceArtifact,
 )
 from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
@@ -33,16 +39,6 @@ MAX_READ_FILE_LIMIT = 2000
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
 RETRIEVAL_SNIPPET_MAX_CHARS = 320
-OCR_READY_STATUSES = {
-    "ocr_ready",
-    "statements_pending",
-    "statements_ready",
-    "indexing_pending",
-    "chunks_pending",
-    "indexed",
-    "indexing_failed",
-    "statement_failed",
-}
 
 RetrievalScope = Literal["project", "current_pdf", "document"]
 
@@ -79,9 +75,12 @@ async def list_project_documents_impl(
         DocumentSummary(
             id=str(document.id),
             title=document.title,
-            status=document.status.value,
-            has_ocr=bool(document.artifact and document.artifact.ocr_markdown_sha256)
-            or document.status.value in OCR_READY_STATUSES,
+            status=model_document_status(
+                document.status.value,
+                has_ocr_markdown=bool(
+                    document.artifact and document.artifact.ocr_markdown_sha256
+                ),
+            ),
         )
         for document in documents
     ]
@@ -95,7 +94,7 @@ async def retrieve_project_context_impl(
     document_id: str | None = None,
     limit: int = 5,
     tool_call_id: str | None = None,
-) -> tuple[list[RetrievalModelResult], dict[str, Any]]:
+) -> tuple[list[RetrievalModelResult], RetrievalSourceArtifact]:
     scoped_document_id = UUID(document_id) if document_id else None
     async with session_factory() as session:
         if scoped_document_id is not None:
@@ -146,7 +145,7 @@ async def statement_search_impl(
     query: str,
     document_id: str,
     tool_call_id: str | None = None,
-) -> tuple[StatementSearchResult, dict[str, Any]] | None:
+) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
     requested_document_id = UUID(document_id)
     async with session_factory() as session:
         if not await ProjectsRepository(session).has_document(
@@ -278,7 +277,6 @@ def build_pdf_chat_tools(
                 "id": document.id,
                 "title": document.title,
                 "status": document.status,
-                "has_ocr": document.has_ocr,
             }
             for document in documents
         ]
@@ -290,7 +288,7 @@ def build_pdf_chat_tools(
         scope: RetrievalScope | None = None,
         document_id: str | None = None,
         limit: int = 5,
-    ) -> tuple[str, dict[str, Any]]:
+    ) -> tuple[str, RetrievalSourceArtifact]:
         """Retrieve project chunks using scope='project', 'current_pdf', or 'document'.
 
         Write the query for document retrieval, not conversation. Preserve the
@@ -319,7 +317,7 @@ def build_pdf_chat_tools(
         query: str,
         runtime: ToolRuntime[PdfChatContext],
         document_id: str | None = None,
-    ) -> tuple[str, dict[str, Any] | None]:
+    ) -> tuple[str, StatementSearchSourceArtifact | None]:
         """Look up one indexed statement by theorem/lemma/proposition name.
 
         Pass a statement name from retrieved metadata or references, such as
@@ -509,7 +507,7 @@ async def _statement_contexts_for_retrieval_results(
     session: AsyncSession,
     results: list[RetrievalResult],
     document_titles: dict[UUID, str],
-) -> dict[tuple[UUID, str], list[dict[str, Any]]]:
+) -> dict[tuple[UUID, str], list[StatementContextResult]]:
     service = StatementIndexService(session)
     indices_by_document: dict[UUID, list[int]] = {}
     for item in results:
@@ -518,7 +516,7 @@ async def _statement_contexts_for_retrieval_results(
             if statement_index not in indices:
                 indices.append(statement_index)
 
-    cache: dict[tuple[UUID, int], dict[str, Any]] = {}
+    cache: dict[tuple[UUID, int], StatementContextResult] = {}
     for document_id, statement_indices in indices_by_document.items():
         if not statement_indices:
             continue
@@ -546,9 +544,9 @@ async def _statement_contexts_for_retrieval_results(
             context.pop("used_by", None)
             cache[(document_id, statement.statement_index)] = context
 
-    output: dict[tuple[UUID, str], list[dict[str, Any]]] = {}
+    output: dict[tuple[UUID, str], list[StatementContextResult]] = {}
     for item in results:
-        contexts: list[dict[str, Any]] = []
+        contexts: list[StatementContextResult] = []
         for statement_index in item.statement_indices:
             key = (item.document_id, statement_index)
             context = cache.get(key)
@@ -606,7 +604,7 @@ def retrieval_model_result(
     item: RetrievalResult,
     *,
     document_title: str,
-    statements: list[dict[str, Any]] | None = None,
+    statements: list[StatementContextResult] | None = None,
 ) -> RetrievalModelResult:
     document_id = str(item.document_id)
     return {
@@ -630,18 +628,18 @@ def retrieval_model_result(
 
 
 def retrieval_model_statement_context(
-    statement: dict[str, Any],
-) -> dict[str, Any]:
+    statement: StatementContextResult,
+) -> RetrievalModelStatementContextResult:
     return {
-        "name": statement.get("name"),
-        "statement_type": statement.get("statement_type"),
-        "author_label": statement.get("author_label"),
-        "system_number": statement.get("system_number"),
+        "name": statement["name"],
+        "statement_type": statement["statement_type"],
+        "author_label": statement["author_label"],
+        "system_number": statement["system_number"],
         "reference_names": statement.get("reference_names", []),
         "used_by_names": statement.get("used_by_names", []),
         "markdown_location": {
-            "start_line": statement.get("markdown_start_line"),
-            "end_line": statement.get("markdown_end_line"),
+            "start_line": statement["markdown_start_line"],
+            "end_line": statement["markdown_end_line"],
         },
     }
 
@@ -651,7 +649,7 @@ def retrieval_source_artifact(
     *,
     document_titles: dict[UUID, str],
     tool_call_id: str | None,
-) -> dict[str, Any]:
+) -> RetrievalSourceArtifact:
     return {
         "toolCallId": tool_call_id,
         "sources": [
@@ -668,7 +666,7 @@ def retrieval_artifact_source(
     item: RetrievalResult,
     *,
     document_title: str,
-) -> dict[str, Any]:
+) -> RetrievalArtifactSource:
     document_id = str(item.document_id)
     citation_id = _citation_id(document_id, item.chunk_id)
     return {

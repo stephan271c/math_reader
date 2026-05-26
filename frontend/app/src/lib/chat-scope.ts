@@ -128,6 +128,11 @@ export interface PendingSelection extends SelectionInput {
   debug_metrics?: SelectionDebugMetrics | null;
 }
 
+export interface SelectionDocumentTitleSource {
+  id: string;
+  title?: string | null;
+}
+
 export interface CurrentPdfPageContext {
   document_id: string;
   page_index: number;
@@ -177,6 +182,21 @@ export function formatSelectionPages(pages: SelectionPage[]): string {
   }
 
   return `pages ${pageNumbers.join(", ")}`;
+}
+
+export function selectionDocumentTitle(
+  selection: Pick<SelectionInput, "document_id" | "document_title">,
+  documents: SelectionDocumentTitleSource[] = [],
+): string {
+  const title = selection.document_title?.trim();
+  if (title) {
+    return title;
+  }
+
+  const projectTitle = documents
+    .find((document) => document.id === selection.document_id)
+    ?.title?.trim();
+  return projectTitle || selection.document_id;
 }
 
 export function parseDocumentIds(value: string): string[] {

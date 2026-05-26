@@ -871,6 +871,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           documentId,
           formattedSelections,
           textSegments,
+          viewerDocumentsRef.current[documentId]?.name,
         );
 
         if (!rawSelection) {

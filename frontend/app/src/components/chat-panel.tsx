@@ -29,6 +29,7 @@ import {
   buildRunContext,
   buildSubmitPayload,
   formatSelectionPages,
+  selectionDocumentTitle,
 } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
@@ -50,6 +51,7 @@ import {
   nextCitationDocumentIdsToLoad,
   type CitationTarget,
 } from "@/lib/chat-citations";
+import { MarkdownText } from "@/components/thread/markdown-text";
 
 const STREAM_STALL_MS = 500;
 
@@ -109,7 +111,7 @@ export function ChatPanel() {
   ] = useState<Record<string, CitationTarget[]>>({});
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
-  const { apiUrl, projectId } = useProject();
+  const { apiUrl, projectId, projectDocuments } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
   const {
     agentApiKey,
@@ -160,6 +162,9 @@ export function ChatPanel() {
           page_number: currentPdfPageNumber,
         }
       : null;
+  const pendingSelectionTitle = pendingSelection
+    ? selectionDocumentTitle(pendingSelection, projectDocuments)
+    : null;
 
   const statementCitationDocumentIdKey = useMemo(
     () => citationDocumentIdsKey(citationDocumentIdsFromMessages(messages)),
@@ -492,6 +497,7 @@ export function ChatPanel() {
                     message={message}
                     isLoading={isLoading}
                     canEdit={message.id === latestHumanMessageId}
+                    projectDocuments={projectDocuments}
                     onSubmitEdit={(content) => {
                       if (message.id) handleSubmitEdit(message.id, content);
                     }}
@@ -535,11 +541,16 @@ export function ChatPanel() {
                       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#2F6868]">
                         Pending selection
                       </p>
-                      <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">
-                        {pendingSelection.text}
-                      </p>
+                      <div className="mt-1 line-clamp-3 min-w-0 text-sm leading-6 text-slate-700">
+                        <MarkdownText
+                          suppressLinksAndImages
+                          className="text-sm leading-6 [&_blockquote]:my-1 [&_blockquote]:pl-3 [&_h1]:my-1 [&_h1]:text-base [&_h2]:my-1 [&_h2]:text-base [&_h3]:my-1 [&_h3]:text-base [&_h4]:my-1 [&_h4]:text-sm [&_li]:mt-0 [&_ol]:my-1 [&_ol]:ml-4 [&_p]:my-0 [&_p]:leading-6 [&_pre]:my-1 [&_table]:my-1 [&_ul]:my-1 [&_ul]:ml-4"
+                        >
+                          {pendingSelection.text}
+                        </MarkdownText>
+                      </div>
                       <p className="mt-2 break-words text-xs text-slate-500">
-                        Document {pendingSelection.document_id},{" "}
+                        {pendingSelectionTitle},{" "}
                         {formatSelectionPages(pendingSelection.pages)}. This
                         selection will be sent with your next message.
                       </p>

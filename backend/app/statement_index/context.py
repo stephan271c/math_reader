@@ -2,6 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.chat.agent.types import (
+    LineRegion,
+    PdfRegion,
+    StatementContextResult,
+    StatementMarkdownLocation,
+    StatementRelationshipResult,
+    StatementSearchResult,
+    StatementSearchSourceArtifact,
+    StatementSearchSourceTarget,
+)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
 
@@ -31,13 +41,13 @@ def _statement_page_indices(statement: StatementIndexRecord) -> list[int]:
     return statement.proof_page_indices
 
 
-def _statement_pdf_regions(statement: StatementIndexRecord) -> list[dict[str, Any]]:
+def _statement_pdf_regions(statement: StatementIndexRecord) -> list[PdfRegion]:
     if statement.pdf_regions:
         return statement.pdf_regions
     return statement.proof_pdf_regions
 
 
-def _statement_line_regions(statement: StatementIndexRecord) -> list[dict[str, Any]]:
+def _statement_line_regions(statement: StatementIndexRecord) -> list[LineRegion]:
     if statement.line_regions:
         return statement.line_regions
     return statement.proof_line_regions
@@ -82,9 +92,9 @@ def statement_context(
     document_title: str | None = None,
     matched_parts: list[str] | None = None,
     coverage: float | None = None,
-) -> dict[str, Any]:
+) -> StatementContextResult:
     display_name = statement_display_name(statement)
-    payload: dict[str, Any] = {
+    payload: StatementContextResult = {
         "document_id": str(statement.document_id),
         "document_title": document_title,
         "statement_index": statement.statement_index,
@@ -114,7 +124,9 @@ def _statement_citation_id(statement: StatementIndexRecord) -> str:
     return f"{statement.document_id}:statement:{statement.statement_index}"
 
 
-def _statement_relationship(statement: StatementIndexRecord) -> dict[str, Any]:
+def _statement_relationship(
+    statement: StatementIndexRecord,
+) -> StatementRelationshipResult:
     return {
         "document_id": str(statement.document_id),
         "statement_index": statement.statement_index,
@@ -132,7 +144,7 @@ def _markdown_location(
     end_line: int | None,
     start_offset: int | None,
     end_offset: int | None,
-) -> dict[str, int | None]:
+) -> StatementMarkdownLocation:
     return {
         "start_line": start_line,
         "end_line": end_line,
@@ -145,7 +157,9 @@ def _relationship_names(statements: list[StatementIndexRecord]) -> list[str]:
     return [statement_display_name(statement) for statement in statements]
 
 
-def statement_search_model_result(record: StatementSearchRecord) -> dict[str, Any]:
+def statement_search_model_result(
+    record: StatementSearchRecord,
+) -> StatementSearchResult:
     statement = record.statement
     return {
         "document_id": str(statement.document_id),
@@ -176,9 +190,9 @@ def _highlight_target(
     kind: str,
     label: str,
     page_indices: list[int],
-    line_regions: list[dict[str, Any]],
-    pdf_regions: list[dict[str, Any]],
-) -> dict[str, Any] | None:
+    line_regions: list[LineRegion],
+    pdf_regions: list[PdfRegion],
+) -> StatementSearchSourceTarget | None:
     if not page_indices and not line_regions and not pdf_regions:
         return None
     return {
@@ -194,7 +208,7 @@ def statement_search_source_artifact(
     record: StatementSearchRecord,
     *,
     tool_call_id: str | None,
-) -> dict[str, Any]:
+) -> StatementSearchSourceArtifact:
     statement = record.statement
     targets = [
         target

@@ -952,6 +952,10 @@ export type SelectionInput = {
      */
     document_id: string;
     /**
+     * Document Title
+     */
+    document_title?: string | null;
+    /**
      * Pages
      */
     pages: Array<SelectionPageInput>;
