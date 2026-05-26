@@ -43,16 +43,21 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectName, setProjectName] = useState("");
   const [projectSaving, setProjectSaving] = useState(false);
+  const [renamingProject, setRenamingProject] = useState(false);
+  const [projectRenameName, setProjectRenameName] = useState("");
+  const [projectRenameSaving, setProjectRenameSaving] = useState(false);
   const [retryingOcrIds, setRetryingOcrIds] = useState<Set<string>>(
     () => new Set(),
   );
   const projectNameInputRef = useRef<HTMLInputElement>(null);
+  const projectRenameInputRef = useRef<HTMLInputElement>(null);
   const [threadId, setThreadId] = useQueryState("threadId");
   const {
     apiUrl,
     projectId,
     setProjectId,
     createProject,
+    renameProject,
     projects,
     projectDocuments,
     loading,
@@ -101,14 +106,34 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       })),
     [threads],
   );
+  const activeProject = useMemo(
+    () => projects.find((project) => project.id === projectId) ?? null,
+    [projectId, projects],
+  );
 
   const showProjectCreateForm =
     creatingProject || (!loading && projects.length === 0);
+  const projectControlId =
+    showProjectCreateForm || renamingProject ? "projectName" : "projectId";
 
   useEffect(() => {
     if (!showProjectCreateForm) return;
     projectNameInputRef.current?.focus();
   }, [showProjectCreateForm]);
+
+  useEffect(() => {
+    if (!renamingProject) return;
+    if (!activeProject) {
+      setRenamingProject(false);
+      setProjectRenameName("");
+      return;
+    }
+    setProjectRenameName(activeProject.name);
+    window.requestAnimationFrame(() => {
+      projectRenameInputRef.current?.focus();
+      projectRenameInputRef.current?.select();
+    });
+  }, [activeProject, renamingProject]);
 
   const handleCreateProject = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -129,6 +154,39 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     } finally {
       setProjectSaving(false);
     }
+  };
+
+  const handleRenameProject = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = projectRenameName.trim();
+    if (
+      !activeProject ||
+      !name ||
+      name === activeProject.name ||
+      projectRenameSaving
+    ) {
+      return;
+    }
+
+    setProjectRenameSaving(true);
+    try {
+      await renameProject(activeProject.id, name);
+      setRenamingProject(false);
+      setProjectRenameName("");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Project rename failed.";
+      toast.error("Could not rename project", {
+        description: message,
+      });
+    } finally {
+      setProjectRenameSaving(false);
+    }
+  };
+
+  const cancelProjectRename = () => {
+    setProjectRenameName("");
+    setRenamingProject(false);
   };
 
   const handleRetryOcr = async (documentId: string) => {
@@ -265,7 +323,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
               <label
-                htmlFor="projectId"
+                htmlFor={projectControlId}
                 className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500"
               >
                 Current Project
@@ -276,6 +334,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                   onSubmit={handleCreateProject}
                 >
                   <Input
+                    id="projectName"
                     ref={projectNameInputRef}
                     value={projectName}
                     maxLength={255}
@@ -322,6 +381,59 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                     </Button>
                   )}
                 </form>
+              ) : renamingProject ? (
+                <form
+                  className="mt-2 flex items-center gap-2"
+                  onSubmit={handleRenameProject}
+                >
+                  <Input
+                    id="projectName"
+                    ref={projectRenameInputRef}
+                    value={projectRenameName}
+                    maxLength={255}
+                    placeholder="Project name"
+                    disabled={projectRenameSaving}
+                    onChange={(event) =>
+                      setProjectRenameName(event.target.value)
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape") {
+                        return;
+                      }
+                      event.preventDefault();
+                      cancelProjectRename();
+                    }}
+                    className="h-11 rounded-xl bg-white"
+                  />
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="h-11 w-11 shrink-0 bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
+                    disabled={
+                      !projectRenameName.trim() ||
+                      projectRenameName.trim() === activeProject?.name ||
+                      projectRenameSaving
+                    }
+                    title="Save project name"
+                  >
+                    {projectRenameSaving ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Check className="size-4" />
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-11 w-11 shrink-0"
+                    disabled={projectRenameSaving}
+                    onClick={cancelProjectRename}
+                    title="Cancel"
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </form>
               ) : (
                 <div className="mt-2 flex items-center gap-2">
                   <select
@@ -337,6 +449,21 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                       </option>
                     ))}
                   </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="h-11 w-11 shrink-0 rounded-xl bg-white"
+                    onClick={() => {
+                      if (!activeProject) return;
+                      setProjectRenameName(activeProject.name);
+                      setRenamingProject(true);
+                    }}
+                    disabled={loading || !activeProject}
+                    title="Rename project"
+                  >
+                    <SquarePen className="size-4" />
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"

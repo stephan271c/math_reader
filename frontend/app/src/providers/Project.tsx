@@ -19,6 +19,7 @@ import {
   createProject as createProjectRequest,
   listProjectDocuments,
   listProjects,
+  updateProjectName,
   type DocumentRead,
   type ProjectRead,
 } from "@/lib/backend-api";
@@ -42,6 +43,7 @@ interface ProjectContextType {
   projectDocuments: DocumentRead[];
   loading: boolean;
   createProject: (name: string) => Promise<ProjectRead>;
+  renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
 }
 
@@ -183,6 +185,25 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     [_setProjectId, apiUrl],
   );
 
+  const renameProject = useCallback(
+    async (targetProjectId: string, name: string): Promise<ProjectRead> => {
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        throw new Error("Project name is required.");
+      }
+      const project = await updateProjectName(
+        apiUrl,
+        targetProjectId,
+        trimmedName,
+      );
+      setProjects((current) =>
+        current.map((item) => (item.id === project.id ? project : item)),
+      );
+      return project;
+    },
+    [apiUrl],
+  );
+
   const refreshProjectDocuments = useCallback(
     (projectIdOverride?: string) => {
       const targetProjectId = projectIdOverride ?? projectId;
@@ -207,6 +228,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         projectDocuments,
         loading,
         createProject,
+        renameProject,
         refreshProjectDocuments,
       }}
     >

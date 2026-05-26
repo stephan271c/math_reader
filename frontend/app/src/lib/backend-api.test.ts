@@ -10,6 +10,7 @@ import {
   resolveDocumentSelection,
   retryDocumentOcr,
   saveAnnotatedDocumentPdf,
+  updateProjectName,
   uploadProjectDocument,
 } from "./backend-api";
 
@@ -48,6 +49,31 @@ async function captureCall(input: RequestInfo | URL): Promise<FetchCall> {
     url: request.url,
   };
 }
+
+test("updateProjectName sends project rename as JSON patch", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({ id: "project-1", name: "New Name" });
+  };
+
+  try {
+    const project = await updateProjectName(
+      "http://api.test",
+      "project-1",
+      "New Name",
+    );
+
+    assert.equal(project.name, "New Name");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "http://api.test/api/v1/projects/project-1");
+    assert.equal(calls[0].method, "PATCH");
+    assert.deepEqual(JSON.parse(calls[0].bodyText), { name: "New Name" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("uploadProjectDocument sends extraction settings in multipart payload", async () => {
   const calls: FetchCall[] = [];

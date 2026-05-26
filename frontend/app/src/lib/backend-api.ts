@@ -11,6 +11,7 @@ import {
   resolveDocumentSelection as resolveDocumentSelectionRequest,
   retryDocumentOcr as retryDocumentOcrRequest,
   saveAnnotatedDocumentPdf as saveAnnotatedDocumentPdfRequest,
+  updateProject as updateProjectRequest,
   uploadProjectDocument as uploadProjectDocumentRequest,
 } from "./api-client/sdk.gen";
 import type {
@@ -136,6 +137,21 @@ export async function createProject(
     createProjectRequest({
       baseUrl: apiUrl,
       body: { name },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function updateProjectName(
+  apiUrl: string,
+  projectId: string,
+  name: string,
+): Promise<ProjectRead> {
+  return withRequestError("Failed to update project", () =>
+    updateProjectRequest({
+      baseUrl: apiUrl,
+      body: { name },
+      path: { project_id: projectId },
       throwOnError: true,
     }),
   );
