@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     sql_echo: bool = False
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
+    embedding_query_prompt_name: str | None = "web_search_query"
     llm_model: str | None = None
     llm_api_key: str | None = None
     llm_provider: str | None = None

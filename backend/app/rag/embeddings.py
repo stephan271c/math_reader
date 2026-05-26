@@ -21,5 +21,16 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
 def embed_query(query: str) -> list[float]:
     model = _load_model()
-    embedding = model.encode(query, convert_to_numpy=True)
+    prompt_name = get_settings().embedding_query_prompt_name
+    prompt_name = prompt_name.strip() if prompt_name is not None else None
+    # Sentence Transformers prompt_name selects a model-bundled prompt. Custom
+    # free-form prompts use prompt= instead; Harrier recommends query-only prompts.
+    if prompt_name:
+        embedding = model.encode(
+            query,
+            prompt_name=prompt_name,
+            convert_to_numpy=True,
+        )
+    else:
+        embedding = model.encode(query, convert_to_numpy=True)
     return embedding.tolist()
