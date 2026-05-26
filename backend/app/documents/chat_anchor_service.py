@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import HTTPException, status
-
+from app.chat.exceptions import (
+    ChatMessageThreadMismatchError,
+    ChatThreadNotFoundForAnchorError,
+)
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import (
     require_basic_document,
@@ -25,10 +27,7 @@ class DocumentChatAnchorService:
     ) -> None:
         await require_basic_document(self.repository, document_id)
         if await self.repository.get_thread(thread_id) is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Chat thread not found.",
-            )
+            raise ChatThreadNotFoundForAnchorError()
         if message_id is not None and (
             await self.repository.get_thread_message(
                 thread_id=thread_id,
@@ -36,10 +35,7 @@ class DocumentChatAnchorService:
             )
             is None
         ):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Chat message does not belong to this thread.",
-            )
+            raise ChatMessageThreadMismatchError()
 
     async def create_anchor(
         self,

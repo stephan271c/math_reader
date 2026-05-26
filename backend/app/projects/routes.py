@@ -86,6 +86,13 @@ def _resolve_extraction_config(
         raise RequestValidationError(exc.errors()) from exc
 
 
+async def _require_project(repository: ProjectsRepository, project_id: UUID):
+    project = await repository.get(project_id)
+    if project is None:
+        raise ProjectNotFoundError()
+    return project
+
+
 async def _read_document_response(
     session: AsyncSession,
     document_id: UUID,
@@ -140,9 +147,7 @@ async def list_projects(
 async def get_project(
     project_id: UUID, session: AsyncSession = Depends(get_session)
 ) -> ProjectRead:
-    project = await ProjectsRepository(session).get(project_id)
-    if project is None:
-        raise ProjectNotFoundError()
+    project = await _require_project(ProjectsRepository(session), project_id)
     return ProjectRead.model_validate(project)
 
 
@@ -157,9 +162,7 @@ async def update_project(
     session: AsyncSession = Depends(get_session),
 ) -> ProjectRead:
     repository = ProjectsRepository(session)
-    project = await repository.get(project_id)
-    if project is None:
-        raise ProjectNotFoundError()
+    project = await _require_project(repository, project_id)
     try:
         project = await repository.update(project, name=payload.name)
         await session.commit()
@@ -179,9 +182,7 @@ async def list_project_documents(
     session: AsyncSession = Depends(get_session),
 ) -> list[DocumentRead]:
     repository = ProjectsRepository(session)
-    project = await repository.get(project_id)
-    if project is None:
-        raise ProjectNotFoundError()
+    await _require_project(repository, project_id)
     documents = await repository.list_documents(project_id)
     result: list[DocumentRead] = []
     for document in documents:
@@ -207,9 +208,7 @@ async def upload_project_document(
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
     repository = ProjectsRepository(session)
-    project = await repository.get(project_id)
-    if project is None:
-        raise ProjectNotFoundError()
+    await _require_project(repository, project_id)
 
     document = await DocumentIngestService(session).register_upload(
         project_id=project_id,
@@ -239,9 +238,7 @@ async def link_existing_documents(
     session: AsyncSession = Depends(get_session),
 ) -> list[DocumentRead]:
     repository = ProjectsRepository(session)
-    project = await repository.get(project_id)
-    if project is None:
-        raise ProjectNotFoundError()
+    await _require_project(repository, project_id)
 
     documents = await DocumentIngestService(session).link_existing_documents(
         project_id=project_id,
@@ -265,9 +262,7 @@ async def remove_project_document(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     projects = ProjectsRepository(session)
-    project = await projects.get(project_id)
-    if project is None:
-        raise ProjectNotFoundError()
+    await _require_project(projects, project_id)
     document = await DocumentsRepository(session).get_basic(document_id)
     if document is None:
         raise DocumentNotFoundError()

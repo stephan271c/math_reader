@@ -21,5 +21,9 @@ class ConflictError(AppError):
     status_code = int(HTTPStatus.CONFLICT)
 
 
+class UnprocessableEntityError(AppError):
+    status_code = int(HTTPStatus.UNPROCESSABLE_ENTITY)
+
+
 class ServiceUnavailableError(AppError):
     status_code = int(HTTPStatus.SERVICE_UNAVAILABLE)

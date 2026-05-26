@@ -1111,12 +1111,16 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
             json={**body, "thread_id": str(uuid4()), "message_id": None},
         )
         assert wrong_thread.status_code == 422
+        assert wrong_thread.json() == {"detail": "Chat thread not found."}
 
         wrong_message_thread = await client.post(
             f"/api/v1/documents/{document['id']}/chat-anchors",
             json={**body, "thread_id": other_thread["id"]},
         )
         assert wrong_message_thread.status_code == 422
+        assert wrong_message_thread.json() == {
+            "detail": "Chat message does not belong to this thread."
+        }
 
         delete = await client.delete(
             f"/api/v1/documents/{document['id']}/chat-anchors/{anchor['id']}"

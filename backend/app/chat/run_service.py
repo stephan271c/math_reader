@@ -5,11 +5,18 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException, Request, status
+from fastapi import Request
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import (
+    ChatCheckpointUnavailableError,
+    ChatTurnReplayUnavailableError,
+    InvalidChatEditError,
+    InvalidChatRerunError,
+    ThreadNotFoundError,
+)
 from app.chat.agent.generated_context import (
     GeneratedContextMessageDraft,
     build_turn_agent_messages,
@@ -160,9 +167,8 @@ class ChatRunService:
             message=assistant_message,
         )
         if human_message is None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Cannot rerun a response without a preceding user message.",
+            raise InvalidChatRerunError(
+                "Cannot rerun a response without a preceding user message."
             )
         assistant_id = UUID(str(assistant_message.id))
         replay = await self._prepare_replay(
@@ -279,10 +285,7 @@ class ChatRunService:
         turn_id = _message_turn_id(human_message)
         if turn_id is None:
             await self.session.close()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Cannot replay this turn because it was created before turn tracking was available.",
-            )
+            raise ChatTurnReplayUnavailableError()
 
         checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
         checkpoint_id = await checkpoint_history.checkpoint_before_turn(
@@ -291,10 +294,7 @@ class ChatRunService:
         )
         if checkpoint_id is None:
             await self.session.close()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=missing_checkpoint_detail,
-            )
+            raise ChatCheckpointUnavailableError(missing_checkpoint_detail)
 
         human_message_id = UUID(str(human_message.id))
         is_initial_turn = (
@@ -333,20 +333,14 @@ class ChatRunService:
 async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThread:
     thread = await repository.get_thread_basic(thread_id)
     if thread is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Thread not found.",
-        )
+        raise ThreadNotFoundError()
     return thread
 
 
 async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedThread:
     thread = await repository.get_thread_basic(thread_id)
     if thread is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Thread not found.",
-        )
+        raise ThreadNotFoundError()
     return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
 
 
@@ -384,15 +378,9 @@ def _require_latest_assistant_message(
     message_id: UUID,
 ) -> ChatMessage:
     if message is None or UUID(str(message.id)) != message_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Only the latest assistant response can be rerun.",
-        )
+        raise InvalidChatRerunError("Only the latest assistant response can be rerun.")
     if message.role != ChatMessageRole.ai:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The target message is not an assistant response.",
-        )
+        raise InvalidChatRerunError("The target message is not an assistant response.")
     return message
 
 
@@ -402,13 +390,7 @@ def _require_latest_human_message(
     message_id: UUID,
 ) -> ChatMessage:
     if target is None or target.role != ChatMessageRole.human:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The target message is not a user message.",
-        )
+        raise InvalidChatEditError("The target message is not a user message.")
     if latest_human is None or UUID(str(latest_human.id)) != message_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Only the latest user message can be edited.",
-        )
+        raise InvalidChatEditError("Only the latest user message can be edited.")
     return target

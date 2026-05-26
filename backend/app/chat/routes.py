@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ThreadNotFoundError
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.run_service import (
@@ -26,6 +27,7 @@ from app.chat.schemas import (
 )
 from app.chat.streaming import stream_chat_response, stream_headers
 from app.chat.turn_locks import get_thread_turn_lock_manager
+from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 
 router = APIRouter()
@@ -96,10 +98,7 @@ async def delete_project_chat_thread(
     repository = ChatRepository(session)
     thread = await repository.get_thread_basic(thread_id)
     if thread is None or UUID(str(thread.project_id)) != project_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Thread not found.",
-        )
+        raise ThreadNotFoundError()
     turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
     try:
         await repository.delete_thread(thread)
@@ -252,10 +251,7 @@ async def edit_chat_message(
 async def _require_project(session: AsyncSession, project_id: UUID):
     project = await ProjectsRepository(session).get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found.",
-        )
+        raise ProjectNotFoundError()
     return project
 
 

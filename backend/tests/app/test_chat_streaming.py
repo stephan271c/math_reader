@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -14,9 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatTurnConflictError
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.turn_locks import ThreadTurnLockManager
 from app.documents.models import DocumentChatAnchor
 
 from chat_streaming_helpers import (
@@ -50,6 +53,24 @@ class _BlockingAgent:
         self.started.set()
         await self.release.wait()
         yield _message_stream_part("Released")
+
+
+async def test_thread_turn_lock_manager_raises_typed_conflict_for_busy_thread() -> None:
+    manager = ThreadTurnLockManager()
+    thread_id = uuid4()
+    turn_lock = await manager.acquire(thread_id)
+
+    try:
+        with pytest.raises(ChatTurnConflictError) as exc_info:
+            await manager.acquire(thread_id)
+    finally:
+        await turn_lock.release()
+
+    assert exc_info.value.status_code == 409
+    assert (
+        exc_info.value.detail
+        == "Thread is busy. Wait for the active chat turn to finish."
+    )
 
 
 async def _start_blocking_stream(

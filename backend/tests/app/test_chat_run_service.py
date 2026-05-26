@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,6 +18,12 @@ from app.chat.agent.generated_context import (
     build_turn_generated_context,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import (
+    ChatCheckpointUnavailableError,
+    ChatTurnReplayUnavailableError,
+    InvalidChatEditError,
+    InvalidChatRerunError,
+)
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.run_service import ChatRunService
@@ -1480,7 +1486,7 @@ async def test_prepare_rerun_rejects_non_latest_assistant_response(
     )
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(InvalidChatRerunError) as exc_info:
             await ChatRunService(session, _service_request()).prepare_rerun(
                 thread_id=thread_id,
                 assistant_message_id=message_ids[1],
@@ -1507,7 +1513,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
     )
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(InvalidChatEditError) as exc_info:
             await ChatRunService(session, _service_request()).prepare_edit(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
@@ -1517,7 +1523,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
     assert "not a user message" in exc_info.value.detail
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(InvalidChatEditError) as exc_info:
             await ChatRunService(session, _service_request()).prepare_edit(
                 thread_id=thread_id,
                 human_message_id=message_ids[0],
@@ -1695,7 +1701,7 @@ async def test_prepare_rerun_rejects_missing_checkpoint_history(
     checkpoint_history = _FakeCheckpointHistory(before_human_checkpoint_id=None)
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ChatCheckpointUnavailableError) as exc_info:
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
@@ -1732,7 +1738,7 @@ async def test_prepare_rerun_rejects_legacy_message_without_turn_id(
     checkpoint_history = _FakeCheckpointHistory()
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ChatTurnReplayUnavailableError) as exc_info:
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
@@ -1998,7 +2004,7 @@ async def test_prepare_edit_rejects_missing_checkpoint_history(
     checkpoint_history = _FakeCheckpointHistory(before_human_checkpoint_id=None)
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ChatCheckpointUnavailableError) as exc_info:
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
@@ -2035,7 +2041,7 @@ async def test_prepare_edit_rejects_legacy_message_without_turn_id(
     checkpoint_history = _FakeCheckpointHistory()
 
     async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ChatTurnReplayUnavailableError) as exc_info:
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),

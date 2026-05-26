@@ -4,7 +4,9 @@ import asyncio
 from dataclasses import dataclass
 from uuid import UUID
 
-from fastapi import HTTPException, Request, status
+from fastapi import Request
+
+from app.chat.exceptions import ChatTurnConflictError
 
 
 @dataclass(slots=True)
@@ -33,10 +35,7 @@ class ThreadTurnLockManager:
                 lock = asyncio.Lock()
                 self._locks[thread_id] = lock
             if lock.locked():
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Thread is busy. Wait for the active chat turn to finish.",
-                )
+                raise ChatTurnConflictError()
             await lock.acquire()
             return ThreadTurnLock(manager=self, thread_id=thread_id, lock=lock)
 
