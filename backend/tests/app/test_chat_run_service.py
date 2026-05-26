@@ -1379,25 +1379,23 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
     )
 
     async with session_factory() as session:
-        session.add(
-            ChatMessage(
-                thread_id=thread_id,
-                role=ChatMessageRole.context,
-                content="<project_document_changed>legacy</project_document_changed>",
-                metadata_json={
-                    "generated_context": True,
-                    "context_event": "project_document_changed",
-                    "human_message_id": str(uuid4()),
-                    "project_document": {
-                        "id": str(document_id),
-                        "title": "Scoped document with OCR",
-                        "status": "ocr_ready",
-                        "has_ocr": True,
-                        "is_current": False,
-                    },
+        await ChatRepository(session).create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.context,
+            content="<project_document_changed>legacy</project_document_changed>",
+            metadata_json={
+                "generated_context": True,
+                "context_event": "project_document_changed",
+                "human_message_id": str(uuid4()),
+                "project_document": {
+                    "id": str(document_id),
+                    "title": "Scoped document with OCR",
+                    "status": "ocr_ready",
+                    "has_ocr": True,
+                    "is_current": False,
                 },
-                turn_id=uuid4(),
-            )
+            },
+            turn_id=uuid4(),
         )
         await session.commit()
 

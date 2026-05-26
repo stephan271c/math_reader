@@ -23,6 +23,7 @@ from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.runtime import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.run_service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
@@ -32,6 +33,7 @@ from app.chat.streaming import (
     _persist_assistant_message,
     _step_events_from_updates,
 )
+from app.documents.models import DocumentChatAnchor
 
 
 def _ui_chunks(body: str) -> list[dict | str]:
@@ -262,6 +264,36 @@ async def test_concurrent_new_run_on_same_thread_returns_thread_busy(
         )
 
 
+async def test_project_chat_thread_delete_returns_busy_for_active_stream(
+    client, app
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Busy delete"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    agent, task = await _start_blocking_stream(client, app, thread["id"])
+
+    try:
+        busy = await client.delete(
+            f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
+        )
+        assert busy.status_code == 409
+        assert "busy" in busy.json()["detail"]
+    finally:
+        await _finish_blocking_stream(
+            client,
+            app,
+            thread_id=thread["id"],
+            agent=agent,
+            task=task,
+        )
+
+    threads = (
+        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
+    ).json()
+    assert [item["id"] for item in threads] == [thread["id"]]
+
+
 async def test_concurrent_rerun_on_same_thread_returns_thread_busy(client, app) -> None:
     model = _CountingStreamingChatModel()
     _install_test_pdf_chat_agent(app, model=model)
@@ -359,6 +391,96 @@ async def test_chat_thread_title_is_required_and_not_blank(client) -> None:
 
     assert missing.status_code == 422
     assert blank.status_code == 422
+
+
+async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Delete"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    thread = await _create_chat_thread(
+        client,
+        project["id"],
+        title="Delete me",
+    )
+    message_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                id=message_id,
+                thread_id=UUID(thread["id"]),
+                role=ChatMessageRole.human,
+                content="Explain this selection",
+            )
+        )
+        await session.commit()
+
+    anchor_response = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={
+            "thread_id": thread["id"],
+            "message_id": str(message_id),
+            "selected_text": "selected text",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ],
+            "source_offsets": {"start": 0, "end": 13},
+            "sentence_indices": [0],
+        },
+    )
+    assert anchor_response.status_code == 201
+    anchor = anchor_response.json()
+
+    delete_response = await client.delete(
+        f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
+    )
+    assert delete_response.status_code == 204
+
+    threads = (
+        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
+    ).json()
+    assert threads == []
+    messages_response = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/messages"
+    )
+    assert messages_response.status_code == 404
+    anchors_response = await client.get(
+        f"/api/v1/documents/{document['id']}/chat-anchors"
+    )
+    assert anchors_response.json() == []
+    async with session_factory() as session:
+        assert await session.get(ChatMessage, message_id) is None
+        assert await session.get(DocumentChatAnchor, UUID(anchor["id"])) is None
+
+
+async def test_project_chat_thread_delete_requires_matching_project(client) -> None:
+    first_project = (
+        await client.post("/api/v1/projects", json={"name": "Delete P1"})
+    ).json()
+    second_project = (
+        await client.post("/api/v1/projects", json={"name": "Delete P2"})
+    ).json()
+    thread = await _create_chat_thread(client, first_project["id"], title="Keep me")
+
+    wrong_project_response = await client.delete(
+        f"/api/v1/projects/{second_project['id']}/chat/threads/{thread['id']}"
+    )
+    assert wrong_project_response.status_code == 404
+
+    threads = (
+        await client.get(f"/api/v1/projects/{first_project['id']}/chat/threads")
+    ).json()
+    assert [item["id"] for item in threads] == [thread["id"]]
 
 
 async def test_active_selection_payload_reaches_agent_context(client, app) -> None:

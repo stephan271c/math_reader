@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Index, Uuid, event
+from sqlalchemy import Boolean, Enum, ForeignKey, Index, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -11,6 +10,7 @@ from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.chat.enums import ChatMessageRole
 
 if TYPE_CHECKING:
+    from app.documents.models import DocumentChatAnchor
     from app.projects.models import Project
 
 
@@ -33,6 +33,10 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="thread",
         cascade="all, delete-orphan",
         order_by="ChatMessage.created_at",
+    )
+    chat_anchors: Mapped[list["DocumentChatAnchor"]] = relationship(
+        "DocumentChatAnchor",
+        cascade="all, delete-orphan",
     )
 
 
@@ -79,42 +83,3 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     thread: Mapped["ChatThread"] = relationship(back_populates="messages")
-
-
-def _generated_context_fields_from_metadata(
-    metadata_json: dict[str, Any] | None,
-) -> tuple[bool, str | None, UUID | None]:
-    if (
-        not isinstance(metadata_json, dict)
-        or metadata_json.get("generated_context") is not True
-    ):
-        return False, None, None
-
-    event_name = metadata_json.get("context_event")
-    human_message_id = metadata_json.get("human_message_id")
-    parsed_human_message_id: UUID | None = None
-    if isinstance(human_message_id, str):
-        try:
-            parsed_human_message_id = UUID(human_message_id)
-        except ValueError:
-            parsed_human_message_id = None
-    return (
-        True,
-        event_name if isinstance(event_name, str) else None,
-        parsed_human_message_id,
-    )
-
-
-@event.listens_for(ChatMessage, "before_insert")
-@event.listens_for(ChatMessage, "before_update")
-def _sync_generated_context_columns(
-    mapper: object,
-    connection: object,
-    target: ChatMessage,
-) -> None:
-    del mapper, connection
-    (
-        target.is_generated_context,
-        target.context_event,
-        target.context_human_message_id,
-    ) = _generated_context_fields_from_metadata(target.metadata_json)

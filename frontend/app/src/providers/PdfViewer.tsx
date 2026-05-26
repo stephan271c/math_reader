@@ -28,6 +28,7 @@ import {
   type DocumentChatAnchorRead,
   type DocumentRead,
 } from "@/lib/backend-api";
+import { removeChatAnchorsForThreadFromCache } from "@/lib/chat-anchor-cache";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { isDocumentRetryableFailure } from "@/lib/document-status";
 import {
@@ -166,6 +167,7 @@ interface PdfViewerContextType {
   isReady: boolean;
   onViewerReady: (registry: PluginRegistry) => void;
   refreshDocumentChatAnchors: (documentId: string) => Promise<void>;
+  removeChatAnchorsForThread: (threadId: string) => void;
   openDocument: (document: DocumentRead) => Promise<void>;
   openLocalDocument: (file: File) => Promise<string | null>;
   retryUpload: (viewerDocumentId: string) => void;
@@ -747,6 +749,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     },
     [apiUrl],
   );
+
+  const removeChatAnchorsForThread = useCallback((threadId: string) => {
+    setChatAnchorsByDocument((current) =>
+      removeChatAnchorsForThreadFromCache(current, threadId),
+    );
+  }, []);
 
   const syncFromManager = useCallback(() => {
     const docManager = docManagerRef.current;
@@ -1728,6 +1736,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       isReady,
       onViewerReady,
       refreshDocumentChatAnchors,
+      removeChatAnchorsForThread,
       openDocument,
       openLocalDocument,
       retryUpload,
@@ -1757,6 +1766,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       openDocument,
       openLocalDocument,
       refreshDocumentChatAnchors,
+      removeChatAnchorsForThread,
       retryUpload,
       resolveDocumentId,
       setDocumentCurrentPage,

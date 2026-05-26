@@ -1848,6 +1848,40 @@ export type CreateProjectChatThreadResponses = {
 
 export type CreateProjectChatThreadResponse = CreateProjectChatThreadResponses[keyof CreateProjectChatThreadResponses];
 
+export type DeleteProjectChatThreadData = {
+    body?: never;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{project_id}/chat/threads/{thread_id}';
+};
+
+export type DeleteProjectChatThreadErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteProjectChatThreadError = DeleteProjectChatThreadErrors[keyof DeleteProjectChatThreadErrors];
+
+export type DeleteProjectChatThreadResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteProjectChatThreadResponse = DeleteProjectChatThreadResponses[keyof DeleteProjectChatThreadResponses];
+
 export type ListProjectDocumentsData = {
     body?: never;
     path: {

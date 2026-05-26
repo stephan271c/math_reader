@@ -81,6 +81,33 @@ async def create_project_chat_thread(
     return _serialize_thread(thread, preview=thread.title)
 
 
+@router.delete(
+    "/projects/{project_id}/chat/threads/{thread_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteProjectChatThread",
+)
+async def delete_project_chat_thread(
+    project_id: UUID,
+    thread_id: UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    await _require_project(session, project_id)
+    repository = ChatRepository(session)
+    thread = await repository.get_thread_basic(thread_id)
+    if thread is None or UUID(str(thread.project_id)) != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Thread not found.",
+        )
+    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
+    try:
+        await repository.delete_thread(thread)
+        await session.commit()
+    finally:
+        await asyncio.shield(turn_lock.release())
+
+
 @router.get(
     "/chat/threads/{thread_id}",
     response_model=ChatThreadRead,

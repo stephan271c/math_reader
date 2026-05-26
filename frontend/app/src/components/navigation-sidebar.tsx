@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   SquarePen,
+  Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -21,10 +22,20 @@ import { Button } from "@/components/ui/button";
 import { DocumentUpload } from "@/components/document-upload";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useProject } from "@/providers/Project";
 import { useThreads } from "@/providers/Thread";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { retryDocumentOcr } from "@/lib/backend-api";
+import { deleteProjectChatThreadForApi } from "@/lib/chat-api";
 import {
   documentStatusLabel,
   documentStatusLabelForDocument,
@@ -52,6 +63,11 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const projectRenameInputRef = useRef<HTMLInputElement>(null);
   const [threadId, setThreadId] = useQueryState("threadId");
+  const [threadPendingDelete, setThreadPendingDelete] = useState<{
+    id: string;
+    preview: string;
+  } | null>(null);
+  const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
   const {
     apiUrl,
     projectId,
@@ -74,6 +90,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     closeDocument,
     isReady,
     resolveDocumentId,
+    removeChatAnchorsForThread,
   } = usePdfViewer();
   const extractionSettings = useExtractionSettings();
 
@@ -214,6 +231,36 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     }
   };
 
+  const handleDeleteThread = async () => {
+    if (!threadPendingDelete || deletingThreadId) return;
+    const target = threadPendingDelete;
+
+    setDeletingThreadId(target.id);
+    try {
+      await deleteProjectChatThreadForApi(apiUrl, projectId, target.id);
+      setThreads((current) =>
+        current.filter((thread) => thread.id !== target.id),
+      );
+      removeChatAnchorsForThread(target.id);
+      if (threadId === target.id) {
+        await setThreadId(null);
+      }
+      setThreadPendingDelete(null);
+      toast.success("Thread deleted", {
+        description: "The thread and its messages were removed.",
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Thread deletion failed.";
+      toast.error("Could not delete thread", {
+        description: message,
+      });
+      getThreads().then(setThreads).catch(console.error);
+    } finally {
+      setDeletingThreadId(null);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
       {mode === "threads" ? (
@@ -264,21 +311,23 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               )}
 
               {threadItems.map((thread) => (
-                <button
+                <div
                   key={thread.id}
-                  type="button"
-                  onClick={() => {
-                    setThreadId(thread.id);
-                    props.onNavigate?.();
-                  }}
                   className={cn(
-                    "rounded-2xl border px-4 py-3 text-left transition-colors",
+                    "flex items-start gap-2 rounded-2xl border px-4 py-3 text-left transition-colors",
                     thread.id === threadId
                       ? "border-[#2F6868] bg-[#2F6868]/8"
                       : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50",
                   )}
                 >
-                  <div className="flex items-start gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThreadId(thread.id);
+                      props.onNavigate?.();
+                    }}
+                    className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                  >
                     <div className="mt-0.5 rounded-xl bg-slate-100 p-2 text-slate-600">
                       <MessageSquareText className="size-4" />
                     </div>
@@ -290,8 +339,24 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         Thread {thread.id.slice(0, 8)}
                       </p>
                     </div>
-                  </div>
-                </button>
+                  </button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    title="Delete thread"
+                    aria-label={`Delete thread ${thread.preview}`}
+                    disabled={deletingThreadId === thread.id}
+                    onClick={() => setThreadPendingDelete(thread)}
+                  >
+                    {deletingThreadId === thread.id ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="size-4" />
+                    )}
+                  </Button>
+                </div>
               ))}
             </div>
           </div>
@@ -713,6 +778,41 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
           </div>
         </>
       )}
+      <Dialog
+        open={threadPendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingThreadId) {
+            setThreadPendingDelete(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete thread?</DialogTitle>
+            <DialogDescription>
+              This will permanently delete "{threadPendingDelete?.preview}" and
+              its messages.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline" disabled={deletingThreadId !== null}>
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={deletingThreadId !== null}
+              onClick={handleDeleteThread}
+            >
+              {deletingThreadId !== null && (
+                <Loader2 className="size-4 animate-spin" />
+              )}
+              Delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

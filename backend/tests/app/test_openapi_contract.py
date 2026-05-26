@@ -63,6 +63,10 @@ def test_openapi_uses_stable_operation_ids(app) -> None:
             "post",
             "/api/v1/projects/{project_id}/chat/threads",
         ): "createProjectChatThread",
+        (
+            "delete",
+            "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
+        ): "deleteProjectChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
         ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",

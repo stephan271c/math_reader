@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   createProjectChatThreadForApi,
+  deleteProjectChatThreadForApi,
   editChatMessage,
   listChatThreadMessagesForApi,
   readChatSse,
@@ -13,6 +14,7 @@ import {
 
 type FetchCall = {
   body: unknown;
+  method: string;
   url: string;
 };
 
@@ -37,6 +39,7 @@ async function captureJsonCall(
   const text = await request.clone().text();
   return {
     url: request.url,
+    method: request.method,
     body: text ? JSON.parse(text) : undefined,
   };
 }
@@ -320,6 +323,32 @@ test("createProjectChatThreadForApi creates thread without document scope", asyn
       "http://api.test/api/v1/projects/project-1/chat/threads",
     );
     assert.deepEqual(calls[0].body, { title: "First question" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("deleteProjectChatThreadForApi deletes a project scoped thread", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: FetchCall[] = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push(await captureJsonCall(input, init));
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    await deleteProjectChatThreadForApi(
+      "http://api.test",
+      "project-1",
+      "thread-1",
+    );
+
+    assert.equal(calls[0].method, "DELETE");
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/projects/project-1/chat/threads/thread-1",
+    );
+    assert.equal(calls[0].body, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

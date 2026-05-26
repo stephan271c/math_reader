@@ -1,5 +1,6 @@
 import {
   createProjectChatThread,
+  deleteProjectChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
 } from "./api-client/sdk.gen";
@@ -227,6 +228,22 @@ export async function createProjectChatThreadForApi(
     });
   } catch (error) {
     throw asError(error, "Failed to create thread");
+  }
+}
+
+export async function deleteProjectChatThreadForApi(
+  apiUrl: string,
+  projectId: string,
+  threadId: string,
+): Promise<void> {
+  try {
+    await deleteProjectChatThread({
+      baseUrl: apiUrl,
+      path: { project_id: projectId, thread_id: threadId },
+      throwOnError: true,
+    });
+  } catch (error) {
+    throw asError(error, "Failed to delete thread");
   }
 }
 

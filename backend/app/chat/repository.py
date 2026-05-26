@@ -103,6 +103,10 @@ class ChatRepository:
         await self.session.refresh(thread)
         return thread
 
+    async def delete_thread(self, thread: ChatThread) -> None:
+        await self.session.delete(thread)
+        await self.session.flush()
+
     async def list_messages(self, thread_id: UUID) -> list[ChatMessage]:
         result = await self.session.scalars(
             select(ChatMessage)
