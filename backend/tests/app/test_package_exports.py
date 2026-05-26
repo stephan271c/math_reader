@@ -84,7 +84,7 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
         "app.rag.retrieval": {"RetrievalResult", "RetrievalService"},
     }
     expected_exceptions = {
-        "app.ingestion.ingest": {"DocumentOcrEnqueueError"},
+        "app.ingestion.exceptions": {"DocumentOcrEnqueueError"},
         "app.ingestion.runtime": {"OcrRuntimeError"},
     }
     expected_functions = {

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +13,7 @@ from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_read_document
 from app.documents.schemas import DocumentRead
 from app.documents.serialization import serialize_document, serialize_documents
-from app.ingestion.ingest import DocumentIngestService, DocumentOcrEnqueueError
+from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
     resolve_extraction_pipeline_config,
@@ -66,26 +66,10 @@ async def retry_document_ocr(
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
 
-    try:
-        document = await DocumentIngestService(session).retry_ocr(
-            document_id,
-            extraction_config=resolved_extraction_config,
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found.",
-        ) from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document PDF not found.",
-        ) from exc
-    except DocumentOcrEnqueueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+    document = await DocumentIngestService(session).retry_ocr(
+        document_id,
+        extraction_config=resolved_extraction_config,
+    )
 
     project_ids = await DocumentsRepository(session).list_project_ids(document.id)
     return serialize_document(document, project_ids)

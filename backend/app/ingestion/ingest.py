@@ -10,24 +10,17 @@ from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.documents.models import Document
 from app.documents.enums import DocumentStatus
+from app.documents.exceptions import DocumentNotFoundError, DocumentPdfNotFoundError
+from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
-from app.projects.repository import ProjectsRepository
+from app.ingestion.exceptions import DocumentOcrEnqueueError
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.tasks import enqueue_document_ocr
+from app.projects.repository import ProjectsRepository
 
 
 logger = logging.getLogger(__name__)
-
-
-class DocumentOcrEnqueueError(RuntimeError):
-    def __init__(self, document_id: UUID) -> None:
-        super().__init__(
-            f"Document {document_id} was saved, but OCR could not be queued. "
-            "Check that Redis and the Celery OCR worker are running."
-        )
-        self.document_id = document_id
 
 
 class DocumentIngestService:
@@ -107,9 +100,9 @@ class DocumentIngestService:
     ) -> Document:
         document = await self.documents.get_for_pdf_read(document_id)
         if document is None:
-            raise ValueError("Document not found.")
+            raise DocumentNotFoundError()
         if document.artifact is None or document.artifact.source_pdf is None:
-            raise FileNotFoundError("Document PDF not found.")
+            raise DocumentPdfNotFoundError()
 
         document = await self.documents.update_status(
             document_id, DocumentStatus.ocr_pending
@@ -129,7 +122,7 @@ class DocumentIngestService:
                 for document_id in document_ids
                 if document_id not in found_ids
             ]
-            raise ValueError(f"Unknown document ids: {', '.join(missing)}")
+            raise DocumentNotFoundError(f"Unknown document ids: {', '.join(missing)}")
 
         await self.projects.add_documents(project_id, document_ids)
         await self.session.commit()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -10,14 +10,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.core.config import get_settings
+from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repository import DocumentsRepository
 from app.documents.schemas import DocumentRead
 from app.documents.serialization import serialize_document
+from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
     ResolvedExtractionPipelineConfig,
     resolve_extraction_pipeline_config,
 )
+from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 from app.projects.schemas import (
     LinkExistingDocumentsRequest,
@@ -25,7 +28,6 @@ from app.projects.schemas import (
     ProjectRead,
     ProjectUpdate,
 )
-from app.ingestion.ingest import DocumentIngestService
 
 router = APIRouter()
 
@@ -91,9 +93,7 @@ async def _read_document_response(
     documents = DocumentsRepository(session)
     document = await documents.get_for_read(document_id)
     if document is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
-        )
+        raise DocumentNotFoundError()
     return serialize_document(document)
 
 
@@ -110,12 +110,9 @@ async def create_project(
     try:
         project = await ProjectsRepository(session).create(name=payload.name)
         await session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A project with this name already exists.",
-        )
+        raise ProjectNameConflictError() from exc
     return ProjectRead.model_validate(project)
 
 
@@ -145,9 +142,7 @@ async def get_project(
 ) -> ProjectRead:
     project = await ProjectsRepository(session).get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
-        )
+        raise ProjectNotFoundError()
     return ProjectRead.model_validate(project)
 
 
@@ -164,18 +159,13 @@ async def update_project(
     repository = ProjectsRepository(session)
     project = await repository.get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
-        )
+        raise ProjectNotFoundError()
     try:
         project = await repository.update(project, name=payload.name)
         await session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A project with this name already exists.",
-        )
+        raise ProjectNameConflictError() from exc
     return ProjectRead.model_validate(project)
 
 
@@ -191,9 +181,7 @@ async def list_project_documents(
     repository = ProjectsRepository(session)
     project = await repository.get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
-        )
+        raise ProjectNotFoundError()
     documents = await repository.list_documents(project_id)
     result: list[DocumentRead] = []
     for document in documents:
@@ -221,9 +209,7 @@ async def upload_project_document(
     repository = ProjectsRepository(session)
     project = await repository.get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
-        )
+        raise ProjectNotFoundError()
 
     document = await DocumentIngestService(session).register_upload(
         project_id=project_id,
@@ -255,19 +241,12 @@ async def link_existing_documents(
     repository = ProjectsRepository(session)
     project = await repository.get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
-        )
+        raise ProjectNotFoundError()
 
-    try:
-        documents = await DocumentIngestService(session).link_existing_documents(
-            project_id=project_id,
-            document_ids=payload.document_ids,
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
+    documents = await DocumentIngestService(session).link_existing_documents(
+        project_id=project_id,
+        document_ids=payload.document_ids,
+    )
 
     serialized: list[DocumentRead] = []
     for document in documents:
@@ -288,13 +267,9 @@ async def remove_project_document(
     projects = ProjectsRepository(session)
     project = await projects.get(project_id)
     if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found."
-        )
+        raise ProjectNotFoundError()
     document = await DocumentsRepository(session).get_basic(document_id)
     if document is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found."
-        )
+        raise DocumentNotFoundError()
     await projects.remove_document(project_id, document_id)
     await session.commit()

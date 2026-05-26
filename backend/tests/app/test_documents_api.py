@@ -625,6 +625,13 @@ async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
     assert response.json()["detail"] == "Document PDF not found."
 
 
+async def test_retry_document_ocr_returns_404_when_document_is_missing(client) -> None:
+    response = await client.post(f"/api/v1/documents/{uuid4()}/ocr/retry")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Document not found."
+
+
 async def test_list_document_statement_catalog_returns_lightweight_items(
     client,
     session_factory,
