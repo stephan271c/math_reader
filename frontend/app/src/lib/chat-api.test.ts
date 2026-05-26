@@ -11,6 +11,7 @@ import {
   streamChatRun,
   type ChatUiMessageStream,
 } from "./chat-api";
+import { ApiError } from "./api-errors";
 
 type FetchCall = {
   body: unknown;
@@ -116,7 +117,10 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
     );
     const finalPart = final?.parts.at(-1);
     assert.equal(finalPart?.type, "text");
-    assert.equal(finalPart?.type === "text" ? finalPart.text : "", "Hello stream");
+    assert.equal(
+      finalPart?.type === "text" ? finalPart.text : "",
+      "Hello stream",
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -250,11 +254,16 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
     );
 
   try {
-    const messages = await listChatThreadMessagesForApi("http://api.test", "t1");
+    const messages = await listChatThreadMessagesForApi(
+      "http://api.test",
+      "t1",
+    );
 
     assert.equal(messages[0].role, "user");
     assert.equal(messages[0].metadata?.selection?.text, "Selected text");
-    assert.deepEqual(messages[0].parts, [{ type: "text", text: "Explain this" }]);
+    assert.deepEqual(messages[0].parts, [
+      { type: "text", text: "Explain this" },
+    ]);
     assert.equal(messages[1].role, "assistant");
     assert.equal(
       messages[1].metadata?.citation_context?.current_pdf_document_id,
@@ -359,7 +368,10 @@ test("streamChatRun posts optional client human message id", async () => {
   const calls: FetchCall[] = [];
   globalThis.fetch = async (input, init) => {
     calls.push(await captureJsonCall(input, init));
-    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
+    return uiStream([
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ]);
   };
 
   try {
@@ -372,7 +384,9 @@ test("streamChatRun posts optional client human message id", async () => {
         "human-1",
       ),
     );
-    await drain(await streamChatRun("http://api.test", "thread-1", "No id", context));
+    await drain(
+      await streamChatRun("http://api.test", "thread-1", "No id", context),
+    );
 
     assert.deepEqual(calls[0].body, {
       message: "With id",
@@ -409,7 +423,10 @@ test("streamChatRun posts selection debug metrics with user selection", async ()
   const calls: FetchCall[] = [];
   globalThis.fetch = async (input, init) => {
     calls.push(await captureJsonCall(input, init));
-    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
+    return uiStream([
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ]);
   };
 
   try {
@@ -458,7 +475,10 @@ test("rerunChatMessage posts rewritten run settings without selection", async ()
   const calls: FetchCall[] = [];
   globalThis.fetch = async (input, init) => {
     calls.push(await captureJsonCall(input, init));
-    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
+    return uiStream([
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ]);
   };
 
   try {
@@ -505,23 +525,32 @@ test("editChatMessage posts edited text and rewritten run settings", async () =>
   const calls: FetchCall[] = [];
   globalThis.fetch = async (input, init) => {
     calls.push(await captureJsonCall(input, init));
-    return uiStream(["data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n", "data: [DONE]\n\n"]);
+    return uiStream([
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ]);
   };
 
   try {
     await drain(
-      await editChatMessage("http://api.test", "thread-1", "human-1", "Edited", {
-        project_id: "project-1",
-        selection: null,
-        currentPdfName: "Active Paper.pdf",
-        currentPdfDocumentId: null,
-        currentPdfPage: null,
-        agentModel: null,
-        agentApiKey: null,
-        agentProvider: null,
-        agentBaseUrl: null,
-        agentReasoningEffort: null,
-      }),
+      await editChatMessage(
+        "http://api.test",
+        "thread-1",
+        "human-1",
+        "Edited",
+        {
+          project_id: "project-1",
+          selection: null,
+          currentPdfName: "Active Paper.pdf",
+          currentPdfDocumentId: null,
+          currentPdfPage: null,
+          agentModel: null,
+          agentApiKey: null,
+          agentProvider: null,
+          agentBaseUrl: null,
+          agentReasoningEffort: null,
+        },
+      ),
     );
 
     assert.equal(
@@ -539,6 +568,43 @@ test("editChatMessage posts edited text and rewritten run settings", async () =>
       agentBaseUrl: null,
       agentReasoningEffort: null,
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("streamChatRun exposes structured setup errors", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "chat_turn_conflict",
+          message: "Thread is busy. Wait for the active chat turn to finish.",
+          details: {},
+          request_id: "req_chat_conflict",
+        },
+      }),
+      {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      },
+    );
+
+  try {
+    await assert.rejects(
+      streamChatRun("http://api.test", "thread-1", "Busy", context),
+      (error) => {
+        assert.equal(error instanceof ApiError, true);
+        assert.equal(
+          (error as ApiError).message,
+          "Thread is busy. Wait for the active chat turn to finish.",
+        );
+        assert.equal((error as ApiError).code, "chat_turn_conflict");
+        assert.equal((error as ApiError).requestId, "req_chat_conflict");
+        return true;
+      },
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

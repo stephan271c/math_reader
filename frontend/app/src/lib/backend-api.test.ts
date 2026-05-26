@@ -13,6 +13,7 @@ import {
   updateProjectName,
   uploadProjectDocument,
 } from "./backend-api";
+import { ApiError as StructuredApiError } from "./api-errors";
 
 type FetchCall = {
   bodyText: string;
@@ -564,6 +565,52 @@ test("deleteDocumentChatAnchor sends document-scoped delete request", async () =
     assert.equal(
       calls[0].url,
       "http://api.test/api/v1/documents/doc-1/chat-anchors/anchor-1",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("backend api wrappers expose structured error responses", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "project_name_conflict",
+          message: "A project with this name already exists.",
+          details: { field: "name" },
+          request_id: "req_project_conflict",
+        },
+      }),
+      {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      },
+    );
+
+  try {
+    await assert.rejects(
+      updateProjectName("http://api.test", "project-1", "Duplicate"),
+      (error) => {
+        assert.equal(error instanceof StructuredApiError, true);
+        assert.equal(
+          (error as StructuredApiError).message,
+          "A project with this name already exists.",
+        );
+        assert.equal(
+          (error as StructuredApiError).code,
+          "project_name_conflict",
+        );
+        assert.deepEqual((error as StructuredApiError).details, {
+          field: "name",
+        });
+        assert.equal(
+          (error as StructuredApiError).requestId,
+          "req_project_conflict",
+        );
+        return true;
+      },
     );
   } finally {
     globalThis.fetch = originalFetch;

@@ -26,6 +26,7 @@ import type {
   ResolvedSelectionResponse,
   SelectionResolveRequest,
 } from "./api-client/types.gen";
+import { toApiError } from "./api-errors";
 
 export type { DocumentRead, ProjectRead };
 export type {
@@ -76,28 +77,6 @@ function completeExtractionSettings(
   return Object.keys(payload).length > 0 ? payload : undefined;
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) {
-    return `${fallback}: ${error.message}`;
-  }
-  if (typeof error === "string" && error) {
-    return `${fallback}: ${error}`;
-  }
-  if (
-    error &&
-    typeof error === "object" &&
-    "detail" in error &&
-    typeof (error as { detail?: unknown }).detail === "string"
-  ) {
-    return `${fallback}: ${(error as { detail: string }).detail}`;
-  }
-  try {
-    return `${fallback}: ${JSON.stringify(error)}`;
-  } catch {
-    return fallback;
-  }
-}
-
 async function withRequestError<T>(
   fallback: string,
   run: () => Promise<T>,
@@ -105,7 +84,7 @@ async function withRequestError<T>(
   try {
     return await run();
   } catch (error) {
-    throw new Error(errorMessage(error, fallback));
+    throw toApiError(error, fallback);
   }
 }
 

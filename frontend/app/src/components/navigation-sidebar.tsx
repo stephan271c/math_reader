@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   FolderOpen,
   Loader2,
@@ -62,6 +63,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   );
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const projectRenameInputRef = useRef<HTMLInputElement>(null);
+  const ignoreProjectRenameBlurRef = useRef(false);
   const [threadId, setThreadId] = useQueryState("threadId");
   const [threadPendingDelete, setThreadPendingDelete] = useState<{
     id: string;
@@ -131,7 +133,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const showProjectCreateForm =
     creatingProject || (!loading && projects.length === 0);
   const projectControlId =
-    showProjectCreateForm || renamingProject ? "projectName" : "projectId";
+    showProjectCreateForm || renamingProject ? "projectName" : "projectTitle";
 
   useEffect(() => {
     if (!showProjectCreateForm) return;
@@ -145,6 +147,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       setProjectRenameName("");
       return;
     }
+    ignoreProjectRenameBlurRef.current = false;
     setProjectRenameName(activeProject.name);
     window.requestAnimationFrame(() => {
       projectRenameInputRef.current?.focus();
@@ -173,8 +176,12 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     }
   };
 
-  const handleRenameProject = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const cancelProjectRename = () => {
+    setProjectRenameName("");
+    setRenamingProject(false);
+  };
+
+  const saveProjectRename = async () => {
     const name = projectRenameName.trim();
     if (
       !activeProject ||
@@ -182,12 +189,16 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       name === activeProject.name ||
       projectRenameSaving
     ) {
+      if (!name || name === activeProject?.name) {
+        cancelProjectRename();
+      }
       return;
     }
 
     setProjectRenameSaving(true);
     try {
       await renameProject(activeProject.id, name);
+      ignoreProjectRenameBlurRef.current = true;
       setRenamingProject(false);
       setProjectRenameName("");
     } catch (error) {
@@ -201,9 +212,16 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     }
   };
 
-  const cancelProjectRename = () => {
-    setProjectRenameName("");
-    setRenamingProject(false);
+  const handleRenameProject = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void saveProjectRename();
+  };
+
+  const startProjectRename = () => {
+    if (!activeProject || loading) return;
+    ignoreProjectRenameBlurRef.current = false;
+    setProjectRenameName(activeProject.name);
+    setRenamingProject(true);
   };
 
   const handleRetryOcr = async (documentId: string) => {
@@ -448,7 +466,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                 </form>
               ) : renamingProject ? (
                 <form
-                  className="mt-2 flex items-center gap-2"
+                  className="relative mt-2"
                   onSubmit={handleRenameProject}
                 >
                   <Input
@@ -466,69 +484,72 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         return;
                       }
                       event.preventDefault();
+                      ignoreProjectRenameBlurRef.current = true;
                       cancelProjectRename();
                     }}
-                    className="h-11 rounded-xl bg-white"
+                    onBlur={() => {
+                      if (ignoreProjectRenameBlurRef.current) {
+                        ignoreProjectRenameBlurRef.current = false;
+                        return;
+                      }
+                      void saveProjectRename();
+                    }}
+                    className="h-11 rounded-xl bg-white pr-10"
                   />
-                  <Button
-                    type="submit"
-                    size="icon"
-                    className="h-11 w-11 shrink-0 bg-[#2F6868] text-white hover:bg-[#2F6868]/90"
-                    disabled={
-                      !projectRenameName.trim() ||
-                      projectRenameName.trim() === activeProject?.name ||
-                      projectRenameSaving
-                    }
-                    title="Save project name"
-                  >
-                    {projectRenameSaving ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <Check className="size-4" />
-                    )}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-11 w-11 shrink-0"
-                    disabled={projectRenameSaving}
-                    onClick={cancelProjectRename}
-                    title="Cancel"
-                  >
-                    <X className="size-4" />
-                  </Button>
+                  {projectRenameSaving && (
+                    <Loader2 className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500" />
+                  )}
                 </form>
               ) : (
                 <div className="mt-2 flex items-center gap-2">
-                  <select
-                    id="projectId"
-                    className="h-11 min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                    value={projectId}
-                    onChange={(event) => setProjectId(event.target.value)}
-                    disabled={loading}
+                  <div
+                    className={cn(
+                      "flex h-11 min-w-0 flex-1 overflow-hidden rounded-xl border border-slate-300 bg-white shadow-xs transition-colors",
+                      loading
+                        ? "opacity-50"
+                        : "hover:border-slate-400 has-[button:focus-visible]:border-ring has-[button:focus-visible]:ring-ring/50 has-[button:focus-visible]:ring-[3px] has-[select:focus-visible]:border-ring has-[select:focus-visible]:ring-ring/50 has-[select:focus-visible]:ring-[3px]",
+                    )}
                   >
-                    {projects.map((project) => (
-                      <option key={project.id} value={project.id}>
-                        {project.name}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="h-11 w-11 shrink-0 rounded-xl bg-white"
-                    onClick={() => {
-                      if (!activeProject) return;
-                      setProjectRenameName(activeProject.name);
-                      setRenamingProject(true);
-                    }}
-                    disabled={loading || !activeProject}
-                    title="Rename project"
-                  >
-                    <SquarePen className="size-4" />
-                  </Button>
+                    <button
+                      id="projectTitle"
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center px-3 text-left text-sm font-medium text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-none disabled:pointer-events-none"
+                      onClick={startProjectRename}
+                      disabled={loading || !activeProject}
+                      title="Rename project"
+                      aria-label={
+                        activeProject
+                          ? `Rename project ${activeProject.name}`
+                          : "Rename project"
+                      }
+                    >
+                      <span className="truncate">
+                        {activeProject?.name ?? "Select a project"}
+                      </span>
+                    </button>
+                    <div className="relative h-full w-12 shrink-0 border-l border-slate-200">
+                      <select
+                        id="projectId"
+                        className="peer absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                        value={projectId}
+                        onChange={(event) => setProjectId(event.target.value)}
+                        disabled={loading}
+                        aria-label="Switch project"
+                      >
+                        {projects.map((project) => (
+                          <option key={project.id} value={project.id}>
+                            {project.name}
+                          </option>
+                        ))}
+                      </select>
+                      <div
+                        aria-hidden="true"
+                        className="flex h-full w-full items-center justify-center text-slate-700 transition-colors peer-hover:bg-slate-50"
+                      >
+                        <ChevronDown className="size-4" />
+                      </div>
+                    </div>
+                  </div>
                   <Button
                     type="button"
                     variant="outline"

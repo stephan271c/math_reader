@@ -24,37 +24,10 @@ import type {
   PdfChatMetadata,
   PdfChatMessage,
 } from "./chat-types";
+import { toApiError } from "./api-errors";
 
 export interface ChatUiMessageStream {
   messages: AsyncIterable<PdfChatMessage>;
-}
-
-function asError(error: unknown, fallback: string): Error {
-  if (error instanceof Error) return error;
-  if (
-    error &&
-    typeof error === "object" &&
-    "name" in error &&
-    (error as { name?: unknown }).name === "AbortError"
-  ) {
-    const abortError = new Error("The chat request was aborted.");
-    abortError.name = "AbortError";
-    return abortError;
-  }
-  if (typeof error === "string" && error) return new Error(error);
-  if (
-    error &&
-    typeof error === "object" &&
-    "detail" in error &&
-    typeof (error as { detail?: unknown }).detail === "string"
-  ) {
-    return new Error((error as { detail: string }).detail);
-  }
-  try {
-    return new Error(`${fallback}: ${JSON.stringify(error)}`);
-  } catch {
-    return new Error(fallback);
-  }
 }
 
 function messageSelection(
@@ -210,7 +183,7 @@ export async function listProjectChatThreadsForApi(
       throwOnError: true,
     });
   } catch (error) {
-    throw asError(error, "Failed to load threads");
+    throw toApiError(error, "Failed to load threads");
   }
 }
 
@@ -227,7 +200,7 @@ export async function createProjectChatThreadForApi(
       throwOnError: true,
     });
   } catch (error) {
-    throw asError(error, "Failed to create thread");
+    throw toApiError(error, "Failed to create thread");
   }
 }
 
@@ -243,7 +216,7 @@ export async function deleteProjectChatThreadForApi(
       throwOnError: true,
     });
   } catch (error) {
-    throw asError(error, "Failed to delete thread");
+    throw toApiError(error, "Failed to delete thread");
   }
 }
 
@@ -264,7 +237,7 @@ export async function listChatThreadMessagesForApi(
     });
     return messages.map(toMessage);
   } catch (error) {
-    throw asError(error, "Failed to load messages");
+    throw toApiError(error, "Failed to load messages");
   }
 }
 
@@ -281,7 +254,10 @@ function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
   };
 }
 
-function editRunBody(context: ChatRunContext, message: string): ChatEditRequest {
+function editRunBody(
+  context: ChatRunContext,
+  message: string,
+): ChatEditRequest {
   return {
     ...rerunRunBody(context),
     message,
@@ -323,6 +299,14 @@ function parseUiMessageChunkStream(
   );
 }
 
+function parseJsonText(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : undefined;
+  } catch {
+    return text;
+  }
+}
+
 async function postUiMessageStream(
   url: string,
   body: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
@@ -337,7 +321,10 @@ async function postUiMessageStream(
     signal,
   });
   if (!response.ok) {
-    throw new Error((await response.text()) || "Chat stream request failed");
+    throw toApiError(
+      parseJsonText(await response.text()),
+      "Chat stream request failed",
+    );
   }
   if (!response.body) {
     throw new Error("Chat stream response body is empty");

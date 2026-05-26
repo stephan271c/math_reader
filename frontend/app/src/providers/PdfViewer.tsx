@@ -28,6 +28,7 @@ import {
   type DocumentChatAnchorRead,
   type DocumentRead,
 } from "@/lib/backend-api";
+import { isApiErrorCode } from "@/lib/api-errors";
 import { removeChatAnchorsForThreadFromCache } from "@/lib/chat-anchor-cache";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { isDocumentRetryableFailure } from "@/lib/document-status";
@@ -1173,7 +1174,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             try {
               project = await createProject(desiredName);
             } catch (error) {
-              if (error instanceof Error && error.message.includes("409")) {
+              if (isApiErrorCode(error, "project_name_conflict")) {
                 project = await getProjectByName(apiUrl, desiredName);
               }
               if (!project) throw error;
