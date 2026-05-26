@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+
+from app.chat.agent.types import PersistedUiPart
+from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from app.chat.stream_mapper import _AssistantStreamState, _StreamEventMapper
+from app.chat.stream_persistence import _PersistedUiParts
+from app.chat.stream_protocol import encode_ui_sse_chunk
+
+from chat_streaming_helpers import _chunk_types, _ui_chunks
+
+
+async def _step_events_from_updates(
+    stream_data: Any,
+    *,
+    active_steps: dict[str, str],
+    active_tool_part_indexes: dict[str, int],
+    completed_steps: set[str],
+    persisted_ui_parts: list[PersistedUiPart],
+) -> AsyncIterator[str]:
+    state = _AssistantStreamState(
+        active_steps=active_steps,
+        completed_steps=completed_steps,
+        persisted_ui_parts=_PersistedUiParts(
+            parts=persisted_ui_parts,
+            tool_part_indexes=active_tool_part_indexes,
+        ),
+    )
+    mapper = _StreamEventMapper(state)
+    for chunk in mapper.events_from_agent_chunk(
+        {"type": "updates", "data": stream_data}
+    ):
+        yield encode_ui_sse_chunk(chunk)
+
+
+def _message_events_from_content(content: object) -> list[dict | str]:
+    state = _AssistantStreamState()
+    mapper = _StreamEventMapper(state)
+    events = mapper.events_from_agent_chunk(
+        {
+            "type": "messages",
+            "data": (
+                AIMessageChunk(content=content),
+                {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+            ),
+        }
+    )
+    return _ui_chunks("".join(encode_ui_sse_chunk(event) for event in events))
+
+
+def test_assistant_stream_state_streams_text_parts_and_emitted_text() -> None:
+    state = _AssistantStreamState()
+
+    first_events = state.append_text_delta("Hello ")
+    second_events = state.append_text_delta("world")
+    finish_events = state.finish_active_content_parts()
+    restarted_events = state.append_text_delta("Again")
+
+    assert [event.type for event in first_events + second_events + finish_events] == [
+        "text-start",
+        "text-delta",
+        "text-delta",
+        "text-end",
+    ]
+    assert state.emitted_text == "Hello worldAgain"
+    assert first_events[0].id == first_events[1].id
+    assert first_events[0].id == second_events[0].id
+    assert restarted_events[0].id.endswith("-2")
+
+
+def test_assistant_stream_state_streams_reasoning_without_emitted_text() -> None:
+    state = _AssistantStreamState()
+
+    first_events = state.append_reasoning_delta("plan ")
+    second_events = state.append_reasoning_delta("more")
+    finish_events = state.finish_active_content_parts()
+    restarted_events = state.append_reasoning_delta("again")
+
+    assert [event.type for event in first_events + second_events + finish_events] == [
+        "reasoning-start",
+        "reasoning-delta",
+        "reasoning-delta",
+        "reasoning-end",
+    ]
+    assert state.emitted_text == ""
+    assert first_events[0].id == first_events[1].id
+    assert first_events[0].id == second_events[0].id
+    assert restarted_events[0].id.endswith("-2")
+
+
+def test_stream_event_mapper_maps_text_and_reasoning_message_parts() -> None:
+    chunks = _message_events_from_content(
+        [
+            {"type": "reasoning", "text": "private thought"},
+            {"type": "text", "text": "Public answer"},
+        ]
+    )
+
+    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
+        "reasoning-start",
+        "reasoning-delta",
+        "text-start",
+        "text-delta",
+    ]
+    assert chunks[1]["delta"] == "private thought"
+    assert chunks[3]["delta"] == "Public answer"
+
+
+def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None:
+    state = _AssistantStreamState()
+    mapper = _StreamEventMapper(state)
+    chunks = []
+
+    for raw_chunk in [
+        {
+            "type": "messages",
+            "data": (
+                AIMessageChunk(content=[{"type": "reasoning", "text": "plan"}]),
+                {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+            ),
+        },
+        {
+            "type": "updates",
+            "data": {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "list_project_documents",
+                                    "args": {},
+                                    "id": "call-list",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+            },
+        },
+        {
+            "type": "updates",
+            "data": {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content="[]",
+                            name="list_project_documents",
+                            tool_call_id="call-list",
+                        )
+                    ]
+                }
+            },
+        },
+        {
+            "type": "messages",
+            "data": (
+                AIMessageChunk(content=[{"type": "reasoning", "text": "after tool"}]),
+                {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+            ),
+        },
+    ]:
+        chunks.extend(mapper.events_from_agent_chunk(raw_chunk))
+
+    encoded_chunks = _ui_chunks("".join(encode_ui_sse_chunk(chunk) for chunk in chunks))
+    assert [chunk["type"] for chunk in encoded_chunks if isinstance(chunk, dict)] == [
+        "reasoning-start",
+        "reasoning-delta",
+        "start-step",
+        "tool-input-available",
+        "tool-output-available",
+        "reasoning-end",
+        "finish-step",
+        "reasoning-start",
+        "reasoning-delta",
+    ]
+    reasoning_starts = [
+        chunk
+        for chunk in encoded_chunks
+        if isinstance(chunk, dict) and chunk["type"] == "reasoning-start"
+    ]
+    assert reasoning_starts[1]["id"].endswith("-2")
+
+
+def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
+    state = _AssistantStreamState()
+    mapper = _StreamEventMapper(state)
+    tool_update = {
+        "type": "updates",
+        "data": {
+            "tools": {
+                "messages": [
+                    ToolMessage(
+                        content="[]",
+                        name="list_project_documents",
+                        tool_call_id="call-list",
+                    )
+                ]
+            }
+        },
+    }
+
+    first_events = mapper.events_from_agent_chunk(tool_update)
+    second_events = mapper.events_from_agent_chunk(tool_update)
+
+    assert [event.type for event in first_events] == [
+        "tool-output-available",
+        "finish-step",
+    ]
+    assert second_events == []
+
+
+def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> None:
+    state = _AssistantStreamState(
+        active_steps={
+            "call-open": "Listing documents",
+            "call-done": "Reading PDF markdown",
+        },
+        completed_steps={"call-done"},
+    )
+    mapper = _StreamEventMapper(state)
+
+    events = mapper.finish_uncompleted_tool_steps()
+
+    assert [event.type for event in events] == ["finish-step"]
+    assert state.completed_steps == {"call-open", "call-done"}
+
+
+async def test_step_events_ignore_stale_tool_part_index() -> None:
+    persisted_ui_parts = [{"type": "step-start"}]
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content="[]",
+                            name="list_project_documents",
+                            tool_call_id="call-list",
+                        )
+                    ]
+                }
+            },
+            active_steps={"call-list": "Listing documents"},
+            active_tool_part_indexes={"call-list": 99},
+            completed_steps=set(),
+            persisted_ui_parts=persisted_ui_parts,
+        )
+    ]
+
+    assert _chunk_types("".join(events)) == ["tool-output-available", "finish-step"]
+    assert persisted_ui_parts == [{"type": "step-start"}]
+
+
+async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
+    persisted_ui_parts = [
+        {"type": "step-start"},
+        {
+            "type": "tool-statement_search",
+            "toolCallId": "call-statement",
+            "state": "input-available",
+            "input": {"query": "Lemma 4.4"},
+            "title": "Using statement search",
+        },
+    ]
+    artifact = {
+        "toolCallId": None,
+        "document_id": "doc-1",
+        "document_title": "Doc One",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [
+                    {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
+                ],
+                "pdf_regions": [],
+            }
+        ],
+    }
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                            name="statement_search",
+                            tool_call_id="call-statement",
+                            artifact=artifact,
+                        )
+                    ]
+                }
+            },
+            active_steps={"call-statement": "Using statement search"},
+            active_tool_part_indexes={"call-statement": 1},
+            completed_steps=set(),
+            persisted_ui_parts=persisted_ui_parts,
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
+        "tool-output-available",
+        "data-statement-search-source",
+        "finish-step",
+    ]
+    data_part = chunks[1]
+    assert isinstance(data_part, dict)
+    assert data_part["id"] == "call-statement"
+    assert data_part["data"]["toolCallId"] == "call-statement"
+    assert data_part["data"]["targets"][0]["line_regions"] == [
+        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
+    ]
+    assert persisted_ui_parts[1]["state"] == "output-available"
+    assert persisted_ui_parts[1]["output"] == {
+        "name": "Lemma 4.4",
+        "references": [],
+        "used_by": [],
+    }
+    assert persisted_ui_parts[2] == {
+        "type": "data-statement-search-source",
+        "id": "call-statement",
+        "data": {
+            **artifact,
+            "toolCallId": "call-statement",
+        },
+    }
+
+
+async def test_step_events_title_read_file_tool() -> None:
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "read_file",
+                                    "args": {
+                                        "document_id": "doc-1",
+                                        "offset": 2,
+                                        "limit": 5,
+                                    },
+                                    "id": "call-read",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+            },
+            active_steps={},
+            active_tool_part_indexes={},
+            completed_steps=set(),
+            persisted_ui_parts=[],
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    tool_input = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
+    )
+    assert tool_input["toolName"] == "read_file"
+    assert tool_input["title"] == "Reading PDF markdown"
+
+
+async def test_step_events_title_invalid_tool() -> None:
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "invalid_tool",
+                                    "args": {
+                                        "tool": "bad_tool",
+                                        "error": "Unknown tool",
+                                    },
+                                    "id": "call-invalid",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+            },
+            active_steps={},
+            active_tool_part_indexes={},
+            completed_steps=set(),
+            persisted_ui_parts=[],
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    tool_input = next(
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
+    )
+    assert tool_input["toolName"] == "invalid_tool"
+    assert tool_input["title"] == "Tool error"

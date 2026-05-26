@@ -57,7 +57,7 @@ async def list_project_chat_threads(
         project_id
     )
     return [
-        _serialize_thread(item.thread, preview=item.preview) for item in thread_previews
+        _serialize_thread(thread, preview=thread.title) for thread in thread_previews
     ]
 
 
@@ -119,10 +119,7 @@ async def get_chat_thread(
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
     thread = await require_thread(repository, thread_id)
-    return _serialize_thread(
-        thread,
-        preview=await repository.resolve_thread_preview(thread),
-    )
+    return _serialize_thread(thread, preview=thread.title)
 
 
 @router.get(
@@ -161,10 +158,7 @@ async def update_chat_thread(
         title=payload.title,
     )
     await session.commit()
-    return _serialize_thread(
-        thread,
-        preview=await repository.resolve_thread_preview(thread),
-    )
+    return _serialize_thread(thread, preview=thread.title)
 
 
 @router.post(

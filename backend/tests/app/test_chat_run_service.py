@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.run_service as chat_run_service_module
+import app.chat.turn_context as chat_turn_context_module
 from app.chat.agent.generated_context import (
     CurrentPdfContext,
     build_turn_generated_context,
@@ -983,8 +984,8 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
         _fake_rebuild_alignment_pages,
     )
     monkeypatch.setattr(
-        chat_run_service_module,
-        "_project_documents_added",
+        chat_turn_context_module,
+        "project_documents_added",
         fail_project_documents_added,
     )
     project_id, document_id = await _seed_project_with_ocr_document(session_factory)

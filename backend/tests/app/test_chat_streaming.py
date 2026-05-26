@@ -1,125 +1,35 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
-from typing import Any
 from uuid import UUID, uuid4
 
-import pytest
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
-    BaseMessage,
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
-from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.runtime import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
+from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.run_service import ChatRunService
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest
-from app.chat.streaming import (
-    AGENT_RUNTIME_STEP_METADATA_KEY,
-    _content_parts_from_message_stream_part,
-    _persist_assistant_message,
-    _step_events_from_updates,
-)
 from app.documents.models import DocumentChatAnchor
 
-
-def _ui_chunks(body: str) -> list[dict | str]:
-    chunks: list[dict | str] = []
-    for block in body.strip().split("\n\n"):
-        data = ""
-        for line in block.splitlines():
-            if line.startswith("data: "):
-                data = line.removeprefix("data: ")
-        if data == "[DONE]":
-            chunks.append("[DONE]")
-        elif data:
-            chunks.append(json.loads(data))
-    return chunks
-
-
-def _chunk_types(body: str) -> list[str]:
-    return [
-        chunk if isinstance(chunk, str) else chunk["type"] for chunk in _ui_chunks(body)
-    ]
-
-
-def _install_test_pdf_chat_agent(app, *, model: BaseChatModel):
-    checkpointer = create_memory_checkpointer()
-    agent = create_pdf_chat_agent(
-        model=model,
-        checkpointer=checkpointer,
-    )
-    app.state.pdf_chat_agent = agent
-    app.state.pdf_chat_checkpoint_history = PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    )
-    return agent
-
-
-def _service_request(app) -> Any:
-    return type("Request", (), {"app": app})()
-
-
-async def _create_chat_thread(
-    client,
-    project_id: str,
-    *,
-    title: str = "Test chat",
-) -> dict[str, Any]:
-    response = await client.post(
-        f"/api/v1/projects/{project_id}/chat/threads",
-        json={"title": title},
-    )
-    assert response.status_code == 201
-    return response.json()
-
-
-async def _fail_list_messages(self: ChatRepository, thread_id: UUID) -> list[Any]:
-    del self, thread_id
-    raise AssertionError("list_messages should not be used")
-
-
-class _FailingAgent:
-    async def astream(
-        self,
-        agent_input: dict,
-        *,
-        config: dict,
-        context: dict,
-        stream_mode: object,
-        version: str,
-    ) -> AsyncIterator[dict]:
-        del agent_input, config, context, stream_mode, version
-        raise RuntimeError("bad llm configuration")
-        yield {}
-
-
-class _EmptyAgent:
-    async def astream(
-        self,
-        agent_input: dict,
-        *,
-        config: dict,
-        context: dict,
-        stream_mode: object,
-        version: str,
-    ) -> AsyncIterator[dict]:
-        del agent_input, config, context, stream_mode, version
-        if False:
-            yield {}
+from chat_streaming_helpers import (
+    _chunk_types,
+    _CountingStreamingChatModel,
+    _create_chat_thread,
+    _EmptyAgent,
+    _FailingAgent,
+    _install_test_pdf_chat_agent,
+    _message_stream_part,
+    _StreamingChatModel,
+    _ui_chunks,
+)
 
 
 class _BlockingAgent:
@@ -1274,196 +1184,6 @@ async def test_chat_streams_tool_error_and_persists_error_state(client, app) -> 
     assert "output" not in tool_part
 
 
-async def test_step_events_ignore_stale_tool_part_index() -> None:
-    persisted_ui_parts = [{"type": "step-start"}]
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "tools": {
-                    "messages": [
-                        ToolMessage(
-                            content="[]",
-                            name="list_project_documents",
-                            tool_call_id="call-list",
-                        )
-                    ]
-                }
-            },
-            active_steps={"call-list": "Listing documents"},
-            active_tool_part_indexes={"call-list": 99},
-            completed_steps=set(),
-            persisted_ui_parts=persisted_ui_parts,
-        )
-    ]
-
-    assert _chunk_types("".join(events)) == ["tool-output-available", "finish-step"]
-    assert persisted_ui_parts == [{"type": "step-start"}]
-
-
-async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
-    persisted_ui_parts = [
-        {"type": "step-start"},
-        {
-            "type": "tool-statement_search",
-            "toolCallId": "call-statement",
-            "state": "input-available",
-            "input": {"query": "Lemma 4.4"},
-            "title": "Using statement search",
-        },
-    ]
-    artifact = {
-        "toolCallId": None,
-        "document_id": "doc-1",
-        "document_title": "Doc One",
-        "statement_index": 4,
-        "name": "Lemma 4.4",
-        "targets": [
-            {
-                "kind": "statement",
-                "label": "Highlight statement",
-                "page_indices": [2],
-                "line_regions": [
-                    {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
-                ],
-                "pdf_regions": [],
-            }
-        ],
-    }
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "tools": {
-                    "messages": [
-                        ToolMessage(
-                            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
-                            name="statement_search",
-                            tool_call_id="call-statement",
-                            artifact=artifact,
-                        )
-                    ]
-                }
-            },
-            active_steps={"call-statement": "Using statement search"},
-            active_tool_part_indexes={"call-statement": 1},
-            completed_steps=set(),
-            persisted_ui_parts=persisted_ui_parts,
-        )
-    ]
-
-    chunks = _ui_chunks("".join(events))
-    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
-        "tool-output-available",
-        "data-statement-search-source",
-        "finish-step",
-    ]
-    data_part = chunks[1]
-    assert isinstance(data_part, dict)
-    assert data_part["id"] == "call-statement"
-    assert data_part["data"]["toolCallId"] == "call-statement"
-    assert data_part["data"]["targets"][0]["line_regions"] == [
-        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
-    ]
-    assert persisted_ui_parts[1]["state"] == "output-available"
-    assert persisted_ui_parts[1]["output"] == {
-        "name": "Lemma 4.4",
-        "references": [],
-        "used_by": [],
-    }
-    assert persisted_ui_parts[2] == {
-        "type": "data-statement-search-source",
-        "id": "call-statement",
-        "data": {
-            **artifact,
-            "toolCallId": "call-statement",
-        },
-    }
-
-
-async def test_step_events_title_read_file_tool() -> None:
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "agent": {
-                    "messages": [
-                        AIMessage(
-                            content="",
-                            tool_calls=[
-                                {
-                                    "name": "read_file",
-                                    "args": {
-                                        "document_id": "doc-1",
-                                        "offset": 2,
-                                        "limit": 5,
-                                    },
-                                    "id": "call-read",
-                                    "type": "tool_call",
-                                }
-                            ],
-                        )
-                    ]
-                }
-            },
-            active_steps={},
-            active_tool_part_indexes={},
-            completed_steps=set(),
-            persisted_ui_parts=[],
-        )
-    ]
-
-    chunks = _ui_chunks("".join(events))
-    tool_input = next(
-        chunk
-        for chunk in chunks
-        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
-    )
-    assert tool_input["toolName"] == "read_file"
-    assert tool_input["title"] == "Reading PDF markdown"
-
-
-async def test_step_events_title_invalid_tool() -> None:
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "agent": {
-                    "messages": [
-                        AIMessage(
-                            content="",
-                            tool_calls=[
-                                {
-                                    "name": "invalid_tool",
-                                    "args": {
-                                        "tool": "bad_tool",
-                                        "error": "Unknown tool",
-                                    },
-                                    "id": "call-invalid",
-                                    "type": "tool_call",
-                                }
-                            ],
-                        )
-                    ]
-                }
-            },
-            active_steps={},
-            active_tool_part_indexes={},
-            completed_steps=set(),
-            persisted_ui_parts=[],
-        )
-    ]
-
-    chunks = _ui_chunks("".join(events))
-    tool_input = next(
-        chunk
-        for chunk in chunks
-        if isinstance(chunk, dict) and chunk["type"] == "tool-input-available"
-    )
-    assert tool_input["toolName"] == "invalid_tool"
-    assert tool_input["title"] == "Tool error"
-
-
 async def test_langchain_chat_agent_streams_model_token_deltas(client, app) -> None:
     _install_test_pdf_chat_agent(
         app,
@@ -1628,63 +1348,6 @@ async def test_rerun_empty_success_replaces_latest_assistant_with_marker(
     assert messages[-1]["metadata_json"] == {"empty_response": True}
 
 
-async def test_rerun_replacement_fails_if_thread_tail_changes(
-    client,
-    app,
-    session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    model = _CountingStreamingChatModel()
-    _install_test_pdf_chat_agent(app, model=model)
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Stale rerun"})
-    ).json()
-    thread = await _create_chat_thread(client, project["id"])
-    await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Original stale rerun"},
-    )
-    messages = (
-        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request(app)).prepare_rerun(
-            thread_id=UUID(thread["id"]),
-            assistant_message_id=UUID(messages[-1]["id"]),
-            payload=ChatRerunRequest(),
-        )
-    async with session_factory() as session:
-        await ChatRepository(session).create_message(
-            thread_id=UUID(thread["id"]),
-            role=ChatMessageRole.human,
-            content="Concurrent human",
-        )
-        await session.commit()
-
-    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
-    with pytest.raises(RuntimeError, match="thread messages changed"):
-        await _persist_assistant_message(
-            thread_id=UUID(thread["id"]),
-            assistant_message_id=uuid4(),
-            turn_id=prepared.turn_id,
-            emitted_text="Replacement",
-            persisted_ui_parts=[],
-            title_text=prepared.title_text,
-            replacement_plan=prepared.replacement_plan,
-        )
-    monkeypatch.undo()
-
-    messages = (
-        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
-    assert [message["content"] for message in messages] == [
-        "Original stale rerun",
-        "Answer 1: Original stale rerun",
-        "Concurrent human",
-    ]
-
-
 async def test_edit_latest_user_message_rewrites_turn(client, app) -> None:
     model = _CountingStreamingChatModel()
     _install_test_pdf_chat_agent(app, model=model)
@@ -1805,63 +1468,6 @@ async def test_edit_empty_success_rewrites_turn_with_empty_assistant_marker(
     assert messages[-1]["metadata_json"] == {"empty_response": True}
 
 
-async def test_edit_replacement_fails_if_thread_tail_changes(
-    client,
-    app,
-    session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    model = _CountingStreamingChatModel()
-    _install_test_pdf_chat_agent(app, model=model)
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Stale edit"})
-    ).json()
-    thread = await _create_chat_thread(client, project["id"])
-    await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Original stale edit"},
-    )
-    messages = (
-        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request(app)).prepare_edit(
-            thread_id=UUID(thread["id"]),
-            human_message_id=UUID(messages[0]["id"]),
-            payload=ChatEditRequest(message="Edited stale"),
-        )
-    async with session_factory() as session:
-        await ChatRepository(session).create_message(
-            thread_id=UUID(thread["id"]),
-            role=ChatMessageRole.ai,
-            content="Concurrent answer",
-        )
-        await session.commit()
-
-    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
-    with pytest.raises(RuntimeError, match="thread messages changed"):
-        await _persist_assistant_message(
-            thread_id=UUID(thread["id"]),
-            assistant_message_id=uuid4(),
-            turn_id=prepared.turn_id,
-            emitted_text="Replacement",
-            persisted_ui_parts=[],
-            title_text=prepared.title_text,
-            replacement_plan=prepared.replacement_plan,
-        )
-    monkeypatch.undo()
-
-    messages = (
-        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
-    assert [message["content"] for message in messages] == [
-        "Original stale edit",
-        "Answer 1: Original stale edit",
-        "Concurrent answer",
-    ]
-
-
 async def test_edit_latest_user_message_uses_client_provided_run_message_id(
     client, app
 ) -> None:
@@ -1925,116 +1531,3 @@ async def test_rerun_and_edit_reject_non_latest_or_wrong_role(client) -> None:
 
     assert rerun_response.status_code == 409
     assert edit_response.status_code == 409
-
-
-def _message_stream_part(text: str) -> dict:
-    return {
-        "type": "messages",
-        "data": (AIMessage(content=text), {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"}),
-    }
-
-
-def test_message_stream_adapter_ignores_tool_step_and_accepts_model_steps() -> None:
-    assert (
-        _content_parts_from_message_stream_part(
-            (
-                AIMessage(content="tool text"),
-                {AGENT_RUNTIME_STEP_METADATA_KEY: "tools"},
-            )
-        )
-        == []
-    )
-    assert _content_parts_from_message_stream_part(
-        (AIMessage(content="model text"), {AGENT_RUNTIME_STEP_METADATA_KEY: "model"})
-    ) == [{"type": "text", "text": "model text"}]
-    assert _content_parts_from_message_stream_part(
-        (AIMessage(content="agent text"), {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"})
-    ) == [{"type": "text", "text": "agent text"}]
-
-
-class _StreamingChatModel(BaseChatModel):
-    def __init__(self, chunks: list[str]) -> None:
-        super().__init__()
-        self._chunks = chunks
-
-    @property
-    def _llm_type(self) -> str:
-        return "streaming-test-model"
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        del messages, stop, run_manager, kwargs
-        return ChatResult(
-            generations=[
-                ChatGeneration(message=AIMessage(content="".join(self._chunks)))
-            ]
-        )
-
-    async def _astream(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[ChatGenerationChunk]:
-        del messages, stop, kwargs
-        for text in self._chunks:
-            chunk = AIMessageChunk(content=text)
-            generation_chunk = ChatGenerationChunk(message=chunk)
-            if run_manager is not None:
-                await run_manager.on_llm_new_token(text, chunk=generation_chunk)
-            yield generation_chunk
-
-    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
-        del tools, tool_choice, kwargs
-        return self
-
-
-class _CountingStreamingChatModel(_StreamingChatModel):
-    def __init__(self) -> None:
-        super().__init__([])
-        self._calls = 0
-
-    def _answer(self, messages: list[BaseMessage]) -> str:
-        user_text = ""
-        for message in reversed(messages):
-            if getattr(message, "type", None) == "human":
-                user_text = str(message.content)
-                break
-        return f"Answer {self._calls}: {user_text}"
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        del stop, run_manager, kwargs
-        self._calls += 1
-        return ChatResult(
-            generations=[
-                ChatGeneration(message=AIMessage(content=self._answer(messages)))
-            ]
-        )
-
-    async def _astream(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[ChatGenerationChunk]:
-        del stop, kwargs
-        self._calls += 1
-        answer = self._answer(messages)
-        chunk = AIMessageChunk(content=answer)
-        generation_chunk = ChatGenerationChunk(message=chunk)
-        if run_manager is not None:
-            await run_manager.on_llm_new_token(answer, chunk=generation_chunk)
-        yield generation_chunk

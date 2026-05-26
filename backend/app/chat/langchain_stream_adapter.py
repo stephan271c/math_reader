@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import logging
+from typing import Any, Literal, TypedDict
+
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+
+logger = logging.getLogger(__name__)
+
+AGENT_RUNTIME_STEP_METADATA_KEY = "langgraph_node"
+AGENT_RUNTIME_TOOLS_STEP = "tools"
+
+
+class _StreamContentPart(TypedDict):
+    type: Literal["reasoning", "text"]
+    text: str
+
+
+def _stream_part(chunk: Any) -> tuple[str, Any]:
+    if isinstance(chunk, dict) and "type" in chunk:
+        return str(chunk["type"]), chunk.get("data")
+    if isinstance(chunk, tuple) and len(chunk) == 2:
+        return str(chunk[0]), chunk[1]
+    return "", chunk
+
+
+def _messages_from_update(step_update: Any) -> list[BaseMessage]:
+    if isinstance(step_update, BaseMessage):
+        return [step_update]
+    if not isinstance(step_update, dict):
+        return []
+    messages = step_update.get("messages", [])
+    if isinstance(messages, BaseMessage):
+        return [messages]
+    if isinstance(messages, list):
+        return [message for message in messages if isinstance(message, BaseMessage)]
+    return []
+
+
+def _content_parts_from_message_stream_part(
+    stream_data: Any,
+) -> list[_StreamContentPart]:
+    if not isinstance(stream_data, tuple | list) or not stream_data:
+        return []
+    message = stream_data[0]
+    metadata = stream_data[1] if len(stream_data) > 1 else {}
+    if isinstance(metadata, dict) and _is_tool_step_message(metadata):
+        return []
+    if not isinstance(message, BaseMessage):
+        return []
+    if isinstance(message, SystemMessage):
+        raise RuntimeError("Internal system messages cannot be streamed to the UI.")
+    if not isinstance(message, AIMessage):
+        return []
+    if _message_has_tool_calls(message):
+        return []
+    content_blocks = getattr(message, "content_blocks", None)
+    if isinstance(content_blocks, list):
+        parts = _content_blocks_to_ui_parts(content_blocks)
+        if parts:
+            return parts
+    text = _content_to_text(message.content)
+    return [{"type": "text", "text": text}] if text else []
+
+
+def _is_tool_step_message(metadata: dict[str, Any]) -> bool:
+    # LangChain create_agent streams v2 message chunks with internal runtime
+    # metadata; tool-step chunks are observations, not user-visible text.
+    return metadata.get(AGENT_RUNTIME_STEP_METADATA_KEY) == AGENT_RUNTIME_TOOLS_STEP
+
+
+def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[_StreamContentPart]:
+    parts: list[_StreamContentPart] = []
+    for item in content_blocks:
+        if isinstance(item, str):
+            parts.append({"type": "text", "text": item})
+            continue
+        if not isinstance(item, dict):
+            continue
+        block_type = item.get("type")
+        block = item
+        if block_type == "non_standard" and isinstance(item.get("value"), dict):
+            block = item["value"]
+            block_type = block.get("type", block_type)
+        text = block.get("text")
+        if not isinstance(text, str):
+            text = (
+                block.get("reasoning")
+                if isinstance(block.get("reasoning"), str)
+                else ""
+            )
+        if not text:
+            continue
+        if block_type in {"reasoning", "thinking"}:
+            parts.append({"type": "reasoning", "text": text})
+        elif block_type == "text":
+            parts.append({"type": "text", "text": text})
+        else:
+            logger.warning(
+                "Unknown chat content block type %r; streaming it as text",
+                block_type,
+            )
+            parts.append({"type": "text", "text": text})
+    return parts
+
+
+def _message_has_tool_calls(message: BaseMessage) -> bool:
+    tool_calls = getattr(message, "tool_calls", None)
+    if tool_calls:
+        return True
+    tool_call_chunks = getattr(message, "tool_call_chunks", None)
+    if tool_call_chunks:
+        return True
+    return False
+
+
+def _content_to_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return str(content) if content is not None else ""

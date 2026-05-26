@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -10,7 +9,11 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.models import (
+    ChatMessage,
+    ChatThread,
+    generated_context_fields_from_metadata,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.agent.generated_context import (
     CONTEXT_EVENT_ORDER,
@@ -25,12 +28,6 @@ VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # Chat ordering is intentionally timestamp-based for this local single-user app.
 # Random UUIDs are not causal tie-breakers; a per-thread message_index would be
 # the stricter model if multi-writer ordering matters.
-
-
-@dataclass(frozen=True, slots=True)
-class ChatThreadPreview:
-    thread: ChatThread
-    preview: str
 
 
 class ChatRepository:
@@ -52,31 +49,13 @@ class ChatRepository:
         await self.session.refresh(thread)
         return thread
 
-    async def list_project_threads(self, project_id: UUID) -> list[ChatThread]:
+    async def list_project_thread_previews(self, project_id: UUID) -> list[ChatThread]:
         result = await self.session.scalars(
             select(ChatThread)
-            .options(selectinload(ChatThread.messages))
             .where(ChatThread.project_id == project_id)
             .order_by(ChatThread.updated_at.desc())
         )
         return list(result.all())
-
-    async def list_project_thread_previews(
-        self, project_id: UUID
-    ) -> list[ChatThreadPreview]:
-        result = await self.session.scalars(
-            select(ChatThread)
-            .where(ChatThread.project_id == project_id)
-            .order_by(ChatThread.updated_at.desc())
-        )
-        threads = list(result.all())
-        return [
-            ChatThreadPreview(
-                thread=thread,
-                preview=thread.title,
-            )
-            for thread in threads
-        ]
 
     async def get_thread(self, thread_id: UUID) -> ChatThread | None:
         result = await self.session.scalar(
@@ -88,9 +67,6 @@ class ChatRepository:
 
     async def get_thread_basic(self, thread_id: UUID) -> ChatThread | None:
         return await self.session.get(ChatThread, thread_id)
-
-    async def resolve_thread_preview(self, thread: ChatThread) -> str:
-        return thread.title
 
     async def update_thread(
         self,
@@ -139,19 +115,11 @@ class ChatRepository:
         )
 
     async def get_latest_visible_message(self, thread_id: UUID) -> ChatMessage | None:
-        return await self.session.scalar(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
-            .order_by(ChatMessage.created_at.desc())
-            .limit(1)
-        )
+        return await self.session.scalar(_latest_visible_message_select(thread_id))
 
     async def get_latest_human_message(self, thread_id: UUID) -> ChatMessage | None:
         return await self.session.scalar(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.human)
+            _human_messages_select(thread_id)
             .order_by(ChatMessage.created_at.desc())
             .limit(1)
         )
@@ -165,9 +133,7 @@ class ChatRepository:
         turn_id = getattr(message, "turn_id", None)
         if turn_id is not None:
             same_turn_human = await self.session.scalar(
-                select(ChatMessage)
-                .where(ChatMessage.thread_id == thread_id)
-                .where(ChatMessage.role == ChatMessageRole.human)
+                _human_messages_select(thread_id)
                 .where(ChatMessage.turn_id == turn_id)
                 .where(ChatMessage.id != message.id)
                 .limit(1)
@@ -175,9 +141,7 @@ class ChatRepository:
             if same_turn_human is not None:
                 return same_turn_human
         return await self.session.scalar(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.human)
+            _human_messages_select(thread_id)
             .where(ChatMessage.created_at < message.created_at)
             .order_by(ChatMessage.created_at.desc())
             .limit(1)
@@ -190,9 +154,7 @@ class ChatRepository:
         message: ChatMessage,
     ) -> ChatMessage | None:
         return await self.session.scalar(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            _visible_messages_select(thread_id)
             .where(ChatMessage.created_at < message.created_at)
             .order_by(ChatMessage.created_at.desc())
             .limit(1)
@@ -205,9 +167,7 @@ class ChatRepository:
         message: ChatMessage,
     ) -> list[ChatMessage]:
         result = await self.session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            _visible_messages_select(thread_id)
             .where(_visible_after_message_filter(message))
             .order_by(ChatMessage.created_at.asc())
         )
@@ -222,9 +182,7 @@ class ChatRepository:
         if limit <= 0:
             return ()
         result = await self.session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
+            _visible_messages_select(thread_id)
             .order_by(ChatMessage.created_at.desc())
             .limit(limit)
         )
@@ -259,10 +217,7 @@ class ChatRepository:
         human_message_id: UUID,
     ) -> list[ChatMessage]:
         result = await self.session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.context)
-            .where(ChatMessage.is_generated_context.is_(True))
+            _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
@@ -273,10 +228,7 @@ class ChatRepository:
         thread_id: UUID,
     ) -> CurrentPdfPageContext | None:
         result = await self.session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.context)
-            .where(ChatMessage.is_generated_context.is_(True))
+            _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_event == "reading_position")
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         )
@@ -293,23 +245,21 @@ class ChatRepository:
         exclude_human_id: UUID,
     ) -> list[ChatMessage]:
         result = await self.session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.context)
-            .where(ChatMessage.is_generated_context.is_(True))
+            _generated_context_messages_select(thread_id)
             .where(
                 ChatMessage.context_event.in_(
                     ("project_document_added", "project_document_changed")
                 )
             )
+            .where(
+                or_(
+                    ChatMessage.context_human_message_id.is_(None),
+                    ChatMessage.context_human_message_id != exclude_human_id,
+                )
+            )
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
-        messages: list[ChatMessage] = []
-        for message in result.all():
-            if message.context_human_message_id == exclude_human_id:
-                continue
-            messages.append(message)
-        return messages
+        return list(result.all())
 
     async def create_message(
         self,
@@ -322,36 +272,18 @@ class ChatRepository:
         turn_id: UUID | None = None,
     ) -> ChatMessage:
         now = datetime.now(UTC)
-        context_fields = _generated_context_fields(metadata_json)
-        if message_id is not None:
-            message = ChatMessage(
-                id=message_id,
-                thread_id=thread_id,
-                role=role,
-                content=content,
-                metadata_json=metadata_json,
-                turn_id=turn_id,
-                **context_fields,
-                created_at=now,
-                updated_at=now,
-            )
-        else:
-            message = ChatMessage(
-                thread_id=thread_id,
-                role=role,
-                content=content,
-                metadata_json=metadata_json,
-                turn_id=turn_id,
-                **context_fields,
-                created_at=now,
-                updated_at=now,
-            )
-        self.session.add(message)
-        await self.session.execute(
-            update(ChatThread)
-            .where(ChatThread.id == thread_id)
-            .values(updated_at=func.now())
+        message = _new_chat_message(
+            message_id=message_id,
+            thread_id=thread_id,
+            role=role,
+            content=content,
+            metadata_json=metadata_json,
+            turn_id=turn_id,
+            created_at=now,
+            updated_at=now,
         )
+        self.session.add(message)
+        await self._touch_thread(thread_id)
         await self.session.flush()
         await self.session.refresh(message)
         return message
@@ -366,7 +298,9 @@ class ChatRepository:
     ) -> ChatMessage:
         message.content = content
         message.metadata_json = metadata_json
-        for field_name, field_value in _generated_context_fields(metadata_json).items():
+        for field_name, field_value in generated_context_fields_from_metadata(
+            metadata_json
+        ).items():
             setattr(message, field_name, field_value)
         if turn_id is not None:
             message.turn_id = turn_id
@@ -404,26 +338,19 @@ class ChatRepository:
         context_messages: Sequence[GeneratedContextMessageDraft],
     ) -> None:
         result = await self.session.execute(
-            delete(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.context)
-            .where(ChatMessage.is_generated_context.is_(True))
+            _generated_context_messages_delete(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
             .execution_options(synchronize_session=False)
         )
         deleted_count = result.rowcount or 0
         for context_message in context_messages:
-            now = datetime.now(UTC)
             self.session.add(
-                ChatMessage(
+                _new_chat_message(
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content=context_message.content,
                     metadata_json=context_message.metadata_json,
                     turn_id=turn_id,
-                    **_generated_context_fields(context_message.metadata_json),
-                    created_at=now,
-                    updated_at=now,
                 )
             )
         if deleted_count or context_messages:
@@ -443,32 +370,49 @@ def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
     return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
 
 
-def _generated_context_fields(
-    metadata_json: dict[str, Any] | None,
-) -> dict[str, object | None]:
-    if (
-        not isinstance(metadata_json, dict)
-        or metadata_json.get("generated_context") is not True
-    ):
-        return {
-            "is_generated_context": False,
-            "context_event": None,
-            "context_human_message_id": None,
-        }
+def _visible_message_filters(thread_id: UUID) -> tuple[object, object]:
+    return (
+        ChatMessage.thread_id == thread_id,
+        ChatMessage.role.in_(VISIBLE_CHAT_ROLES),
+    )
 
-    event = metadata_json.get("context_event")
-    human_message_id = metadata_json.get("human_message_id")
-    parsed_human_message_id: UUID | None = None
-    if isinstance(human_message_id, str):
-        try:
-            parsed_human_message_id = UUID(human_message_id)
-        except ValueError:
-            parsed_human_message_id = None
-    return {
-        "is_generated_context": True,
-        "context_event": event if isinstance(event, str) else None,
-        "context_human_message_id": parsed_human_message_id,
-    }
+
+def _visible_messages_select(thread_id: UUID):
+    return select(ChatMessage).where(*_visible_message_filters(thread_id))
+
+
+def _generated_context_message_filters(
+    thread_id: UUID,
+) -> tuple[object, object, object]:
+    return (
+        ChatMessage.thread_id == thread_id,
+        ChatMessage.role == ChatMessageRole.context,
+        ChatMessage.is_generated_context.is_(True),
+    )
+
+
+def _generated_context_messages_select(thread_id: UUID):
+    return select(ChatMessage).where(*_generated_context_message_filters(thread_id))
+
+
+def _generated_context_messages_delete(thread_id: UUID):
+    return delete(ChatMessage).where(*_generated_context_message_filters(thread_id))
+
+
+def _latest_visible_message_select(thread_id: UUID):
+    return (
+        _visible_messages_select(thread_id)
+        .order_by(ChatMessage.created_at.desc())
+        .limit(1)
+    )
+
+
+def _human_messages_select(thread_id: UUID):
+    return (
+        select(ChatMessage)
+        .where(ChatMessage.thread_id == thread_id)
+        .where(ChatMessage.role == ChatMessageRole.human)
+    )
 
 
 def _visible_after_message_filter(message: ChatMessage) -> object:
@@ -479,6 +423,34 @@ def _visible_after_message_filter(message: ChatMessage) -> object:
         ChatMessage.created_at > message.created_at,
         (ChatMessage.turn_id == turn_id) & (ChatMessage.id != message.id),
     )
+
+
+def _new_chat_message(
+    *,
+    thread_id: UUID,
+    role: ChatMessageRole,
+    content: str,
+    message_id: UUID | None = None,
+    metadata_json: dict[str, Any] | None = None,
+    turn_id: UUID | None = None,
+    created_at: datetime | None = None,
+    updated_at: datetime | None = None,
+) -> ChatMessage:
+    created_at = created_at or datetime.now(UTC)
+    updated_at = updated_at or created_at
+    values: dict[str, object] = {
+        "thread_id": thread_id,
+        "role": role,
+        "content": content,
+        "metadata_json": metadata_json,
+        "turn_id": turn_id,
+        "created_at": created_at,
+        "updated_at": updated_at,
+        **generated_context_fields_from_metadata(metadata_json),
+    }
+    if message_id is not None:
+        values["id"] = message_id
+    return ChatMessage(**values)
 
 
 def _normalize_thread_title(text: str) -> str:

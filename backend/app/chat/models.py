@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import Boolean, Enum, ForeignKey, Index, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -83,3 +84,31 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     thread: Mapped["ChatThread"] = relationship(back_populates="messages")
+
+
+def generated_context_fields_from_metadata(
+    metadata_json: dict[str, Any] | None,
+) -> dict[str, object | None]:
+    if (
+        not isinstance(metadata_json, dict)
+        or metadata_json.get("generated_context") is not True
+    ):
+        return {
+            "is_generated_context": False,
+            "context_event": None,
+            "context_human_message_id": None,
+        }
+
+    event_name = metadata_json.get("context_event")
+    human_message_id = metadata_json.get("human_message_id")
+    parsed_human_message_id: UUID | None = None
+    if isinstance(human_message_id, str):
+        try:
+            parsed_human_message_id = UUID(human_message_id)
+        except ValueError:
+            parsed_human_message_id = None
+    return {
+        "is_generated_context": True,
+        "context_event": event_name if isinstance(event_name, str) else None,
+        "context_human_message_id": parsed_human_message_id,
+    }
