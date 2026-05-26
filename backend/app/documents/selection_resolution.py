@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
@@ -8,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.documents.alignment import AlignmentIndexService
 from app.documents.models import Document
 from app.documents.schemas import SelectionPageRequest
-from app.statement_index.context import statement_context
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.context import statement_context, statement_display_name
+from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
 from doc_processing.selection.resolution import resolve_from_alignment_index
 
@@ -110,6 +111,10 @@ class SelectionResolutionService:
         if not scored:
             return _ensure_statement_fields(result)
 
+        statement_names_by_index = _catalog_names_by_index(
+            await service.list_catalog_by_document(document_id=document.id)
+        )
+
         expanded = [
             item
             for item in scored
@@ -142,6 +147,9 @@ class SelectionResolutionService:
                     "expanded_statement_indices": [
                         item["statement"].statement_index for item in expanded
                     ],
+                    "expanded_statement_names": _statement_names(
+                        item["statement"] for item in expanded
+                    ),
                 }
                 if not str(result.get("resolution_method", "")).endswith(
                     "_statement_expanded"
@@ -159,8 +167,9 @@ class SelectionResolutionService:
                 )
 
         result["statements"] = [
-            statement_context(
+            _selection_statement_context(
                 item["statement"],
+                statement_names_by_index=statement_names_by_index,
                 matched_parts=item["matched_parts"],
                 coverage=item["coverage"],
             )
@@ -245,6 +254,69 @@ def _list_of_dicts(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, dict)]
+
+
+def _statement_names(statements: Iterable[StatementIndexRecord | None]) -> list[str]:
+    output: list[str] = []
+    seen: set[str] = set()
+    for statement in statements:
+        if statement is None:
+            continue
+        name = statement_display_name(statement)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        output.append(name)
+    return output
+
+
+def _catalog_names_by_index(
+    catalog: Iterable[StatementCatalogRecord],
+) -> dict[int, str]:
+    return {
+        statement.statement_index: statement.name
+        for statement in catalog
+        if statement.name
+    }
+
+
+def _relationship_names(
+    pointers: list[int],
+    *,
+    statement_names_by_index: dict[int, str],
+) -> list[str]:
+    output: list[str] = []
+    seen: set[str] = set()
+    for pointer in pointers:
+        name = statement_names_by_index.get(pointer)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        output.append(name)
+    return output
+
+
+def _selection_statement_context(
+    statement: StatementIndexRecord,
+    *,
+    statement_names_by_index: dict[int, str],
+    matched_parts: list[str] | None = None,
+    coverage: float | None = None,
+) -> dict[str, Any]:
+    payload = statement_context(
+        statement,
+        matched_parts=matched_parts,
+        coverage=coverage,
+    )
+    payload["reference_names"] = _relationship_names(
+        payload["references"],
+        statement_names_by_index=statement_names_by_index,
+    )
+    payload["used_by_names"] = _relationship_names(
+        payload["used_by"],
+        statement_names_by_index=statement_names_by_index,
+    )
+    return payload
 
 
 def _span_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:

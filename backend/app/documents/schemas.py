@@ -59,6 +59,8 @@ class SelectionStatementContext(BaseModel):
     labels: list[dict[str, Any]] = Field(default_factory=list)
     references: list[int] = Field(default_factory=list)
     used_by: list[int] = Field(default_factory=list)
+    reference_names: list[str] = Field(default_factory=list)
+    used_by_names: list[str] = Field(default_factory=list)
     matched_parts: list[str] = Field(default_factory=list)
     coverage: float | None = None
 
@@ -68,6 +70,7 @@ class SelectionExpansion(BaseModel):
     expanded_offsets: dict[str, int | None]
     threshold: float
     expanded_statement_indices: list[int]
+    expanded_statement_names: list[str] = Field(default_factory=list)
 
 
 class DocumentProcessingProgress(BaseModel):

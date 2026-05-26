@@ -171,6 +171,8 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
     assert result["statements"][0]["name"] == "Lemma 1"
     assert result["statements"][0]["references"] == [0]
     assert result["statements"][0]["used_by"] == [4]
+    assert result["statements"][0]["reference_names"] == ["Theorem 0"]
+    assert result["statements"][0]["used_by_names"] == ["Corollary 4"]
     assert result["statements"][0]["matched_parts"] == ["statement"]
 
 
@@ -277,6 +279,7 @@ async def test_selection_resolution_expands_statement_and_proof(
         "expanded_offsets": {"start": 0, "end": len(markdown)},
         "threshold": 0.5,
         "expanded_statement_indices": [8],
+        "expanded_statement_names": ["Theorem 2"],
     }
     assert result["debug_metrics"]["final_resolution_method"].endswith(
         "_statement_expanded"

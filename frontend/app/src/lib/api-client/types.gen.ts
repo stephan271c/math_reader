@@ -898,6 +898,10 @@ export type SelectionExpansion = {
      */
     expanded_statement_indices: Array<number>;
     /**
+     * Expanded Statement Names
+     */
+    expanded_statement_names?: Array<string>;
+    /**
      * Original Offsets
      */
     original_offsets: {
@@ -1021,6 +1025,10 @@ export type SelectionStatementContext = {
      */
     references?: Array<number>;
     /**
+     * Reference Names
+     */
+    reference_names?: Array<string>;
+    /**
      * Statement Index
      */
     statement_index: number;
@@ -1036,6 +1044,10 @@ export type SelectionStatementContext = {
      * Used By
      */
     used_by?: Array<number>;
+    /**
+     * Used By Names
+     */
+    used_by_names?: Array<string>;
 };
 
 /**

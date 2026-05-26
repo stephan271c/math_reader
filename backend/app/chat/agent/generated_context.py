@@ -151,12 +151,11 @@ def render_active_selection_context(selection: SelectionInput) -> str:
     ]
     expansion = selection.get("selection_expansion")
     if isinstance(expansion, dict):
-        expanded_indices = expansion.get("expanded_statement_indices")
-        if isinstance(expanded_indices, list) and expanded_indices:
-            lines.append(
-                "Expanded statements: "
-                + ", ".join(str(index) for index in expanded_indices)
-            )
+        expanded_names = _list_of_renderable_statement_links(
+            expansion.get("expanded_statement_names")
+        )
+        if expanded_names:
+            lines.append("Expanded statements: " + ", ".join(expanded_names))
     statements = selection.get("statements")
     if isinstance(statements, list) and statements:
         lines.append("Statements:")
@@ -175,30 +174,46 @@ def render_active_selection_context(selection: SelectionInput) -> str:
 
 def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
     name = statement.get("name")
-    statement_index = statement.get("statement_index")
     label = str(name) if isinstance(name, str) and name else None
     coverage = statement.get("coverage")
     matched_parts = statement.get("matched_parts")
     attrs = [f"- {label}" if label else "-"]
-    if isinstance(statement_index, int):
-        attrs.append(f"(index {statement_index})")
     if isinstance(coverage, (int, float)):
         attrs.append(f"coverage {coverage:.2f}")
     if isinstance(matched_parts, list) and matched_parts:
         attrs.append("matched " + ", ".join(str(part) for part in matched_parts))
 
     lines = [" ".join(attrs)]
-    references = statement.get("references")
-    used_by = statement.get("used_by")
-    if isinstance(references, list) and references:
+    references = _list_of_renderable_statement_links(
+        statement.get("reference_names")
+    ) or _list_of_renderable_statement_links(statement.get("references"))
+    used_by = _list_of_renderable_statement_links(
+        statement.get("used_by_names")
+    ) or _list_of_renderable_statement_links(statement.get("used_by"))
+    if references:
         lines.append(f"  references: {_format_statement_links(references)}")
-    if isinstance(used_by, list) and used_by:
+    if used_by:
         lines.append(f"  used_by: {_format_statement_links(used_by)}")
     return lines
 
 
-def _format_statement_links(values: list[Any]) -> str:
-    rendered = [str(value) for value in values[:8]]
+def _list_of_renderable_statement_links(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    rendered: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            rendered.append(item.strip())
+            continue
+        if isinstance(item, dict):
+            name = item.get("name")
+            if isinstance(name, str) and name.strip():
+                rendered.append(name.strip())
+    return rendered
+
+
+def _format_statement_links(values: list[str]) -> str:
+    rendered = values[:8]
     if len(values) > len(rendered):
         rendered.append(f"... {len(values) - len(rendered)} more")
     return "; ".join(rendered)

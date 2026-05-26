@@ -253,6 +253,8 @@ def test_generated_context_messages_precede_human_message() -> None:
                 "name": "Theorem 2",
                 "references": [1],
                 "used_by": [3],
+                "reference_names": ["Lemma 1"],
+                "used_by_names": ["Corollary 3"],
                 "matched_parts": ["statement"],
                 "coverage": 0.75,
             }
@@ -289,8 +291,11 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert isinstance(messages[1], SystemMessage)
     assert "<active_selection>" in str(messages[1].content)
     assert "Theorem 2" in str(messages[1].content)
-    assert "references: 1" in str(messages[1].content)
-    assert "used_by: 3" in str(messages[1].content)
+    assert "(index 2)" not in str(messages[1].content)
+    assert "references: Lemma 1" in str(messages[1].content)
+    assert "used_by: Corollary 3" in str(messages[1].content)
+    assert "references: 1" not in str(messages[1].content)
+    assert "used_by: 3" not in str(messages[1].content)
     assert "Selected theorem text" in str(messages[1].content)
     assert isinstance(messages[2], HumanMessage)
     assert messages[2].content == "Explain this"
