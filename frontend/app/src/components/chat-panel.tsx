@@ -453,7 +453,7 @@ export function ChatPanel() {
     .find((message) => message.role === "user" && !!message.id)?.id;
 
   return (
-    <div className="flex h-full w-full min-h-0 flex-col overflow-hidden bg-transparent">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
       <div className="border-b border-slate-200 bg-white/40 px-4 py-3 backdrop-blur">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -476,13 +476,13 @@ export function ChatPanel() {
         </div>
       </div>
 
-      <StickToBottom className="relative flex-1 overflow-hidden">
+      <StickToBottom className="relative min-w-0 flex-1 overflow-hidden">
         <StickyToBottomContent
           className={cn(
-            "absolute inset-0 overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5",
+            "absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5",
             !chatStarted && "flex flex-col items-stretch pt-24",
           )}
-          contentClassName="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6 pb-20"
+          contentClassName="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20"
           content={
             <>
               {messages.map((message: Message, index: number) =>
@@ -520,16 +520,16 @@ export function ChatPanel() {
             </>
           }
           footer={
-            <div className="sticky bottom-0 flex flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
+            <div className="sticky bottom-0 flex w-full min-w-0 flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
               {!chatStarted && (
-                <div className="flex items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                <div className="flex w-full min-w-0 max-w-full items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
                   Ask questions about the open PDFs. Active viewer tabs define
                   the document scope for this thread.
                 </div>
               )}
 
               {pendingSelection && (
-                <div className="w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-4 py-3 text-sm text-slate-700 shadow-sm">
+                <div className="w-full min-w-0 max-w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-4 py-3 text-sm text-slate-700 shadow-sm">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#2F6868]">
@@ -538,7 +538,7 @@ export function ChatPanel() {
                       <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">
                         {pendingSelection.text}
                       </p>
-                      <p className="mt-2 text-xs text-slate-500">
+                      <p className="mt-2 break-words text-xs text-slate-500">
                         Document {pendingSelection.document_id},{" "}
                         {formatSelectionPages(pendingSelection.pages)}. This
                         selection will be sent with your next message.
@@ -563,10 +563,10 @@ export function ChatPanel() {
 
               <ScrollToBottom className="absolute bottom-full mb-4 animate-in fade-in-0 zoom-in-95" />
 
-              <div className="w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
+              <div className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
                 <form
                   onSubmit={handleSubmit}
-                  className="grid grid-rows-[1fr_auto] gap-2"
+                  className="grid min-w-0 grid-rows-[1fr_auto] gap-2"
                 >
                   <textarea
                     value={input}
@@ -584,11 +584,11 @@ export function ChatPanel() {
                       }
                     }}
                     placeholder="Ask about the open PDFs..."
-                    className="field-sizing-content resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
+                    className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
                   />
 
-                  <div className="flex items-center justify-between gap-3 px-3 pt-2 pb-3">
-                    <div className="flex items-center space-x-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
+                    <div className="flex min-w-0 items-center space-x-2">
                       <Switch
                         id="render-tool-calls"
                         checked={hideToolCalls ?? false}
@@ -601,7 +601,7 @@ export function ChatPanel() {
                         Hide Steps
                       </Label>
                     </div>
-                    <div className="flex items-center space-x-2">
+                    <div className="flex min-w-0 items-center space-x-2">
                       <Switch
                         id="render-reasoning"
                         checked={showReasoning ?? false}

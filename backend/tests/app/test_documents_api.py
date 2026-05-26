@@ -688,6 +688,7 @@ async def test_list_document_statement_catalog_returns_lightweight_items(
     assert payload == [
         {
             "document_id": str(document_id),
+            "document_title": "Statement Document",
             "statement_index": 4,
             "name": "Theorem 4.5",
             "statement_type": "Theorem",
@@ -836,6 +837,7 @@ async def test_get_document_statement_detail_returns_rich_context(
     assert response.status_code == 200
     payload = response.json()
     assert payload["document_id"] == str(document_id)
+    assert payload["document_title"] == "Statement Detail"
     assert payload["statement_index"] == 4
     assert payload["name"] == "Theorem 4.5"
     assert payload["aliases"] == ["Theorem 4.5", "4.5", "T4.5"]

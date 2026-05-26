@@ -74,9 +74,12 @@ def _serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
 
 def _serialize_statement_catalog_item(
     statement: StatementCatalogRecord,
+    *,
+    document_title: str,
 ) -> DocumentStatementCatalogItem:
     return DocumentStatementCatalogItem(
         document_id=statement.document_id,
+        document_title=document_title,
         statement_index=statement.statement_index,
         name=statement.name,
         statement_type=statement.statement_type,
@@ -88,10 +91,13 @@ def _serialize_statement_catalog_item(
 
 def _serialize_statement_detail(
     statement: StatementIndexRecord,
+    *,
+    document_title: str,
 ) -> DocumentStatementDetailRead:
     context = statement_context(statement)
     return DocumentStatementDetailRead(
         document_id=UUID(context["document_id"]),
+        document_title=document_title,
         statement_index=context["statement_index"],
         name=context["name"],
         statement_type=context["statement_type"],
@@ -195,7 +201,13 @@ async def list_document_statement_catalog(
 
     service = StatementIndexService(session)
     statements = await service.list_catalog_by_document(document_id=document_id)
-    return [_serialize_statement_catalog_item(statement) for statement in statements]
+    return [
+        _serialize_statement_catalog_item(
+            statement,
+            document_title=document.title,
+        )
+        for statement in statements
+    ]
 
 
 @router.get(
@@ -225,7 +237,7 @@ async def get_document_statement_detail(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Statement not found."
         )
-    return _serialize_statement_detail(statement)
+    return _serialize_statement_detail(statement, document_title=document.title)
 
 
 @router.get(

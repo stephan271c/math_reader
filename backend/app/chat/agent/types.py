@@ -121,6 +121,7 @@ class ProjectDocumentToolResult(TypedDict):
 
 class RetrievalStatementContextResult(TypedDict):
     document_id: str
+    document_title: str | None
     statement_index: int
     name: str
     statement_type: str | None
@@ -142,6 +143,7 @@ class RetrievalStatementContextResult(TypedDict):
 
 class RetrievalContextResult(TypedDict):
     document_id: str
+    document_title: str
     chunk_id: str
     citation_id: str
     score: float

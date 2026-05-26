@@ -6,6 +6,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from langchain.tools import ToolRuntime, tool
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.session import get_session_factory
@@ -107,13 +108,19 @@ async def retrieve_project_context_impl(
             document_id=scoped_document_id,
             limit=limit,
         )
+        document_titles = await _document_titles_for_retrieval_results(
+            session=session,
+            results=retrieval_results,
+        )
         statement_contexts = await _statement_contexts_for_retrieval_results(
             session=session,
             results=retrieval_results,
+            document_titles=document_titles,
         )
         return [
             _serialize_retrieval_result(
                 item,
+                document_title=document_titles.get(item.document_id, "Untitled"),
                 statements=statement_contexts.get(
                     (item.document_id, item.chunk_id),
                     [],
@@ -490,6 +497,7 @@ async def _statement_contexts_for_retrieval_results(
     *,
     session: AsyncSession,
     results: list[RetrievalResult],
+    document_titles: dict[UUID, str],
 ) -> dict[tuple[UUID, str], list[dict[str, Any]]]:
     service = StatementIndexService(session)
     indices_by_document: dict[UUID, list[int]] = {}
@@ -507,7 +515,8 @@ async def _statement_contexts_for_retrieval_results(
         )
         for statement in statements:
             cache[(document_id, statement.statement_index)] = statement_context(
-                statement
+                statement,
+                document_title=document_titles.get(document_id),
             )
 
     output: dict[tuple[UUID, str], list[dict[str, Any]]] = {}
@@ -522,14 +531,30 @@ async def _statement_contexts_for_retrieval_results(
     return output
 
 
+async def _document_titles_for_retrieval_results(
+    *,
+    session: AsyncSession,
+    results: list[RetrievalResult],
+) -> dict[UUID, str]:
+    document_ids = list(dict.fromkeys(item.document_id for item in results))
+    if not document_ids:
+        return {}
+    rows = await session.execute(
+        select(Document.id, Document.title).where(Document.id.in_(document_ids))
+    )
+    return {UUID(str(document_id)): title for document_id, title in rows.all()}
+
+
 def _serialize_retrieval_result(
     item: RetrievalResult,
     *,
+    document_title: str,
     statements: list[dict[str, Any]] | None = None,
 ) -> RetrievalContextResult:
     document_id = str(item.document_id)
     return {
         "document_id": document_id,
+        "document_title": document_title,
         "chunk_id": item.chunk_id,
         "citation_id": f"{document_id}:chunk:{item.chunk_id}",
         "score": item.score,

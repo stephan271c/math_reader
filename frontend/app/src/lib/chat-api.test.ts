@@ -64,7 +64,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
       'data: {"type":"start-step"}\n\n',
       'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_project_documents","input":{},"title":"Listing documents"}\n\n',
       'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
-      'data: {"type":"data-statement-search-source","id":"call-1","data":{"toolCallId":"call-1","document_id":"doc-active","statement_index":4,"name":"Lemma 4.4","targets":[{"kind":"statement","label":"Highlight statement","page_indices":[2],"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[]}]}}\n\n',
+      'data: {"type":"data-statement-search-source","id":"call-1","data":{"toolCallId":"call-1","document_id":"doc-active","document_title":"Active Notes","statement_index":4,"name":"Lemma 4.4","targets":[{"kind":"statement","label":"Highlight statement","page_indices":[2],"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[]}]}}\n\n',
       'data: {"type":"finish-step"}\n\n',
       'data: {"type":"text-start","id":"text-1"}\n\n',
       'data: {"type":"text-delta","id":"text-1","delta":"Hello"}\n\n',
@@ -229,6 +229,7 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
                 data: {
                   toolCallId: "call-1",
                   document_id: "doc-1",
+                  document_title: "Alpha Notes",
                   statement_index: 4,
                   name: "Lemma 4.4",
                   targets: [],

@@ -730,6 +730,7 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
     assert exact_artifact == {
         "toolCallId": "call-statement",
         "document_id": str(first_document_id),
+        "document_title": "Alpha Notes",
         "statement_index": 1,
         "name": "Theorem 2",
         "targets": [

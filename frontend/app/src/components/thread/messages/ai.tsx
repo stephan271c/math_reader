@@ -167,12 +167,15 @@ function AssistantMessageBody({
   if (!contentString && isLoading) return null;
 
   return (
-    <div className="flex items-start mr-auto gap-2 group">
-      <div className="flex flex-col gap-2">
+    <div className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">
+      <div className="flex min-w-0 max-w-full flex-col gap-2">
         {message.parts.map((part, index) => {
           const annotation = annotations[index];
           return part.type === "text" && part.text ? (
-            <div key={`${message.id}-text-${index}`} className="py-1">
+            <div
+              key={`${message.id}-text-${index}`}
+              className="min-w-0 max-w-full py-1"
+            >
               <MarkdownText
                 citationTargets={citationTargets}
                 selectedCitationId={selectedCitationId}
@@ -184,7 +187,7 @@ function AssistantMessageBody({
           ) : part.type === "reasoning" && showReasoning ? (
             <div
               key={`${message.id}-reasoning-${index}`}
-              className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600"
+              className="min-w-0 max-w-full rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600"
             >
               <MarkdownText>{part.text}</MarkdownText>
             </div>
@@ -199,8 +202,10 @@ function AssistantMessageBody({
           ) : null;
         })}
         {sourceRow && (
-          <div className="flex flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
-            <span className="font-medium">{sourceRow.label}</span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 py-1 text-xs text-slate-500">
+            <span className="min-w-0 break-words font-medium">
+              {sourceRow.label}
+            </span>
             {sourceRow.targets.map((target, index) => {
               const selected = selectedCitationId === target.id;
               const label = sourceRowLabels[index] ?? String(index + 1);
@@ -222,7 +227,7 @@ function AssistantMessageBody({
                   )}
                   title={
                     hasDocumentDiscriminator
-                      ? `${target.documentId} - ${title}`
+                      ? `${target.documentTitle ?? target.documentId} - ${title}`
                       : title
                   }
                   onClick={() => handleCitationClick(target)}

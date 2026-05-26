@@ -21,6 +21,7 @@ import { findStatementReferenceMatches } from "@/lib/statement-reference-matcher
 const retrievalOutput = [
   {
     document_id: "doc-1",
+    document_title: "Alpha Notes",
     chunk_id: "chunk_001",
     citation_id: "doc-1:chunk:chunk_001",
     text: "Chunk one text",
@@ -32,6 +33,7 @@ const retrievalOutput = [
     statements: [
       {
         document_id: "doc-1",
+        document_title: "Alpha Notes",
         statement_index: 4,
         name: "Theorem 4.5",
         statement_type: "Theorem",
@@ -45,6 +47,7 @@ const retrievalOutput = [
   },
   {
     document_id: "doc-1",
+    document_title: "Alpha Notes",
     chunk_id: "chunk_001",
     text: "Duplicate chunk",
     page_indices: [0],
@@ -54,6 +57,7 @@ const retrievalOutput = [
 const multiChunkOutput = [
   {
     document_id: "doc-1",
+    document_title: "Alpha Notes",
     chunk_id: "chunk_001",
     citation_id: "doc-1:chunk:chunk_001",
     text: "Chunk one text",
@@ -61,6 +65,7 @@ const multiChunkOutput = [
   },
   {
     document_id: "doc-1",
+    document_title: "Alpha Notes",
     chunk_id: "chunk_002",
     citation_id: "doc-1:chunk:chunk_002",
     text: "Chunk two text",
@@ -68,6 +73,7 @@ const multiChunkOutput = [
   },
   {
     document_id: "doc-1",
+    document_title: "Alpha Notes",
     chunk_id: "chunk_003",
     citation_id: "doc-1:chunk:chunk_003",
     text: "Chunk three text",
@@ -100,6 +106,7 @@ test("extractCitationTargetsFromToolPayload builds chunk and statement targets",
     kind: "chunk",
     label: "chunk_001",
     documentId: "doc-1",
+    documentTitle: "Alpha Notes",
     chunkId: "chunk_001",
     pageIndices: [0],
     markdownStartLine: 10,
@@ -112,6 +119,7 @@ test("extractCitationTargetsFromToolPayload builds chunk and statement targets",
     kind: "statement",
     label: "Theorem 4.5",
     documentId: "doc-1",
+    documentTitle: "Alpha Notes",
     statementIndex: 4,
     name: "Theorem 4.5",
     statementType: "Theorem",
@@ -498,7 +506,7 @@ test("explicit source token for chunk 1 leaves chunks 2 and 3 in other sources r
 
   assert.equal(
     annotation.markdown,
-    "This follows from [1](citation:doc-1%3Achunk%3Achunk_001).",
+    "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
   );
   assert.deepEqual(annotation.explicitChunkTargetIds, [
     "doc-1:chunk:chunk_001",
@@ -512,6 +520,21 @@ test("explicit source token for chunk 1 leaves chunks 2 and 3 in other sources r
     targets.findIndex((target) => target.id === row?.targets[0]?.id) + 1,
     2,
   );
+});
+
+test("explicit source token for statement renders document title and statement name", () => {
+  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const annotation = annotateMarkdownWithCitations(
+    "Source: [source:doc-1:statement:4]",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "Source: [Alpha Notes: Theorem 4.5](citation:doc-1%3Astatement%3A4)",
+  );
+  assert.deepEqual(annotation.inlineTargetIds, ["doc-1:statement:4"]);
+  assert.deepEqual(annotation.explicitChunkTargetIds, []);
 });
 
 test("explicit source tokens for all chunks render no fallback row", () => {
@@ -546,6 +569,7 @@ test("source row labels use numeric chunk suffixes without leading zeroes", () =
   const targets = extractCitationTargetsFromToolPayload([
     {
       document_id: "doc-1",
+      document_title: "Alpha Notes",
       chunk_id: "chunk_001",
       text: "First chunk",
       page_indices: [0],
@@ -585,12 +609,14 @@ test("source row labels add document discriminators for duplicate chunk suffixes
   const targets = extractCitationTargetsFromToolPayload([
     {
       document_id: "doc-1",
+      document_title: "Alpha Notes",
       chunk_id: "chunk_001",
       text: "First document",
       page_indices: [0],
     },
     {
       document_id: "doc-2",
+      document_title: "Beta Notes",
       chunk_id: "chunk_001",
       text: "Second document",
       page_indices: [1],
@@ -599,7 +625,31 @@ test("source row labels add document discriminators for duplicate chunk suffixes
 
   assert.deepEqual(
     sourceRowTargetLabels(targets, (_target, index) => index + 1),
-    ["D1:1", "D2:1"],
+    ["Alpha Notes:1", "Beta Notes:1"],
+  );
+});
+
+test("source row labels add stable ordinals when document titles are duplicated", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Paper",
+      chunk_id: "chunk_001",
+      text: "First document",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Paper",
+      chunk_id: "chunk_001",
+      text: "Second document",
+      page_indices: [1],
+    },
+  ]);
+
+  assert.deepEqual(
+    sourceRowTargetLabels(targets, (_target, index) => index + 1),
+    ["Paper (D1):1", "Paper (D2):1"],
   );
 });
 
@@ -607,6 +657,7 @@ test("chunk targets ignore non-canonical citation ids and dedupe by document chu
   const targets = extractCitationTargetsFromToolPayload([
     {
       document_id: "doc-1",
+      document_title: "Alpha Notes",
       chunk_id: "chunk_001",
       citation_id: "doc-1:chunk:chunk_001-a",
       text: "First chunk copy",
@@ -695,6 +746,7 @@ test("ambiguous bare chunk source token is not replaced and keeps fallback rows"
     },
     {
       document_id: "doc-2",
+      document_title: "Beta Notes",
       chunk_id: "chunk_001",
       text: "Second document",
       page_indices: [1],
@@ -726,6 +778,7 @@ test("document-qualified source token resolves the intended target", () => {
     },
     {
       document_id: "doc-2",
+      document_title: "Beta Notes",
       chunk_id: "chunk_001",
       citation_id: "doc-2:chunk:chunk_001",
       text: "Second document",
@@ -739,17 +792,99 @@ test("document-qualified source token resolves the intended target", () => {
 
   assert.equal(
     annotation.markdown,
-    "Use [2](citation:doc-2%3Achunk%3Achunk_001).",
+    "Use [Beta Notes (chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
   );
   assert.deepEqual(annotation.explicitChunkTargetIds, [
     "doc-2:chunk:chunk_001",
   ]);
 });
 
+test("document-qualified source token includes ordinal when document titles are duplicated", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Paper",
+      chunk_id: "chunk_001",
+      citation_id: "doc-1:chunk:chunk_001",
+      text: "First document",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Paper",
+      chunk_id: "chunk_001",
+      citation_id: "doc-2:chunk:chunk_001",
+      text: "Second document",
+      page_indices: [1],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:doc-2:chunk:chunk_001].",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "Use [Paper (D2, chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
+  );
+  assert.deepEqual(annotation.explicitChunkTargetIds, [
+    "doc-2:chunk:chunk_001",
+  ]);
+});
+
+test("statement source token includes ordinal when document titles are duplicated", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Paper",
+      chunk_id: "chunk_001",
+      text: "First document",
+      page_indices: [0],
+      statements: [
+        {
+          document_id: "doc-1",
+          document_title: "Paper",
+          statement_index: 4,
+          name: "Theorem 4.5",
+          page_indices: [0],
+        },
+      ],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Paper",
+      chunk_id: "chunk_001",
+      text: "Second document",
+      page_indices: [1],
+      statements: [
+        {
+          document_id: "doc-2",
+          document_title: "Paper",
+          statement_index: 4,
+          name: "Theorem 4.5",
+          page_indices: [1],
+        },
+      ],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Source: [source:doc-2:statement:4]",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "Source: [Paper (D2): Theorem 4.5](citation:doc-2%3Astatement%3A4)",
+  );
+  assert.deepEqual(annotation.inlineTargetIds, ["doc-2:statement:4"]);
+  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+});
+
 test("unique bare chunk source token still resolves", () => {
   const targets = extractCitationTargetsFromToolPayload([
     {
       document_id: "doc-1",
+      document_title: "Alpha Notes",
       chunk_id: "chunk_unique",
       text: "Only chunk",
       page_indices: [0],
@@ -762,7 +897,7 @@ test("unique bare chunk source token still resolves", () => {
 
   assert.equal(
     annotation.markdown,
-    "Use [1](citation:doc-1%3Achunk%3Achunk_unique).",
+    "Use [Alpha Notes (chunk_unique)](citation:doc-1%3Achunk%3Achunk_unique).",
   );
   assert.deepEqual(annotation.explicitChunkTargetIds, [
     "doc-1:chunk:chunk_unique",
@@ -799,6 +934,7 @@ test("current-document statement target gets a marker without RAG output", () =>
 test("statement detail hydrates citation target geometry with proof fallback", () => {
   const target = citationTargetFromStatementDetail({
     document_id: "doc-current",
+    document_title: "Current Notes",
     statement_index: 4,
     name: "Theorem 4.5",
     statement_type: "Theorem",
@@ -822,6 +958,7 @@ test("statement detail hydrates citation target geometry with proof fallback", (
   });
 
   assert.equal(target.id, "doc-current:statement:4");
+  assert.equal(target.documentTitle, "Current Notes");
   assert.deepEqual(target.pageIndices, [2]);
   assert.deepEqual(target.regions, [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }]);
   assert.equal(target.markdownStartLine, 12);

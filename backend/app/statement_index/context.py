@@ -79,12 +79,14 @@ def _aliases(statement: StatementIndexRecord) -> list[str]:
 def statement_context(
     statement: StatementIndexRecord,
     *,
+    document_title: str | None = None,
     matched_parts: list[str] | None = None,
     coverage: float | None = None,
 ) -> dict[str, Any]:
     display_name = statement_display_name(statement)
     payload: dict[str, Any] = {
         "document_id": str(statement.document_id),
+        "document_title": document_title,
         "statement_index": statement.statement_index,
         "name": display_name,
         "statement_type": statement.statement_type,
@@ -217,6 +219,7 @@ def statement_search_source_artifact(
     return {
         "toolCallId": tool_call_id,
         "document_id": str(statement.document_id),
+        "document_title": record.document_title,
         "statement_index": statement.statement_index,
         "name": statement_display_name(statement),
         "targets": targets,

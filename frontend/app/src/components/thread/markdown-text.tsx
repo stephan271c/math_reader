@@ -145,7 +145,7 @@ const defaultComponents: any = {
   ),
   blockquote: ({ className, ...props }: { className?: string }) => (
     <blockquote
-      className={cn("border-l-2 pl-6 italic", className)}
+      className={cn("max-w-full border-l-2 pl-6 italic", className)}
       {...props}
     />
   ),
@@ -167,7 +167,7 @@ const defaultComponents: any = {
   table: ({ className, ...props }: { className?: string }) => (
     <table
       className={cn(
-        "my-5 w-full border-separate border-spacing-0 overflow-y-auto",
+        "my-5 w-full max-w-full border-separate border-spacing-0 overflow-y-auto",
         className,
       )}
       {...props}
@@ -209,7 +209,7 @@ const defaultComponents: any = {
   pre: ({ className, ...props }: { className?: string }) => (
     <pre
       className={cn(
-        "overflow-x-auto rounded-lg bg-black text-white max-w-4xl",
+        "max-w-full overflow-x-auto rounded-lg bg-black text-white",
         className,
       )}
       {...props}
@@ -298,7 +298,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   );
 
   return (
-    <div className="markdown-content">
+    <div className="markdown-content min-w-0 max-w-full">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}

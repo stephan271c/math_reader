@@ -974,6 +974,10 @@
             "title": "Document Id",
             "type": "string"
           },
+          "document_title": {
+            "title": "Document Title",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1007,6 +1011,7 @@
         },
         "required": [
           "document_id",
+          "document_title",
           "statement_index",
           "name"
         ],
@@ -1036,6 +1041,10 @@
           "document_id": {
             "format": "uuid",
             "title": "Document Id",
+            "type": "string"
+          },
+          "document_title": {
+            "title": "Document Title",
             "type": "string"
           },
           "line_regions": {
@@ -1186,6 +1195,7 @@
         },
         "required": [
           "document_id",
+          "document_title",
           "statement_index",
           "name",
           "statement_text"

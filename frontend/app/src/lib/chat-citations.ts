@@ -8,6 +8,7 @@ export type CitationTarget = {
   kind: "chunk" | "statement";
   label: string;
   documentId: string;
+  documentTitle?: string;
   chunkId?: string;
   statementIndex?: number;
   name?: string;
@@ -104,6 +105,7 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
     kind: "chunk",
     label: chunkId,
     documentId,
+    documentTitle: stringValue(payload.document_title),
     chunkId,
     pageIndices: pages,
     markdownStartLine: numberValue(payload.markdown_start_line) ?? null,
@@ -116,6 +118,7 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
 function statementTarget(
   statement: Record<string, unknown>,
   fallbackDocumentId?: string,
+  fallbackDocumentTitle?: string,
   options: { requireLocation?: boolean } = {},
 ): CitationTarget | null {
   const documentId =
@@ -136,6 +139,9 @@ function statementTarget(
     kind: "statement",
     label: name ?? "Statement",
     documentId,
+    documentTitle:
+      stringValue(statement.document_title) ??
+      stringValue(fallbackDocumentTitle),
     statementIndex,
     name,
     statementType: stringValue(statement.statement_type) ?? null,
@@ -165,11 +171,12 @@ export function extractCitationTargetsFromToolPayload(
   if (directChunk) targets.push(directChunk);
 
   const documentId = stringValue(payload.document_id);
+  const documentTitle = stringValue(payload.document_title);
   const statements = payload.statements;
   if (Array.isArray(statements)) {
     for (const statement of statements) {
       if (!isObject(statement)) continue;
-      const target = statementTarget(statement, documentId);
+      const target = statementTarget(statement, documentId, documentTitle);
       if (target) targets.push(target);
     }
   }
@@ -204,6 +211,100 @@ export function citationTargetsFromMessageParts(
 
 function markerMarkdown(target: CitationTarget, index: number): string {
   return `[${index + 1}](citation:${encodeURIComponent(target.id)})`;
+}
+
+function escapedMarkdownLinkLabel(label: string): string {
+  return label.replace(/([\\[\]])/g, "\\$1");
+}
+
+type DocumentDisplayLabel = {
+  label: string;
+  ordinal: string;
+  title?: string;
+  hasDuplicateTitle: boolean;
+};
+
+function documentDisplayLabels(
+  targets: CitationTarget[],
+): Map<string, DocumentDisplayLabel> {
+  const titlesByDocument = new Map<string, string | undefined>();
+  const ordinalsByDocument = new Map<string, string>();
+
+  for (const target of targets) {
+    const title = target.documentTitle?.trim() || undefined;
+    if (!ordinalsByDocument.has(target.documentId)) {
+      ordinalsByDocument.set(
+        target.documentId,
+        `D${ordinalsByDocument.size + 1}`,
+      );
+      titlesByDocument.set(target.documentId, title);
+    } else if (title && !titlesByDocument.get(target.documentId)) {
+      titlesByDocument.set(target.documentId, title);
+    }
+  }
+
+  const titleCounts = new Map<string, number>();
+  for (const title of titlesByDocument.values()) {
+    if (!title) continue;
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+  }
+
+  const labels = new Map<string, DocumentDisplayLabel>();
+  for (const [documentId, ordinal] of ordinalsByDocument) {
+    const title = titlesByDocument.get(documentId);
+    const hasDuplicateTitle = !!title && (titleCounts.get(title) ?? 0) > 1;
+    labels.set(documentId, {
+      label: title
+        ? hasDuplicateTitle
+          ? `${title} (${ordinal})`
+          : title
+        : ordinal,
+      ordinal,
+      title,
+      hasDuplicateTitle,
+    });
+  }
+  return labels;
+}
+
+function chunkSourceDescriptor(
+  target: CitationTarget,
+  fallbackIndex: number,
+): string {
+  const label = sourceRowTargetLabel(target, fallbackIndex);
+  return /^\d+$/.test(label) ? `chunk ${label}` : label;
+}
+
+function sourceTokenLabelWithDocumentLabel(
+  target: CitationTarget,
+  fallbackIndex: number,
+  documentLabel?: DocumentDisplayLabel,
+): string {
+  const displayLabel =
+    documentLabel?.label ?? target.documentTitle?.trim() ?? target.documentId;
+  if (target.kind === "statement") {
+    return `${displayLabel}: ${target.name ?? target.label}`;
+  }
+  const descriptor = chunkSourceDescriptor(target, fallbackIndex);
+  if (documentLabel?.title && documentLabel.hasDuplicateTitle) {
+    return `${documentLabel.title} (${documentLabel.ordinal}, ${descriptor})`;
+  }
+  return `${displayLabel} (${descriptor})`;
+}
+
+function sourceTokenMarkdown(
+  target: CitationTarget,
+  index: number,
+  documentLabels: Map<string, DocumentDisplayLabel>,
+): string {
+  const label = escapedMarkdownLinkLabel(
+    sourceTokenLabelWithDocumentLabel(
+      target,
+      index + 1,
+      documentLabels.get(target.documentId),
+    ),
+  );
+  return `[${label}](citation:${encodeURIComponent(target.id)})`;
 }
 
 export function citationUrlTransform(url: string, key: string): string {
@@ -371,9 +472,10 @@ function replaceSourceTokens(
   text: string,
   targets: CitationTarget[],
   targetIndexes: Map<string, number>,
-): { text: string; citedIds: string[]; changed: boolean } {
+): { text: string; citedTargets: CitationTarget[]; changed: boolean } {
+  const documentLabels = documentDisplayLabels(targets);
+  const targetsById = new Map(targets.map((target) => [target.id, target]));
   const chunkTargets = targets.filter((target) => target.kind === "chunk");
-  const chunksById = new Map(chunkTargets.map((target) => [target.id, target]));
   const chunksByChunkId = new Map<string, CitationTarget[]>();
   for (const target of chunkTargets) {
     if (!target.chunkId) continue;
@@ -381,10 +483,10 @@ function replaceSourceTokens(
     existing.push(target);
     chunksByChunkId.set(target.chunkId, existing);
   }
-  const citedIds: string[] = [];
+  const citedTargets: CitationTarget[] = [];
   let changed = false;
   const output = text.replace(sourceTokenRegex(), (token, rawId: string) => {
-    const exactTarget = chunksById.get(rawId);
+    const exactTarget = targetsById.get(rawId);
     const bareChunkMatches = chunksByChunkId.get(rawId) ?? [];
     const target =
       exactTarget ??
@@ -392,11 +494,11 @@ function replaceSourceTokens(
     if (!target) return token;
     const index = targetIndexes.get(target.id);
     if (index === undefined) return token;
-    citedIds.push(target.id);
+    citedTargets.push(target);
     changed = true;
-    return markerMarkdown(target, index);
+    return sourceTokenMarkdown(target, index, documentLabels);
   });
-  return { text: output, citedIds, changed };
+  return { text: output, citedTargets, changed };
 }
 
 function annotateStatementNames(
@@ -470,10 +572,12 @@ export function annotateMarkdownWithCitations(
       targets,
       targetIndexes,
     );
-    sourceResult.citedIds.forEach((id) => {
-      cited.add(id);
-      inlineIds.push(id);
-      explicitChunkIds.push(id);
+    sourceResult.citedTargets.forEach((target) => {
+      cited.add(target.id);
+      inlineIds.push(target.id);
+      if (target.kind === "chunk") {
+        explicitChunkIds.push(target.id);
+      }
     });
 
     const statementResult = annotateStatementNames(
@@ -549,16 +653,14 @@ export function sourceRowTargetLabels(
     labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
   }
 
-  const documentLabels = new Map<string, string>();
-  for (const target of targets) {
-    if (!documentLabels.has(target.documentId)) {
-      documentLabels.set(target.documentId, `D${documentLabels.size + 1}`);
-    }
-  }
+  const documentLabels = documentDisplayLabels(targets);
 
   return baseLabels.map((label, index) =>
     (labelCounts.get(label) ?? 0) > 1
-      ? `${documentLabels.get(targets[index].documentId)}:${label}`
+      ? `${
+          documentLabels.get(targets[index].documentId)?.label ??
+          targets[index].documentId
+        }:${label}`
       : label,
   );
 }
@@ -576,7 +678,7 @@ export function citationTargetsFromStatementCatalog(
   return uniqueTargets(
     payload.flatMap((item) => {
       if (!isObject(item)) return [];
-      const target = statementTarget(item, undefined, {
+      const target = statementTarget(item, undefined, undefined, {
         requireLocation: false,
       });
       return target ? [target] : [];
@@ -606,6 +708,7 @@ export function citationTargetFromStatementDetail(
     kind: "statement",
     label: name ?? "Statement",
     documentId: statement.document_id,
+    documentTitle: stringValue(statement.document_title),
     statementIndex: statement.statement_index,
     name,
     statementType: stringValue(statement.statement_type) ?? null,

@@ -121,6 +121,7 @@ class DocumentAnnotationMetadata(BaseModel):
 
 class DocumentStatementCatalogItem(BaseModel):
     document_id: UUID
+    document_title: str
     statement_index: int
     name: str
     statement_type: str | None = None
@@ -131,6 +132,7 @@ class DocumentStatementCatalogItem(BaseModel):
 
 class DocumentStatementDetailRead(BaseModel):
     document_id: UUID
+    document_title: str
     statement_index: int
     name: str
     statement_type: str | None = None

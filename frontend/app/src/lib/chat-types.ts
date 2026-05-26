@@ -19,6 +19,7 @@ export interface DocumentSummary {
 
 export interface RetrievalResult {
   document_id: string;
+  document_title: string;
   chunk_id: string;
   citation_id?: string;
   score: number;
@@ -37,6 +38,7 @@ export interface RetrievalResult {
 
 export interface RetrievalStatementResult {
   document_id: string;
+  document_title?: string | null;
   statement_index: number;
   name: string;
   statement_type?: string | null;
@@ -122,6 +124,7 @@ export interface StatementSearchSourceTarget {
 export interface StatementSearchSourceData {
   toolCallId: string;
   document_id: string;
+  document_title: string;
   statement_index: number;
   name: string;
   targets: StatementSearchSourceTarget[];

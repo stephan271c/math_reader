@@ -1193,6 +1193,7 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     artifact = {
         "toolCallId": None,
         "document_id": "doc-1",
+        "document_title": "Doc One",
         "statement_index": 4,
         "name": "Lemma 4.4",
         "targets": [

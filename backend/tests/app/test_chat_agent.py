@@ -1625,6 +1625,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         project_results[0]["citation_id"]
         == f"{second_document['id']}:chunk:second-chunk"
     )
+    assert project_results[0]["document_title"] == "second"
     assert project_results[0]["markdown_start_line"] == 2
     assert project_results[0]["markdown_end_line"] == 3
     assert project_results[0]["page_indices"] == [0]
@@ -1638,6 +1639,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["statements"][0]["name"] == "Theorem 9"
     assert "canonicalName" not in project_results[0]["statements"][0]
     assert project_results[0]["statements"][0]["document_id"] == second_document["id"]
+    assert project_results[0]["statements"][0]["document_title"] == "second"
     assert project_results[0]["statements"][0]["statement_index"] == 9
     assert project_results[0]["statements"][0]["snippet"] == (
         "Theorem 9. Retrieval metadata."
@@ -1832,6 +1834,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
     assert artifact == {
         "toolCallId": "call-current",
         "document_id": current_document["id"],
+        "document_title": "current",
         "statement_index": 1,
         "name": "Theorem 4.5",
         "targets": [
@@ -1862,6 +1865,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         "Theorem 4.5",
     )
     assert document_artifact["toolCallId"] == "call-other"
+    assert document_artifact["document_title"] == "other"
     assert document_artifact["statement_index"] == 0
     assert missing_result is None
 

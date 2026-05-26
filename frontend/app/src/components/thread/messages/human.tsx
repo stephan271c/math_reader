@@ -37,17 +37,17 @@ export function HumanMessage({
   return (
     <div
       className={cn(
-        "flex items-center ml-auto gap-2 group",
+        "ml-auto flex w-full min-w-0 max-w-full items-center justify-end gap-2 group",
         isLoading && "opacity-90",
       )}
     >
-      <div className="flex flex-col gap-2">
+      <div className="flex min-w-0 max-w-full flex-col items-end gap-2">
         {isEditing ? (
-          <div className="ml-auto flex min-w-72 max-w-lg flex-col gap-2 rounded-3xl bg-muted p-2">
+          <div className="ml-auto flex w-full min-w-0 max-w-lg flex-col gap-2 rounded-3xl bg-muted p-2 sm:min-w-72">
             <textarea
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              className="min-h-20 resize-y rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
+              className="min-h-20 min-w-0 resize-y rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
               autoFocus
               disabled={isLoading}
             />
@@ -76,16 +76,16 @@ export function HumanMessage({
             </div>
           </div>
         ) : (
-          <p className="px-4 py-2 rounded-3xl bg-muted w-fit ml-auto whitespace-pre-wrap">
+          <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">
             {contentString}
           </p>
         )}
         {selection && (
-          <div className="ml-auto max-w-sm rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-3 py-2 text-xs text-slate-600">
+          <div className="ml-auto min-w-0 max-w-full rounded-2xl border border-[#2F6868]/20 bg-[#2F6868]/5 px-3 py-2 text-xs text-slate-600 sm:max-w-sm">
             <p className="font-semibold uppercase tracking-[0.16em] text-[#2F6868]">
               Selection sent
             </p>
-            <p className="mt-1 truncate">
+            <p className="mt-1 break-words">
               Document {selection.document_id},{" "}
               {formatSelectionPages(selection.pages)}
             </p>

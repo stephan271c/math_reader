@@ -443,6 +443,7 @@ test("listDocumentStatementCatalog loads the document statement catalog", async 
     return jsonResponse([
       {
         document_id: "doc-1",
+        document_title: "Alpha Notes",
         statement_index: 4,
         name: "Theorem 4.5",
         statement_type: "Theorem",
@@ -478,6 +479,7 @@ test("getDocumentStatementDetail loads rich statement metadata", async () => {
     calls.push(await captureCall(input));
     return jsonResponse({
       document_id: "doc-1",
+      document_title: "Alpha Notes",
       statement_index: 4,
       name: "Theorem 4.5",
       statement_type: "Theorem",

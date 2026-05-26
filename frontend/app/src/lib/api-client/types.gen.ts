@@ -467,6 +467,10 @@ export type DocumentStatementCatalogItem = {
      */
     document_id: string;
     /**
+     * Document Title
+     */
+    document_title: string;
+    /**
      * Name
      */
     name: string;
@@ -500,6 +504,10 @@ export type DocumentStatementDetailRead = {
      * Document Id
      */
     document_id: string;
+    /**
+     * Document Title
+     */
+    document_title: string;
     /**
      * Line Regions
      */
