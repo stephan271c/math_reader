@@ -79,44 +79,48 @@ function preparedCandidates<T extends StatementReferenceTarget>(
   targets: T[],
   excludedTargetIds: ReadonlySet<string>,
 ): PreparedStatementCandidate<T>[] {
-  return targets
-    .flatMap((target) => {
-      if (excludedTargetIds.has(target.id)) return [];
-      const statementType = target.statementType?.trim();
-      const statementIndex = target.statementIndex ?? Number.MAX_SAFE_INTEGER;
-      const name = target.name?.trim();
-      if (!statementType) {
-        return name
-          ? [
-              {
-                target,
-                kind: "name" as const,
-                name: normalizeLabel(name),
-                labelOrder: 0,
-                nameLength: name.length,
-                statementIndex,
-              },
-            ]
-          : [];
+  const candidates: PreparedStatementCandidate<T>[] = [];
+  for (const target of targets) {
+    if (excludedTargetIds.has(target.id)) continue;
+
+    const statementType = target.statementType?.trim();
+    const statementIndex = target.statementIndex ?? Number.MAX_SAFE_INTEGER;
+    const name = target.name?.trim();
+    if (!statementType) {
+      if (name) {
+        candidates.push({
+          target,
+          kind: "name",
+          name: normalizeLabel(name),
+          labelOrder: 0,
+          nameLength: name.length,
+          statementIndex,
+        });
       }
-      const type = normalizeType(statementType);
-      const nameLength = name?.length ?? 0;
-      return candidateLabels(target).map(({ label, order }) => ({
+      continue;
+    }
+
+    const type = normalizeType(statementType);
+    const nameLength = name?.length ?? 0;
+    for (const { label, order } of candidateLabels(target)) {
+      candidates.push({
         target,
-        kind: "typed" as const,
+        kind: "typed",
         type,
         label,
         labelOrder: order,
         nameLength,
         statementIndex,
-      }));
-    })
-    .sort(
-      (left, right) =>
-        right.nameLength - left.nameLength ||
-        left.statementIndex - right.statementIndex ||
-        left.labelOrder - right.labelOrder,
-    );
+      });
+    }
+  }
+
+  return candidates.sort(
+    (left, right) =>
+      right.nameLength - left.nameLength ||
+      left.statementIndex - right.statementIndex ||
+      left.labelOrder - right.labelOrder,
+  );
 }
 
 function editDistanceAtMost(
