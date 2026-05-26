@@ -1653,8 +1653,10 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["statements"][0]["pdf_regions"] == [
         {"page_index": 4, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}
     ]
-    assert project_results[0]["statements"][0]["references"] == [8]
-    assert project_results[0]["statements"][0]["used_by"] == [10]
+    assert "references" not in project_results[0]["statements"][0]
+    assert "used_by" not in project_results[0]["statements"][0]
+    assert project_results[0]["statements"][0]["reference_names"] == ["Lemma 8"]
+    assert project_results[0]["statements"][0]["used_by_names"] == ["Corollary 10"]
     assert project_results[0]["math_spans"] == ["inline_math"]
     assert "metadata" not in project_results[0]
 
@@ -1666,6 +1668,84 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
             document_id=other_document["id"],
             limit=2,
         )
+
+
+async def test_retrieve_project_context_statement_relationships_use_names_only(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Named Relationships"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("relationships.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    document_id = UUID(document["id"])
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="relationship-chunk",
+                    text="Lemma 4.5 depends on two earlier statements.",
+                    statement_indices_json=[3],
+                    embedding=[1.0, 0.0],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=1,
+                    statement_type="Lemma",
+                    author_label="4.1",
+                    statement_text="Lemma 4.1.",
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=2,
+                    statement_type="Proposition",
+                    author_label="4.3",
+                    statement_text="Proposition 4.3.",
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=3,
+                    statement_type="Lemma",
+                    author_label="4.5",
+                    statement_text="Lemma 4.5.",
+                    references=[1, 2],
+                    used_by=[4],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=4,
+                    statement_type="Theorem",
+                    author_label="4.7",
+                    statement_text="Theorem 4.7.",
+                    references=[3],
+                ),
+            ]
+        )
+        await session.commit()
+
+    results = await retrieve_project_context_impl(
+        session_factory=session_factory,
+        scope=extract_scope({"configurable": {"project_id": project["id"]}}),
+        query="lemma",
+        limit=1,
+    )
+
+    statement = results[0]["statements"][0]
+    assert statement["name"] == "Lemma 4.5"
+    assert statement["reference_names"] == ["Lemma 4.1", "Proposition 4.3"]
+    assert statement["used_by_names"] == ["Theorem 4.7"]
+    assert "references" not in statement
+    assert "used_by" not in statement
 
 
 async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(

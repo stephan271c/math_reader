@@ -129,8 +129,8 @@ class RetrievalStatementContextResult(TypedDict):
     system_number: str | None
     labels: list[dict[str, str]]
     aliases: list[str]
-    references: list[int]
-    used_by: list[int]
+    reference_names: list[str]
+    used_by_names: list[str]
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
