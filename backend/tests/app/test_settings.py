@@ -54,7 +54,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
 
     settings = Settings(_env_file=None)
 
-    assert settings.app_extraction_chunk_max_chars == 10_000
+    assert settings.app_extraction_chunk_max_chars == 30_000
     assert settings.app_extraction_concurrency == 1
     assert settings.app_extraction_delay_seconds == 0.0
     assert settings.app_extraction_delay_after_request == 0.0
@@ -119,7 +119,7 @@ def test_resolve_extraction_config_uses_env_only() -> None:
         "model": "env-model",
         "provider": "openrouter",
         "base_url": "https://env.test/v1",
-        "chunk_limit": 10_000,
+        "chunk_limit": 30_000,
     }
 
 
@@ -212,7 +212,7 @@ def test_resolve_extraction_config_uses_frontend_only() -> None:
         "model": "user-model",
         "provider": "openrouter",
         "base_url": "https://user.test/v1",
-        "chunk_limit": 10_000,
+        "chunk_limit": 30_000,
     }
 
 
@@ -234,7 +234,7 @@ def test_resolve_extraction_config_defaults_omitted_frontend_provider_to_openai(
         "model": "user-model",
         "provider": "openai",
         "base_url": "https://user.test/v1",
-        "chunk_limit": 10_000,
+        "chunk_limit": 30_000,
     }
 
 

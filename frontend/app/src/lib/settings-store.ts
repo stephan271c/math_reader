@@ -8,6 +8,8 @@ import type {
 
 type ExtractionProvider = AgentProvider;
 
+export const DEFAULT_EXTRACTION_CHUNK_LIMIT = 30000;
+
 export interface SettingsState {
   // Agent LLM Settings
   agentApiKey: string;
@@ -21,6 +23,7 @@ export interface SettingsState {
   extractionModel: string;
   extractionProvider: ExtractionProvider;
   extractionBaseUrl: string;
+  extractionChunkLimit: number;
 
   // Actions
   setAgentSettings: (
@@ -43,6 +46,7 @@ export interface SettingsState {
         | "extractionModel"
         | "extractionProvider"
         | "extractionBaseUrl"
+        | "extractionChunkLimit"
       >
     >,
   ) => void;
@@ -62,6 +66,7 @@ const initialState: Omit<
   extractionModel: "",
   extractionProvider: "",
   extractionBaseUrl: "",
+  extractionChunkLimit: DEFAULT_EXTRACTION_CHUNK_LIMIT,
 };
 
 function hasText(value: unknown): boolean {
@@ -72,21 +77,39 @@ export function migrateSettingsState(
   persistedState: unknown,
   version: number,
 ): unknown {
+  if (!persistedState || typeof persistedState !== "object") {
+    return persistedState;
+  }
+
+  let migratedState = persistedState as Partial<SettingsState>;
+
   if (
     version === 0 &&
-    persistedState &&
-    typeof persistedState === "object" &&
-    !hasText((persistedState as Partial<SettingsState>).extractionProvider) &&
-    hasText((persistedState as Partial<SettingsState>).extractionApiKey) &&
-    hasText((persistedState as Partial<SettingsState>).extractionModel) &&
-    hasText((persistedState as Partial<SettingsState>).extractionBaseUrl)
+    !hasText(migratedState.extractionProvider) &&
+    hasText(migratedState.extractionApiKey) &&
+    hasText(migratedState.extractionModel) &&
+    hasText(migratedState.extractionBaseUrl)
   ) {
-    return {
-      ...persistedState,
+    migratedState = {
+      ...migratedState,
       extractionProvider: "openai" satisfies LiteLLMChatProvider,
     };
   }
-  return persistedState;
+
+  const migratedChunkLimit = migratedState.extractionChunkLimit;
+  if (
+    version < 2 &&
+    (typeof migratedChunkLimit !== "number" ||
+      !Number.isFinite(migratedChunkLimit) ||
+      migratedChunkLimit < 1)
+  ) {
+    migratedState = {
+      ...migratedState,
+      extractionChunkLimit: DEFAULT_EXTRACTION_CHUNK_LIMIT,
+    };
+  }
+
+  return migratedState;
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -101,7 +124,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: "lg:chat:settings", // name of the item in the storage (must be unique)
-      version: 1,
+      version: 2,
       migrate: migrateSettingsState,
       // localStorage is used by default
     },

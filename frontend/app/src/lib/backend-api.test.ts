@@ -64,6 +64,7 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       model: "openrouter/owl-alpha",
       provider: "openrouter",
       baseUrl: "https://openrouter.ai/api/v1",
+      chunkLimit: 30000,
     });
 
     assert.equal(calls.length, 1);
@@ -81,7 +82,38 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       body.get("extraction_base_url"),
       "https://openrouter.ai/api/v1",
     );
-    assert.equal(body.get("extraction_chunk_limit"), null);
+    assert.equal(body.get("extraction_chunk_limit"), "30000");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("uploadProjectDocument sends chunk limit without partial credentials", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+  };
+
+  try {
+    const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
+    await uploadProjectDocument("http://api.test", "project-1", file, "Paper", {
+      apiKey: "frontend-key",
+      model: "openrouter/owl-alpha",
+      provider: "openrouter",
+      baseUrl: "",
+      chunkLimit: 30000,
+    });
+
+    assert.equal(calls.length, 1);
+    const body = calls[0].formData;
+    assert.ok(body instanceof FormData);
+    assert.equal(body.get("extraction_api_key"), null);
+    assert.equal(body.get("extraction_model"), null);
+    assert.equal(body.get("extraction_provider"), null);
+    assert.equal(body.get("extraction_base_url"), null);
+    assert.equal(body.get("extraction_chunk_limit"), "30000");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -161,6 +193,7 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
       model: "openrouter/owl-alpha",
       provider: "openrouter",
       baseUrl: "https://openrouter.ai/api/v1",
+      chunkLimit: 30000,
     });
 
     assert.equal(calls.length, 1);
@@ -173,6 +206,33 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
       model: "openrouter/owl-alpha",
       provider: "openrouter",
       base_url: "https://openrouter.ai/api/v1",
+      chunk_limit: 30000,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("retryDocumentOcr sends chunk limit without partial credentials", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+  };
+
+  try {
+    await retryDocumentOcr("http://api.test", "doc-1", {
+      apiKey: "frontend-key",
+      model: "",
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      chunkLimit: 30000,
+    });
+
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
+      chunk_limit: 30000,
     });
   } finally {
     globalThis.fetch = originalFetch;

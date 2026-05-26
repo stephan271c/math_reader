@@ -58,19 +58,21 @@ function completeExtractionSettings(
   const model = settings.model.trim();
   const provider = settings.provider.trim() || "openai";
   const base_url = settings.baseUrl.trim();
-  if (!api_key || !model || !base_url) {
-    return undefined;
+  const payload: ExtractionPipelineConfig = {};
+  if (api_key && model && base_url) {
+    payload.api_key = api_key;
+    payload.model = model;
+    payload.provider = provider;
+    payload.base_url = base_url;
   }
-  const payload: ExtractionPipelineConfig = {
-    api_key,
-    model,
-    provider,
-    base_url,
-  };
-  if (settings.chunkLimit !== undefined) {
+  if (
+    settings.chunkLimit !== undefined &&
+    Number.isFinite(settings.chunkLimit) &&
+    settings.chunkLimit >= 1
+  ) {
     payload.chunk_limit = settings.chunkLimit;
   }
-  return payload;
+  return Object.keys(payload).length > 0 ? payload : undefined;
 }
 
 function errorMessage(error: unknown, fallback: string): string {

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     llm_reasoning_effort: str | None = None
     llm_thinking_enabled: bool = False
     llm_model_kwargs_json: str | None = None
-    app_extraction_chunk_max_chars: int = Field(default=10_000, ge=1)
+    app_extraction_chunk_max_chars: int = Field(default=30_000, ge=1)
     app_extraction_concurrency: int = Field(default=1, ge=1)
     app_extraction_delay_seconds: float = Field(default=0.0, ge=0.0)
     app_extraction_delay_after_request: float = Field(default=0.0, ge=0.0)

@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { migrateSettingsState } from "./settings-store";
+import {
+  DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  migrateSettingsState,
+  useSettingsStore,
+} from "./settings-store";
+
+test("settings store defaults extraction chunk limit", () => {
+  assert.equal(
+    useSettingsStore.getState().extractionChunkLimit,
+    DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  );
+});
 
 test("settings migration defaults old complete extraction settings to openai", () => {
   const migrated = migrateSettingsState(
@@ -22,6 +33,10 @@ test("settings migration defaults old complete extraction settings to openai", (
     (migrated as { extractionProvider?: string }).extractionProvider,
     "openai",
   );
+  assert.equal(
+    (migrated as { extractionChunkLimit?: number }).extractionChunkLimit,
+    DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  );
 });
 
 test("settings migration keeps blank extraction provider for incomplete settings", () => {
@@ -37,5 +52,26 @@ test("settings migration keeps blank extraction provider for incomplete settings
   assert.equal(
     (migrated as { extractionProvider?: string }).extractionProvider,
     undefined,
+  );
+  assert.equal(
+    (migrated as { extractionChunkLimit?: number }).extractionChunkLimit,
+    DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  );
+});
+
+test("settings migration adds extraction chunk limit for version 1 settings", () => {
+  const migrated = migrateSettingsState(
+    {
+      extractionApiKey: "frontend-key",
+      extractionModel: "openrouter/owl-alpha",
+      extractionProvider: "openrouter",
+      extractionBaseUrl: "https://openrouter.ai/api/v1",
+    },
+    1,
+  );
+
+  assert.equal(
+    (migrated as { extractionChunkLimit?: number }).extractionChunkLimit,
+    DEFAULT_EXTRACTION_CHUNK_LIMIT,
   );
 });

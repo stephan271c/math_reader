@@ -116,7 +116,7 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
                     "model": "env-model",
                     "provider": "openrouter",
                     "base_url": "https://env.test/v1",
-                    "chunk_limit": 10000,
+                    "chunk_limit": 30000,
                 },
             )
         ]
@@ -240,7 +240,7 @@ async def test_upload_extraction_settings_without_provider_defaults_openai(
                     "model": "openrouter/owl-alpha",
                     "provider": "openai",
                     "base_url": "https://openrouter.ai/api/v1",
-                    "chunk_limit": 10000,
+                    "chunk_limit": 30000,
                 },
             )
         ]
@@ -284,7 +284,7 @@ async def test_upload_extraction_settings_with_blank_provider_defaults_openai(
                     "model": "openrouter/owl-alpha",
                     "provider": "openai",
                     "base_url": "https://openrouter.ai/api/v1",
-                    "chunk_limit": 10000,
+                    "chunk_limit": 30000,
                 },
             )
         ]
@@ -501,7 +501,7 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
                     "model": "env-model",
                     "provider": "openrouter",
                     "base_url": "https://env.test/v1",
-                    "chunk_limit": 10000,
+                    "chunk_limit": 30000,
                 },
             )
         ]

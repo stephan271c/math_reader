@@ -1,7 +1,10 @@
 "use client";
 
 import { LITELLM_CHAT_PROVIDERS } from "@/lib/chat-scope";
-import { useSettingsStore } from "@/lib/settings-store";
+import {
+  DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  useSettingsStore,
+} from "@/lib/settings-store";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -28,6 +31,7 @@ export function SettingsDialog() {
     extractionModel,
     extractionProvider,
     extractionBaseUrl,
+    extractionChunkLimit,
     setAgentSettings,
     setExtractionSettings,
   } = useSettingsStore();
@@ -239,6 +243,25 @@ export function SettingsDialog() {
                         extractionBaseUrl: e.target.value,
                       })
                     }
+                  />
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="extractionChunkLimit">Chunk Size</Label>
+                  <Input
+                    id="extractionChunkLimit"
+                    type="number"
+                    min={1}
+                    step={1000}
+                    value={extractionChunkLimit}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      setExtractionSettings({
+                        extractionChunkLimit: Number.isFinite(parsed)
+                          ? Math.max(1, parsed)
+                          : DEFAULT_EXTRACTION_CHUNK_LIMIT,
+                      });
+                    }}
                   />
                 </div>
               </div>
