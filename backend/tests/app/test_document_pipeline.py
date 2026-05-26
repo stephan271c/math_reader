@@ -88,6 +88,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
                 "statements": [
                     {
                         "index": 0,
+                        "type": "Theorem",
+                        "author_label": "1",
                         "statement": "Statement text.",
                         "programmatic_references": [{"raw": "Theorem 1"}],
                         "reference_audit": {"programmatic_only_total": 1},
@@ -163,6 +165,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                 "statements": [
                     {
                         "index": 0,
+                        "type": "The\x00orem",
+                        "author_label": "1\x00",
                         "statement": "Statement\x00 text.",
                         "references": [{"raw": "Bad\x00 ref"}],
                         "used_by": [{"note": "Used\x00 later"}],
@@ -203,6 +207,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
             "statements": [
                 {
                     "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1",
                     "statement": "Statement text.",
                     "references": [{"raw": "Bad ref"}],
                     "used_by": [{"note": "Used later"}],
@@ -245,7 +251,14 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
             "extraction": {"processed": 2},
             "enrichment": {"statements_total": 1},
             "resolved_statements": {
-                "statements": [{"index": 0, "statement": "Statement text."}],
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "statement": "Statement text.",
+                    }
+                ],
                 "summary": {},
             },
         }
@@ -290,7 +303,14 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
     project_id = uuid4()
     document_id = uuid4()
     old_payload = {
-        "statements": [{"index": 0, "statement": "Old statement."}],
+        "statements": [
+            {
+                "index": 0,
+                "type": "Theorem",
+                "author_label": "1",
+                "statement": "Old statement.",
+            }
+        ],
         "summary": {},
     }
     await _seed_document(
@@ -323,7 +343,14 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
             "extraction": {"processed": 1},
             "enrichment": {"statements_total": 1},
             "resolved_statements": {
-                "statements": [{"index": 0, "statement": "New statement."}],
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "statement": "New statement.",
+                    }
+                ],
                 "summary": {},
             },
         }
@@ -413,6 +440,8 @@ async def test_document_pipeline_service_stores_rag_chunks(
         "statements": [
             {
                 "index": 3,
+                "type": "Theorem",
+                "author_label": "1",
                 "statement": statement,
                 "document_offsets": {"start": start, "end": start + len(statement)},
                 "highlight_regions": [],

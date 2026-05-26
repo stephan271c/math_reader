@@ -68,7 +68,14 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             resolved_statements_json={
-                "statements": [{"index": 0, "statement": "A\x00 theorem"}]
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "The\x00orem",
+                        "author_label": "1\x00",
+                        "statement": "A\x00 theorem",
+                    }
+                ]
             },
         )
         await session.commit()
@@ -95,6 +102,8 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         assert artifact.ocr_markdown == "OCR markdown"
         assert artifact.ocr_blocks_json == {"pages": [{"content": "Block text"}]}
         assert artifact.rag_manifest_json == {"note": "RAG manifest"}
+        assert statement.statement_type == "Theorem"
+        assert statement.author_label == "1"
         assert statement.statement_text == "A theorem"
         assert chunk.chunk_id == "chunk-1"
         assert chunk.text == "Chunk text"

@@ -109,7 +109,14 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
         await StatementIndexRepository(session).replace_for_document(
             document_id=indexable_id,
             resolved_statements_json={
-                "statements": [{"index": 0, "statement": "Current row."}]
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "statement": "Current row.",
+                    }
+                ]
             },
         )
         await session.commit()

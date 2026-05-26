@@ -3,14 +3,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from app.chat.models import ChatMessage, ChatThread
+from app.documents.alignment_repository import DocumentAlignmentRepository
+from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
@@ -23,6 +24,9 @@ from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
+
+if TYPE_CHECKING:
+    from app.chat.models import ChatMessage, ChatThread
 
 
 def _sha256(data: bytes | str | None) -> str | None:
@@ -223,32 +227,10 @@ class DocumentsRepository:
         document_id: UUID,
         shards: Sequence[SelectionAlignmentPageShard],
     ) -> list[DocumentAlignmentPage]:
-        await self.delete_alignment_pages(document_id=document_id)
-        pages: list[DocumentAlignmentPage] = []
-        for shard in shards:
-            source_hashes = shard.source_hashes
-            page = DocumentAlignmentPage(
-                document_id=document_id,
-                page_index=shard.page_index,
-                alignment_version=int(
-                    shard.alignment_json.get("source_alignment_version", 0)
-                ),
-                source_ocr_markdown_sha256=source_hashes.get("ocr_markdown_sha256"),
-                source_ocr_blocks_sha256=source_hashes.get("ocr_blocks_sha256"),
-                source_pdf_sha256=source_hashes.get("source_pdf_sha256"),
-                pdf_line_count=shard.pdf_line_count,
-                mapped_line_count=shard.mapped_line_count,
-                markdown_start_offset=shard.markdown_start_offset,
-                markdown_end_offset=shard.markdown_end_offset,
-                markdown_start_line=shard.markdown_start_line,
-                markdown_end_line=shard.markdown_end_line,
-                confidence=shard.confidence,
-                alignment_json=shard.alignment_json,
-            )
-            self.session.add(page)
-            pages.append(page)
-        await self.session.flush()
-        return pages
+        return await DocumentAlignmentRepository(self.session).replace_alignment_pages(
+            document_id=document_id,
+            shards=shards,
+        )
 
     async def add_alignment_page(
         self,
@@ -256,33 +238,14 @@ class DocumentsRepository:
         document_id: UUID,
         shard: SelectionAlignmentPageShard,
     ) -> DocumentAlignmentPage:
-        source_hashes = shard.source_hashes
-        page = DocumentAlignmentPage(
+        return await DocumentAlignmentRepository(self.session).add_alignment_page(
             document_id=document_id,
-            page_index=shard.page_index,
-            alignment_version=int(
-                shard.alignment_json.get("source_alignment_version", 0)
-            ),
-            source_ocr_markdown_sha256=source_hashes.get("ocr_markdown_sha256"),
-            source_ocr_blocks_sha256=source_hashes.get("ocr_blocks_sha256"),
-            source_pdf_sha256=source_hashes.get("source_pdf_sha256"),
-            pdf_line_count=shard.pdf_line_count,
-            mapped_line_count=shard.mapped_line_count,
-            markdown_start_offset=shard.markdown_start_offset,
-            markdown_end_offset=shard.markdown_end_offset,
-            markdown_start_line=shard.markdown_start_line,
-            markdown_end_line=shard.markdown_end_line,
-            confidence=shard.confidence,
-            alignment_json=shard.alignment_json,
+            shard=shard,
         )
-        self.session.add(page)
-        return page
 
     async def delete_alignment_pages(self, *, document_id: UUID) -> None:
-        await self.session.execute(
-            delete(DocumentAlignmentPage).where(
-                DocumentAlignmentPage.document_id == document_id
-            )
+        await DocumentAlignmentRepository(self.session).delete_alignment_pages(
+            document_id=document_id
         )
 
     async def list_alignment_pages(
@@ -291,19 +254,10 @@ class DocumentsRepository:
         document_id: UUID,
         page_indices: Sequence[int] | None = None,
     ) -> list[DocumentAlignmentPage]:
-        statement = select(DocumentAlignmentPage).where(
-            DocumentAlignmentPage.document_id == document_id
+        return await DocumentAlignmentRepository(self.session).list_alignment_pages(
+            document_id=document_id,
+            page_indices=page_indices,
         )
-        if page_indices is not None:
-            if not page_indices:
-                return []
-            statement = statement.where(
-                DocumentAlignmentPage.page_index.in_(list(page_indices))
-            )
-        result = await self.session.scalars(
-            statement.order_by(DocumentAlignmentPage.page_index.asc())
-        )
-        return list(result.all())
 
     async def get_alignment_page(
         self,
@@ -311,9 +265,9 @@ class DocumentsRepository:
         document_id: UUID,
         page_index: int,
     ) -> DocumentAlignmentPage | None:
-        return await self.session.get(
-            DocumentAlignmentPage,
-            {"document_id": document_id, "page_index": page_index},
+        return await DocumentAlignmentRepository(self.session).get_alignment_page(
+            document_id=document_id,
+            page_index=page_index,
         )
 
     async def store_annotated_pdf(
@@ -467,17 +421,15 @@ class DocumentsRepository:
         )
         return list(result.all())
 
-    async def get_thread(self, thread_id: UUID) -> ChatThread | None:
-        return await self.session.get(ChatThread, thread_id)
+    async def get_thread(self, thread_id: UUID) -> "ChatThread | None":
+        return await DocumentChatAnchorRepository(self.session).get_thread(thread_id)
 
     async def get_thread_message(
         self, *, thread_id: UUID, message_id: UUID
-    ) -> ChatMessage | None:
-        return await self.session.scalar(
-            select(ChatMessage).where(
-                ChatMessage.id == message_id,
-                ChatMessage.thread_id == thread_id,
-            )
+    ) -> "ChatMessage | None":
+        return await DocumentChatAnchorRepository(self.session).get_thread_message(
+            thread_id=thread_id,
+            message_id=message_id,
         )
 
     async def create_chat_anchor(
@@ -491,7 +443,7 @@ class DocumentsRepository:
         source_offsets_json: dict[str, Any] | None,
         sentence_indices_json: list[int] | None,
     ) -> DocumentChatAnchor:
-        anchor = DocumentChatAnchor(
+        return await DocumentChatAnchorRepository(self.session).create_chat_anchor(
             document_id=document_id,
             thread_id=thread_id,
             message_id=message_id,
@@ -500,27 +452,19 @@ class DocumentsRepository:
             source_offsets_json=source_offsets_json,
             sentence_indices_json=sentence_indices_json,
         )
-        self.session.add(anchor)
-        await self.session.flush()
-        await self.session.refresh(anchor)
-        return anchor
 
     async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
-        result = await self.session.scalars(
-            select(DocumentChatAnchor)
-            .where(DocumentChatAnchor.document_id == document_id)
-            .order_by(DocumentChatAnchor.created_at.asc())
+        return await DocumentChatAnchorRepository(self.session).list_chat_anchors(
+            document_id=document_id
         )
-        return list(result.all())
 
     async def get_chat_anchor(self, anchor_id: UUID) -> DocumentChatAnchor | None:
-        return await self.session.get(DocumentChatAnchor, anchor_id)
+        return await DocumentChatAnchorRepository(self.session).get_chat_anchor(
+            anchor_id
+        )
 
     async def delete_chat_anchor(self, *, document_id: UUID, anchor_id: UUID) -> None:
-        await self.session.execute(
-            delete(DocumentChatAnchor).where(
-                DocumentChatAnchor.id == anchor_id,
-                DocumentChatAnchor.document_id == document_id,
-            )
+        await DocumentChatAnchorRepository(self.session).delete_chat_anchor(
+            document_id=document_id,
+            anchor_id=anchor_id,
         )
-        await self.session.flush()
