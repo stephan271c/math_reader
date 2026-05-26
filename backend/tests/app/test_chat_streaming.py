@@ -812,6 +812,120 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(
     assert "private thought" not in messages[-1]["content"]
 
 
+async def test_chat_restarts_reasoning_after_tool_step_finish(client, app) -> None:
+    class ReasoningToolAgent:
+        async def astream(
+            self,
+            agent_input: dict,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del agent_input, config, context, stream_mode, version
+            yield {
+                "type": "messages",
+                "data": (
+                    AIMessageChunk(content=[{"type": "reasoning", "text": "plan"}]),
+                    {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+                ),
+            }
+            yield {
+                "type": "updates",
+                "data": {
+                    "agent": {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "list_project_documents",
+                                        "args": {},
+                                        "id": "call-list",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+                        ]
+                    }
+                },
+            }
+            yield {
+                "type": "updates",
+                "data": {
+                    "tools": {
+                        "messages": [
+                            ToolMessage(
+                                content="[]",
+                                name="list_project_documents",
+                                tool_call_id="call-list",
+                            )
+                        ]
+                    }
+                },
+            }
+            yield {
+                "type": "messages",
+                "data": (
+                    AIMessageChunk(
+                        content=[
+                            {"type": "reasoning", "text": "after tool"},
+                            {"type": "text", "text": "Final answer"},
+                        ]
+                    ),
+                    {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+                ),
+            }
+
+    app.state.pdf_chat_agent = ReasoningToolAgent()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Reasoning tools"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Think and use a tool"},
+    )
+
+    assert response.status_code == 200
+    assert _chunk_types(response.text) == [
+        "start",
+        "reasoning-start",
+        "reasoning-delta",
+        "start-step",
+        "tool-input-available",
+        "tool-output-available",
+        "reasoning-end",
+        "finish-step",
+        "reasoning-start",
+        "reasoning-delta",
+        "text-start",
+        "text-delta",
+        "reasoning-end",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+
+    chunks = _ui_chunks(response.text)
+    reasoning_starts = [
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk["type"] == "reasoning-start"
+    ]
+    assert len(reasoning_starts) == 2
+    assert reasoning_starts[1]["id"].endswith("-2")
+
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert messages[-1]["content"] == "Final answer"
+    assert "after tool" not in messages[-1]["content"]
+
+
 async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
     class UnknownBlockAgent:
         async def astream(

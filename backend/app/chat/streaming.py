@@ -104,18 +104,29 @@ class _PersistedUiParts:
 class _AssistantStreamState:
     assistant_message_id: UUID = field(default_factory=uuid4)
     emitted_text: str = ""
-    text_started: bool = False
+    text_part_id: str | None = None
+    text_part_count: int = 0
     reasoning_part_id: str | None = None
+    reasoning_part_count: int = 0
     active_steps: dict[str, str] = field(default_factory=dict)
     completed_steps: set[str] = field(default_factory=set)
     persisted_ui_parts: _PersistedUiParts = field(default_factory=_PersistedUiParts)
 
-    @property
-    def text_part_id(self) -> str:
-        return f"text-{self.assistant_message_id}"
+    def start_text_part(self) -> str:
+        self.text_part_count += 1
+        suffix = "" if self.text_part_count == 1 else f"-{self.text_part_count}"
+        self.text_part_id = f"text-{self.assistant_message_id}{suffix}"
+        return self.text_part_id
+
+    def start_reasoning_part(self) -> str:
+        self.reasoning_part_count += 1
+        suffix = (
+            "" if self.reasoning_part_count == 1 else f"-{self.reasoning_part_count}"
+        )
+        self.reasoning_part_id = f"reasoning-{self.assistant_message_id}{suffix}"
+        return self.reasoning_part_id
 
     def append_text(self, text: str) -> None:
-        self.text_started = True
         self.emitted_text += text
 
 
@@ -188,10 +199,8 @@ async def _stream_agent_chunks(
 
         # Reasoning is live-only: do not persist private thinking text in message
         # content or metadata_json.ui_parts for historical rehydration.
-        if state.reasoning_part_id is not None:
-            yield ReasoningEndChunk(id=state.reasoning_part_id)
-        if state.text_started:
-            yield TextEndChunk(id=state.text_part_id)
+        for event_chunk in _finish_active_content_parts(state):
+            yield event_chunk
 
         await _persist_assistant_message(
             thread_id=thread_id,
@@ -211,6 +220,8 @@ async def _stream_agent_chunks(
         for tool_call_id in state.active_steps:
             if tool_call_id not in state.completed_steps:
                 state.completed_steps.add(tool_call_id)
+                for event_chunk in _finish_active_content_parts(state):
+                    yield event_chunk
                 yield FinishStepChunk()
         yield ErrorChunk(error_text=str(exc))
         yield FinishChunk(finish_reason="error")
@@ -286,6 +297,7 @@ def _handle_tool_update_message(
     state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
     return [
         _stream_tool_output_chunk(tool_call_id, output_result),
+        *_finish_active_content_parts(state),
         FinishStepChunk(),
     ]
 
@@ -297,25 +309,41 @@ def _handle_message_chunk(
     events: list[StreamChunk] = []
     for content_part in _content_parts_from_message_stream_part(stream_data):
         if content_part["type"] == "reasoning":
-            if state.reasoning_part_id is None:
-                state.reasoning_part_id = f"reasoning-{state.assistant_message_id}"
-                events.append(ReasoningStartChunk(id=state.reasoning_part_id))
+            reasoning_part_id = state.reasoning_part_id
+            if reasoning_part_id is None:
+                reasoning_part_id = state.start_reasoning_part()
+                events.append(ReasoningStartChunk(id=reasoning_part_id))
             events.append(
                 ReasoningDeltaChunk(
-                    id=state.reasoning_part_id,
+                    id=reasoning_part_id,
                     delta=content_part["text"],
                 )
             )
         elif content_part["type"] == "text":
-            if not state.text_started:
-                events.append(TextStartChunk(id=state.text_part_id))
+            text_part_id = state.text_part_id
+            if text_part_id is None:
+                text_part_id = state.start_text_part()
+                events.append(TextStartChunk(id=text_part_id))
             state.append_text(content_part["text"])
             events.append(
                 TextDeltaChunk(
-                    id=state.text_part_id,
+                    id=text_part_id,
                     delta=content_part["text"],
                 )
             )
+    return events
+
+
+def _finish_active_content_parts(
+    state: _AssistantStreamState,
+) -> list[StreamChunk]:
+    events: list[StreamChunk] = []
+    if state.reasoning_part_id is not None:
+        events.append(ReasoningEndChunk(id=state.reasoning_part_id))
+        state.reasoning_part_id = None
+    if state.text_part_id is not None:
+        events.append(TextEndChunk(id=state.text_part_id))
+        state.text_part_id = None
     return events
 
 
