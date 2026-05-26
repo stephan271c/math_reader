@@ -117,6 +117,7 @@ async def test_document_ocr_service_clears_stale_statement_index(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Stale chunk.",
+                search_text="stale chunk",
             )
         )
         await StatementIndexRepository(session).replace_for_document(

@@ -25,6 +25,7 @@ from doc_processing.retrieval.region_normalization import (
     normalize_regions,
     page_indices_from_regions,
 )
+from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.text_spans import TextSpan, spans_overlap, trim_text_span
 
 logger = logging.getLogger(__name__)
@@ -557,6 +558,7 @@ def build_rag_chunks(
         ]
 
     for idx, span in enumerate(spans, start=1):
+        chunk_text = text[span.start : span.end]
         markdown_start_line, markdown_end_line = _span_line_numbers(line_starts, span)
         overlapping_statements = [
             interval.payload["statement_index"]
@@ -573,7 +575,7 @@ def build_rag_chunks(
         bbox_regions = layout_context.region_resolver.regions_for_span(
             span.start,
             span.end,
-            fallback_text=text[span.start : span.end],
+            fallback_text=chunk_text,
             max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
         )
@@ -588,7 +590,7 @@ def build_rag_chunks(
             layout_context,
             start=span.start,
             end=span.end,
-            fallback_text=text[span.start : span.end],
+            fallback_text=chunk_text,
             max_block_span=max(1, len(statement_indices) or 1),
             topk=1,
             bbox_regions=bbox_regions,
@@ -601,7 +603,8 @@ def build_rag_chunks(
             {
                 "chunk_id": f"chunk_{idx:03d}",
                 "source_offsets": {"start": span.start, "end": span.end},
-                "text": text[span.start : span.end],
+                "text": chunk_text,
+                "search_text": normalize_search_text(chunk_text),
                 "markdown_start_offset": span.start,
                 "markdown_end_offset": span.end,
                 "markdown_start_line": markdown_start_line,

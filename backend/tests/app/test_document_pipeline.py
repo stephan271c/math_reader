@@ -331,6 +331,7 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
+                search_text="old chunk text",
                 statement_indices_json=[0],
                 embedding=[1.0, 0.0],
             )
@@ -504,6 +505,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert any(row.pdf_regions_json for row in chunk_rows)
         assert any(row.line_regions_json for row in chunk_rows)
         assert all(row.chunker_config_json for row in chunk_rows)
+        assert all(row.search_text for row in chunk_rows)
 
 
 async def test_rag_chunking_fails_without_statement_rows(

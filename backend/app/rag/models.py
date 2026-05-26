@@ -30,8 +30,8 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("embedding IS NOT NULL"),
         ).ddl_if(dialect="postgresql"),
         Index(
-            "ix_document_chunks_text_search_gin",
-            text("to_tsvector('simple', text)"),
+            "ix_document_chunks_search_text_gin",
+            text("to_tsvector('simple', search_text)"),
             postgresql_using="gin",
         ).ddl_if(dialect="postgresql"),
     )
@@ -41,6 +41,7 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     source_offsets: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,

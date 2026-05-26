@@ -87,9 +87,8 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         index["name"] for index in inspector.get_indexes("document_chunks")
     }
     assert "ix_document_chunks_document_id" not in chunk_indexes
-    chunk_columns = {
-        column["name"] for column in inspector.get_columns("document_chunks")
-    }
+    inspected_chunk_columns = inspector.get_columns("document_chunks")
+    chunk_columns = {column["name"] for column in inspected_chunk_columns}
     assert {
         "markdown_start_offset",
         "markdown_end_offset",
@@ -108,7 +107,12 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "source_pdf_sha256",
         "chunker_version",
         "chunker_config_json",
+        "search_text",
     }.issubset(chunk_columns)
+    search_text_column = next(
+        column for column in inspected_chunk_columns if column["name"] == "search_text"
+    )
+    assert search_text_column["nullable"] is False
     assert "metadata_json" not in chunk_columns
     anchor_indexes = {
         index["name"] for index in inspector.get_indexes("document_chat_anchors")
@@ -753,3 +757,101 @@ def test_document_chunks_text_search_migration_uses_simple_gin_index() -> None:
     assert "CREATE INDEX CONCURRENTLY" in migration
     assert "ix_document_chunks_text_search_gin" in migration
     assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+
+
+def test_document_chunks_search_text_migration_replaces_raw_text_gin_index() -> None:
+    migration = Path(
+        "alembic/versions/0029_add_document_chunk_search_text.py"
+    ).read_text(encoding="utf-8")
+
+    assert "search_text" in migration
+    assert "normalize_search_text" in migration
+    assert "from doc_processing" not in migration
+    assert "BACKFILL_BATCH_SIZE" in migration
+    assert 'alter_column("search_text", nullable=False)' in migration
+    assert "USING gin" in migration
+    assert "to_tsvector('simple', search_text)" in migration
+    assert "coalesce(search_text, text)" not in migration
+    assert "CREATE INDEX CONCURRENTLY" in migration
+    assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+    assert "ix_document_chunks_search_text_gin" in migration
+    assert "ix_document_chunks_text_search_gin" in migration
+    assert "to_tsvector('simple', text)" in migration
+
+
+def test_document_chunks_search_text_migration_backfills_existing_chunks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "legacy-search-text.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0028_add_document_processing_progress")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4()
+    documents = sa.table(
+        "documents",
+        sa.column("id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("original_filename", sa.String()),
+        sa.column("content_type", sa.String()),
+        sa.column("file_size", sa.Integer()),
+        sa.column("checksum_sha256", sa.String()),
+        sa.column("status", sa.String()),
+    )
+    chunks = sa.table(
+        "document_chunks",
+        sa.column("id", sa.Uuid()),
+        sa.column("document_id", sa.Uuid()),
+        sa.column("chunk_id", sa.String()),
+        sa.column("text", sa.Text()),
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            documents.insert().values(
+                id=document_id,
+                title="Legacy",
+                original_filename="legacy.pdf",
+                content_type="application/pdf",
+                file_size=1,
+                checksum_sha256="a" * 64,
+                status="indexed",
+            )
+        )
+        connection.execute(
+            chunks.insert(),
+            [
+                {
+                    "id": uuid4(),
+                    "document_id": document_id,
+                    "chunk_id": "chunk_001",
+                    "text": "The rendered inequality α ≤ beta appears here.",
+                },
+                {
+                    "id": uuid4(),
+                    "document_id": document_id,
+                    "chunk_id": "chunk_002",
+                    "text": "The integers form a ring.",
+                },
+            ],
+        )
+
+    command.upgrade(config, "head")
+
+    upgraded_chunks = sa.table(
+        "document_chunks",
+        sa.column("chunk_id", sa.String()),
+        sa.column("search_text", sa.Text()),
+    )
+    with engine.connect() as connection:
+        rows = connection.execute(
+            select(upgraded_chunks).order_by(upgraded_chunks.c.chunk_id)
+        ).all()
+
+    assert [(row.chunk_id, row.search_text) for row in rows] == [
+        ("chunk_001", "the rendered inequality alpha le beta appears here"),
+        ("chunk_002", "the integer form a ring"),
+    ]

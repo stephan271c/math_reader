@@ -261,6 +261,9 @@ class RagChunkingTests(unittest.TestCase):
         )
 
         self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["text"], markdown)
+        self.assertIn("search_text", chunks[0])
+        self.assertIn("alpha", chunks[0]["search_text"])
         self.assertEqual(chunks[0]["markdown_start_offset"], 0)
         self.assertEqual(chunks[0]["markdown_end_offset"], len(markdown))
         self.assertEqual(chunks[0]["markdown_start_line"], 1)

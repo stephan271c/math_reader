@@ -11,6 +11,7 @@ from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService, _normalize_hnsw_iterative_scan
+from doc_processing.retrieval.search_normalization import normalize_search_text
 
 
 async def test_retrieval_fallback_searches_project_documents_only(
@@ -125,6 +126,126 @@ async def test_retrieval_fallback_rrf_promotes_keyword_matches(
         "keyword-match",
         "semantic-only",
     ]
+
+
+async def test_retrieval_fallback_matches_normalized_latex_and_unicode(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    semantic_document_id = uuid4()
+    keyword_document_id = uuid4()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Math Retrieval Project"))
+        session.add_all(
+            [
+                _document(semantic_document_id, checksum_char="n"),
+                _document(keyword_document_id, checksum_char="o"),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=semantic_document_id,
+                ),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=keyword_document_id,
+                ),
+            ]
+        )
+        session.add_all(
+            [
+                _chunk(
+                    semantic_document_id,
+                    "semantic-only",
+                    [10.0, 0.0],
+                    text="A semantically close chunk without the math expression.",
+                ),
+                _chunk(
+                    keyword_document_id,
+                    "normalized-keyword-match",
+                    [0.1, 0.0],
+                    text="The rendered inequality α ≤ beta appears here.",
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        results = await RetrievalService(session).retrieve(
+            query=r"\alpha \leq beta",
+            project_id=project_id,
+            limit=2,
+        )
+
+    assert [result.chunk_id for result in results] == [
+        "normalized-keyword-match",
+        "semantic-only",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "chunk_text", "chunk_id"),
+    [
+        ("real numbers", "The set ℝ is complete.", "phrase-to-symbol-match"),
+        ("ℝ", "Every real number has an additive inverse.", "symbol-to-phrase-match"),
+        ("integers", "The integers form a ring.", "plural-plain-text-match"),
+    ],
+)
+async def test_retrieval_fallback_matches_canonical_set_queries(
+    session_factory,
+    monkeypatch,
+    query: str,
+    chunk_text: str,
+    chunk_id: str,
+) -> None:
+    project_id = uuid4()
+    semantic_document_id = uuid4()
+    keyword_document_id = uuid4()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Set Retrieval Project"))
+        session.add_all(
+            [
+                _document(semantic_document_id, checksum_char="p"),
+                _document(keyword_document_id, checksum_char="q"),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=semantic_document_id,
+                ),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=keyword_document_id,
+                ),
+            ]
+        )
+        session.add_all(
+            [
+                _chunk(
+                    semantic_document_id,
+                    "semantic-only",
+                    [10.0, 0.0],
+                    text="A semantically close chunk without the requested set.",
+                ),
+                _chunk(
+                    keyword_document_id,
+                    chunk_id,
+                    [0.1, 0.0],
+                    text=chunk_text,
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        results = await RetrievalService(session).retrieve(
+            query=query,
+            project_id=project_id,
+            limit=2,
+        )
+
+    assert [result.chunk_id for result in results] == [chunk_id, "semantic-only"]
 
 
 async def test_retrieval_fallback_can_restrict_to_one_project_document(
@@ -277,7 +398,7 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
             return None
 
     await RetrievalService(_FakeSession()).retrieve(
-        query="operator query",
+        query=r'"\alpha \leq beta" OR \mathbb{R} -\gamma',
         project_id=uuid4(),
         document_id=uuid4(),
         limit=3,
@@ -290,14 +411,53 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
     ]
 
     compiled = str(captured["statements"][-1].compile(dialect=postgresql.dialect()))
+    params = captured["statements"][-1].compile(dialect=postgresql.dialect()).params
+    string_params = {value for value in params.values() if isinstance(value, str)}
     assert "<#>" in compiled
     assert "<=>" not in compiled
     assert "websearch_to_tsquery" in compiled
+    assert '"alpha le beta" OR real -gamma' in string_params
+    assert "real numbers" not in string_params
+    assert "r real reals real_numbers" not in string_params
+    assert "document_chunks.search_text" in compiled
+    assert "coalesce(document_chunks.search_text, document_chunks.text)" not in compiled
     assert "ts_rank_cd" in compiled
     assert "FULL OUTER JOIN" in compiled
     assert "project_documents" in compiled
     assert "project_documents.project_id" in compiled
     assert "document_chunks.document_id" in compiled
+
+
+async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
+    monkeypatch,
+) -> None:
+    captured = {"statements": []}
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
+
+    class _Rows:
+        def all(self):
+            return []
+
+    class _FakeSession:
+        bind = SimpleNamespace(url="postgresql+asyncpg://example/test")
+
+        async def execute(self, stmt):
+            captured["statements"].append(stmt)
+            if "SELECT" in str(stmt):
+                return _Rows()
+            return None
+
+    await RetrievalService(_FakeSession()).retrieve(
+        query="!!!",
+        project_id=uuid4(),
+        limit=3,
+    )
+
+    compiled = str(captured["statements"][-1].compile(dialect=postgresql.dialect()))
+    assert "websearch_to_tsquery" not in compiled
+    assert "ts_rank_cd" not in compiled
+    assert "FULL OUTER JOIN" in compiled
+    assert "CAST(NULL AS INTEGER)" in compiled
 
 
 def test_hnsw_iterative_scan_setting_is_whitelisted() -> None:
@@ -327,10 +487,12 @@ def _chunk(
     text: str | None = None,
     **kwargs,
 ) -> DocumentChunk:
+    chunk_text = text or f"Text for {chunk_id}."
+    kwargs.setdefault("search_text", normalize_search_text(chunk_text))
     return DocumentChunk(
         document_id=document_id,
         chunk_id=chunk_id,
-        text=text or f"Text for {chunk_id}.",
+        text=chunk_text,
         embedding=embedding,
         **kwargs,
     )

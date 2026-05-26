@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 import numpy as np
-from sqlalchemy import func, literal_column, select, text
+from sqlalchemy import Integer, cast, false, func, literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -19,6 +19,11 @@ from app.region_geometry import (
     AppPdfRegion,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
+)
+from doc_processing.retrieval.search_normalization import (
+    normalize_search_query,
+    normalize_search_text,
+    normalize_websearch_query,
 )
 
 RRF_K = 60
@@ -112,33 +117,47 @@ class RetrievalService:
         )
 
         search_config = literal_column(f"'{TEXT_SEARCH_CONFIG}'")
-        search_vector = func.to_tsvector(search_config, DocumentChunk.text)
-        search_query = func.websearch_to_tsquery(search_config, query)
-        keyword_score = func.ts_rank_cd(search_vector, search_query)
-        keyword_base = (
-            select(
-                DocumentChunk.id.label("chunk_pk"),
-                func.row_number()
-                .over(order_by=(keyword_score.desc(), DocumentChunk.id.asc()))
-                .label("rank"),
+        normalized_query = normalize_websearch_query(query)
+        if normalized_query:
+            search_vector = func.to_tsvector(search_config, DocumentChunk.search_text)
+            search_query = func.websearch_to_tsquery(search_config, normalized_query)
+            keyword_score = func.ts_rank_cd(search_vector, search_query)
+            keyword_base = (
+                select(
+                    DocumentChunk.id.label("chunk_pk"),
+                    func.row_number()
+                    .over(order_by=(keyword_score.desc(), DocumentChunk.id.asc()))
+                    .label("rank"),
+                )
+                .join(
+                    ProjectDocument,
+                    ProjectDocument.document_id == DocumentChunk.document_id,
+                )
+                .where(
+                    ProjectDocument.project_id == project_id,
+                    DocumentChunk.embedding.is_not(None),
+                    DocumentChunk.search_text.is_not(None),
+                    search_vector.op("@@")(search_query),
+                )
             )
-            .join(
-                ProjectDocument,
-                ProjectDocument.document_id == DocumentChunk.document_id,
+            if document_id is not None:
+                keyword_base = keyword_base.where(
+                    DocumentChunk.document_id == document_id
+                )
+            keyword_search = (
+                keyword_base.order_by(keyword_score.desc(), DocumentChunk.id.asc())
+                .limit(candidate_limit)
+                .cte("keyword_search")
             )
-            .where(
-                ProjectDocument.project_id == project_id,
-                DocumentChunk.embedding.is_not(None),
-                search_vector.op("@@")(search_query),
+        else:
+            keyword_search = (
+                select(
+                    DocumentChunk.id.label("chunk_pk"),
+                    cast(literal_column("NULL"), Integer).label("rank"),
+                )
+                .where(false())
+                .cte("keyword_search")
             )
-        )
-        if document_id is not None:
-            keyword_base = keyword_base.where(DocumentChunk.document_id == document_id)
-        keyword_search = (
-            keyword_base.order_by(keyword_score.desc(), DocumentChunk.id.asc())
-            .limit(candidate_limit)
-            .cte("keyword_search")
-        )
 
         chunk_pk = func.coalesce(
             semantic_search.c.chunk_pk, keyword_search.c.chunk_pk
@@ -216,11 +235,17 @@ class RetrievalService:
             chunk.id: rank
             for rank, (_score, chunk) in enumerate(semantic_ranked, start=1)
         }
-        query_tokens = _token_counts(query)
+        query_tokens = _token_counts(normalize_search_query(query))
         keyword_ranked = [
             (score, chunk)
             for chunk in chunks
-            if (score := _keyword_overlap_score(query_tokens, chunk.text)) > 0
+            if (
+                score := _keyword_overlap_score(
+                    query_tokens,
+                    chunk.search_text or normalize_search_text(chunk.text),
+                )
+            )
+            > 0
         ]
         keyword_ranked.sort(
             key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)

@@ -15,6 +15,7 @@ from app.region_geometry import (
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
 )
+from doc_processing.retrieval.search_normalization import normalize_search_text
 
 
 class RAGRepository:
@@ -35,11 +36,15 @@ class RAGRepository:
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
         for chunk, embedding in zip(chunks, embeddings):
+            chunk_text = str(chunk["text"])
             self.session.add(
                 DocumentChunk(
                     document_id=document_id,
                     chunk_id=str(chunk["chunk_id"]),
-                    text=str(chunk["text"]),
+                    text=chunk_text,
+                    search_text=str(
+                        chunk.get("search_text") or normalize_search_text(chunk_text)
+                    ),
                     source_offsets=chunk.get("source_offsets"),
                     markdown_start_offset=chunk.get("markdown_start_offset"),
                     markdown_end_offset=chunk.get("markdown_end_offset"),

@@ -527,6 +527,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
+                search_text="old chunk text",
                 statement_indices_json=[0],
             )
         )
@@ -602,6 +603,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 document_id=document_id,
                 chunk_id="chunk_001",
                 text="Old chunk text.",
+                search_text="old chunk text",
                 statement_indices_json=[0],
                 embedding=[1.0, 0.0],
             )

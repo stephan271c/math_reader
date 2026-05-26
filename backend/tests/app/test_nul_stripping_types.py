@@ -60,6 +60,7 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             document_id=document_id,
             chunk_id="chunk\x00-1",
             text="Chunk\x00 text",
+            search_text="Chunk\x00 text",
             source_offsets={"sta\x00rt": "0\x00"},
             pdf_regions_json=[{"text\x00_excerpt": "bad\x00value"}],
         )
