@@ -4,35 +4,48 @@ from app.core.exceptions import ConflictError, NotFoundError, UnprocessableEntit
 
 
 class ThreadNotFoundError(NotFoundError):
-    detail = "Thread not found."
+    code = "chat_thread_not_found"
+    message = "Thread not found."
 
 
 class InvalidChatRerunError(ConflictError):
-    pass
+    code = "chat_invalid_rerun_target"
+    message = "Invalid chat rerun target."
 
 
 class InvalidChatEditError(ConflictError):
-    pass
+    code = "chat_invalid_edit_target"
+    message = "Invalid chat edit target."
 
 
 class ChatCheckpointUnavailableError(ConflictError):
-    pass
+    code = "chat_checkpoint_unavailable"
+    message = "Chat checkpoint history is unavailable."
 
 
 class ChatTurnReplayUnavailableError(ConflictError):
-    detail = (
+    code = "chat_turn_replay_unavailable"
+    message = (
         "Cannot replay this turn because it was created before turn tracking was "
         "available."
     )
 
 
 class ChatTurnConflictError(ConflictError):
-    detail = "Thread is busy. Wait for the active chat turn to finish."
+    code = "chat_turn_conflict"
+    message = "Thread is busy. Wait for the active chat turn to finish."
 
 
 class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):
-    detail = "Chat thread not found."
+    code = "chat_thread_not_found_for_anchor"
+    message = "Chat thread not found."
 
 
 class ChatMessageThreadMismatchError(UnprocessableEntityError):
-    detail = "Chat message does not belong to this thread."
+    code = "chat_message_thread_mismatch"
+    message = "Chat message does not belong to this thread."
+
+
+class ChatCurrentPageInvalidError(UnprocessableEntityError):
+    code = "chat_current_page_invalid"
+    message = "Current PDF page is invalid."

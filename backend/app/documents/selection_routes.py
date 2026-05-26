@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.documents.exceptions import DocumentSelectionUnresolvableError
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_selection_document
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolveRequest
@@ -38,9 +39,6 @@ async def resolve_document_selection(
             session=session,
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+        raise DocumentSelectionUnresolvableError(details={"reason": str(exc)}) from exc
 
     return ResolvedSelectionResponse(**result)

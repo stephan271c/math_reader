@@ -394,7 +394,11 @@ async def test_retry_document_ocr_reports_enqueue_failure(
 
         response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
         assert response.status_code == 503
-        assert "was saved, but OCR could not be queued" in response.json()["detail"]
+        error = response.json()["error"]
+        assert error["code"] == "ocr_enqueue_unavailable"
+        assert error["message"] == "OCR could not be queued. Try again later."
+        assert error["details"] == {"document_id": document["id"]}
+        assert "Redis" not in response.text
 
         async with session_factory() as session:
             stored = await session.get(Document, UUID(document["id"]))
@@ -622,14 +626,14 @@ async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
 
     response = await client.post(f"/api/v1/documents/{document_id}/ocr/retry")
     assert response.status_code == 404
-    assert response.json()["detail"] == "Document PDF not found."
+    assert response.json()["error"]["code"] == "document_pdf_not_found"
 
 
 async def test_retry_document_ocr_returns_404_when_document_is_missing(client) -> None:
     response = await client.post(f"/api/v1/documents/{uuid4()}/ocr/retry")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Document not found."
+    assert response.json()["error"]["code"] == "document_not_found"
 
 
 async def test_list_document_statement_catalog_returns_lightweight_items(
@@ -751,7 +755,7 @@ async def test_list_document_statement_catalog_returns_404_for_missing_document(
     )
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Document not found."
+    assert response.json()["error"]["code"] == "document_not_found"
 
 
 async def test_get_document_statement_detail_returns_rich_context(
@@ -892,7 +896,7 @@ async def test_get_document_statement_detail_returns_404_for_missing_statement(
     response = await client.get(f"/api/v1/documents/{document_id}/statements/99")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Statement not found."
+    assert response.json()["error"]["code"] == "document_statement_not_found"
 
 
 async def test_link_existing_document_into_new_project(
@@ -1111,16 +1115,19 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
             json={**body, "thread_id": str(uuid4()), "message_id": None},
         )
         assert wrong_thread.status_code == 422
-        assert wrong_thread.json() == {"detail": "Chat thread not found."}
+        assert (
+            wrong_thread.json()["error"]["code"] == "chat_thread_not_found_for_anchor"
+        )
 
         wrong_message_thread = await client.post(
             f"/api/v1/documents/{document['id']}/chat-anchors",
             json={**body, "thread_id": other_thread["id"]},
         )
         assert wrong_message_thread.status_code == 422
-        assert wrong_message_thread.json() == {
-            "detail": "Chat message does not belong to this thread."
-        }
+        assert (
+            wrong_message_thread.json()["error"]["code"]
+            == "chat_message_thread_mismatch"
+        )
 
         delete = await client.delete(
             f"/api/v1/documents/{document['id']}/chat-anchors/{anchor['id']}"
@@ -1324,6 +1331,16 @@ async def test_annotated_pdf_save_rejects_non_pdf(client, pdf_bytes: bytes) -> N
             files={"file": ("paper.pdf", b"not a pdf", "application/pdf")},
         )
         assert response.status_code == 422
+        assert response.json()["error"]["code"] == "invalid_pdf_upload"
+
+        unsupported = await client.put(
+            f"/api/v1/documents/{document['id']}/pdf/annotated",
+            files={"file": ("paper.txt", b"%PDF-1.4", "text/plain")},
+        )
+        assert unsupported.status_code == 415
+        unsupported_error = unsupported.json()["error"]
+        assert unsupported_error["code"] == "invalid_pdf_upload"
+        assert unsupported_error["details"]["reason"] == "unsupported_media_type"
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
@@ -1348,7 +1365,7 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
 
     response = await client.get(f"/api/v1/documents/{document_id}/pdf")
     assert response.status_code == 404
-    assert response.json()["detail"] == "Document PDF not found."
+    assert response.json()["error"]["code"] == "document_pdf_not_found"
 
 
 async def test_selection_resolve_rebuilds_stale_alignment_once(

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from http import HTTPStatus
 from uuid import UUID
 
-from fastapi import HTTPException, Response, UploadFile, status
+from fastapi import Response, UploadFile
 
+from app.documents.exceptions import InvalidPdfUploadError
 from app.documents.schemas import DocumentAnnotationMetadata
 
 
@@ -44,12 +46,14 @@ def validate_pdf_upload(upload: UploadFile, payload: bytes) -> None:
     if content_type not in {"application/pdf", "application/octet-stream"} and not (
         filename.endswith(".pdf")
     ):
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="Annotated PDF upload must be a PDF file.",
+        raise InvalidPdfUploadError(
+            "Annotated PDF upload must be a PDF file.",
+            reason="unsupported_media_type",
+            status_code=int(HTTPStatus.UNSUPPORTED_MEDIA_TYPE),
         )
     if not payload.startswith(b"%PDF"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Annotated PDF upload does not look like a PDF.",
+        raise InvalidPdfUploadError(
+            "Annotated PDF upload does not look like a PDF.",
+            reason="invalid_pdf_signature",
+            status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
         )

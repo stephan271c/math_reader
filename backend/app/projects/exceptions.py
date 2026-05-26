@@ -4,8 +4,10 @@ from app.core.exceptions import ConflictError, NotFoundError
 
 
 class ProjectNotFoundError(NotFoundError):
-    detail = "Project not found."
+    code = "project_not_found"
+    message = "Project not found."
 
 
 class ProjectNameConflictError(ConflictError):
-    detail = "A project with this name already exists."
+    code = "project_name_conflict"
+    message = "A project with this name already exists."

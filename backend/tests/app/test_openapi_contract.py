@@ -119,3 +119,21 @@ def test_openapi_documents_chat_stream_responses(app) -> None:
         content = _operation(schema, path, "post")["responses"]["200"]["content"]
         assert set(content) == {"text/event-stream"}
         assert content["text/event-stream"]["schema"] == {"type": "string"}
+
+
+def test_openapi_declares_shared_error_response_schema(app) -> None:
+    schema = app.openapi()
+
+    assert "ErrorResponse" in schema["components"]["schemas"]
+    responses = _operation(schema, "/api/v1/projects/{project_id}", "get")["responses"]
+    for status_code in ("404", "409", "415", "422", "500", "503"):
+        content = responses[status_code]["content"]["application/json"]
+        assert content["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
+
+    annotated_pdf_responses = _operation(
+        schema,
+        "/api/v1/documents/{document_id}/pdf/annotated",
+        "put",
+    )["responses"]
+    content = annotated_pdf_responses["415"]["content"]["application/json"]
+    assert content["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}

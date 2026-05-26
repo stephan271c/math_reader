@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_basic_document
 from app.documents.schemas import (
@@ -64,7 +65,10 @@ async def get_document_statement_detail(
         statement_index=statement_index,
     )
     if statement is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Statement not found."
+        raise DocumentStatementNotFoundError(
+            details={
+                "document_id": str(document_id),
+                "statement_index": statement_index,
+            }
         )
     return serialize_statement_detail(statement, document_title=document.title)

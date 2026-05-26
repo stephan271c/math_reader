@@ -122,7 +122,7 @@ class DocumentIngestService:
                 for document_id in document_ids
                 if document_id not in found_ids
             ]
-            raise DocumentNotFoundError(f"Unknown document ids: {', '.join(missing)}")
+            raise DocumentNotFoundError(details={"document_ids": missing})
 
         await self.projects.add_documents(project_id, document_ids)
         await self.session.commit()

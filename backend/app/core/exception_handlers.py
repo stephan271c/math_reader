@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from http import HTTPStatus
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.core.exceptions import AppError
+from app.core.request_id import REQUEST_ID_HEADER, get_request_id
+
+
+logger = logging.getLogger(__name__)
+
+
+def _error_content(
+    *,
+    code: str,
+    message: str,
+    details: dict[str, Any] | None,
+    request_id: str,
+) -> dict[str, Any]:
+    return {
+        "error": {
+            "code": code,
+            "message": message,
+            "details": details or {},
+            "request_id": request_id,
+        }
+    }
+
+
+def _error_response(
+    *,
+    status_code: int,
+    code: str,
+    message: str,
+    details: dict[str, Any] | None,
+    request_id: str,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    response_headers = dict(headers or {})
+    response_headers[REQUEST_ID_HEADER] = request_id
+    return JSONResponse(
+        status_code=status_code,
+        content=jsonable_encoder(
+            _error_content(
+                code=code,
+                message=message,
+                details=details,
+                request_id=request_id,
+            )
+        ),
+        headers=response_headers,
+    )
+
+
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    request_id = get_request_id(request)
+    return _error_response(
+        status_code=exc.status_code,
+        code=exc.code,
+        message=exc.message,
+        details=exc.details,
+        request_id=request_id,
+    )
+
+
+async def request_validation_error_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    request_id = get_request_id(request)
+    issues = [
+        {
+            "path": list(error.get("loc", ())),
+            "message": str(error.get("msg", "")),
+            "type": str(error.get("type", "")),
+        }
+        for error in exc.errors()
+    ]
+    return _error_response(
+        status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
+        code="request_validation_failed",
+        message="Request validation failed.",
+        details={"issues": issues},
+        request_id=request_id,
+    )
+
+
+def _http_error_code(status_code: int) -> str:
+    try:
+        phrase = HTTPStatus(status_code).phrase
+    except ValueError:
+        return f"http_{status_code}"
+    slug = re.sub(r"[^a-z0-9]+", "_", phrase.lower()).strip("_")
+    return f"http_{slug or status_code}"
+
+
+async def http_exception_handler(
+    request: Request,
+    exc: StarletteHTTPException,
+) -> JSONResponse:
+    request_id = get_request_id(request)
+    try:
+        message = str(exc.detail or HTTPStatus(exc.status_code).phrase)
+    except ValueError:
+        message = str(exc.detail or "HTTP error.")
+    return _error_response(
+        status_code=exc.status_code,
+        code=_http_error_code(exc.status_code),
+        message=message,
+        details={},
+        request_id=request_id,
+        headers=exc.headers,
+    )
+
+
+async def unexpected_exception_handler(
+    request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    request_id = get_request_id(request)
+    logger.exception(
+        "Unhandled request exception. request_id=%s", request_id, exc_info=exc
+    )
+    return _error_response(
+        status_code=int(HTTPStatus.INTERNAL_SERVER_ERROR),
+        code="internal_server_error",
+        message="Internal server error.",
+        details={},
+        request_id=request_id,
+    )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(AppError, app_error_handler)
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
+    app.add_exception_handler(Exception, unexpected_exception_handler)

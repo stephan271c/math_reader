@@ -39,7 +39,7 @@ async def test_get_project_returns_404_for_missing_project(client) -> None:
     response = await client.get(f"/api/v1/projects/{uuid4()}")
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Project not found."}
+    assert response.json()["error"]["code"] == "project_not_found"
 
 
 async def test_create_project_returns_409_for_duplicate_name(client) -> None:
@@ -55,9 +55,7 @@ async def test_create_project_returns_409_for_duplicate_name(client) -> None:
     )
 
     assert duplicate_response.status_code == 409
-    assert duplicate_response.json() == {
-        "detail": "A project with this name already exists."
-    }
+    assert duplicate_response.json()["error"]["code"] == "project_name_conflict"
 
 
 async def test_update_project_returns_409_for_duplicate_name(client) -> None:
@@ -78,6 +76,4 @@ async def test_update_project_returns_409_for_duplicate_name(client) -> None:
     )
 
     assert update_response.status_code == 409
-    assert update_response.json() == {
-        "detail": "A project with this name already exists."
-    }
+    assert update_response.json()["error"]["code"] == "project_name_conflict"

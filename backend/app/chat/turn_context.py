@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast
 from uuid import UUID
 
-from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.agent.context_rendering import build_project_documents_context
 from app.chat.agent.generated_context import (
     CurrentPdfContext,
@@ -320,10 +320,7 @@ async def current_page_from_payload(
             project_documents=await document_loader.list(),
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+        raise ChatCurrentPageInvalidError(details={"reason": str(exc)}) from exc
 
 
 async def current_page_for_turn(

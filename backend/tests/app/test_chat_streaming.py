@@ -184,7 +184,7 @@ async def test_concurrent_new_run_on_same_thread_returns_thread_busy(
             json={"message": "Concurrent turn"},
         )
         assert busy.status_code == 409
-        assert "busy" in busy.json()["detail"]
+        assert busy.json()["error"]["code"] == "chat_turn_conflict"
     finally:
         await _finish_blocking_stream(
             client,
@@ -209,7 +209,7 @@ async def test_project_chat_thread_delete_returns_busy_for_active_stream(
             f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
         )
         assert busy.status_code == 409
-        assert "busy" in busy.json()["detail"]
+        assert busy.json()["error"]["code"] == "chat_turn_conflict"
     finally:
         await _finish_blocking_stream(
             client,
@@ -247,7 +247,7 @@ async def test_concurrent_rerun_on_same_thread_returns_thread_busy(client, app) 
             json={},
         )
         assert busy.status_code == 409
-        assert "busy" in busy.json()["detail"]
+        assert busy.json()["error"]["code"] == "chat_turn_conflict"
     finally:
         await _finish_blocking_stream(
             client,
@@ -278,7 +278,7 @@ async def test_concurrent_edit_on_same_thread_returns_thread_busy(client, app) -
             json={"message": "Concurrent edit"},
         )
         assert busy.status_code == 409
-        assert "busy" in busy.json()["detail"]
+        assert busy.json()["error"]["code"] == "chat_turn_conflict"
     finally:
         await _finish_blocking_stream(
             client,

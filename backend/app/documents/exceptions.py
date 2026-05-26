@@ -1,19 +1,57 @@
 from __future__ import annotations
 
-from app.core.exceptions import ConflictError, NotFoundError
+from http import HTTPStatus
+
+from app.core.exceptions import (
+    AppError,
+    ConflictError,
+    NotFoundError,
+    UnprocessableEntityError,
+)
 
 
 class DocumentNotFoundError(NotFoundError):
-    detail = "Document not found."
+    code = "document_not_found"
+    message = "Document not found."
 
 
 class DocumentPdfNotFoundError(NotFoundError):
-    detail = "Document PDF not found."
+    code = "document_pdf_not_found"
+    message = "Document PDF not found."
 
 
 class DocumentOcrNotReadyError(ConflictError):
-    detail = "Document OCR artifacts are not yet available."
+    code = "document_ocr_not_ready"
+    message = "Document OCR artifacts are not yet available."
 
 
 class ChatAnchorNotFoundError(NotFoundError):
-    detail = "Chat anchor not found."
+    code = "document_chat_anchor_not_found"
+    message = "Chat anchor not found."
+
+
+class DocumentStatementNotFoundError(NotFoundError):
+    code = "document_statement_not_found"
+    message = "Statement not found."
+
+
+class DocumentSelectionUnresolvableError(UnprocessableEntityError):
+    code = "document_selection_unresolvable"
+    message = "Document selection could not be resolved."
+
+
+class InvalidPdfUploadError(AppError):
+    status_code = int(HTTPStatus.UNPROCESSABLE_ENTITY)
+    code = "invalid_pdf_upload"
+    message = "Annotated PDF upload is invalid."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        reason: str,
+        status_code: int | None = None,
+    ) -> None:
+        if status_code is not None:
+            self.status_code = status_code
+        super().__init__(message, details={"reason": reason})

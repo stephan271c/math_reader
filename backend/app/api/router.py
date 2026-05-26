@@ -1,10 +1,23 @@
+from http import HTTPStatus
+
 from fastapi import APIRouter
 
 from app.chat.routes import router as chat_router
+from app.core.error_responses import error_response_metadata
 from app.documents.routes import router as documents_router
 from app.projects.routes import router as projects_router
 
-api_router = APIRouter()
+api_router = APIRouter(
+    responses=error_response_metadata(
+        int(HTTPStatus.BAD_REQUEST),
+        int(HTTPStatus.NOT_FOUND),
+        int(HTTPStatus.CONFLICT),
+        int(HTTPStatus.UNSUPPORTED_MEDIA_TYPE),
+        int(HTTPStatus.UNPROCESSABLE_ENTITY),
+        int(HTTPStatus.INTERNAL_SERVER_ERROR),
+        int(HTTPStatus.SERVICE_UNAVAILABLE),
+    )
+)
 api_router.include_router(projects_router, tags=["projects"])
 api_router.include_router(documents_router, tags=["documents"])
 api_router.include_router(chat_router, tags=["chat"])
