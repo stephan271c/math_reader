@@ -43,7 +43,8 @@ test("uses unique positioned ids for multi-page anchors", () => {
       ]),
     ],
     viewportBounds: { left: 0, top: 0, width: 200, height: 200 },
-    getPageRectViewportPosition: (pageIndex, rect) => ({
+    contentOrigin: { left: 0, top: 0 },
+    getPageRectContentPosition: (pageIndex, rect) => ({
       ...rect,
       origin: { x: rect.origin.x, y: rect.origin.y + pageIndex * 40 },
     }),
@@ -63,7 +64,8 @@ test("positions anchors in overlay coordinates and clamps them inside viewport b
       ]),
     ],
     viewportBounds: { left: 10, top: 20, width: 100, height: 80 },
-    getPageRectViewportPosition: () => ({
+    contentOrigin: { left: 10, top: 20 },
+    getPageRectContentPosition: () => ({
       origin: { x: 70, y: 60 },
       size: { width: 20, height: 20 },
     }),
@@ -82,11 +84,43 @@ test("filters anchors whose viewport rect is fully offscreen", () => {
       ]),
     ],
     viewportBounds: { left: 0, top: 0, width: 100, height: 100 },
-    getPageRectViewportPosition: () => ({
+    contentOrigin: { left: 0, top: 0 },
+    getPageRectContentPosition: () => ({
       origin: { x: -50, y: 10 },
       size: { width: 10, height: 10 },
     }),
   });
 
   assert.deepEqual(positions, []);
+});
+
+test("moves anchors when the scroller origin moves inside the viewport", () => {
+  const anchors = [
+    chatAnchor("anchor-1", [
+      { page_index: 0, rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }] },
+    ]),
+  ];
+  const viewportBounds = { left: 0, top: 0, width: 300, height: 200 };
+  const getPageRectContentPosition = () => ({
+    origin: { x: 70, y: 60 },
+    size: { width: 20, height: 20 },
+  });
+
+  const before = buildChatAnchorPositions({
+    anchors,
+    viewportBounds,
+    contentOrigin: { left: 10, top: 20 },
+    getPageRectContentPosition,
+  });
+  const after = buildChatAnchorPositions({
+    anchors,
+    viewportBounds,
+    contentOrigin: { left: 42, top: 20 },
+    getPageRectContentPosition,
+  });
+
+  assert.equal(before.length, 1);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].left - before[0].left, 32);
+  assert.equal(after[0].top, before[0].top);
 });

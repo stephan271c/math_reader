@@ -23,6 +23,11 @@ export interface ChatAnchorOverlayBounds {
   height: number;
 }
 
+export interface ChatAnchorContentOrigin {
+  left: number;
+  top: number;
+}
+
 export interface PositionedChatAnchor {
   id: string;
   threadId: string;
@@ -61,11 +66,13 @@ export function toChatAnchorViewportRect(
 export function buildChatAnchorPositions({
   anchors,
   viewportBounds,
-  getPageRectViewportPosition,
+  contentOrigin,
+  getPageRectContentPosition,
 }: {
   anchors: DocumentChatAnchorRead[];
   viewportBounds: ChatAnchorOverlayBounds;
-  getPageRectViewportPosition: (
+  contentOrigin: ChatAnchorContentOrigin;
+  getPageRectContentPosition: (
     pageIndex: number,
     rect: ChatAnchorViewportRect,
   ) => ChatAnchorViewportRect | null;
@@ -89,16 +96,16 @@ export function buildChatAnchorPositions({
       const pageRect = firstRect ? toChatAnchorViewportRect(firstRect) : null;
       if (!pageRect) return [];
 
-      const viewportRect = getPageRectViewportPosition(
+      const contentRect = getPageRectContentPosition(
         page.page_index,
         pageRect,
       );
-      if (!viewportRect) return [];
+      if (!contentRect) return [];
 
-      const rectLeft = viewportBounds.left + viewportRect.origin.x;
-      const rectTop = viewportBounds.top + viewportRect.origin.y;
-      const rectRight = rectLeft + viewportRect.size.width;
-      const rectBottom = rectTop + viewportRect.size.height;
+      const rectLeft = contentOrigin.left + contentRect.origin.x;
+      const rectTop = contentOrigin.top + contentRect.origin.y;
+      const rectRight = rectLeft + contentRect.size.width;
+      const rectBottom = rectTop + contentRect.size.height;
       if (
         rectRight < viewportBounds.left ||
         rectLeft > viewportRight ||

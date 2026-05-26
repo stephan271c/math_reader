@@ -46,6 +46,43 @@ function getEmbedPdfViewportElement(
   }, null);
 }
 
+function getEmbedPdfScrollerElement(
+  viewportElement: HTMLElement,
+): HTMLElement | null {
+  const candidates = Array.from(
+    viewportElement.querySelectorAll<HTMLElement>("*"),
+  ).filter((element) => {
+    const style = window.getComputedStyle(element);
+    return (
+      style.position === "relative" &&
+      element.offsetWidth > 0 &&
+      element.offsetHeight > 0
+    );
+  });
+
+  return candidates.reduce<HTMLElement | null>((largest, element) => {
+    if (!largest) return element;
+    const largestArea = largest.offsetWidth * largest.offsetHeight;
+    const elementArea = element.offsetWidth * element.offsetHeight;
+    return elementArea > largestArea ? element : largest;
+  }, null);
+}
+
+function getEmbedPdfLayoutElements(
+  container: HTMLElement | null | undefined,
+): {
+  viewportElement: HTMLElement;
+  scrollerElement: HTMLElement;
+} | null {
+  const viewportElement = getEmbedPdfViewportElement(container);
+  if (!viewportElement) return null;
+
+  const scrollerElement = getEmbedPdfScrollerElement(viewportElement);
+  if (!scrollerElement) return null;
+
+  return { viewportElement, scrollerElement };
+}
+
 export function ChatAnchorOverlay() {
   const [, setThreadId] = useQueryState("threadId");
   const {
@@ -53,7 +90,7 @@ export function ChatAnchorOverlay() {
     viewerState,
     chatAnchorsByDocument,
     resolveDocumentId,
-    getPageRectViewportPosition,
+    getPageRectContentPosition,
     subscribeToPdfViewportChanges,
   } = usePdfViewer();
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -77,10 +114,10 @@ export function ChatAnchorOverlay() {
       return;
     }
 
-    const viewportElement = getEmbedPdfViewportElement(
+    const layoutElements = getEmbedPdfLayoutElements(
       viewerRef.current?.container,
     );
-    if (!viewportElement) {
+    if (!layoutElements) {
       setPositions([]);
       if (
         process.env.NODE_ENV !== "production" &&
@@ -88,31 +125,38 @@ export function ChatAnchorOverlay() {
       ) {
         missingViewportWarnedRef.current = true;
         console.warn(
-          "PDF chat anchors are hidden because the EmbedPDF viewport element is unavailable.",
+          "PDF chat anchors are hidden because the EmbedPDF viewport or scroller element is unavailable.",
         );
       }
       return;
     }
 
     missingViewportWarnedRef.current = false;
+    const { viewportElement, scrollerElement } = layoutElements;
     const overlayRect = overlayElement.getBoundingClientRect();
     const viewportRect = viewportElement.getBoundingClientRect();
+    const scrollerRect = scrollerElement.getBoundingClientRect();
     const viewportBounds = {
       left: viewportRect.left - overlayRect.left,
       top: viewportRect.top - overlayRect.top,
       width: viewportRect.width,
       height: viewportRect.height,
     };
+    const contentOrigin = {
+      left: scrollerRect.left - overlayRect.left,
+      top: scrollerRect.top - overlayRect.top,
+    };
 
     const nextPositions = buildChatAnchorPositions({
       anchors,
       viewportBounds,
-      getPageRectViewportPosition: (pageIndex, pageRect) =>
-        getPageRectViewportPosition(activeDocumentId, pageIndex, pageRect),
+      contentOrigin,
+      getPageRectContentPosition: (pageIndex, pageRect) =>
+        getPageRectContentPosition(activeDocumentId, pageIndex, pageRect),
     });
 
     setPositions(nextPositions);
-  }, [activeDocumentId, anchors, getPageRectViewportPosition, viewerRef]);
+  }, [activeDocumentId, anchors, getPageRectContentPosition, viewerRef]);
 
   useEffect(() => {
     if (!activeDocumentId) {
@@ -144,11 +188,12 @@ export function ChatAnchorOverlay() {
       if (overlayRef.current) {
         resizeObserver.observe(overlayRef.current);
       }
-      const viewportElement = getEmbedPdfViewportElement(
+      const layoutElements = getEmbedPdfLayoutElements(
         viewerRef.current?.container,
       );
-      if (viewportElement) {
-        resizeObserver.observe(viewportElement);
+      if (layoutElements) {
+        resizeObserver.observe(layoutElements.viewportElement);
+        resizeObserver.observe(layoutElements.scrollerElement);
       }
     };
 

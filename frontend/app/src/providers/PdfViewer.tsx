@@ -174,7 +174,7 @@ interface PdfViewerContextType {
   isDocumentOpen: (documentId: string) => boolean;
   resolveDocumentId: (viewerId: string) => string;
   setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
-  getPageRectViewportPosition: (
+  getPageRectContentPosition: (
     documentId: string,
     pageIndex: number,
     rect: PdfViewportRect,
@@ -1382,7 +1382,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const getPageRectViewportPosition = useCallback(
+  const getPageRectContentPosition = useCallback(
     (
       documentId: string,
       pageIndex: number,
@@ -1392,27 +1392,17 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         return null;
       }
       const scroll = scrollRef.current;
-      const viewport = viewportRef.current;
-      if (!scroll || !viewport) {
+      if (!scroll) {
         return null;
       }
 
       try {
         const scrollScope = scroll.forDocument(documentId);
-        const viewportScope = viewport.forDocument(documentId);
         const position = scrollScope.getRectPositionForPage(pageIndex, rect);
         if (!position) {
           return null;
         }
-        const metrics = viewportScope.getMetrics();
-        const viewportGap = viewport.getViewportGap();
-        return {
-          origin: {
-            x: position.origin.x - metrics.scrollLeft + viewportGap,
-            y: position.origin.y - metrics.scrollTop + viewportGap,
-          },
-          size: position.size,
-        };
+        return position;
       } catch {
         return null;
       }
@@ -1693,7 +1683,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       isDocumentOpen,
       resolveDocumentId,
       setDocumentCurrentPage,
-      getPageRectViewportPosition,
+      getPageRectContentPosition,
       subscribeToPdfViewportChanges,
       highlightDocumentRegions,
       clearDocumentHighlights,
@@ -1704,7 +1694,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       clearDocumentHighlights,
       closeDocument,
       currentPageByDocument,
-      getPageRectViewportPosition,
+      getPageRectContentPosition,
       highlightDocumentRegions,
       isDocumentOpen,
       isReady,
