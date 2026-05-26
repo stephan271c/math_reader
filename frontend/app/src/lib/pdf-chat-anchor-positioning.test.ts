@@ -76,6 +76,49 @@ test("positions anchors in overlay coordinates and clamps them inside viewport b
   assert.equal(positions[0].top, 72);
 });
 
+test("positions anchors from the union of page selection rects", () => {
+  const positions = buildChatAnchorPositions({
+    anchors: [
+      chatAnchor("anchor-1", [
+        {
+          page_index: 0,
+          rects: [
+            { x0: 10, y0: 10, x1: 20, y1: 20 },
+            { x0: 100, y0: 30, x1: 110, y1: 40 },
+          ],
+        },
+      ]),
+    ],
+    viewportBounds: { left: 0, top: 0, width: 200, height: 200 },
+    contentOrigin: { left: 0, top: 0 },
+    getPageRectContentPosition: (_pageIndex, rect) => rect,
+  });
+
+  assert.equal(positions.length, 1);
+  assert.equal(positions[0].left, 116);
+});
+
+test("uses the page margin when page bounds are available", () => {
+  const positions = buildChatAnchorPositions({
+    anchors: [
+      chatAnchor("anchor-1", [
+        { page_index: 0, rects: [{ x0: 50, y0: 60, x1: 110, y1: 75 }] },
+      ]),
+    ],
+    viewportBounds: { left: 0, top: 0, width: 260, height: 260 },
+    contentOrigin: { left: 0, top: 0 },
+    getPageRectContentPosition: (_pageIndex, rect) => rect,
+    getPageContentBounds: () => ({
+      origin: { x: 20, y: 10 },
+      size: { width: 200, height: 240 },
+    }),
+  });
+
+  assert.equal(positions.length, 1);
+  assert.equal(positions[0].left, 188);
+  assert.equal(positions[0].top, 60);
+});
+
 test("filters anchors whose viewport rect is fully offscreen", () => {
   const positions = buildChatAnchorPositions({
     anchors: [

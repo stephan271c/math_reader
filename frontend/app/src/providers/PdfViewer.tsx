@@ -179,6 +179,10 @@ interface PdfViewerContextType {
     pageIndex: number,
     rect: PdfViewportRect,
   ) => PdfViewportRect | null;
+  getPageContentBounds: (
+    documentId: string,
+    pageIndex: number,
+  ) => PdfViewportRect | null;
   subscribeToPdfViewportChanges: (
     documentId: string,
     listener: () => void,
@@ -244,6 +248,22 @@ interface EmbedPdfSelectionCapability {
       modeId: string;
     }) => void,
   ) => () => void;
+}
+
+interface EmbedPdfPageWithSize {
+  index: number;
+  size: {
+    width: number;
+    height: number;
+  };
+}
+
+interface ScopedScrollCapability {
+  getSpreadPagesWithRotatedSize?: () => EmbedPdfPageWithSize[][];
+  getRectPositionForPage: (
+    pageIndex: number,
+    rect: PdfViewportRect,
+  ) => PdfViewportRect | null;
 }
 
 function toViewerDocument(
@@ -1397,12 +1417,45 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const scrollScope = scroll.forDocument(documentId);
+        const scrollScope = scroll.forDocument(
+          documentId,
+        ) as ScopedScrollCapability;
         const position = scrollScope.getRectPositionForPage(pageIndex, rect);
         if (!position) {
           return null;
         }
         return position;
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  const getPageContentBounds = useCallback(
+    (documentId: string, pageIndex: number): PdfViewportRect | null => {
+      if (!Number.isInteger(pageIndex) || pageIndex < 0) {
+        return null;
+      }
+      const scroll = scrollRef.current;
+      if (!scroll) {
+        return null;
+      }
+
+      try {
+        const scrollScope = scroll.forDocument(
+          documentId,
+        ) as ScopedScrollCapability;
+        const pages = scrollScope.getSpreadPagesWithRotatedSize?.().flat();
+        const page = pages?.find((candidate) => candidate.index === pageIndex);
+        if (!page) {
+          return null;
+        }
+
+        return scrollScope.getRectPositionForPage(pageIndex, {
+          origin: { x: 0, y: 0 },
+          size: page.size,
+        });
       } catch {
         return null;
       }
@@ -1684,6 +1737,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       resolveDocumentId,
       setDocumentCurrentPage,
       getPageRectContentPosition,
+      getPageContentBounds,
       subscribeToPdfViewportChanges,
       highlightDocumentRegions,
       clearDocumentHighlights,
@@ -1694,6 +1748,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       clearDocumentHighlights,
       closeDocument,
       currentPageByDocument,
+      getPageContentBounds,
       getPageRectContentPosition,
       highlightDocumentRegions,
       isDocumentOpen,

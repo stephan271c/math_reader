@@ -3,6 +3,7 @@ import type { DocumentChatAnchorRead } from "@/lib/backend-api";
 export const CHAT_ANCHOR_BUTTON_SIZE = 24;
 export const CHAT_ANCHOR_BUTTON_MARGIN = 4;
 export const CHAT_ANCHOR_GAP = 6;
+export const CHAT_ANCHOR_PAGE_MARGIN = 8;
 export const CHAT_ANCHOR_STAGGER_SIZE = 18;
 
 export interface ChatAnchorViewportRect {
@@ -39,6 +40,28 @@ export interface PositionedChatAnchor {
 type BackendAnchorRect =
   DocumentChatAnchorRead["pages"][number]["rects"][number];
 
+function unionViewportRects(
+  rects: ChatAnchorViewportRect[],
+): ChatAnchorViewportRect | null {
+  if (!rects.length) {
+    return null;
+  }
+
+  const left = Math.min(...rects.map((rect) => rect.origin.x));
+  const top = Math.min(...rects.map((rect) => rect.origin.y));
+  const right = Math.max(
+    ...rects.map((rect) => rect.origin.x + rect.size.width),
+  );
+  const bottom = Math.max(
+    ...rects.map((rect) => rect.origin.y + rect.size.height),
+  );
+
+  return {
+    origin: { x: left, y: top },
+    size: { width: right - left, height: bottom - top },
+  };
+}
+
 export function toChatAnchorViewportRect(
   rect: BackendAnchorRect,
 ): ChatAnchorViewportRect | null {
@@ -68,6 +91,7 @@ export function buildChatAnchorPositions({
   viewportBounds,
   contentOrigin,
   getPageRectContentPosition,
+  getPageContentBounds,
 }: {
   anchors: DocumentChatAnchorRead[];
   viewportBounds: ChatAnchorOverlayBounds;
@@ -75,6 +99,9 @@ export function buildChatAnchorPositions({
   getPageRectContentPosition: (
     pageIndex: number,
     rect: ChatAnchorViewportRect,
+  ) => ChatAnchorViewportRect | null;
+  getPageContentBounds?: (
+    pageIndex: number,
   ) => ChatAnchorViewportRect | null;
 }): PositionedChatAnchor[] {
   const viewportRight = viewportBounds.left + viewportBounds.width;
@@ -92,8 +119,11 @@ export function buildChatAnchorPositions({
 
   return anchors.flatMap((anchor, index) =>
     anchor.pages.flatMap((page) => {
-      const firstRect = page.rects.at(0);
-      const pageRect = firstRect ? toChatAnchorViewportRect(firstRect) : null;
+      const pageRect = unionViewportRects(
+        page.rects
+          .map(toChatAnchorViewportRect)
+          .filter((rect): rect is ChatAnchorViewportRect => rect !== null),
+      );
       if (!pageRect) return [];
 
       const contentRect = getPageRectContentPosition(
@@ -115,8 +145,23 @@ export function buildChatAnchorPositions({
         return [];
       }
 
-      const rawLeft =
+      const pageBounds = getPageContentBounds?.(page.page_index);
+      let rawLeft =
         rectRight + CHAT_ANCHOR_GAP + (index % 3) * CHAT_ANCHOR_STAGGER_SIZE;
+      if (pageBounds) {
+        const pageLeft = contentOrigin.left + pageBounds.origin.x;
+        const pageRight = pageLeft + pageBounds.size.width;
+        const pageLeftAnchor = pageLeft + CHAT_ANCHOR_PAGE_MARGIN;
+        const pageRightAnchor =
+          pageRight - CHAT_ANCHOR_BUTTON_SIZE - CHAT_ANCHOR_PAGE_MARGIN;
+        const leftMarginSpace = rectLeft - pageLeft;
+        const rightMarginSpace = pageRight - rectRight;
+
+        rawLeft =
+          rightMarginSpace >= leftMarginSpace
+            ? pageRightAnchor
+            : pageLeftAnchor;
+      }
       const rawTop = rectTop + Math.floor(index / 3) * CHAT_ANCHOR_STAGGER_SIZE;
       const left = Math.max(minLeft, Math.min(rawLeft, maxLeft));
       const top = Math.max(minTop, Math.min(rawTop, maxTop));

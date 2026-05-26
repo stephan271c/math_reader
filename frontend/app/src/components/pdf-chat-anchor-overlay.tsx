@@ -91,6 +91,7 @@ export function ChatAnchorOverlay() {
     chatAnchorsByDocument,
     resolveDocumentId,
     getPageRectContentPosition,
+    getPageContentBounds,
     subscribeToPdfViewportChanges,
   } = usePdfViewer();
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -153,10 +154,18 @@ export function ChatAnchorOverlay() {
       contentOrigin,
       getPageRectContentPosition: (pageIndex, pageRect) =>
         getPageRectContentPosition(activeDocumentId, pageIndex, pageRect),
+      getPageContentBounds: (pageIndex) =>
+        getPageContentBounds(activeDocumentId, pageIndex),
     });
 
     setPositions(nextPositions);
-  }, [activeDocumentId, anchors, getPageRectContentPosition, viewerRef]);
+  }, [
+    activeDocumentId,
+    anchors,
+    getPageContentBounds,
+    getPageRectContentPosition,
+    viewerRef,
+  ]);
 
   useEffect(() => {
     if (!activeDocumentId) {

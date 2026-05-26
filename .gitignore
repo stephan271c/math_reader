@@ -21,3 +21,6 @@ artifacts/
 
 # LangGraph dev server
 backend/.langgraph_api/
+
+# Turborepo cache
+.turbo/
