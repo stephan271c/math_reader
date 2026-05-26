@@ -52,7 +52,7 @@ class SelectionResolveRequest(BaseModel):
 
 class SelectionStatementContext(BaseModel):
     statement_index: int
-    name: str | None
+    name: str
     statement_type: str | None = None
     author_label: str | None = None
     system_number: str | None = None
@@ -122,7 +122,7 @@ class DocumentAnnotationMetadata(BaseModel):
 class DocumentStatementCatalogItem(BaseModel):
     document_id: UUID
     statement_index: int
-    name: str | None
+    name: str
     statement_type: str | None = None
     author_label: str | None = None
     system_number: str | None = None
@@ -132,7 +132,7 @@ class DocumentStatementCatalogItem(BaseModel):
 class DocumentStatementDetailRead(BaseModel):
     document_id: UUID
     statement_index: int
-    name: str | None
+    name: str
     statement_type: str | None = None
     author_label: str | None = None
     system_number: str | None = None

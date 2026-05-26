@@ -469,7 +469,7 @@ export type DocumentStatementCatalogItem = {
     /**
      * Name
      */
-    name: string | null;
+    name: string;
     /**
      * Statement Index
      */
@@ -515,7 +515,7 @@ export type DocumentStatementDetailRead = {
     /**
      * Name
      */
-    name: string | null;
+    name: string;
     /**
      * Page Indices
      */
@@ -1019,15 +1019,15 @@ export type SelectionStatementContext = {
     /**
      * Name
      */
-    name: string | null;
-    /**
-     * References
-     */
-    references?: Array<number>;
+    name: string;
     /**
      * Reference Names
      */
     reference_names?: Array<string>;
+    /**
+     * References
+     */
+    references?: Array<number>;
     /**
      * Statement Index
      */

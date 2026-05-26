@@ -38,7 +38,7 @@ export interface RetrievalResult {
 export interface RetrievalStatementResult {
   document_id: string;
   statement_index: number;
-  name: string | null;
+  name: string;
   statement_type?: string | null;
   author_label?: string | null;
   system_number?: string | null;

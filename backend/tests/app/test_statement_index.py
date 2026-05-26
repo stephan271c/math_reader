@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import func, select
 
 from app.documents.enums import DocumentStatus
@@ -186,16 +187,16 @@ def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
     assert sanitized["summary"] == {"statements_total": 1, "note": "keep me"}
 
 
-def test_statement_context_name_uses_only_type_and_label_metadata() -> None:
+def test_statement_context_name_requires_app_visible_statement_metadata() -> None:
     metadata_backed = statement_context(
         _context_statement(statement_type="Theorem", author_label="4.5")
     )
-    type_only = statement_context(_context_statement(statement_type="Theorem"))
-    metadata_empty = statement_context(_context_statement())
 
     assert metadata_backed["name"] == "Theorem 4.5"
-    assert type_only["name"] is None
-    assert metadata_empty["name"] is None
+    with pytest.raises(ValueError, match="statement type and label"):
+        statement_context(_context_statement(statement_type="Theorem"))
+    with pytest.raises(ValueError, match="statement type and label"):
+        statement_context(_context_statement())
 
 
 async def test_statement_index_app_serialization_normalizes_reference_names(
@@ -267,21 +268,23 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
             )
         ).all()
         rows_by_index = {row.statement_index: row for row in rows}
+        assert set(rows_by_index) == {0, 1, 3}
         assert rows_by_index[0].references == []
         assert rows_by_index[0].used_by == [1]
         assert rows_by_index[1].references == [0]
         assert rows_by_index[1].used_by == []
-        assert rows_by_index[2].used_by == [3]
-        assert rows_by_index[3].references == [2]
+        assert rows_by_index[3].references == []
+        assert rows_by_index[3].used_by == []
 
         statements = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )
 
     by_index = {statement.statement_index: statement for statement in statements}
+    assert set(by_index) == {0, 1, 3}
     assert by_index[0].used_by == [1]
     assert by_index[1].references == [0]
-    assert by_index[3].references == [2]
+    assert by_index[3].references == []
     assert all(
         isinstance(pointer_index, int) and not isinstance(pointer_index, bool)
         for statement in statements
@@ -404,12 +407,16 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
         "statements": [
             {
                 "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
                 "statement": "Lemma 1.",
                 "references": [1, 1, 99, True, "malformed"],
                 "used_by": [1, 1, 99, True, "malformed"],
             },
             {
                 "index": 1,
+                "type": "Theorem",
+                "author_label": "2",
                 "statement": "Theorem 2.",
                 "references": [
                     0,

@@ -74,6 +74,12 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     "used_by": [],
                 },
                 {
+                    "index": 2,
+                    "statement": "Unlabeled intermediate statement.",
+                    "references": [],
+                    "used_by": [],
+                },
+                {
                     "index": 3,
                     "type": "Lemma",
                     "author_label": "1",
@@ -102,7 +108,10 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                             "bbox_2d": [0, 20, 100, 40],
                         }
                     ],
-                    "references": [{"raw": "Theorem 0", "resolved_index": 0}],
+                    "references": [
+                        {"raw": "Theorem 0", "resolved_index": 0},
+                        {"raw": "Unlabeled statement", "resolved_index": 2},
+                    ],
                     "used_by": [{"statement_index": 4}],
                 },
                 {
@@ -167,6 +176,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
 
     assert result["text"] == statement
     assert result["selection_expansion"] is None
+    assert [statement["statement_index"] for statement in result["statements"]] == [3]
     assert result["statements"][0]["statement_index"] == 3
     assert result["statements"][0]["name"] == "Lemma 1"
     assert result["statements"][0]["references"] == [0]

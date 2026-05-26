@@ -975,15 +975,8 @@
             "type": "string"
           },
           "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "title": "Name",
+            "type": "string"
           },
           "statement_index": {
             "title": "Statement Index",
@@ -1075,15 +1068,8 @@
             "title": "Markdown Start Line"
           },
           "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "title": "Name",
+            "type": "string"
           },
           "page_indices": {
             "items": {
@@ -1758,6 +1744,13 @@
             "title": "Expanded Statement Indices",
             "type": "array"
           },
+          "expanded_statement_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Expanded Statement Names",
+            "type": "array"
+          },
           "original_offsets": {
             "additionalProperties": {
               "anyOf": [
@@ -1961,15 +1954,15 @@
             "type": "array"
           },
           "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "title": "Name",
+            "type": "string"
+          },
+          "reference_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Names",
+            "type": "array"
           },
           "references": {
             "items": {
@@ -2009,6 +2002,13 @@
               "type": "integer"
             },
             "title": "Used By",
+            "type": "array"
+          },
+          "used_by_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Used By Names",
             "type": "array"
           }
         },

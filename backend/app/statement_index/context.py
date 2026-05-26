@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
 
 SNIPPET_MAX_CHARS = 320
 
 
-def statement_display_name(statement: StatementIndexRecord) -> str | None:
-    label = statement.author_label or statement.system_number
-    if statement.statement_type and label:
-        return f"{statement.statement_type} {label}"
-    return None
+def statement_display_name(statement: StatementIndexRecord) -> str:
+    return require_statement_display_name_from_parts(
+        statement.statement_type,
+        statement.author_label,
+        statement.system_number,
+    )
 
 
 def _snippet(text: str | None) -> str | None:

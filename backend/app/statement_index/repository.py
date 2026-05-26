@@ -19,6 +19,10 @@ from app.region_geometry import (
 )
 from app.documents.models import Document
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from app.statement_index.names import (
+    require_statement_display_name_from_parts,
+    statement_display_name_from_parts,
+)
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
@@ -108,17 +112,6 @@ def _statement_text(statement: dict[str, Any]) -> str:
         return raw_statement
     content = statement.get("content")
     return content if isinstance(content, str) else ""
-
-
-def _statement_display_name_from_parts(
-    statement_type: str | None,
-    author_label: str | None,
-    system_number: str | None,
-) -> str | None:
-    label = author_label or system_number
-    if statement_type and label:
-        return f"{statement_type} {label}"
-    return None
 
 
 def _dedupe_names(values: list[str]) -> list[str]:
@@ -214,6 +207,20 @@ def _known_pointer_indices(value: Any, known_indices: set[int]) -> list[int]:
     ]
 
 
+def _non_empty_text_column(column: Any):
+    return func.length(func.trim(func.coalesce(column, ""))) > 0
+
+
+def _app_named_statement_filter():
+    return and_(
+        _non_empty_text_column(DocumentStatement.statement_type),
+        or_(
+            _non_empty_text_column(DocumentStatement.author_label),
+            _non_empty_text_column(DocumentStatement.system_number),
+        ),
+    )
+
+
 def _build_label_rows(
     *,
     document_id: UUID,
@@ -307,6 +314,18 @@ class StatementIndexRepository:
         for fallback_index, raw_statement in enumerate(raw_statements):
             if not isinstance(raw_statement, dict):
                 continue
+            statement_type = _str_or_none(raw_statement.get("type"))
+            author_label = _str_or_none(raw_statement.get("author_label"))
+            system_number = _str_or_none(raw_statement.get("system_number"))
+            if (
+                statement_display_name_from_parts(
+                    statement_type,
+                    author_label,
+                    system_number,
+                )
+                is None
+            ):
+                continue
             document_offsets = raw_statement.get("document_offsets")
             proof_document_offsets = raw_statement.get("proof_document_offsets")
             statement_index = _int_or_none(raw_statement.get("index"))
@@ -389,9 +408,9 @@ class StatementIndexRepository:
                 statement_index=(
                     statement_index if statement_index is not None else fallback_index
                 ),
-                statement_type=_str_or_none(raw_statement.get("type")),
-                author_label=_str_or_none(raw_statement.get("author_label")),
-                system_number=_str_or_none(raw_statement.get("system_number")),
+                statement_type=statement_type,
+                author_label=author_label,
+                system_number=system_number,
                 statement_text=_statement_text(raw_statement),
                 proof_text=_str_or_none(raw_statement.get("proof")),
                 markdown_start_offset=markdown_start_offset,
@@ -457,6 +476,7 @@ class StatementIndexRepository:
             .where(
                 DocumentStatement.document_id == document_id,
                 DocumentStatement.statement_index == statement_index,
+                _app_named_statement_filter(),
             )
         )
 
@@ -479,6 +499,7 @@ class StatementIndexRepository:
             .where(
                 DocumentStatement.document_id == document_id,
                 DocumentStatementLabel.document_id == document_id,
+                _app_named_statement_filter(),
                 DocumentStatementLabel.normalized_type == normalized_type,
                 DocumentStatementLabel.normalized_label == normalized_label,
             )
@@ -515,6 +536,7 @@ class StatementIndexRepository:
             .options(selectinload(DocumentStatement.labels))
             .where(
                 DocumentStatement.document_id == document_id,
+                _app_named_statement_filter(),
                 or_(statement_overlap, proof_overlap),
             )
             .order_by(
@@ -536,6 +558,7 @@ class StatementIndexRepository:
             select(DocumentStatement)
             .options(selectinload(DocumentStatement.labels))
             .where(DocumentStatement.document_id == document_id)
+            .where(_app_named_statement_filter())
             .order_by(DocumentStatement.statement_index.asc())
         )
         return list(result.all())
@@ -555,6 +578,7 @@ class StatementIndexRepository:
                 DocumentStatement.system_number,
             )
             .where(DocumentStatement.document_id == document_id)
+            .where(_app_named_statement_filter())
             .order_by(DocumentStatement.statement_index.asc())
         )
         rows = list(result.all())
@@ -588,7 +612,7 @@ class StatementIndexRepository:
 
         output: list[StatementCatalogRecord] = []
         for row in rows:
-            name = _statement_display_name_from_parts(
+            name = require_statement_display_name_from_parts(
                 row.statement_type,
                 row.author_label,
                 row.system_number,
@@ -625,6 +649,7 @@ class StatementIndexRepository:
             .options(selectinload(DocumentStatement.labels))
             .where(
                 DocumentStatement.document_id == document_id,
+                _app_named_statement_filter(),
                 DocumentStatement.statement_index.in_(indices),
             )
             .order_by(DocumentStatement.statement_index.asc())
@@ -639,6 +664,7 @@ class StatementIndexRepository:
         result = await self.session.scalars(
             select(DocumentStatement)
             .where(DocumentStatement.document_id == document_id)
+            .where(_app_named_statement_filter())
             .order_by(DocumentStatement.statement_index.asc())
         )
         return serialize_statement_payload_records(result.all())
@@ -653,6 +679,7 @@ class StatementIndexRepository:
             .join(Document, Document.id == DocumentStatement.document_id)
             .options(selectinload(DocumentStatement.labels))
             .where(DocumentStatement.document_id == document_id)
+            .where(_app_named_statement_filter())
             .order_by(DocumentStatement.statement_index.asc())
         )
 

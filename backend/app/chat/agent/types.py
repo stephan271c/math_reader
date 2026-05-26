@@ -122,7 +122,7 @@ class ProjectDocumentToolResult(TypedDict):
 class RetrievalStatementContextResult(TypedDict):
     document_id: str
     statement_index: int
-    name: str | None
+    name: str
     statement_type: str | None
     author_label: str | None
     system_number: str | None
@@ -162,7 +162,7 @@ class StatementRelationshipResult(TypedDict):
     document_id: str
     statement_index: int
     citation_id: str
-    name: str | None
+    name: str
     statement_type: str | None
     author_label: str | None
     system_number: str | None
@@ -174,7 +174,7 @@ class StatementSearchResult(TypedDict):
     statement_id: str
     statement_index: int
     citation_id: str
-    name: str | None
+    name: str
     statement_type: str | None
     author_label: str | None
     system_number: str | None

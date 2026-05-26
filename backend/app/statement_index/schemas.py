@@ -44,7 +44,7 @@ class StatementIndexRecord:
 class StatementCatalogRecord:
     document_id: UUID
     statement_index: int
-    name: str | None
+    name: str
     statement_type: str | None
     author_label: str | None
     system_number: str | None
