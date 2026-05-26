@@ -123,10 +123,22 @@ const persistedToolPartSchema = z.union([
     })
     .refine((part) => hasOwnKey(part, "input")),
 ]);
+const persistedStatementSearchSourcePartSchema = z
+  .object({
+    type: z.literal("data-statement-search-source"),
+    id: z.string().optional(),
+    data: z
+      .object({
+        toolCallId: z.string().min(1),
+      })
+      .passthrough(),
+  })
+  .passthrough();
 const persistedUiPartSchema = z.union([
   persistedStepStartPartSchema,
   persistedTextPartSchema,
   persistedToolPartSchema,
+  persistedStatementSearchSourcePartSchema,
 ]);
 
 function isPersistedUiPart(part: unknown): boolean {

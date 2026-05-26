@@ -8,7 +8,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.statement_index.context import (
+    statement_search_model_result,
     statement_search_result,
+    statement_search_source_artifact,
 )
 from app.statement_index.repository import (
     StatementIndexRepository,
@@ -158,6 +160,52 @@ class StatementIndexService:
         document_id: UUID,
         query: str,
     ) -> dict[str, Any] | None:
+        record = await self._search_document_statement_record(
+            document_id=document_id,
+            query=query,
+        )
+        if record is None:
+            return None
+        return statement_search_model_result(record)
+
+    async def search_document_statement_with_source(
+        self,
+        *,
+        document_id: UUID,
+        query: str,
+        tool_call_id: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        record = await self._search_document_statement_record(
+            document_id=document_id,
+            query=query,
+        )
+        if record is None:
+            return None
+        return (
+            statement_search_model_result(record),
+            statement_search_source_artifact(record, tool_call_id=tool_call_id),
+        )
+
+    async def search_document_statement_detail(
+        self,
+        *,
+        document_id: UUID,
+        query: str,
+    ) -> dict[str, Any] | None:
+        record = await self._search_document_statement_record(
+            document_id=document_id,
+            query=query,
+        )
+        if record is None:
+            return None
+        return statement_search_result(record)
+
+    async def _search_document_statement_record(
+        self,
+        *,
+        document_id: UUID,
+        query: str,
+    ) -> StatementSearchRecord | None:
         named_query = _parse_statement_name_query(query)
         if named_query is None:
             return None
@@ -183,29 +231,27 @@ class StatementIndexService:
             records,
         )
         statement = matched_record.statement
-        return statement_search_result(
-            StatementSearchRecord(
-                document_title=matched_record.document_title,
-                statement=statement,
-                references=relationship_records.get(
-                    (
-                        statement.document_id,
-                        "references",
-                        statement.statement_index,
-                    ),
-                    [],
+        return StatementSearchRecord(
+            document_title=matched_record.document_title,
+            statement=statement,
+            references=relationship_records.get(
+                (
+                    statement.document_id,
+                    "references",
+                    statement.statement_index,
                 ),
-                used_by=relationship_records.get(
-                    (
-                        statement.document_id,
-                        "used_by",
-                        statement.statement_index,
-                    ),
-                    [],
+                [],
+            ),
+            used_by=relationship_records.get(
+                (
+                    statement.document_id,
+                    "used_by",
+                    statement.statement_index,
                 ),
-                match_score=100.0,
-                matched_fields=["label"],
-            )
+                [],
+            ),
+            match_score=100.0,
+            matched_fields=["label"],
         )
 
     async def get_resolved_payload(self, *, document_id: UUID) -> dict[str, Any]:

@@ -70,6 +70,26 @@ export interface DocumentMarkdownRead {
   text: string;
 }
 
+export interface StatementMarkdownLocation {
+  start_line: number | null;
+  end_line: number | null;
+  start_offset: number | null;
+  end_offset: number | null;
+}
+
+export interface StatementSearchResult {
+  document_id: string;
+  document_title: string;
+  name: string;
+  statement: string;
+  proof: string | null;
+  markdown_location: StatementMarkdownLocation;
+  proof_markdown_location: StatementMarkdownLocation;
+  equations: unknown[];
+  references: string[];
+  used_by: string[];
+}
+
 export interface PdfChatMetadata {
   backend_message_id?: string;
   selection?: ChatMessageSelection;
@@ -91,8 +111,25 @@ export interface PublicCitationSource {
   snippet?: string | null;
 }
 
+export interface StatementSearchSourceTarget {
+  kind: string;
+  label: string;
+  page_indices?: number[];
+  line_regions?: RegionGeometry[];
+  pdf_regions?: RegionGeometry[];
+}
+
+export interface StatementSearchSourceData {
+  toolCallId: string;
+  document_id: string;
+  statement_index: number;
+  name: string;
+  targets: StatementSearchSourceTarget[];
+}
+
 export type PdfChatDataParts = {
   sources: PublicCitationSource[];
+  "statement-search-source": StatementSearchSourceData;
 };
 
 export interface PdfChatTools extends UITools {
@@ -112,6 +149,10 @@ export interface PdfChatTools extends UITools {
   read_file: {
     input: { document_id?: string | null; offset?: number; limit?: number };
     output: DocumentMarkdownRead;
+  };
+  statement_search: {
+    input: { query: string; document_id?: string | null };
+    output: StatementSearchResult | null;
   };
 }
 

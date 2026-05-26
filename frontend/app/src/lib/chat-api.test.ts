@@ -64,6 +64,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
       'data: {"type":"start-step"}\n\n',
       'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_project_documents","input":{},"title":"Listing documents"}\n\n',
       'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
+      'data: {"type":"data-statement-search-source","id":"call-1","data":{"toolCallId":"call-1","document_id":"doc-active","statement_index":4,"name":"Lemma 4.4","targets":[{"kind":"statement","label":"Highlight statement","page_indices":[2],"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[]}]}}\n\n',
       'data: {"type":"finish-step"}\n\n',
       'data: {"type":"text-start","id":"text-1"}\n\n',
       'data: {"type":"text-delta","id":"text-1","delta":"Hello"}\n\n',
@@ -94,7 +95,21 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
     );
     assert.deepEqual(
       final?.parts.map((part) => part.type),
-      ["step-start", "tool-list_project_documents", "text"],
+      [
+        "step-start",
+        "tool-list_project_documents",
+        "data-statement-search-source",
+        "text",
+      ],
+    );
+    const sourcePart = final?.parts.find(
+      (part) => part.type === "data-statement-search-source",
+    );
+    assert.equal(
+      sourcePart?.type === "data-statement-search-source"
+        ? sourcePart.data.toolCallId
+        : "",
+      "call-1",
     );
     const finalPart = final?.parts.at(-1);
     assert.equal(finalPart?.type, "text");
@@ -208,6 +223,17 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
                 state: "input-available",
                 input: {},
               },
+              {
+                type: "data-statement-search-source",
+                id: "call-1",
+                data: {
+                  toolCallId: "call-1",
+                  document_id: "doc-1",
+                  statement_index: 4,
+                  name: "Lemma 4.4",
+                  targets: [],
+                },
+              },
               { type: "text", text: "Persisted text", state: "done" },
               { type: "reasoning", text: "Private note", state: "done" },
             ],
@@ -235,18 +261,25 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
       [
         "step-start",
         "tool-list_project_documents",
+        "data-statement-search-source",
         "text",
         "reasoning",
         "text",
       ],
     );
     assert.equal(
-      messages[1].parts[2]?.type === "text" ? messages[1].parts[2].text : "",
+      messages[1].parts[2]?.type === "data-statement-search-source"
+        ? messages[1].parts[2].data.toolCallId
+        : "",
+      "call-1",
+    );
+    assert.equal(
+      messages[1].parts[3]?.type === "text" ? messages[1].parts[3].text : "",
       "Persisted text",
     );
     assert.equal(
-      messages[1].parts[3]?.type === "reasoning"
-        ? messages[1].parts[3].text
+      messages[1].parts[4]?.type === "reasoning"
+        ? messages[1].parts[4].text
         : "",
       "Private note",
     );

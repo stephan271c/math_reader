@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { Message } from "@/lib/chat-types";
+import type { Message, StatementSearchSourceData } from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
 import { getContentString } from "../utils";
 import { MarkdownText } from "../markdown-text";
@@ -77,6 +77,10 @@ function AssistantMessageBody({
   );
   const ragCitationTargets = useMemo(
     () => citationTargetsFromMessageParts(message.parts),
+    [message.parts],
+  );
+  const statementSearchSourcesByToolCallId = useMemo(
+    () => statementSearchSourcePartsByToolCallId(message.parts),
     [message.parts],
   );
   const messageStatementDocumentId =
@@ -185,7 +189,13 @@ function AssistantMessageBody({
               <MarkdownText>{part.text}</MarkdownText>
             </div>
           ) : isToolUIPart(part) && !hideToolCalls ? (
-            <ToolResult key={`${message.id}-${part.toolCallId}`} part={part} />
+            <ToolResult
+              key={`${message.id}-${part.toolCallId}`}
+              part={part}
+              statementSearchSource={
+                statementSearchSourcesByToolCallId[part.toolCallId]
+              }
+            />
           ) : null;
         })}
         {sourceRow && (
@@ -236,6 +246,25 @@ function AssistantMessageBody({
       </div>
     </div>
   );
+}
+
+function statementSearchSourcePartsByToolCallId(
+  parts: Message["parts"],
+): Record<string, StatementSearchSourceData> {
+  const output: Record<string, StatementSearchSourceData> = {};
+  for (const part of parts) {
+    if (part.type !== "data-statement-search-source") continue;
+    const data = part.data;
+    if (
+      data &&
+      typeof data === "object" &&
+      "toolCallId" in data &&
+      typeof data.toolCallId === "string"
+    ) {
+      output[data.toolCallId] = data;
+    }
+  }
+  return output;
 }
 
 export function AssistantMessageLoading() {

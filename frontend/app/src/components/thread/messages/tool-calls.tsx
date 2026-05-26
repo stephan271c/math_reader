@@ -12,7 +12,12 @@ import { getToolName, type UIMessagePart } from "ai";
 
 import { Button } from "@/components/ui/button";
 import { extractCitationTargetsFromToolPayload } from "@/lib/chat-citations";
-import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
+import type {
+  PdfChatDataParts,
+  PdfChatTools,
+  StatementSearchSourceData,
+} from "@/lib/chat-types";
+import { preferRegions, type RegionGeometry } from "@/lib/pdf-highlights";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
@@ -33,7 +38,60 @@ function prettyJson(value: unknown): string {
     : String(value ?? "");
 }
 
-export function ToolResult({ part }: { part: ToolPart }) {
+interface ToolHighlightTarget {
+  documentId: string;
+  label: string;
+  regions: RegionGeometry[];
+  pageIndices: number[];
+}
+
+function pageIndices(value: unknown): number[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is number => Number.isInteger(item))
+    : [];
+}
+
+function statementSearchHighlightTargets(
+  source: StatementSearchSourceData | undefined,
+): ToolHighlightTarget[] {
+  if (!source) return [];
+  return source.targets.flatMap((target, index) => {
+    const regions = preferRegions({
+      line_regions: target.line_regions,
+      pdf_regions: target.pdf_regions,
+    });
+    const pages = pageIndices(target.page_indices);
+    if (!regions.length && !pages.length) return [];
+    return [
+      {
+        documentId: source.document_id,
+        label: target.label || `Highlight source ${index + 1}`,
+        regions,
+        pageIndices: pages,
+      },
+    ];
+  });
+}
+
+function fallbackHighlightTargets(part: ToolPart): ToolHighlightTarget[] {
+  if (part.state !== "output-available") return [];
+  return extractCitationTargetsFromToolPayload(part.output)
+    .filter((target) => target.regions.length > 0)
+    .map((target) => ({
+      documentId: target.documentId,
+      label: "Highlight source",
+      regions: target.regions,
+      pageIndices: target.pageIndices,
+    }));
+}
+
+export function ToolResult({
+  part,
+  statementSearchSource,
+}: {
+  part: ToolPart;
+  statementSearchSource?: StatementSearchSourceData;
+}) {
   const [isExpanded, setIsExpanded] = useState(false);
   const { highlightDocumentRegions } = usePdfViewer();
   const isDone = part.state === "output-available";
@@ -44,11 +102,9 @@ export function ToolResult({ part }: { part: ToolPart }) {
     : isError
       ? part.errorText
       : prettyJson(part.input);
-  const highlightTargets = isDone
-    ? extractCitationTargetsFromToolPayload(part.output).filter(
-        (target) => target.regions.length > 0,
-      )
-    : [];
+  const highlightTargets = statementSearchSource
+    ? statementSearchHighlightTargets(statementSearchSource)
+    : fallbackHighlightTargets(part);
 
   return (
     <div
@@ -99,7 +155,7 @@ export function ToolResult({ part }: { part: ToolPart }) {
             <div className="flex flex-wrap gap-2 border-t border-slate-200 bg-amber-50/60 px-3 py-2">
               {highlightTargets.map((target, index) => (
                 <Button
-                  key={`${target.documentId}-${target.chunkId ?? index}`}
+                  key={`${target.documentId}-${target.label}-${index}`}
                   type="button"
                   variant="outline"
                   size="sm"
@@ -115,7 +171,7 @@ export function ToolResult({ part }: { part: ToolPart }) {
                   }
                 >
                   <Highlighter className="mr-1 size-4" />
-                  Highlight source
+                  {target.label}
                 </Button>
               ))}
             </div>

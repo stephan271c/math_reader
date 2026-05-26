@@ -135,6 +135,13 @@ class DataSourcesChunk(StreamChunkModel):
     transient: bool | None = None
 
 
+class DataStatementSearchSourceChunk(StreamChunkModel):
+    type: Literal["data-statement-search-source"] = "data-statement-search-source"
+    id: str | None = None
+    data: dict[str, Any]
+    transient: bool | None = None
+
+
 StreamChunk = Annotated[
     StartChunk
     | TextStartChunk
@@ -153,7 +160,8 @@ StreamChunk = Annotated[
     | FinishChunk
     | SourceUrlChunk
     | SourceDocumentChunk
-    | DataSourcesChunk,
+    | DataSourcesChunk
+    | DataStatementSearchSourceChunk,
     Field(discriminator="type"),
 ]
 

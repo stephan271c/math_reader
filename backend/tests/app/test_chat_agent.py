@@ -1666,7 +1666,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         )
 
 
-async def test_statement_search_defaults_to_current_pdf_and_returns_full_metadata(
+async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -1791,12 +1791,14 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_full_metadat
         scope=scope,
         query="Theorem 4.5",
         document_id=current_document_id,
+        tool_call_id="call-current",
     )
     document_results = await statement_search_impl(
         session_factory=session_factory,
         scope=scope,
         query="Theorem 4.5",
         document_id=other_document["id"],
+        tool_call_id="call-other",
     )
     missing_result = await statement_search_impl(
         session_factory=session_factory,
@@ -1806,56 +1808,61 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_full_metadat
     )
 
     assert current_results is not None
-    assert (
-        current_results["document_title"],
-        current_results["statement_index"],
-    ) == (
-        "current",
-        1,
-    )
-    result = current_results
-    assert result["statement_id"]
-    assert result["citation_id"] == f"{current_document['id']}:statement:1"
+    result, artifact = current_results
+    assert (result["document_title"], result["name"]) == ("current", "Theorem 4.5")
     assert result["name"] == "Theorem 4.5"
     assert result["statement"] == "Theorem 4.5. Main current result."
     assert result["proof"] == "Proof uses the preparatory bound."
-    assert result["markdown_start_offset"] == 5
-    assert result["markdown_end_offset"] == 35
-    assert result["markdown_start_line"] == 2
-    assert result["markdown_end_line"] == 4
-    assert result["page_indices"] == [2]
-    assert result["pdf_regions"] == [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
-    assert result["line_regions"] == [
-        {"page_index": 2, "bbox_2d": None, "global_line_index": 9}
-    ]
-    assert result["proof_markdown_start_offset"] == 36
-    assert result["proof_markdown_end_offset"] == 72
-    assert result["proof_page_indices"] == [3]
-    assert result["proof_pdf_regions"] == [
-        {"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
-    ]
-    assert result["proof_line_regions"] == [
-        {"page_index": 3, "bbox_2d": None, "global_line_index": 12}
-    ]
+    assert result["markdown_location"] == {
+        "start_line": 2,
+        "end_line": 4,
+        "start_offset": 5,
+        "end_offset": 35,
+    }
+    assert result["proof_markdown_location"] == {
+        "start_line": 5,
+        "end_line": 7,
+        "start_offset": 36,
+        "end_offset": 72,
+    }
     assert result["equations"] == ["4.5"]
-    assert result["references"][0]["name"] == "Lemma 4.4"
-    assert (
-        result["references"][0]["citation_id"]
-        == f"{current_document['id']}:statement:0"
-    )
-    assert result["used_by"][0]["name"] == "Corollary 4.6"
-    assert (
-        result["used_by"][0]["citation_id"] == f"{current_document['id']}:statement:2"
-    )
-    assert "label" in result["matched_fields"]
+    assert result["references"] == ["Lemma 4.4"]
+    assert result["used_by"] == ["Corollary 4.6"]
+    assert "pdf_regions" not in result
+    assert artifact == {
+        "toolCallId": "call-current",
+        "document_id": current_document["id"],
+        "statement_index": 1,
+        "name": "Theorem 4.5",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [
+                    {"page_index": 2, "bbox_2d": None, "global_line_index": 9}
+                ],
+                "pdf_regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+            },
+            {
+                "kind": "proof",
+                "label": "Highlight proof",
+                "page_indices": [3],
+                "line_regions": [
+                    {"page_index": 3, "bbox_2d": None, "global_line_index": 12}
+                ],
+                "pdf_regions": [{"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}],
+            },
+        ],
+    }
     assert document_results is not None
-    assert (
-        document_results["document_title"],
-        document_results["statement_index"],
-    ) == (
+    document_model, document_artifact = document_results
+    assert (document_model["document_title"], document_model["name"]) == (
         "other",
-        0,
+        "Theorem 4.5",
     )
+    assert document_artifact["toolCallId"] == "call-other"
+    assert document_artifact["statement_index"] == 0
     assert missing_result is None
 
     with pytest.raises(ValueError, match="not linked"):

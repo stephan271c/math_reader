@@ -697,77 +697,91 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
             document_id=other_document_id,
             query="Theorem 2",
         )
+        exact_with_source = await service.search_document_statement_with_source(
+            document_id=first_document_id,
+            query="THEOREM 2",
+            tool_call_id="call-statement",
+        )
 
     assert exact is not None
-    assert (exact["document_title"], exact["statement_index"]) == ("Alpha Notes", 1)
-    assert exact["citation_id"] == f"{first_document_id}:statement:1"
+    assert (exact["document_title"], exact["name"]) == ("Alpha Notes", "Theorem 2")
     assert exact["statement"] == "Theorem 2. Spectral gap follows."
     assert exact["proof"] == "Proof uses compactness from Lemma 1."
-    assert exact["proof_page_indices"] == [1]
-    assert exact["proof_pdf_regions"] == [
-        {"page_index": 1, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
-    ]
+    assert exact["markdown_location"] == {
+        "start_line": None,
+        "end_line": None,
+        "start_offset": None,
+        "end_offset": None,
+    }
+    assert exact["proof_markdown_location"] == {
+        "start_line": 2,
+        "end_line": 2,
+        "start_offset": 22,
+        "end_offset": 48,
+    }
     assert exact["equations"] == ["2.1"]
-    assert exact["references"] == [
-        {
-            "document_id": str(first_document_id),
-            "statement_index": 0,
-            "citation_id": f"{first_document_id}:statement:0",
-            "name": "Lemma 1",
-            "statement_type": "Lemma",
-            "author_label": "1",
-            "system_number": None,
-        }
-    ]
-    assert exact["used_by"] == [
-        {
-            "document_id": str(first_document_id),
-            "statement_index": 2,
-            "citation_id": f"{first_document_id}:statement:2",
-            "name": "Corollary 3",
-            "statement_type": "Corollary",
-            "author_label": "3",
-            "system_number": None,
-        }
-    ]
-    assert exact["matched_fields"] == ["label"]
+    assert exact["references"] == ["Lemma 1"]
+    assert exact["used_by"] == ["Corollary 3"]
+    assert "proof_pdf_regions" not in exact
+    assert "citation_id" not in exact
+    assert exact_with_source is not None
+    exact_model, exact_artifact = exact_with_source
+    assert exact_model == exact
+    assert exact_artifact == {
+        "toolCallId": "call-statement",
+        "document_id": str(first_document_id),
+        "statement_index": 1,
+        "name": "Theorem 2",
+        "targets": [
+            {
+                "kind": "proof",
+                "label": "Highlight proof",
+                "page_indices": [1],
+                "line_regions": [
+                    {
+                        "page_index": 1,
+                        "bbox_2d": None,
+                        "global_line_index": 3,
+                    }
+                ],
+                "pdf_regions": [{"page_index": 1, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
+            }
+        ],
+    }
     assert whitespace_result is not None
-    assert (
-        whitespace_result["document_title"],
-        whitespace_result["statement_index"],
-    ) == (
+    assert (whitespace_result["document_title"], whitespace_result["name"]) == (
         "Alpha Notes",
-        1,
+        "Theorem 2",
     )
     assert typo_result is not None
-    assert (typo_result["document_title"], typo_result["statement_index"]) == (
+    assert (typo_result["document_title"], typo_result["name"]) == (
         "Alpha Notes",
-        1,
+        "Theorem 2",
     )
     assert lemma_typo_result is not None
-    assert (
-        lemma_typo_result["document_title"],
-        lemma_typo_result["statement_index"],
-    ) == ("Alpha Notes", 0)
-    assert long_type_typo_result is not None
-    assert (
-        long_type_typo_result["document_title"],
-        long_type_typo_result["statement_index"],
-    ) == ("Alpha Notes", 3)
-    assert parent_result is not None
-    assert (parent_result["document_title"], parent_result["statement_index"]) == (
+    assert (lemma_typo_result["document_title"], lemma_typo_result["name"]) == (
         "Alpha Notes",
-        4,
+        "Lemma 1",
+    )
+    assert long_type_typo_result is not None
+    assert (long_type_typo_result["document_title"], long_type_typo_result["name"]) == (
+        "Alpha Notes",
+        "Proposition 4",
+    )
+    assert parent_result is not None
+    assert (parent_result["document_title"], parent_result["name"]) == (
+        "Alpha Notes",
+        "Theorem 1",
     )
     assert subitem_result is not None
-    assert (subitem_result["document_title"], subitem_result["statement_index"]) == (
+    assert (subitem_result["document_title"], subitem_result["name"]) == (
         "Alpha Notes",
-        5,
+        "Theorem 1(i)",
     )
     assert filtered is not None
-    assert (filtered["document_title"], filtered["statement_index"]) == (
+    assert (filtered["document_title"], filtered["name"]) == (
         "Beta Notes",
-        0,
+        "Theorem 2",
     )
     assert missing_label is None
     assert missing_type is None
@@ -775,12 +789,9 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
     assert first_character_mismatch is None
     assert excessive_distance is None
     assert other_document_result is not None
-    assert (
-        other_document_result["document_title"],
-        other_document_result["statement_index"],
-    ) == (
+    assert (other_document_result["document_title"], other_document_result["name"]) == (
         "Other Notes",
-        0,
+        "Theorem 2",
     )
 
 

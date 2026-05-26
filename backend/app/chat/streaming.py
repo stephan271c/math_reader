@@ -24,6 +24,7 @@ from app.chat.run_service import (
     PreparedChatRun,
 )
 from app.chat.stream_protocol import (
+    DataStatementSearchSourceChunk,
     ErrorChunk,
     FinishChunk,
     FinishStepChunk,
@@ -57,6 +58,7 @@ class _ToolOutputResult:
     status: str
     output: Any
     error_text: str | None = None
+    artifact: Any = None
 
 
 @dataclass(slots=True)
@@ -295,11 +297,14 @@ def _handle_tool_update_message(
     state.completed_steps.add(tool_call_id)
     output_result = _tool_output_result(message)
     state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
-    return [
-        _stream_tool_output_chunk(tool_call_id, output_result),
-        *_finish_active_content_parts(state),
-        FinishStepChunk(),
-    ]
+    events: list[StreamChunk] = [_stream_tool_output_chunk(tool_call_id, output_result)]
+    source_chunk = _statement_search_source_chunk(tool_call_id, output_result)
+    if source_chunk is not None:
+        events.append(source_chunk)
+        state.persisted_ui_parts.parts.append(_persisted_data_part(source_chunk))
+    events.extend(_finish_active_content_parts(state))
+    events.append(FinishStepChunk())
+    return events
 
 
 def _handle_message_chunk(
@@ -670,6 +675,30 @@ def _stream_tool_output_chunk(
     )
 
 
+def _statement_search_source_chunk(
+    tool_call_id: str,
+    output_result: _ToolOutputResult,
+) -> DataStatementSearchSourceChunk | None:
+    if output_result.status == "error" or not isinstance(output_result.artifact, dict):
+        return None
+    if "targets" not in output_result.artifact:
+        return None
+    data = dict(output_result.artifact)
+    data["toolCallId"] = tool_call_id
+    return DataStatementSearchSourceChunk(
+        id=tool_call_id,
+        data=data,
+    )
+
+
+def _persisted_data_part(chunk: DataStatementSearchSourceChunk) -> PersistedUiPart:
+    return {
+        "type": chunk.type,
+        **({"id": chunk.id} if chunk.id is not None else {}),
+        "data": chunk.data,
+    }
+
+
 def _persisted_tool_output_part(
     output_result: _ToolOutputResult,
     matching_part: PersistedUiPart | None,
@@ -709,8 +738,13 @@ def _tool_output_result(message: ToolMessage) -> _ToolOutputResult:
             status="error",
             output=output,
             error_text=error_text,
+            artifact=getattr(message, "artifact", None),
         )
-    return _ToolOutputResult(status="success", output=output)
+    return _ToolOutputResult(
+        status="success",
+        output=output,
+        artifact=getattr(message, "artifact", None),
+    )
 
 
 def _parse_tool_output(content: object) -> Any:
@@ -725,6 +759,7 @@ def _parse_tool_output(content: object) -> Any:
 def _tool_step_title(tool_name: str) -> str:
     titles = {
         "retrieve_project_context": "Retrieving context",
+        "statement_search": "Using statement search",
         "read_file": "Reading PDF markdown",
         "list_project_documents": "Listing documents",
         "invalid_tool": "Tool error",

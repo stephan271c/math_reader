@@ -124,6 +124,105 @@ def _statement_relationship(statement: StatementIndexRecord) -> dict[str, Any]:
     }
 
 
+def _markdown_location(
+    *,
+    start_line: int | None,
+    end_line: int | None,
+    start_offset: int | None,
+    end_offset: int | None,
+) -> dict[str, int | None]:
+    return {
+        "start_line": start_line,
+        "end_line": end_line,
+        "start_offset": start_offset,
+        "end_offset": end_offset,
+    }
+
+
+def _relationship_names(statements: list[StatementIndexRecord]) -> list[str]:
+    return [statement_display_name(statement) for statement in statements]
+
+
+def statement_search_model_result(record: StatementSearchRecord) -> dict[str, Any]:
+    statement = record.statement
+    return {
+        "document_id": str(statement.document_id),
+        "document_title": record.document_title,
+        "name": statement_display_name(statement),
+        "statement": statement.statement_text,
+        "proof": statement.proof_text,
+        "markdown_location": _markdown_location(
+            start_line=statement.markdown_start_line,
+            end_line=statement.markdown_end_line,
+            start_offset=statement.markdown_start_offset,
+            end_offset=statement.markdown_end_offset,
+        ),
+        "proof_markdown_location": _markdown_location(
+            start_line=statement.proof_markdown_start_line,
+            end_line=statement.proof_markdown_end_line,
+            start_offset=statement.proof_markdown_start_offset,
+            end_offset=statement.proof_markdown_end_offset,
+        ),
+        "equations": statement.equations,
+        "references": _relationship_names(record.references),
+        "used_by": _relationship_names(record.used_by),
+    }
+
+
+def _highlight_target(
+    *,
+    kind: str,
+    label: str,
+    page_indices: list[int],
+    line_regions: list[dict[str, Any]],
+    pdf_regions: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not page_indices and not line_regions and not pdf_regions:
+        return None
+    return {
+        "kind": kind,
+        "label": label,
+        "page_indices": page_indices,
+        "line_regions": line_regions,
+        "pdf_regions": pdf_regions,
+    }
+
+
+def statement_search_source_artifact(
+    record: StatementSearchRecord,
+    *,
+    tool_call_id: str | None,
+) -> dict[str, Any]:
+    statement = record.statement
+    targets = [
+        target
+        for target in (
+            _highlight_target(
+                kind="statement",
+                label="Highlight statement",
+                page_indices=statement.page_indices,
+                line_regions=statement.line_regions,
+                pdf_regions=statement.pdf_regions,
+            ),
+            _highlight_target(
+                kind="proof",
+                label="Highlight proof",
+                page_indices=statement.proof_page_indices,
+                line_regions=statement.proof_line_regions,
+                pdf_regions=statement.proof_pdf_regions,
+            ),
+        )
+        if target is not None
+    ]
+    return {
+        "toolCallId": tool_call_id,
+        "document_id": str(statement.document_id),
+        "statement_index": statement.statement_index,
+        "name": statement_display_name(statement),
+        "targets": targets,
+    }
+
+
 def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
     statement = record.statement
     return {

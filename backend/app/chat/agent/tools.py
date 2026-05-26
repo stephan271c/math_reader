@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
 from typing import Any, Literal
 from uuid import UUID
 
@@ -128,7 +129,8 @@ async def statement_search_impl(
     scope: ChatScope,
     query: str,
     document_id: str,
-) -> StatementSearchResult | None:
+    tool_call_id: str | None = None,
+) -> tuple[StatementSearchResult, dict[str, Any]] | None:
     requested_document_id = UUID(document_id)
     async with session_factory() as session:
         if not await ProjectsRepository(session).has_document(
@@ -137,9 +139,12 @@ async def statement_search_impl(
             raise ValueError(
                 "Requested statement search document is not linked to the configured project."
             )
-        return await StatementIndexService(session).search_document_statement(
+        return await StatementIndexService(
+            session
+        ).search_document_statement_with_source(
             query=query,
             document_id=requested_document_id,
+            tool_call_id=tool_call_id,
         )
 
 
@@ -291,30 +296,36 @@ def build_pdf_chat_tools(
             limit=limit,
         )
 
-    @tool
+    @tool(response_format="content_and_artifact")
     async def statement_search(
         query: str,
         runtime: ToolRuntime[PdfChatContext],
         document_id: str | None = None,
-    ) -> StatementSearchResult | None:
+    ) -> tuple[str, dict[str, Any] | None]:
         """Look up one indexed statement by theorem/lemma/proposition name.
 
         Pass a statement name from retrieved metadata or references, such as
         'theorem 4.5'. Searches the current PDF by default; pass document_id
-        after choosing another project document. Returns rich metadata for the
-        close/exact name match, or null when no matching statement name exists.
+        after choosing another project document. Returns full statement/proof
+        text and compact relationship names for the close/exact name match, or
+        null when no matching statement name exists.
         """
         context = runtime.context
         resolved_document_id = _resolve_statement_search_document_id(
             context, document_id
         )
         chat_scope = context_to_scope(context)
-        return await statement_search_impl(
+        result = await statement_search_impl(
             session_factory=session_factory_provider(),
             scope=chat_scope,
             query=query,
             document_id=resolved_document_id,
+            tool_call_id=runtime.tool_call_id,
         )
+        if result is None:
+            return json.dumps(None), None
+        model_result, artifact = result
+        return json.dumps(model_result), artifact
 
     @tool
     async def read_file(

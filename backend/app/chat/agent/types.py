@@ -168,43 +168,24 @@ class StatementRelationshipResult(TypedDict):
     system_number: str | None
 
 
+class StatementMarkdownLocation(TypedDict):
+    start_line: int | None
+    end_line: int | None
+    start_offset: int | None
+    end_offset: int | None
+
+
 class StatementSearchResult(TypedDict):
     document_id: str
     document_title: str
-    statement_id: str
-    statement_index: int
-    citation_id: str
     name: str
-    statement_type: str | None
-    author_label: str | None
-    system_number: str | None
-    labels: list[dict[str, str]]
-    aliases: list[str]
     statement: str
     proof: str | None
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    page_start_index: int | None
-    page_end_index: int | None
-    page_indices: list[int]
-    pdf_regions: list[dict[str, Any]]
-    line_regions: list[dict[str, Any]]
-    proof_markdown_start_offset: int | None
-    proof_markdown_end_offset: int | None
-    proof_markdown_start_line: int | None
-    proof_markdown_end_line: int | None
-    proof_page_start_index: int | None
-    proof_page_end_index: int | None
-    proof_page_indices: list[int]
-    proof_pdf_regions: list[dict[str, Any]]
-    proof_line_regions: list[dict[str, Any]]
+    markdown_location: StatementMarkdownLocation
+    proof_markdown_location: StatementMarkdownLocation
     equations: list[Any]
-    references: list[StatementRelationshipResult]
-    used_by: list[StatementRelationshipResult]
-    match_score: float
-    matched_fields: list[str]
+    references: list[str]
+    used_by: list[str]
 
 
 class ReadFileResult(TypedDict):
@@ -237,7 +218,13 @@ class PersistedToolPart(TypedDict):
     errorText: NotRequired[str]
 
 
-type PersistedUiPart = PersistedStepStartPart | PersistedToolPart
+class PersistedDataPart(TypedDict):
+    type: str
+    id: NotRequired[str]
+    data: Any
+
+
+type PersistedUiPart = PersistedStepStartPart | PersistedToolPart | PersistedDataPart
 
 
 class ChatMessageMetadata(TypedDict, total=False):

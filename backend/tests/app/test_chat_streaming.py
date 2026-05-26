@@ -1179,6 +1179,85 @@ async def test_step_events_ignore_stale_tool_part_index() -> None:
     assert persisted_ui_parts == [{"type": "step-start"}]
 
 
+async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
+    persisted_ui_parts = [
+        {"type": "step-start"},
+        {
+            "type": "tool-statement_search",
+            "toolCallId": "call-statement",
+            "state": "input-available",
+            "input": {"query": "Lemma 4.4"},
+            "title": "Using statement search",
+        },
+    ]
+    artifact = {
+        "toolCallId": None,
+        "document_id": "doc-1",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [
+                    {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
+                ],
+                "pdf_regions": [],
+            }
+        ],
+    }
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                            name="statement_search",
+                            tool_call_id="call-statement",
+                            artifact=artifact,
+                        )
+                    ]
+                }
+            },
+            active_steps={"call-statement": "Using statement search"},
+            active_tool_part_indexes={"call-statement": 1},
+            completed_steps=set(),
+            persisted_ui_parts=persisted_ui_parts,
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
+        "tool-output-available",
+        "data-statement-search-source",
+        "finish-step",
+    ]
+    data_part = chunks[1]
+    assert isinstance(data_part, dict)
+    assert data_part["id"] == "call-statement"
+    assert data_part["data"]["toolCallId"] == "call-statement"
+    assert data_part["data"]["targets"][0]["line_regions"] == [
+        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
+    ]
+    assert persisted_ui_parts[1]["state"] == "output-available"
+    assert persisted_ui_parts[1]["output"] == {
+        "name": "Lemma 4.4",
+        "references": [],
+        "used_by": [],
+    }
+    assert persisted_ui_parts[2] == {
+        "type": "data-statement-search-source",
+        "id": "call-statement",
+        "data": {
+            **artifact,
+            "toolCallId": "call-statement",
+        },
+    }
+
+
 async def test_step_events_title_read_file_tool() -> None:
     events = [
         event
