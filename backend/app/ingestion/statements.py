@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository, statement_extraction_progress
+from app.ingestion.document_processing_state import DocumentProcessingStateService
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
@@ -60,12 +61,13 @@ class StatementExtractionService:
             progress_callback=report_progress,
         )
         async with self.session_factory() as session:
-            repository = DocumentsRepository(session)
             result = dict(result)
             result["resolved_statements"] = sanitize_resolved_statements_for_app(
                 result["resolved_statements"]
             )
-            await repository.store_statement_pipeline_result(
+            await DocumentProcessingStateService(
+                session
+            ).store_statement_extraction_success(
                 document_id=document_id,
                 resolved_statements_json=result["resolved_statements"],
                 status=DocumentStatus.chunks_pending,

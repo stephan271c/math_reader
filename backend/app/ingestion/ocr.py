@@ -10,11 +10,12 @@ from glmocr import GlmOcr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.db.sanitization import strip_nul_chars
 from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
+from app.ingestion.document_processing_state import DocumentProcessingStateService
 from app.ingestion.runtime import OcrRuntimeManager
-from app.db.sanitization import strip_nul_chars
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +92,7 @@ class DocumentOcrService:
         source_pdf: bytes,
     ) -> None:
         async with self.session_factory() as session:
-            repository = DocumentsRepository(session)
-            document = await repository.store_ocr_result(
+            document = await DocumentProcessingStateService(session).store_ocr_success(
                 document_id=document_id,
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
