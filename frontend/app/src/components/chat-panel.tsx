@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { v4 as uuidv4 } from "uuid";
 import {
   FormEvent,
@@ -18,7 +19,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { LangGraphLogoSVG } from "@/components/icons/langgraph";
 import {
   AssistantMessage,
   AssistantMessageLoading,
@@ -457,8 +457,16 @@ export function ChatPanel() {
       <div className="border-b border-slate-200 bg-white/40 px-4 py-3 backdrop-blur">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="rounded-xl border border-slate-200 bg-white/80 p-2">
-              <LangGraphLogoSVG width={24} height={24} />
+            <div className="rounded-xl border border-slate-200 bg-white/80 p-1">
+              <Image
+                src="/new_favicon.png"
+                alt=""
+                width={32}
+                height={32}
+                aria-hidden="true"
+                className="rounded-lg"
+                priority
+              />
             </div>
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold uppercase tracking-[0.24em] text-slate-500">
