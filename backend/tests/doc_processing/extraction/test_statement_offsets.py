@@ -1,6 +1,7 @@
 import unittest
 
 from doc_processing.extraction.statement_offsets import (
+    find_text_span_match,
     find_statement_span,
     find_statement_start_offset,
 )
@@ -37,6 +38,56 @@ class StatementOffsetsTests(unittest.TestCase):
         second = find_statement_start_offset(markdown, statement, start_at=first + 1)
         self.assertIsNotNone(second)
         self.assertGreater(second, first)
+
+    def test_find_text_span_match_marks_direct_match_as_not_prefix(self) -> None:
+        match = find_text_span_match(
+            "Header\nExact statement.\nFooter", "Exact statement."
+        )
+
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(match.span, (7, 23))
+        self.assertEqual(match.strategy, "direct")
+        self.assertFalse(match.is_prefix_fallback)
+
+    def test_find_text_span_match_marks_compact_match_as_not_prefix(self) -> None:
+        match = find_text_span_match(
+            "Header\nIf f is smooth,\nthen f vanishes.\nFooter",
+            "If f is smooth, then f vanishes.",
+        )
+
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(match.strategy, "compact_whitespace")
+        self.assertFalse(match.is_prefix_fallback)
+
+    def test_find_text_span_match_marks_word_prefix_fallback(self) -> None:
+        statement_words = [f"word{idx}" for idx in range(1, 31)]
+        markdown_words = [
+            *statement_words[:24],
+            "different25",
+            *statement_words[25:],
+        ]
+
+        match = find_text_span_match(
+            " ".join(markdown_words), " ".join(statement_words)
+        )
+
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(match.strategy, "word_prefix_24")
+        self.assertTrue(match.is_prefix_fallback)
+
+    def test_find_text_span_match_marks_character_prefix_fallback(self) -> None:
+        statement = f"{'a' * 70} suffix"
+        markdown = f"{'a' * 60} different"
+
+        match = find_text_span_match(markdown, statement)
+
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(match.strategy, "char_prefix_60")
+        self.assertTrue(match.is_prefix_fallback)
 
 
 if __name__ == "__main__":

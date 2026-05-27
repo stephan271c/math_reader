@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pymupdf
 
 from doc_processing.extraction.contracts import (
@@ -11,6 +13,7 @@ from doc_processing.extraction.statement_pipeline import (
     MarkdownChunk,
     _build_markdown_chunks,
     _run_llm_extraction,
+    _suffix_anchor_span,
     run_statement_pipeline_async,
 )
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
@@ -43,6 +46,51 @@ def _build_pdf(lines: list[str]) -> bytes:
     pdf_bytes = document.tobytes()
     document.close()
     return pdf_bytes
+
+
+def _build_pdf_pages(
+    pages: list[list[str]],
+    *,
+    page_height: float = 400.0,
+    y_starts: list[float] | None = None,
+) -> bytes:
+    document = pymupdf.open()
+    for page_index, lines in enumerate(pages):
+        page = document.new_page(width=360, height=page_height)
+        y = y_starts[page_index] if y_starts is not None else 72.0
+        for line in lines:
+            page.insert_text((48, y), line, fontsize=12)
+            y += 18.0
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
+def _ocr_blocks_from_lines(
+    *,
+    page_lines: list[list[str]],
+    source_pdf: bytes,
+) -> dict[str, list[list[dict[str, Any]]]]:
+    line_index = build_pdf_line_index(source_pdf)
+    assert line_index is not None
+
+    pages: list[list[dict[str, Any]]] = []
+    for page_index, lines in enumerate(page_lines):
+        page_line_ids = line_index["page_to_lines"][page_index]
+        page_blocks: list[dict[str, Any]] = []
+        for local_index, (line_text, line_id) in enumerate(
+            zip(lines, page_line_ids, strict=True),
+            start=1,
+        ):
+            page_blocks.append(
+                {
+                    "index": local_index,
+                    "content": line_text,
+                    "bbox_2d": line_index["lines"][line_id]["bbox_2d"],
+                }
+            )
+        pages.append(page_blocks)
+    return {"pages": pages}
 
 
 def test_build_markdown_chunks_carries_absolute_offsets() -> None:
@@ -484,3 +532,453 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [1]
+
+
+async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_anchor() -> (
+    None
+):
+    markdown_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+        "(1) If alpha is empty, then alpha is a unit.",
+        "(2) If alpha is not empty, then there exist blocks.",
+        "(i) First block condition holds.",
+        "(ii) Second block condition closes the statement.",
+        "Proof. The proof starts here.",
+    ]
+    statement_text = "\n".join(
+        [
+            markdown_lines[0],
+            markdown_lines[1],
+            "(2) If alpha is not empty, then exist blocks.",
+            markdown_lines[3],
+            markdown_lines[4],
+        ]
+    )
+    proof_text = markdown_lines[5]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"] == {
+        "start": 0,
+        "end": markdown.index(proof_text) - 1,
+    }
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+        3,
+        4,
+    ]
+    assert [
+        region["global_line_index"] for region in statement["proof_line_regions"]
+    ] == [5]
+
+
+async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_overlap() -> (
+    None
+):
+    statement_tokens = [f"term{idx}" for idx in range(1, 31)]
+    document_tokens = statement_tokens.copy()
+    statement_tokens[24] = "alpha"
+    document_tokens[24] = "\u03b1"
+    statement_text = " ".join(statement_tokens)
+    statement_line = " ".join(document_tokens)
+    proof_text = "Proof. The proof starts here."
+    markdown_lines = [statement_line, proof_text]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"] == {
+        "start": 0,
+        "end": len(statement_line),
+    }
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert [
+        region["global_line_index"] for region in statement["proof_line_regions"]
+    ] == [1]
+
+
+def test_suffix_anchor_span_skips_non_extending_overlap_match() -> None:
+    suffix = "taila tailb alpha tailc taild taile tailf tailg"
+    document_markdown = f"{suffix} middle {suffix}"
+    first_suffix_end = len(suffix)
+
+    anchor_span = _suffix_anchor_span(
+        document_markdown=document_markdown,
+        statement_text=suffix,
+        search_start=0,
+        search_end=len(document_markdown),
+        min_anchor_end=first_suffix_end,
+    )
+
+    assert anchor_span == (
+        document_markdown.index(suffix, first_suffix_end),
+        len(document_markdown),
+    )
+
+
+async def test_statement_pipeline_rejects_partial_statement_infill_over_half_page() -> (
+    None
+):
+    markdown_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+        *[f"Filler condition {idx} occupies statement space." for idx in range(1, 11)],
+        "Final suffix anchor closes the statement with enough trailing tokens.",
+        "Proof. The proof starts here.",
+    ]
+    statement_text = "\n".join(
+        [
+            markdown_lines[0],
+            "Filler condition 1 occupies summarized statement space.",
+            *markdown_lines[2:-2],
+            markdown_lines[-2],
+        ]
+    )
+    proof_text = markdown_lines[-1]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines], y_starts=[36.0])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"]["end"] < markdown.index(markdown_lines[-2])
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+
+
+async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> None:
+    first_page_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+    ]
+    second_page_lines = [
+        "(1) If alpha is empty, then there exist units.",
+        "Final suffix anchor closes the statement.",
+        "Proof. The proof starts here.",
+    ]
+    page_lines = [first_page_lines, second_page_lines]
+    statement_text = "\n".join(
+        [
+            first_page_lines[0],
+            "(1) If alpha is empty, then exist units.",
+            second_page_lines[1],
+        ]
+    )
+    proof_text = second_page_lines[2]
+    markdown = "\n".join([*first_page_lines, *second_page_lines])
+    source_pdf = _build_pdf_pages(page_lines, y_starts=[330.0, 36.0])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=page_lines,
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"] == {
+        "start": 0,
+        "end": markdown.index(proof_text) - 1,
+    }
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+    ]
+
+
+async def test_statement_pipeline_does_not_recover_past_next_statement_without_proof() -> (
+    None
+):
+    markdown_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+        "Theorem 2. Every compact space has a finite subcover.",
+        "Final suffix anchor closes the statement with enough trailing tokens.",
+    ]
+    statement_text = "\n".join(
+        [
+            markdown_lines[0],
+            markdown_lines[2],
+        ]
+    )
+    next_statement_text = markdown_lines[1]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=None,
+                        statement_type="Lemma",
+                    ),
+                    _statement_payload(
+                        statement=next_statement_text,
+                        proof=None,
+                        statement_type="Theorem",
+                    ),
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"]["end"] < markdown.index(next_statement_text)
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+
+
+async def test_statement_pipeline_does_not_recover_when_next_statement_is_unlocated() -> (
+    None
+):
+    markdown_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+        "Theorem 2. Every compact space has a finite subcover.",
+        "Final suffix anchor closes the statement with enough trailing tokens.",
+    ]
+    statement_text = "\n".join(
+        [
+            markdown_lines[0],
+            markdown_lines[2],
+        ]
+    )
+    next_statement_text = "Corollary 2. Every compact space has a finite subcover."
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=None,
+                        statement_type="Lemma",
+                    ),
+                    _statement_payload(
+                        statement=next_statement_text,
+                        proof=None,
+                        statement_type="Corollary",
+                    ),
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"]["end"] < markdown.index(markdown_lines[1])
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+
+
+async def test_statement_pipeline_recovers_without_located_proof_before_next_statement() -> (
+    None
+):
+    markdown_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+        "(1) If alpha is empty, then alpha is a unit.",
+        "Final suffix anchor closes the statement with enough trailing tokens.",
+        "Theorem 2. Every compact space has a finite subcover.",
+    ]
+    statement_text = "\n".join(
+        [
+            markdown_lines[0],
+            "(1) If alpha is empty, then alpha is summarized.",
+            markdown_lines[2],
+        ]
+    )
+    next_statement_text = markdown_lines[3]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof="Proof. This proof text is not present.",
+                        statement_type="Lemma",
+                    ),
+                    _statement_payload(
+                        statement=next_statement_text,
+                        proof=None,
+                        statement_type="Theorem",
+                    ),
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"] == {
+        "start": 0,
+        "end": markdown.index(next_statement_text) - 1,
+    }
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+    ]
+    assert statement["proof_document_offsets"] is None
+
+
+async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page() -> (
+    None
+):
+    first_page_lines = [
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
+    ]
+    blank_page_lines: list[str] = []
+    third_page_lines = [
+        "Final suffix anchor closes the statement with enough trailing tokens.",
+        "Proof. The proof starts here.",
+    ]
+    page_lines = [first_page_lines, blank_page_lines, third_page_lines]
+    statement_text = "\n".join(
+        [
+            first_page_lines[0],
+            "An omitted condition is summarized here.",
+            third_page_lines[0],
+        ]
+    )
+    proof_text = third_page_lines[1]
+    markdown = "\n".join([*first_page_lines, *blank_page_lines, *third_page_lines])
+    source_pdf = _build_pdf_pages(page_lines, y_starts=[330.0, 36.0, 36.0])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=page_lines,
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["document_offsets"]["end"] < markdown.index(third_page_lines[0])
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]

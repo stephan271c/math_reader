@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 import inspect
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
@@ -35,11 +36,21 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
     resolve_span_regions,
 )
-from .statement_offsets import find_text_span
+from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
+from doc_processing.matching.tokens import (
+    find_token_sequence_matches,
+    normalize_tokens_with_spans,
+    token_values,
+)
+from .statement_offsets import find_text_span, find_text_span_match
 
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
+
+_PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
+_SUFFIX_ANCHOR_TOKEN_COUNTS = (16, 12, 8)
+_MAX_STATEMENT_INFILL_PAGE_RATIO = 0.50
 
 
 @dataclass(slots=True, frozen=True)
@@ -49,6 +60,12 @@ class MarkdownChunk:
     start: int
     end: int
     metadata: dict[str, Any]
+
+
+@dataclass(slots=True, frozen=True)
+class _NextStatementBoundary:
+    has_later_statement: bool
+    start: int | None
 
 
 @dataclass(slots=True, frozen=True)
@@ -65,6 +82,7 @@ class ExtractionPart:
 class LocatedSpan:
     source_span: tuple[int, int] | None
     document_span: tuple[int, int] | None
+    is_prefix_fallback: bool = False
 
 
 def _build_markdown_chunks(
@@ -278,8 +296,8 @@ def _locate_text_span(
     if not text.strip():
         return LocatedSpan(source_span=None, document_span=None)
 
-    source_span = (
-        find_text_span(
+    source_match = (
+        find_text_span_match(
             extraction_part.source_text,
             text,
             start_at=source_start_at,
@@ -287,23 +305,29 @@ def _locate_text_span(
         if extraction_part is not None
         else None
     )
-    if extraction_part is not None and source_span is not None:
+    if extraction_part is not None and source_match is not None:
+        source_span = source_match.span
         return LocatedSpan(
             source_span=source_span,
             document_span=(
                 extraction_part.source_start + source_span[0],
                 extraction_part.source_start + source_span[1],
             ),
+            is_prefix_fallback=source_match.is_prefix_fallback,
         )
 
-    document_span = (
-        find_text_span(document_markdown, text, start_at=document_start_at)
+    document_match = (
+        find_text_span_match(document_markdown, text, start_at=document_start_at)
         if document_markdown
         else None
     )
+    document_span = document_match.span if document_match is not None else None
     return LocatedSpan(
         source_span=_source_span_from_document_span(extraction_part, document_span),
         document_span=document_span,
+        is_prefix_fallback=(
+            document_match.is_prefix_fallback if document_match is not None else False
+        ),
     )
 
 
@@ -319,6 +343,222 @@ def _source_span_from_document_span(
     return None
 
 
+def _located_span_from_document_span(
+    extraction_part: ExtractionPart | None,
+    document_span: tuple[int, int] | None,
+) -> LocatedSpan:
+    return LocatedSpan(
+        source_span=_source_span_from_document_span(extraction_part, document_span),
+        document_span=document_span,
+    )
+
+
+def _normalized_token_values(text: str) -> list[str]:
+    return token_values(
+        normalize_tokens_with_spans(text, normalize_geometry_match_text)
+    )
+
+
+def _is_partial_statement_span(
+    *,
+    document_markdown: str,
+    statement_text: str,
+    statement_span: LocatedSpan,
+) -> bool:
+    document_span = statement_span.document_span
+    if document_span is None:
+        return False
+
+    start, end = document_span
+    if not (0 <= start < end <= len(document_markdown)):
+        return False
+
+    if statement_span.is_prefix_fallback:
+        return True
+
+    statement_tokens = _normalized_token_values(statement_text)
+    if not statement_tokens:
+        return False
+
+    matched_tokens = _normalized_token_values(document_markdown[start:end])
+    coverage = len(matched_tokens) / len(statement_tokens)
+    return coverage < _PARTIAL_STATEMENT_TOKEN_COVERAGE
+
+
+def _overlapped_suffix_search_start(
+    *,
+    document_markdown: str,
+    span_start: int,
+    span_end: int,
+) -> int:
+    if span_start >= span_end:
+        return span_end
+
+    matched_tokens = normalize_tokens_with_spans(
+        document_markdown[span_start:span_end],
+        normalize_geometry_match_text,
+    )
+    overlap_count = max(_SUFFIX_ANCHOR_TOKEN_COUNTS) - 1
+    if not matched_tokens or len(matched_tokens) <= overlap_count:
+        return span_start
+
+    return span_start + matched_tokens[-overlap_count].raw_start
+
+
+def _suffix_anchor_span(
+    *,
+    document_markdown: str,
+    statement_text: str,
+    search_start: int,
+    search_end: int,
+    min_anchor_end: int,
+) -> tuple[int, int] | None:
+    if search_start >= search_end:
+        return None
+
+    statement_tokens = normalize_tokens_with_spans(
+        statement_text,
+        normalize_geometry_match_text,
+    )
+    statement_values = token_values(statement_tokens)
+    if len(statement_values) < min(_SUFFIX_ANCHOR_TOKEN_COUNTS):
+        return None
+
+    haystack = document_markdown[search_start:search_end]
+    haystack_tokens = normalize_tokens_with_spans(
+        haystack,
+        normalize_geometry_match_text,
+    )
+    haystack_values = token_values(haystack_tokens)
+    if not haystack_values:
+        return None
+
+    for count in _SUFFIX_ANCHOR_TOKEN_COUNTS:
+        if len(statement_values) < count:
+            continue
+        suffix = statement_values[-count:]
+        matches = find_token_sequence_matches(haystack_values, suffix)
+        if not matches:
+            continue
+        for token_start, token_end in matches:
+            anchor_end = search_start + haystack_tokens[token_end - 1].raw_end
+            if anchor_end <= min_anchor_end:
+                continue
+            return (
+                search_start + haystack_tokens[token_start].raw_start,
+                anchor_end,
+            )
+
+    return None
+
+
+def _bbox_2d(region: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    bbox = region.get("bbox_2d")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    values: list[float] = []
+    for value in bbox:
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        values.append(float(value))
+    return values[0], values[1], values[2], values[3]
+
+
+def _page_heights_by_index(pdf_line_index: dict[str, Any] | None) -> dict[int, float]:
+    if not isinstance(pdf_line_index, dict):
+        return {}
+
+    heights: dict[int, float] = {}
+    for page in pdf_line_index.get("pages", []):
+        if not isinstance(page, dict):
+            continue
+        page_index = page.get("page_index")
+        height = page.get("height")
+        if (
+            isinstance(page_index, int)
+            and isinstance(height, (int, float))
+            and not isinstance(height, bool)
+            and height > 0
+        ):
+            heights[page_index] = float(height)
+    return heights
+
+
+def _line_region_page_bounds(
+    *,
+    line_regions: list[dict[str, Any]],
+    page_heights: dict[int, float],
+) -> dict[int, tuple[float, float]] | None:
+    page_bounds: dict[int, tuple[float, float]] = {}
+    for region in line_regions:
+        page_index = region.get("page_index")
+        if not isinstance(page_index, int) or page_index not in page_heights:
+            return None
+        bbox = _bbox_2d(region)
+        if bbox is None:
+            return None
+        _x0, y0, _x1, y1 = bbox
+        top = min(y0, y1)
+        bottom = max(y0, y1)
+        current = page_bounds.get(page_index)
+        if current is None:
+            page_bounds[page_index] = (top, bottom)
+        else:
+            page_bounds[page_index] = (min(current[0], top), max(current[1], bottom))
+
+    if not page_bounds:
+        return None
+    return page_bounds
+
+
+def _line_region_extent(
+    *,
+    line_regions: list[dict[str, Any]],
+    page_heights: dict[int, float],
+) -> float | None:
+    page_bounds = _line_region_page_bounds(
+        line_regions=line_regions,
+        page_heights=page_heights,
+    )
+    if page_bounds is None:
+        return None
+
+    pages = sorted(page_bounds)
+    if len(pages) == 1:
+        top, bottom = page_bounds[pages[0]]
+        return max(0.0, bottom - top)
+
+    extent = 0.0
+    first_page = pages[0]
+    last_page = pages[-1]
+    first_top, _first_bottom = page_bounds[first_page]
+    _last_top, last_bottom = page_bounds[last_page]
+    extent += max(0.0, page_heights[first_page] - first_top)
+    extent += max(0.0, last_bottom)
+    for page_index in range(first_page + 1, last_page):
+        if page_index not in page_heights:
+            return None
+        extent += page_heights[page_index]
+    return extent
+
+
+def _line_regions_within_half_page(
+    *,
+    layout_context: DocumentLayoutContext,
+    line_regions: list[dict[str, Any]],
+) -> bool:
+    page_heights = _page_heights_by_index(layout_context.region_resolver.pdf_line_index)
+    if not page_heights:
+        return False
+
+    extent = _line_region_extent(line_regions=line_regions, page_heights=page_heights)
+    if extent is None:
+        return False
+
+    page_height = median(page_heights.values())
+    return extent <= page_height * _MAX_STATEMENT_INFILL_PAGE_RATIO
+
+
 def _locate_statement_span(
     *,
     extraction_part: ExtractionPart | None,
@@ -330,6 +570,117 @@ def _locate_statement_span(
         document_markdown=document_markdown,
         text=statement_text,
     )
+
+
+def _next_statement_boundary_after(
+    *,
+    statements: list[dict[str, Any]],
+    current_index: int,
+    document_markdown: str,
+    start_at: int | None,
+) -> _NextStatementBoundary:
+    if start_at is None:
+        return _NextStatementBoundary(has_later_statement=False, start=None)
+
+    for candidate in statements[current_index + 1 :]:
+        candidate_text = candidate.get("statement")
+        if not isinstance(candidate_text, str) or not candidate_text.strip():
+            continue
+        candidate_span = find_text_span(
+            document_markdown,
+            candidate_text,
+            start_at=start_at,
+        )
+        if candidate_span is None:
+            return _NextStatementBoundary(has_later_statement=True, start=None)
+        candidate_start, _candidate_end = candidate_span
+        if candidate_start < start_at:
+            return _NextStatementBoundary(has_later_statement=True, start=None)
+        return _NextStatementBoundary(
+            has_later_statement=True,
+            start=candidate_start,
+        )
+
+    return _NextStatementBoundary(has_later_statement=False, start=None)
+
+
+def _recover_partial_statement_span(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    statement_text: str,
+    statement_span: LocatedSpan,
+    proof_span: LocatedSpan,
+    next_statement_boundary: _NextStatementBoundary,
+    layout_context: DocumentLayoutContext,
+) -> LocatedSpan:
+    document_span = statement_span.document_span
+    if not _is_partial_statement_span(
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        statement_span=statement_span,
+    ):
+        return statement_span
+
+    assert document_span is not None
+    start, end = document_span
+    proof_start = (
+        proof_span.document_span[0] if proof_span.document_span is not None else None
+    )
+    if (
+        next_statement_boundary.has_later_statement
+        and next_statement_boundary.start is None
+    ):
+        return statement_span
+
+    search_boundaries: list[int] = []
+    if proof_start is not None:
+        search_boundaries.append(proof_start)
+    if next_statement_boundary.start is not None:
+        search_boundaries.append(next_statement_boundary.start)
+    search_end = min(search_boundaries) if search_boundaries else len(document_markdown)
+    if end >= search_end:
+        return statement_span
+
+    search_start = _overlapped_suffix_search_start(
+        document_markdown=document_markdown,
+        span_start=start,
+        span_end=end,
+    )
+    anchor_span = _suffix_anchor_span(
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        search_start=search_start,
+        search_end=search_end,
+        min_anchor_end=end,
+    )
+    if anchor_span is None:
+        return statement_span
+
+    _anchor_start, anchor_end = anchor_span
+    if proof_start is not None and anchor_end > proof_start:
+        return statement_span
+    if (
+        next_statement_boundary.start is not None
+        and anchor_end > next_statement_boundary.start
+    ):
+        return statement_span
+    if anchor_end <= end:
+        return statement_span
+
+    candidate_span = (start, anchor_end)
+    candidate_line_regions = layout_context.region_resolver.line_regions_for_span(
+        start,
+        anchor_end,
+        fallback_text=document_markdown[start:anchor_end],
+    )
+    if not _line_regions_within_half_page(
+        layout_context=layout_context,
+        line_regions=candidate_line_regions,
+    ):
+        return statement_span
+
+    return _located_span_from_document_span(extraction_part, candidate_span)
 
 
 def _locate_proof_span(
@@ -402,7 +753,7 @@ def _attach_statement_regions(
 ) -> int:
     highlighted_count = 0
 
-    for statement in statements:
+    for statement_index, statement in enumerate(statements):
         part_file = statement.get("part_file")
         extraction_part = (
             part_sources.get(part_file) if isinstance(part_file, str) else None
@@ -418,6 +769,46 @@ def _attach_statement_regions(
             document_markdown=document_markdown,
             statement_text=statement_text,
         )
+        next_statement_boundary = _next_statement_boundary_after(
+            statements=statements,
+            current_index=statement_index,
+            document_markdown=document_markdown,
+            start_at=(
+                statement_span.document_span[1]
+                if statement_span.document_span is not None
+                else None
+            ),
+        )
+
+        proof_text = statement.get("proof")
+        proof_span = (
+            _locate_proof_span(
+                extraction_part=extraction_part,
+                document_markdown=document_markdown,
+                proof_text=proof_text,
+                statement_span=statement_span,
+            )
+            if isinstance(proof_text, str) and proof_text.strip()
+            else LocatedSpan(source_span=None, document_span=None)
+        )
+
+        statement_span = _recover_partial_statement_span(
+            extraction_part=extraction_part,
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            statement_span=statement_span,
+            proof_span=proof_span,
+            next_statement_boundary=next_statement_boundary,
+            layout_context=layout_context,
+        )
+
+        if isinstance(proof_text, str) and proof_text.strip():
+            proof_span = _locate_proof_span(
+                extraction_part=extraction_part,
+                document_markdown=document_markdown,
+                proof_text=proof_text,
+                statement_span=statement_span,
+            )
 
         highlight_regions, line_regions = _text_regions(
             layout_context=layout_context,
@@ -434,17 +825,6 @@ def _attach_statement_regions(
         statement["highlight_regions"] = highlight_regions
         statement["line_regions"] = line_regions
 
-        proof_text = statement.get("proof")
-        proof_span = (
-            _locate_proof_span(
-                extraction_part=extraction_part,
-                document_markdown=document_markdown,
-                proof_text=proof_text,
-                statement_span=statement_span,
-            )
-            if isinstance(proof_text, str) and proof_text.strip()
-            else LocatedSpan(source_span=None, document_span=None)
-        )
         if isinstance(proof_text, str):
             proof_highlight_regions, proof_line_regions = _text_regions(
                 layout_context=layout_context,

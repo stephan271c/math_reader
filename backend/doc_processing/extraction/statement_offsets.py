@@ -1,41 +1,74 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
+
+
+@dataclass(frozen=True, slots=True)
+class TextSpanMatch:
+    span: tuple[int, int]
+    strategy: str
+    is_prefix_fallback: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _TextSearchCandidate:
+    text: str
+    strategy: str
+    is_prefix_fallback: bool
 
 
 def _compact_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def _text_search_candidates(text: str) -> list[str]:
+def _text_search_candidates(text: str) -> list[_TextSearchCandidate]:
     compact = _compact_text(text)
     if not compact:
         return []
 
-    candidates: list[str] = [compact]
+    candidates: list[_TextSearchCandidate] = [
+        _TextSearchCandidate(
+            text=compact,
+            strategy="compact_whitespace",
+            is_prefix_fallback=False,
+        )
+    ]
     words = compact.split()
     for count in (24, 16, 12, 8):
         if len(words) > count:
-            candidates.append(" ".join(words[:count]))
+            candidates.append(
+                _TextSearchCandidate(
+                    text=" ".join(words[:count]),
+                    strategy=f"word_prefix_{count}",
+                    is_prefix_fallback=True,
+                )
+            )
     for length in (240, 180, 120, 80, 60):
         if len(compact) > length:
-            candidates.append(compact[:length].rstrip(" ,;:."))
+            candidates.append(
+                _TextSearchCandidate(
+                    text=compact[:length].rstrip(" ,;:."),
+                    strategy=f"char_prefix_{length}",
+                    is_prefix_fallback=True,
+                )
+            )
 
-    unique: list[str] = []
+    unique: list[_TextSearchCandidate] = []
     seen: set[str] = set()
     for candidate in candidates:
-        if candidate and candidate not in seen:
-            seen.add(candidate)
+        if candidate.text and candidate.text not in seen:
+            seen.add(candidate.text)
             unique.append(candidate)
     return unique
 
 
-def find_text_span(
+def find_text_span_match(
     markdown_text: str,
     text: str,
     *,
     start_at: int = 0,
-) -> tuple[int, int] | None:
+) -> TextSpanMatch | None:
     if not text.strip():
         return None
 
@@ -45,22 +78,44 @@ def find_text_span(
     direct = haystack.find(text)
     if direct >= 0:
         start = start_at + direct
-        return start, start + len(text)
+        return TextSpanMatch(
+            span=(start, start + len(text)),
+            strategy="direct",
+            is_prefix_fallback=False,
+        )
 
     lowered_direct = haystack.lower().find(text.lower())
     if lowered_direct >= 0:
         start = start_at + lowered_direct
-        return start, start + len(text)
+        return TextSpanMatch(
+            span=(start, start + len(text)),
+            strategy="case_insensitive_direct",
+            is_prefix_fallback=False,
+        )
 
     for candidate in _text_search_candidates(text):
-        tokens = [re.escape(token) for token in candidate.split() if token]
+        tokens = [re.escape(token) for token in candidate.text.split() if token]
         if not tokens:
             continue
         pattern = r"\s+".join(tokens)
         match = re.search(pattern, haystack, flags=re.IGNORECASE)
         if match:
-            return start_at + match.start(), start_at + match.end()
+            return TextSpanMatch(
+                span=(start_at + match.start(), start_at + match.end()),
+                strategy=candidate.strategy,
+                is_prefix_fallback=candidate.is_prefix_fallback,
+            )
     return None
+
+
+def find_text_span(
+    markdown_text: str,
+    text: str,
+    *,
+    start_at: int = 0,
+) -> tuple[int, int] | None:
+    match = find_text_span_match(markdown_text, text, start_at=start_at)
+    return match.span if match is not None else None
 
 
 def find_statement_span(
