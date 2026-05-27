@@ -303,6 +303,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
             captured["model"] = config.extraction.model
             captured["custom_llm_provider"] = config.extraction.custom_llm_provider
             captured["base_url"] = config.extraction.base_url
+            captured["reasoning_effort"] = config.extraction.reasoning_effort
             captured["concurrency"] = config.extraction.concurrency
             captured["delay_seconds"] = config.extraction.delay_seconds
             captured["delay_after_request"] = config.extraction.delay_after_request
@@ -334,6 +335,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         "provider": "openrouter",
         "base_url": "https://openrouter.ai/api/v1",
         "chunk_limit": 10000,
+        "reasoning_effort": "high",
     }
     await process_document_statements(str(document_id), extraction_config)
 
@@ -343,6 +345,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     assert captured["model"] == "openrouter/owl-alpha"
     assert captured["custom_llm_provider"] == "openrouter"
     assert captured["base_url"] == "https://openrouter.ai/api/v1"
+    assert captured["reasoning_effort"] == "high"
     assert captured["concurrency"] == 1
     assert captured["delay_seconds"] == 0.0
     assert captured["delay_after_request"] == 0.0

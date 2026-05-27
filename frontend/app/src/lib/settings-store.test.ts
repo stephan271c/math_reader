@@ -12,6 +12,7 @@ test("settings store defaults extraction chunk limit", () => {
     useSettingsStore.getState().extractionChunkLimit,
     DEFAULT_EXTRACTION_CHUNK_LIMIT,
   );
+  assert.equal(useSettingsStore.getState().extractionReasoningEffort, "");
 });
 
 test("settings migration defaults old complete extraction settings to openai", () => {
@@ -37,6 +38,11 @@ test("settings migration defaults old complete extraction settings to openai", (
     (migrated as { extractionChunkLimit?: number }).extractionChunkLimit,
     DEFAULT_EXTRACTION_CHUNK_LIMIT,
   );
+  assert.equal(
+    (migrated as { extractionReasoningEffort?: string })
+      .extractionReasoningEffort,
+    "",
+  );
 });
 
 test("settings migration keeps blank extraction provider for incomplete settings", () => {
@@ -56,6 +62,30 @@ test("settings migration keeps blank extraction provider for incomplete settings
   assert.equal(
     (migrated as { extractionChunkLimit?: number }).extractionChunkLimit,
     DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  );
+  assert.equal(
+    (migrated as { extractionReasoningEffort?: string })
+      .extractionReasoningEffort,
+    "",
+  );
+});
+
+test("settings migration adds extraction reasoning effort for version 2 settings", () => {
+  const migrated = migrateSettingsState(
+    {
+      extractionApiKey: "frontend-key",
+      extractionModel: "openrouter/owl-alpha",
+      extractionProvider: "openrouter",
+      extractionBaseUrl: "https://openrouter.ai/api/v1",
+      extractionChunkLimit: 30000,
+    },
+    2,
+  );
+
+  assert.equal(
+    (migrated as { extractionReasoningEffort?: string })
+      .extractionReasoningEffort,
+    "",
   );
 });
 

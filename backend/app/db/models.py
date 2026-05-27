@@ -6,6 +6,7 @@ from app.documents.models import (
     DocumentAlignmentPage,
     DocumentArtifact,
     DocumentChatAnchor,
+    DocumentStatementExtractionPart,
 )
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
@@ -19,6 +20,7 @@ __all__ = [
     "DocumentArtifact",
     "DocumentChatAnchor",
     "DocumentChunk",
+    "DocumentStatementExtractionPart",
     "DocumentStatement",
     "DocumentStatementLabel",
     "Project",

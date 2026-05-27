@@ -12,6 +12,7 @@ export function useExtractionSettings(): ExtractionPipelineSettings {
     extractionProvider,
     extractionBaseUrl,
     extractionChunkLimit,
+    extractionReasoningEffort,
   } = useSettingsStore();
 
   return useMemo<ExtractionPipelineSettings>(
@@ -21,6 +22,7 @@ export function useExtractionSettings(): ExtractionPipelineSettings {
       provider: extractionProvider,
       baseUrl: extractionBaseUrl,
       chunkLimit: extractionChunkLimit,
+      reasoningEffort: extractionReasoningEffort,
     }),
     [
       extractionApiKey,
@@ -28,6 +30,7 @@ export function useExtractionSettings(): ExtractionPipelineSettings {
       extractionChunkLimit,
       extractionModel,
       extractionProvider,
+      extractionReasoningEffort,
     ],
   );
 }

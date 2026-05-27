@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+import hashlib
+import json
 import logging
 from dataclasses import dataclass
 import inspect
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import Any, Protocol
 
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.client_config import get_client
@@ -47,6 +49,7 @@ from .statement_offsets import find_text_span, find_text_span_match
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
+EXTRACTION_CACHE_SCHEMA_VERSION = 1
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
 _SUFFIX_ANCHOR_TOKEN_COUNTS = (16, 12, 8)
@@ -60,6 +63,30 @@ class MarkdownChunk:
     start: int
     end: int
     metadata: dict[str, Any]
+
+
+class StatementExtractionCache(Protocol):
+    async def load_parts(
+        self,
+        *,
+        run_key: str,
+        chunks: list[MarkdownChunk],
+    ) -> Mapping[str, dict[str, Any]]: ...
+
+    async def clear_parts(
+        self,
+        *,
+        run_key: str,
+        chunks: list[MarkdownChunk],
+    ) -> None: ...
+
+    async def store_part(
+        self,
+        *,
+        run_key: str,
+        chunk: MarkdownChunk,
+        payload: dict[str, Any],
+    ) -> None: ...
 
 
 @dataclass(slots=True, frozen=True)
@@ -115,6 +142,42 @@ def _build_markdown_chunks(
     return chunks
 
 
+def extraction_source_text_sha256(source_text: str) -> str:
+    return hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+
+
+def _canonical_json_sha256(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def build_extraction_run_key(
+    *,
+    markdown_text: str,
+    chunk_limit: int,
+    system_prompt: str,
+    config: ExtractionConfig,
+) -> str:
+    return _canonical_json_sha256(
+        {
+            "schema_version": EXTRACTION_CACHE_SCHEMA_VERSION,
+            "ocr_markdown_sha256": extraction_source_text_sha256(markdown_text),
+            "chunk_limit": chunk_limit,
+            "prompt_sha256": extraction_source_text_sha256(system_prompt),
+            "provider": config.provider,
+            "custom_llm_provider": config.custom_llm_provider,
+            "model": config.model,
+            "base_url": config.base_url,
+            "reasoning_effort": config.reasoning_effort,
+        }
+    )
+
+
 async def _extract_markdown_chunk(
     *,
     client: Any,
@@ -123,11 +186,19 @@ async def _extract_markdown_chunk(
     model: str,
     idx: int,
     total: int,
+    extraction_cache: StatementExtractionCache | None = None,
+    run_key: str | None = None,
 ) -> dict[str, Any]:
     logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
     completion = await send_llm_request(client, chunk.source_text, system_prompt, model)
     payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
     payload["source_file"] = f"{chunk.chunk_id}.md"
+    if extraction_cache is not None and run_key is not None:
+        await extraction_cache.store_part(
+            run_key=run_key,
+            chunk=chunk,
+            payload=payload,
+        )
     return payload
 
 
@@ -135,17 +206,38 @@ async def _run_llm_extraction(
     chunks: list[MarkdownChunk],
     config: ExtractionConfig,
     *,
+    markdown_text: str,
+    chunk_limit: int,
+    extraction_cache: StatementExtractionCache | None = None,
+    force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> list[ExtractionPart]:
     prompt_path = Path(config.prompt_file)
     system_prompt = load_prompt_file(prompt_path)
+    run_key = build_extraction_run_key(
+        markdown_text=markdown_text,
+        chunk_limit=chunk_limit,
+        system_prompt=system_prompt,
+        config=config,
+    )
+    cached_payloads: Mapping[str, dict[str, Any]] = {}
+    if extraction_cache is not None:
+        if force_refresh:
+            await extraction_cache.clear_parts(run_key=run_key, chunks=chunks)
+        else:
+            cached_payloads = await extraction_cache.load_parts(
+                run_key=run_key,
+                chunks=chunks,
+            )
+    cached_count = len(cached_payloads)
 
     client = get_client(
         api_key=config.api_key,
         base_url=config.base_url,
         custom_llm_provider=config.custom_llm_provider,
+        reasoning_effort=config.reasoning_effort,
     )
-    completed = 0
+    completed = cached_count
     progress_lock = asyncio.Lock()
 
     async def on_result(result) -> None:
@@ -158,9 +250,21 @@ async def _run_llm_extraction(
             if inspect.isawaitable(maybe_awaitable):
                 await maybe_awaitable
 
+    if cached_count and progress_callback is not None:
+        try:
+            maybe_awaitable = progress_callback(cached_count, len(chunks))
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+        except Exception:  # noqa: BLE001
+            logger.exception("Statement extraction progress callback failed.")
+
+    chunks_to_extract = [
+        chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
+    ]
+
     try:
         results = await run_llm_jobs(
-            chunks,
+            chunks_to_extract,
             lambda chunk, idx, total: _extract_markdown_chunk(
                 client=client,
                 chunk=chunk,
@@ -168,6 +272,8 @@ async def _run_llm_extraction(
                 model=config.model,
                 idx=idx,
                 total=total,
+                extraction_cache=extraction_cache,
+                run_key=run_key,
             ),
             concurrency=config.concurrency,
             delay_between_starts=config.delay_seconds,
@@ -184,11 +290,22 @@ async def _run_llm_extraction(
             raise first_failure.exception
         raise RuntimeError(first_failure.error or "LLM extraction job failed")
 
-    payloads: list[dict[str, Any]] = []
+    new_payloads_by_chunk_id: dict[str, dict[str, Any]] = {}
     for result in results:
         if result.value is None:
             raise RuntimeError("LLM extraction job returned no payload.")
-        payloads.append(result.value)
+        new_payloads_by_chunk_id[result.item.chunk_id] = result.value
+
+    payloads: list[dict[str, Any]] = []
+    for chunk in chunks:
+        payload = cached_payloads.get(chunk.chunk_id)
+        if payload is None:
+            payload = new_payloads_by_chunk_id.get(chunk.chunk_id)
+        if payload is None:
+            raise RuntimeError(
+                f"LLM extraction job returned no payload for {chunk.chunk_id}."
+            )
+        payloads.append(payload)
     return [
         ExtractionPart(
             part_name=f"{chunk.chunk_id}.json",
@@ -206,7 +323,11 @@ async def _run_extraction_async(
     chunks: list[MarkdownChunk],
     config: ExtractionConfig,
     *,
+    markdown_text: str,
+    chunk_limit: int,
     extraction_payloads: list[dict[str, Any]] | None = None,
+    extraction_cache: StatementExtractionCache | None = None,
+    force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[dict[str, Any], list[ExtractionPart]]:
     if extraction_payloads is not None:
@@ -243,6 +364,10 @@ async def _run_extraction_async(
     parts = await _run_llm_extraction(
         chunks,
         config,
+        markdown_text=markdown_text,
+        chunk_limit=chunk_limit,
+        extraction_cache=extraction_cache,
+        force_refresh=force_refresh,
         progress_callback=progress_callback,
     )
     return (
@@ -915,6 +1040,8 @@ async def run_statement_pipeline_async(
     source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
+    extraction_cache: StatementExtractionCache | None = None,
+    force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     chunks = _build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
@@ -942,7 +1069,11 @@ async def run_statement_pipeline_async(
     extraction, parts = await _run_extraction_async(
         chunks,
         config.extraction,
+        markdown_text=markdown_text,
+        chunk_limit=config.extraction_chunk_limit,
         extraction_payloads=extraction_payloads,
+        extraction_cache=extraction_cache,
+        force_refresh=force_refresh,
         progress_callback=progress_callback,
     )
     resolved_statements, enrichment = _run_enrichment(
@@ -969,6 +1100,8 @@ def run_statement_pipeline(
     source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
+    extraction_cache: StatementExtractionCache | None = None,
+    force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
@@ -979,6 +1112,8 @@ def run_statement_pipeline(
             source_pdf=source_pdf,
             config=config,
             extraction_payloads=extraction_payloads,
+            extraction_cache=extraction_cache,
+            force_refresh=force_refresh,
             progress_callback=progress_callback,
         )
     )

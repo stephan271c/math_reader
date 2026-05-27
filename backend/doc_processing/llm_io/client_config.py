@@ -2,16 +2,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
+
+
+_REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
+_DISABLED_REASONING_EFFORTS = {"default", "none"}
 
 
 @dataclass(slots=True)
 class LiteLLMClientConfig:
     api_key: str
-    base_url: str
+    base_url: str | None
     extra_headers: dict[str, str] | None
     custom_llm_provider: str = "openai"
     timeout: float = 1200.0
-    thinking: dict[str, Any] | None = None
+    extra_body: dict[str, Any] | None = None
+    model_kwargs: dict[str, Any] | None = None
 
     async def close(self) -> None:
         return None
@@ -22,6 +28,7 @@ def get_client(
     api_key: str | None = None,
     base_url: str | None = None,
     custom_llm_provider: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> LiteLLMClientConfig:
     if not api_key:
         raise ValueError(
@@ -30,13 +37,69 @@ def get_client(
 
     resolved_base_url = base_url
     resolved_custom_provider = custom_llm_provider or "openai"
+    _validate_reasoning_effort(reasoning_effort)
     return LiteLLMClientConfig(
         api_key=api_key,
         base_url=resolved_base_url,
         extra_headers=None,
         custom_llm_provider=resolved_custom_provider,
-        thinking={"type": "enabled"},
+        extra_body=_extra_body(
+            custom_llm_provider=resolved_custom_provider,
+            base_url=resolved_base_url,
+            reasoning_effort=reasoning_effort,
+        ),
+        model_kwargs=_model_kwargs(
+            custom_llm_provider=resolved_custom_provider,
+            base_url=resolved_base_url,
+            reasoning_effort=reasoning_effort,
+        ),
     )
+
+
+def _extra_body(
+    *,
+    custom_llm_provider: str,
+    base_url: str | None,
+    reasoning_effort: str | None,
+) -> dict[str, Any] | None:
+    if not _is_zai_route(custom_llm_provider, base_url):
+        return None
+    thinking = (
+        {"type": "disabled"}
+        if reasoning_effort == "none"
+        else {"type": "enabled", "clear_thinking": False}
+    )
+    return {"thinking": thinking}
+
+
+def _model_kwargs(
+    *,
+    custom_llm_provider: str,
+    base_url: str | None,
+    reasoning_effort: str | None,
+) -> dict[str, Any] | None:
+    if _is_zai_route(custom_llm_provider, base_url):
+        return None
+    if not reasoning_effort or reasoning_effort in _DISABLED_REASONING_EFFORTS:
+        return None
+    return {"reasoning_effort": reasoning_effort, "drop_params": True}
+
+
+def _is_zai_route(provider: str, base_url: str | None) -> bool:
+    if provider == "zai":
+        return True
+    if provider not in {"openai", "openai_like", "custom_openai"}:
+        return False
+    hostname = urlparse(base_url or "").hostname or ""
+    return hostname == "z.ai" or hostname.endswith(".z.ai")
+
+
+def _validate_reasoning_effort(value: str | None) -> None:
+    if value is not None and value not in _REASONING_EFFORTS:
+        allowed = ", ".join(sorted(_REASONING_EFFORTS))
+        raise ValueError(
+            f"Unsupported reasoning effort: {value!r}. Expected one of: {allowed}."
+        )
 
 
 __all__ = [

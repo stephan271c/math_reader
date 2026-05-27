@@ -9,6 +9,7 @@ import {
   listProjectDocuments as listProjectDocumentsRequest,
   listProjects as listProjectsRequest,
   resolveDocumentSelection as resolveDocumentSelectionRequest,
+  resumeDocumentStatements as resumeDocumentStatementsRequest,
   retryDocumentOcr as retryDocumentOcrRequest,
   saveAnnotatedDocumentPdf as saveAnnotatedDocumentPdfRequest,
   updateProject as updateProjectRequest,
@@ -42,6 +43,7 @@ export type ExtractionPipelineSettings = {
   provider: string;
   baseUrl: string;
   chunkLimit?: number;
+  reasoningEffort?: string;
 };
 export type ResolvedSelection = Omit<
   ResolvedSelectionResponse,
@@ -60,12 +62,16 @@ function completeExtractionSettings(
   const model = settings.model.trim();
   const provider = settings.provider.trim() || "openai";
   const base_url = settings.baseUrl.trim();
+  const reasoning_effort = settings.reasoningEffort?.trim();
   const payload: ExtractionPipelineConfig = {};
   if (api_key && model && base_url) {
     payload.api_key = api_key;
     payload.model = model;
     payload.provider = provider;
     payload.base_url = base_url;
+  }
+  if (reasoning_effort) {
+    payload.reasoning_effort = reasoning_effort;
   }
   if (
     settings.chunkLimit !== undefined &&
@@ -180,6 +186,12 @@ export async function uploadProjectDocument(
               ...(extractionPayload.chunk_limit !== undefined
                 ? { extraction_chunk_limit: extractionPayload.chunk_limit }
                 : {}),
+              ...(extractionPayload.reasoning_effort
+                ? {
+                    extraction_reasoning_effort:
+                      extractionPayload.reasoning_effort,
+                  }
+                : {}),
             }
           : {}),
       },
@@ -200,6 +212,24 @@ export async function retryDocumentOcr(
       baseUrl: apiUrl,
       body: extractionPayload,
       path: { document_id: documentId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function resumeDocumentStatements(
+  apiUrl: string,
+  documentId: string,
+  extractionSettings?: ExtractionPipelineSettings,
+  options?: { forceRefresh?: boolean },
+): Promise<DocumentRead> {
+  const extractionPayload = completeExtractionSettings(extractionSettings);
+  return withRequestError("Statement extraction resume failed", () =>
+    resumeDocumentStatementsRequest({
+      baseUrl: apiUrl,
+      body: extractionPayload,
+      path: { document_id: documentId },
+      query: options?.forceRefresh ? { force_refresh: true } : undefined,
       throwOnError: true,
     }),
   );

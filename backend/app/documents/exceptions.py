@@ -25,6 +25,11 @@ class DocumentOcrNotReadyError(ConflictError):
     message = "Document OCR artifacts are not yet available."
 
 
+class DocumentStatementExtractionNotResumableError(ConflictError):
+    code = "document_statement_extraction_not_resumable"
+    message = "Document statement extraction cannot be resumed from its current status."
+
+
 class ChatAnchorNotFoundError(NotFoundError):
     code = "document_chat_anchor_not_found"
     message = "Chat anchor not found."

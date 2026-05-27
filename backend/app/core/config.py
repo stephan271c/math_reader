@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     app_extraction_llm_model: str | None = None
     app_extraction_llm_provider: str | None = "openai"
     app_extraction_llm_base_url: str | None = None
+    app_extraction_llm_reasoning_effort: str | None = None
     app_rag_model: str = "GLM-5"
     app_rag_chunk_max_chars: int = Field(default=4_000, ge=1)
     app_rag_min_chunk_chars: int = Field(default=1_000, ge=0)
@@ -47,8 +48,8 @@ class Settings(BaseSettings):
     ocr_queue_name: str = "math_reader.ocr"
     ocr_task_soft_time_limit_seconds: int = 1800
     ocr_task_time_limit_seconds: int = 2100
-    statement_task_soft_time_limit_seconds: int = 3600
-    statement_task_time_limit_seconds: int = 3900
+    statement_task_soft_time_limit_seconds: int = 18000
+    statement_task_time_limit_seconds: int = 18300
     rag_task_soft_time_limit_seconds: int = 1800
     rag_task_time_limit_seconds: int = 2100
     rag_hnsw_ef_search: int = 200

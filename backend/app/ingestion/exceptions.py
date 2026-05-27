@@ -12,3 +12,12 @@ class DocumentOcrEnqueueError(ServiceUnavailableError):
     def __init__(self, document_id: UUID) -> None:
         self.document_id = document_id
         super().__init__(details={"document_id": str(document_id)})
+
+
+class DocumentStatementExtractionEnqueueError(ServiceUnavailableError):
+    code = "statement_extraction_enqueue_unavailable"
+    message = "Statement extraction could not be queued. Try again later."
+
+    def __init__(self, document_id: UUID) -> None:
+        self.document_id = document_id
+        super().__init__(details={"document_id": str(document_id)})

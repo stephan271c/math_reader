@@ -20,6 +20,7 @@ class ExtractionConfig:
     api_key: str | None = None
     base_url: str | None = None
     custom_llm_provider: str = "openai"
+    reasoning_effort: str | None = None
     prompt_file: Path = PROMPTS_ROOT / "extract_statements.md"
     concurrency: int = _DEFAULT_CONCURRENCY
     delay_seconds: float = _DEFAULT_DELAY_SECONDS

@@ -457,6 +457,252 @@ async def test_retry_document_ocr_requeues_failed_document(
         document_ingest_module.enqueue_document_ocr = original_enqueue
 
 
+async def test_resume_document_statements_enqueues_without_ocr(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
+    original_enqueue_statements = document_ingest_module.enqueue_document_statements
+    enqueued_ocr: list[str] = []
+    enqueued_statements: list[tuple[str, dict | None, bool]] = []
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: enqueued_ocr.append(
+            str(document_id)
+        )
+    )
+    document_ingest_module.enqueue_document_statements = (
+        lambda document_id, extraction_config=None, force_refresh=False: (
+            enqueued_statements.append(
+                (str(document_id), extraction_config, force_refresh)
+            )
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+        enqueued_ocr.clear()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+            assert artifact is not None
+            stored.status = DocumentStatus.statement_failed
+            artifact.ocr_markdown = "# OCR\n\nStatement text."
+            artifact.ocr_blocks_json = {
+                "pages": [[{"index": 1, "content": "Statement text."}]]
+            }
+            await session.commit()
+
+        extraction_config = {
+            "api_key": "resume-key",
+            "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "chunk_limit": 10000,
+        }
+        response = await client.post(
+            f"/api/v1/documents/{document['id']}/statements/resume",
+            json=extraction_config,
+        )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "statements_pending"
+        assert enqueued_ocr == []
+        assert enqueued_statements == [(document["id"], extraction_config, False)]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
+        document_ingest_module.enqueue_document_statements = original_enqueue_statements
+
+
+async def test_resume_document_statements_is_idempotent_when_already_pending(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
+    original_enqueue = document_ingest_module.enqueue_document_statements
+    enqueued: list[str] = []
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
+    document_ingest_module.enqueue_document_statements = (
+        lambda document_id, extraction_config=None, force_refresh=False: (
+            enqueued.append(str(document_id))
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+            assert artifact is not None
+            stored.status = DocumentStatus.statements_pending
+            artifact.ocr_markdown = "# OCR\n\nStatement text."
+            artifact.ocr_blocks_json = {
+                "pages": [[{"index": 1, "content": "Statement text."}]]
+            }
+            await session.commit()
+
+        response = await client.post(
+            f"/api/v1/documents/{document['id']}/statements/resume",
+            json={
+                "api_key": "resume-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 10000,
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "statements_pending"
+        assert enqueued == []
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
+        document_ingest_module.enqueue_document_statements = original_enqueue
+
+
+async def test_resume_document_statements_rejects_non_resumable_status(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
+    original_enqueue = document_ingest_module.enqueue_document_statements
+    enqueued: list[str] = []
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
+    document_ingest_module.enqueue_document_statements = (
+        lambda document_id, extraction_config=None, force_refresh=False: (
+            enqueued.append(str(document_id))
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+            assert artifact is not None
+            stored.status = DocumentStatus.indexed
+            artifact.ocr_markdown = "# OCR\n\nStatement text."
+            artifact.ocr_blocks_json = {
+                "pages": [[{"index": 1, "content": "Statement text."}]]
+            }
+            await session.commit()
+
+        response = await client.post(
+            f"/api/v1/documents/{document['id']}/statements/resume",
+            json={
+                "api_key": "resume-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 10000,
+            },
+        )
+
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == (
+            "document_statement_extraction_not_resumable"
+        )
+        assert enqueued == []
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
+        document_ingest_module.enqueue_document_statements = original_enqueue
+
+
+async def test_resume_document_statements_passes_force_refresh(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
+    original_enqueue = document_ingest_module.enqueue_document_statements
+    enqueued: list[tuple[str, bool]] = []
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
+    document_ingest_module.enqueue_document_statements = (
+        lambda document_id, extraction_config=None, force_refresh=False: (
+            enqueued.append((str(document_id), force_refresh))
+        )
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+            assert artifact is not None
+            stored.status = DocumentStatus.statement_failed
+            artifact.ocr_markdown = "# OCR\n\nStatement text."
+            artifact.ocr_blocks_json = {
+                "pages": [[{"index": 1, "content": "Statement text."}]]
+            }
+            await session.commit()
+
+        response = await client.post(
+            f"/api/v1/documents/{document['id']}/statements/resume",
+            params={"force_refresh": "true"},
+            json={
+                "api_key": "resume-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 10000,
+            },
+        )
+
+        assert response.status_code == 200
+        assert enqueued == [(document["id"], True)]
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
+        document_ingest_module.enqueue_document_statements = original_enqueue
+
+
 async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
     client,
     session_factory,

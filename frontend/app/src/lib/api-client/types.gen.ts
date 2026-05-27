@@ -39,6 +39,10 @@ export type BodyUploadProjectDocument = {
      */
     extraction_provider?: string | null;
     /**
+     * Extraction Reasoning Effort
+     */
+    extraction_reasoning_effort?: string | null;
+    /**
      * File
      */
     file: Blob | File;
@@ -642,6 +646,10 @@ export type ExtractionPipelineConfig = {
      * Provider
      */
     provider?: string | null;
+    /**
+     * Reasoning Effort
+     */
+    reasoning_effort?: string | null;
 };
 
 /**
@@ -2072,6 +2080,68 @@ export type ListDocumentStatementCatalogResponses = {
 };
 
 export type ListDocumentStatementCatalogResponse = ListDocumentStatementCatalogResponses[keyof ListDocumentStatementCatalogResponses];
+
+export type ResumeDocumentStatementsData = {
+    /**
+     * Extraction Config
+     */
+    body?: ExtractionPipelineConfig | null;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: {
+        /**
+         * Force Refresh
+         */
+        force_refresh?: boolean;
+    };
+    url: '/api/v1/documents/{document_id}/statements/resume';
+};
+
+export type ResumeDocumentStatementsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ResumeDocumentStatementsError = ResumeDocumentStatementsErrors[keyof ResumeDocumentStatementsErrors];
+
+export type ResumeDocumentStatementsResponses = {
+    /**
+     * Successful Response
+     */
+    200: DocumentRead;
+};
+
+export type ResumeDocumentStatementsResponse = ResumeDocumentStatementsResponses[keyof ResumeDocumentStatementsResponses];
 
 export type GetDocumentStatementDetailData = {
     body?: never;

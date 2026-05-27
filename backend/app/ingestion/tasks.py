@@ -89,6 +89,7 @@ def _build_statement_pipeline_config(
         base_url=config.base_url,
         custom_llm_provider=config.provider,
         model=config.model,
+        reasoning_effort=config.reasoning_effort,
         concurrency=settings.app_extraction_concurrency,
         delay_seconds=settings.app_extraction_delay_seconds,
         delay_after_request=settings.app_extraction_delay_after_request,
@@ -99,6 +100,7 @@ def _build_statement_pipeline_config(
 async def process_document_statements(
     document_id: UUID | str,
     extraction_config: dict[str, Any] | None = None,
+    force_refresh: bool = False,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     resolved_session_factory = session_factory or get_session_factory()
@@ -108,12 +110,15 @@ async def process_document_statements(
             resolved_session_factory, document_uuid, DocumentStatus.statements_pending
         )
         parsed_config = _normalize_extraction_config(extraction_config)
+        extraction_kwargs: dict[str, Any] = {
+            "document_id": document_uuid,
+            "config": _build_statement_pipeline_config(parsed_config),
+        }
+        if force_refresh:
+            extraction_kwargs["force_refresh"] = True
         await StatementExtractionService(
             resolved_session_factory
-        ).run_statement_extraction(
-            document_id=document_uuid,
-            config=_build_statement_pipeline_config(parsed_config),
-        )
+        ).run_statement_extraction(**extraction_kwargs)
     except Exception:
         await update_document_status(
             resolved_session_factory, document_uuid, DocumentStatus.statement_failed
@@ -129,12 +134,15 @@ async def process_document_statements(
 
 
 async def _run_document_statements_task(
-    document_id: str, extraction_config: dict[str, Any] | None = None
+    document_id: str,
+    extraction_config: dict[str, Any] | None = None,
+    force_refresh: bool = False,
 ) -> None:
     async with task_session_factory_context() as session_factory:
         await process_document_statements(
             document_id,
             extraction_config,
+            force_refresh=force_refresh,
             session_factory=session_factory,
         )
 
@@ -146,15 +154,24 @@ async def _run_document_statements_task(
     lazy=False,
 )
 def process_document_statements_task(
-    document_id: str, extraction_config: dict[str, Any] | None = None
+    document_id: str,
+    extraction_config: dict[str, Any] | None = None,
+    force_refresh: bool = False,
 ) -> None:
-    asyncio.run(_run_document_statements_task(document_id, extraction_config))
+    asyncio.run(
+        _run_document_statements_task(document_id, extraction_config, force_refresh)
+    )
 
 
 def enqueue_document_statements(
-    document_id: UUID | str, extraction_config: dict[str, Any] | None
+    document_id: UUID | str,
+    extraction_config: dict[str, Any] | None,
+    force_refresh: bool = False,
 ) -> None:
+    args: list[Any] = [str(document_id), extraction_config]
+    if force_refresh:
+        args.append(force_refresh)
     process_document_statements_task.apply_async(
-        args=[str(document_id), extraction_config],
+        args=args,
         queue=settings.worker_queue_name,
     )

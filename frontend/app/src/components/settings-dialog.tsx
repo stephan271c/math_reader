@@ -32,6 +32,7 @@ export function SettingsDialog() {
     extractionProvider,
     extractionBaseUrl,
     extractionChunkLimit,
+    extractionReasoningEffort,
     setAgentSettings,
     setExtractionSettings,
   } = useSettingsStore();
@@ -263,6 +264,42 @@ export function SettingsDialog() {
                       });
                     }}
                   />
+                </div>
+
+                <div className="grid gap-4 border-t pt-4">
+                  <div>
+                    <h4 className="text-sm font-medium mb-1">Reasoning</h4>
+                    <p className="text-sm text-muted-foreground">
+                      Optional controls for models and providers that expose
+                      reasoning parameters.
+                    </p>
+                  </div>
+
+                  <div className="grid gap-2">
+                    <Label htmlFor="extractionReasoningEffort">
+                      Reasoning Effort
+                    </Label>
+                    <select
+                      id="extractionReasoningEffort"
+                      className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                      value={extractionReasoningEffort}
+                      onChange={(e) =>
+                        setExtractionSettings({
+                          extractionReasoningEffort: e.target
+                            .value as typeof extractionReasoningEffort,
+                        })
+                      }
+                    >
+                      <option value="">Backend default</option>
+                      <option value="default">Provider default</option>
+                      <option value="none">None</option>
+                      <option value="minimal">Minimal</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="xhigh">Extra high</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </TabsContent>

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository, statement_extraction_progress
 from app.ingestion.document_processing_state import DocumentProcessingStateService
+from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
@@ -22,6 +23,7 @@ class StatementExtractionService:
         document_id: UUID,
         config: StatementPipelineConfig,
         extraction_payloads: list[dict] | None = None,
+        force_refresh: bool = False,
     ) -> dict:
         async with self.session_factory() as session:
             repository = DocumentsRepository(session)
@@ -58,6 +60,11 @@ class StatementExtractionService:
             source_pdf=source_pdf,
             config=config,
             extraction_payloads=extraction_payloads,
+            extraction_cache=DocumentStatementExtractionCache(
+                self.session_factory,
+                document_id=document_id,
+            ),
+            force_refresh=force_refresh,
             progress_callback=report_progress,
         )
         async with self.session_factory() as session:

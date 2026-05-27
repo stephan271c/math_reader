@@ -46,6 +46,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "APP_EXTRACTION_LLM_MODEL",
         "APP_EXTRACTION_LLM_PROVIDER",
         "APP_EXTRACTION_LLM_BASE_URL",
+        "APP_EXTRACTION_LLM_REASONING_EFFORT",
         "APP_RAG_MODEL",
         "APP_RAG_CHUNK_MAX_CHARS",
         "APP_RAG_MIN_CHUNK_CHARS",
@@ -62,6 +63,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_extraction_llm_model is None
     assert settings.app_extraction_llm_provider == "openai"
     assert settings.app_extraction_llm_base_url is None
+    assert settings.app_extraction_llm_reasoning_effort is None
     assert settings.app_rag_model == "GLM-5"
     assert settings.app_rag_chunk_max_chars == 4_000
     assert settings.app_rag_min_chunk_chars == 1_000
@@ -76,6 +78,7 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
     monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_REASONING_EFFORT", "medium")
     monkeypatch.setenv("APP_RAG_MODEL", "env-rag")
     monkeypatch.setenv("APP_RAG_CHUNK_MAX_CHARS", "5000")
     monkeypatch.setenv("APP_RAG_MIN_CHUNK_CHARS", "1250")
@@ -90,6 +93,7 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_extraction_llm_model == "env-model"
     assert settings.app_extraction_llm_provider == "openrouter"
     assert settings.app_extraction_llm_base_url == "https://env.test/v1"
+    assert settings.app_extraction_llm_reasoning_effort == "medium"
     assert settings.app_rag_model == "env-rag"
     assert settings.app_rag_chunk_max_chars == 5_000
     assert settings.app_rag_min_chunk_chars == 1_250
@@ -120,6 +124,7 @@ def test_resolve_extraction_config_uses_env_only() -> None:
         "provider": "openrouter",
         "base_url": "https://env.test/v1",
         "chunk_limit": 30_000,
+        "reasoning_effort": None,
     }
 
 
@@ -180,6 +185,7 @@ def test_resolve_extraction_config_uses_env_with_request_chunk_limit() -> None:
         "provider": "openrouter",
         "base_url": "https://env.test/v1",
         "chunk_limit": 12_000,
+        "reasoning_effort": None,
     }
 
 
@@ -213,6 +219,7 @@ def test_resolve_extraction_config_uses_frontend_only() -> None:
         "provider": "openrouter",
         "base_url": "https://user.test/v1",
         "chunk_limit": 30_000,
+        "reasoning_effort": None,
     }
 
 
@@ -235,7 +242,74 @@ def test_resolve_extraction_config_defaults_omitted_frontend_provider_to_openai(
         "provider": "openai",
         "base_url": "https://user.test/v1",
         "chunk_limit": 30_000,
+        "reasoning_effort": None,
     }
+
+
+def test_resolve_extraction_config_uses_request_reasoning_effort() -> None:
+    resolved = resolve_extraction_pipeline_config(
+        ExtractionPipelineConfig(
+            api_key="user-key",
+            model="user-model",
+            provider="openrouter",
+            base_url="https://user.test/v1",
+            reasoning_effort="high",
+        ),
+        settings=Settings(
+            _env_file=None,
+            app_extraction_llm_reasoning_effort="low",
+        ),
+    )
+
+    assert resolved is not None
+    assert resolved.reasoning_effort == "high"
+
+
+def test_resolve_extraction_config_uses_request_reasoning_over_env() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_extraction_llm_api_key="env-key",
+        app_extraction_llm_model="env-model",
+        app_extraction_llm_provider="openrouter",
+        app_extraction_llm_base_url="https://env.test/v1",
+        app_extraction_llm_reasoning_effort="medium",
+    )
+
+    resolved = resolve_extraction_pipeline_config(
+        ExtractionPipelineConfig(reasoning_effort="none"),
+        settings=settings,
+    )
+
+    assert resolved is not None
+    assert resolved.model_dump() == {
+        "api_key": "env-key",
+        "model": "env-model",
+        "provider": "openrouter",
+        "base_url": "https://env.test/v1",
+        "chunk_limit": 30_000,
+        "reasoning_effort": "none",
+    }
+
+
+def test_resolve_extraction_config_uses_env_reasoning_default() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_extraction_llm_api_key="env-key",
+        app_extraction_llm_model="env-model",
+        app_extraction_llm_provider="openrouter",
+        app_extraction_llm_base_url="https://env.test/v1",
+        app_extraction_llm_reasoning_effort="medium",
+    )
+
+    resolved = resolve_extraction_pipeline_config(None, settings=settings)
+
+    assert resolved is not None
+    assert resolved.reasoning_effort == "medium"
+
+
+def test_resolve_extraction_config_rejects_unknown_reasoning_effort() -> None:
+    with pytest.raises(ValueError, match="Unsupported reasoning effort"):
+        ExtractionPipelineConfig(reasoning_effort="extreme")
 
 
 def test_resolve_extraction_config_rejects_unfilled_partial_config() -> None:

@@ -2,16 +2,26 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends, Query
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.core.config import get_settings
 from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_basic_document
 from app.documents.schemas import (
+    DocumentRead,
     DocumentStatementCatalogItem,
     DocumentStatementDetailRead,
+)
+from app.documents.serialization import serialize_document
+from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.schemas import (
+    ExtractionPipelineConfig,
+    resolve_extraction_pipeline_config,
 )
 from app.documents.statement_serialization import (
     serialize_statement_catalog_item,
@@ -20,6 +30,45 @@ from app.documents.statement_serialization import (
 from app.statement_index.service import StatementIndexService
 
 router = APIRouter()
+
+
+@router.post(
+    "/documents/{document_id}/statements/resume",
+    response_model=DocumentRead,
+    operation_id="resumeDocumentStatements",
+)
+async def resume_document_statements(
+    document_id: UUID,
+    extraction_config: ExtractionPipelineConfig | None = Body(default=None),
+    force_refresh: bool = Query(default=False),
+    session: AsyncSession = Depends(get_session),
+) -> DocumentRead:
+    try:
+        resolved_extraction_config = resolve_extraction_pipeline_config(
+            extraction_config,
+            settings=get_settings(),
+        )
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+    if resolved_extraction_config is None:
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("body",),
+                    "msg": "Statement extraction requires LLM extraction settings.",
+                    "type": "value_error",
+                }
+            ]
+        )
+
+    document = await DocumentIngestService(session).resume_statement_extraction(
+        document_id,
+        extraction_config=resolved_extraction_config,
+        force_refresh=force_refresh,
+    )
+    project_ids = await DocumentsRepository(session).list_project_ids(document.id)
+    return serialize_document(document, project_ids)
 
 
 @router.get(

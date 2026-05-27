@@ -11,12 +11,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
-from app.documents.exceptions import DocumentNotFoundError, DocumentPdfNotFoundError
+from app.documents.exceptions import (
+    DocumentNotFoundError,
+    DocumentOcrNotReadyError,
+    DocumentPdfNotFoundError,
+    DocumentStatementExtractionNotResumableError,
+)
 from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
-from app.ingestion.exceptions import DocumentOcrEnqueueError
+from app.ingestion.exceptions import (
+    DocumentOcrEnqueueError,
+    DocumentStatementExtractionEnqueueError,
+)
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
-from app.ingestion.tasks import enqueue_document_ocr
+from app.ingestion.tasks import enqueue_document_ocr, enqueue_document_statements
 from app.projects.repository import ProjectsRepository
 
 
@@ -76,7 +84,7 @@ class DocumentIngestService:
     ) -> bool:
         try:
             payload = (
-                extraction_config.model_dump()
+                extraction_config.model_dump(exclude_none=True)
                 if extraction_config is not None
                 else None
             )
@@ -109,6 +117,71 @@ class DocumentIngestService:
         )
         await self.session.commit()
         await self.enqueue_ocr(document_id, extraction_config=extraction_config)
+        return document
+
+    async def resume_statement_extraction(
+        self,
+        document_id: UUID,
+        *,
+        extraction_config: ResolvedExtractionPipelineConfig,
+        force_refresh: bool = False,
+    ) -> Document:
+        document = await self.documents.get(document_id)
+        if document is None:
+            raise DocumentNotFoundError()
+        if (
+            document.artifact is None
+            or not document.artifact.ocr_markdown
+            or document.artifact.ocr_blocks_json is None
+        ):
+            raise DocumentOcrNotReadyError()
+
+        if document.status == DocumentStatus.statements_pending:
+            return document
+        if document.status != DocumentStatus.statement_failed:
+            raise DocumentStatementExtractionNotResumableError(
+                details={
+                    "document_id": str(document_id),
+                    "status": str(document.status),
+                }
+            )
+
+        document = await self.documents.mark_statement_extraction_pending_if_failed(
+            document_id
+        )
+        if document is None:
+            document = await self.documents.get(document_id)
+            if document is not None:
+                await self.session.refresh(document)
+            if (
+                document is not None
+                and document.status == DocumentStatus.statements_pending
+            ):
+                return document
+            raise DocumentStatementExtractionNotResumableError(
+                details={
+                    "document_id": str(document_id),
+                    "status": str(document.status) if document is not None else None,
+                }
+            )
+        await self.session.commit()
+        try:
+            await asyncio.to_thread(
+                enqueue_document_statements,
+                document_id,
+                extraction_config.model_dump(exclude_none=True),
+                force_refresh,
+            )
+        except Exception as exc:
+            await self.documents.update_status(
+                document_id, DocumentStatus.statement_failed
+            )
+            await self.session.commit()
+            logger.exception(
+                "Statement extraction for document %s could not be queued.",
+                document_id,
+            )
+            raise DocumentStatementExtractionEnqueueError(document_id) from exc
         return document
 
     async def link_existing_documents(

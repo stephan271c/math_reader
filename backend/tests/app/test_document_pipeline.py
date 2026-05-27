@@ -9,7 +9,12 @@ import pymupdf
 import pytest
 from sqlalchemy import select
 
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import (
+    Document,
+    DocumentArtifact,
+    DocumentStatementExtractionPart,
+)
+from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.statement_index.models import DocumentStatement
@@ -20,6 +25,7 @@ from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.statement_pipeline import MarkdownChunk
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 
@@ -294,6 +300,90 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         assert document is not None
         assert document.status == DocumentStatus.chunks_pending
         assert document.processing_progress_json is None
+
+
+async def test_statement_extraction_cache_persists_and_loads_matching_parts(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+    )
+    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+    payload = {
+        "source_file": "chunk_001.md",
+        "response": [{"statement": "Statement text."}],
+    }
+
+    await cache.store_part(run_key="a" * 64, chunk=chunk, payload=payload)
+    updated_payload = {
+        "source_file": "chunk_001.md",
+        "response": [{"statement": "Updated statement text."}],
+    }
+    await cache.store_part(
+        run_key="a" * 64,
+        chunk=chunk,
+        payload=updated_payload,
+    )
+
+    async with session_factory() as session:
+        row = await session.get(
+            DocumentStatementExtractionPart,
+            (document_id, "a" * 64, "chunk_001"),
+        )
+        assert row is not None
+        assert row.payload_json == updated_payload
+
+    cached = await cache.load_parts(run_key="a" * 64, chunks=[chunk])
+
+    assert cached == {"chunk_001": updated_payload}
+
+
+async def test_statement_extraction_cache_ignores_stale_chunk_source(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="# Doc\n\nStatement text.",
+        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+    )
+    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    original_chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Statement text.",
+        start=7,
+        end=22,
+        metadata={},
+    )
+    changed_chunk = MarkdownChunk(
+        chunk_id="chunk_001",
+        source_text="Changed statement text.",
+        start=7,
+        end=30,
+        metadata={},
+    )
+
+    await cache.store_part(
+        run_key="b" * 64,
+        chunk=original_chunk,
+        payload={"source_file": "chunk_001.md", "response": []},
+    )
+
+    cached = await cache.load_parts(run_key="b" * 64, chunks=[changed_chunk])
+
+    assert cached == {}
 
 
 async def test_statement_rerun_keeps_existing_rag_available_until_reindex(

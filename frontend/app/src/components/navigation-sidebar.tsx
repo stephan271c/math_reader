@@ -35,7 +35,7 @@ import {
 import { useProject } from "@/providers/Project";
 import { useThreads } from "@/providers/Thread";
 import { usePdfViewer } from "@/providers/PdfViewer";
-import { retryDocumentOcr } from "@/lib/backend-api";
+import { resumeDocumentStatements, retryDocumentOcr } from "@/lib/backend-api";
 import { deleteProjectChatThreadForApi } from "@/lib/chat-api";
 import {
   documentStatusLabel,
@@ -224,22 +224,58 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     setRenamingProject(true);
   };
 
-  const handleRetryOcr = async (documentId: string) => {
+  const handleRetryProcessing = async (
+    document: { id: string; status: string },
+    options?: { forceRefresh?: boolean },
+  ) => {
+    const documentId = document.id;
     if (retryingOcrIds.has(documentId)) return;
+    const forceRefresh = options?.forceRefresh === true;
 
     setRetryingOcrIds((current) => new Set(current).add(documentId));
     try {
-      await retryDocumentOcr(apiUrl, documentId, extractionSettings);
+      if (document.status === "statement_failed") {
+        await resumeDocumentStatements(apiUrl, documentId, extractionSettings, {
+          forceRefresh,
+        });
+      } else {
+        await retryDocumentOcr(apiUrl, documentId, extractionSettings);
+      }
       refreshProjectDocuments(projectId);
-      toast.success("OCR queued", {
-        description: "The document has been queued for OCR processing.",
-      });
+      toast.success(
+        document.status === "statement_failed" && forceRefresh
+          ? "Statement extraction restarted"
+          : document.status === "statement_failed"
+            ? "Statement extraction queued"
+            : "OCR queued",
+        {
+          description:
+            document.status === "statement_failed" && forceRefresh
+              ? "Cached extraction parts were cleared and the document has been queued again."
+              : document.status === "statement_failed"
+                ? "The document has been queued to resume statement extraction."
+                : "The document has been queued for OCR processing.",
+        },
+      );
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : "OCR retry failed.";
-      toast.error("OCR retry failed", {
-        description: message,
-      });
+        error instanceof Error
+          ? error.message
+          : document.status === "statement_failed" && forceRefresh
+            ? "Statement extraction restart failed."
+            : document.status === "statement_failed"
+              ? "Statement extraction resume failed."
+              : "OCR retry failed.";
+      toast.error(
+        document.status === "statement_failed" && forceRefresh
+          ? "Restart extraction failed"
+          : document.status === "statement_failed"
+            ? "Resume extraction failed"
+            : "OCR retry failed",
+        {
+          description: message,
+        },
+      );
     } finally {
       setRetryingOcrIds((current) => {
         const next = new Set(current);
@@ -465,10 +501,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                   )}
                 </form>
               ) : renamingProject ? (
-                <form
-                  className="relative mt-2"
-                  onSubmit={handleRenameProject}
-                >
+                <form className="relative mt-2" onSubmit={handleRenameProject}>
                   <Input
                     id="projectName"
                     ref={projectRenameInputRef}
@@ -685,23 +718,59 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
                         </p>
                       )}
 
-                      {isDocumentRetryableFailure(document) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={retryingOcr}
-                          onClick={() => void handleRetryOcr(document.id)}
-                        >
-                          {retryingOcr ? (
-                            <Loader2 className="size-4 animate-spin" />
-                          ) : (
-                            <RefreshCw className="size-4" />
-                          )}
-                          {document.status === "failed"
-                            ? "Retry OCR"
-                            : "Retry processing"}
-                        </Button>
-                      )}
+                      {isDocumentRetryableFailure(document) &&
+                        (document.status === "statement_failed" ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={retryingOcr}
+                              onClick={() =>
+                                void handleRetryProcessing(document)
+                              }
+                            >
+                              {retryingOcr ? (
+                                <Loader2 className="size-4 animate-spin" />
+                              ) : (
+                                <RefreshCw className="size-4" />
+                              )}
+                              Resume extraction
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={retryingOcr}
+                              onClick={() =>
+                                void handleRetryProcessing(document, {
+                                  forceRefresh: true,
+                                })
+                              }
+                            >
+                              {retryingOcr ? (
+                                <Loader2 className="size-4 animate-spin" />
+                              ) : (
+                                <RefreshCw className="size-4" />
+                              )}
+                              Restart extraction
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={retryingOcr}
+                            onClick={() => void handleRetryProcessing(document)}
+                          >
+                            {retryingOcr ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                              <RefreshCw className="size-4" />
+                            )}
+                            {document.status === "failed"
+                              ? "Retry OCR"
+                              : "Retry processing"}
+                          </Button>
+                        ))}
                     </div>
                   </div>
                 );

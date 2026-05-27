@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pymupdf
@@ -14,6 +15,7 @@ from doc_processing.extraction.statement_pipeline import (
     _build_markdown_chunks,
     _run_llm_extraction,
     _suffix_anchor_span,
+    build_extraction_run_key,
     run_statement_pipeline_async,
 )
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
@@ -172,20 +174,254 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
             base_url="https://api.z.ai/api/paas/v4/",
             custom_llm_provider="zai",
             model="glm-5.1",
+            reasoning_effort="none",
             concurrency=1,
             delay_seconds=0,
             delay_after_request=0,
         ),
+        markdown_text="Theorem 1. Test.",
+        chunk_limit=30_000,
     )
 
     assert captured["client_kwargs"] == {
         "api_key": "frontend-key",
         "base_url": "https://api.z.ai/api/paas/v4/",
         "custom_llm_provider": "zai",
+        "reasoning_effort": "none",
     }
     assert captured["request_model"] == "glm-5.1"
     assert captured["closed"] is True
     assert len(parts) == 1
+
+
+async def test_llm_extraction_stores_successful_parts_before_later_failure(
+    monkeypatch,
+) -> None:
+    stored: dict[str, dict] = {}
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {}
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            stored[chunk.chunk_id] = payload
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model):
+        if "Second" in content:
+            raise RuntimeError("provider failed")
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+
+    try:
+        await _run_llm_extraction(
+            chunks,
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="First chunk.\nSecond chunk.",
+            chunk_limit=30_000,
+            extraction_cache=_FakeCache(),
+        )
+    except RuntimeError as exc:
+        assert str(exc) == "provider failed"
+    else:
+        raise AssertionError("Expected provider failure to be re-raised.")
+
+    assert list(stored) == ["chunk_001"]
+    assert stored["chunk_001"]["source_file"] == "chunk_001.md"
+
+
+async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {
+                "chunk_001": {
+                    "source_file": "chunk_001.md",
+                    "response": [{"statement": "cached"}],
+                }
+            }
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model):
+        calls.append(content)
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+
+    parts = await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+    )
+
+    assert calls == ["Second chunk."]
+    assert [part.payload["response"][0]["statement"] for part in parts] == [
+        "cached",
+        "Second chunk.",
+    ]
+
+
+async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> None:
+    calls: list[str] = []
+    cleared: list[list[str]] = []
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            raise AssertionError("force refresh should not load cached payloads")
+
+        async def clear_parts(self, *, run_key, chunks):
+            cleared.append([chunk.chunk_id for chunk in chunks])
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model):
+        calls.append(content)
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+
+    parts = await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+        force_refresh=True,
+    )
+
+    assert cleared == [["chunk_001", "chunk_002"]]
+    assert calls == ["First chunk.", "Second chunk."]
+    assert [part.payload["response"][0]["statement"] for part in parts] == [
+        "First chunk.",
+        "Second chunk.",
+    ]
+
+
+def test_extraction_run_key_changes_when_cache_inputs_change() -> None:
+    base_config = ExtractionConfig(
+        provider="llm",
+        custom_llm_provider="openrouter",
+        model="model-a",
+        base_url="https://provider.test/v1",
+        reasoning_effort="low",
+    )
+    base_key = build_extraction_run_key(
+        markdown_text="OCR text",
+        chunk_limit=30_000,
+        system_prompt="prompt",
+        config=base_config,
+    )
+
+    variants = [
+        {"markdown_text": "OCR text changed"},
+        {"chunk_limit": 20_000},
+        {"system_prompt": "prompt changed"},
+        {"config": replace(base_config, model="model-b")},
+        {"config": replace(base_config, custom_llm_provider="openai")},
+        {"config": replace(base_config, base_url="https://other.test/v1")},
+        {"config": replace(base_config, reasoning_effort="high")},
+    ]
+
+    for variant in variants:
+        assert (
+            build_extraction_run_key(
+                markdown_text=variant.get("markdown_text", "OCR text"),
+                chunk_limit=variant.get("chunk_limit", 30_000),
+                system_prompt=variant.get("system_prompt", "prompt"),
+                config=variant.get("config", base_config),
+            )
+            != base_key
+        )
 
 
 async def test_statement_pipeline_attaches_used_by_links_from_resolved_references() -> (

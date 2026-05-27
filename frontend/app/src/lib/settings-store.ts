@@ -7,6 +7,7 @@ import type {
 } from "./chat-scope";
 
 type ExtractionProvider = AgentProvider;
+type ExtractionReasoningEffort = AgentReasoningEffort;
 
 export const DEFAULT_EXTRACTION_CHUNK_LIMIT = 30000;
 
@@ -24,6 +25,7 @@ export interface SettingsState {
   extractionProvider: ExtractionProvider;
   extractionBaseUrl: string;
   extractionChunkLimit: number;
+  extractionReasoningEffort: ExtractionReasoningEffort;
 
   // Actions
   setAgentSettings: (
@@ -47,6 +49,7 @@ export interface SettingsState {
         | "extractionProvider"
         | "extractionBaseUrl"
         | "extractionChunkLimit"
+        | "extractionReasoningEffort"
       >
     >,
   ) => void;
@@ -67,6 +70,7 @@ const initialState: Omit<
   extractionProvider: "",
   extractionBaseUrl: "",
   extractionChunkLimit: DEFAULT_EXTRACTION_CHUNK_LIMIT,
+  extractionReasoningEffort: "",
 };
 
 function hasText(value: unknown): boolean {
@@ -109,6 +113,13 @@ export function migrateSettingsState(
     };
   }
 
+  if (version < 3 && !hasText(migratedState.extractionReasoningEffort)) {
+    migratedState = {
+      ...migratedState,
+      extractionReasoningEffort: "",
+    };
+  }
+
   return migratedState;
 }
 
@@ -124,7 +135,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: "lg:chat:settings", // name of the item in the storage (must be unique)
-      version: 2,
+      version: 3,
       migrate: migrateSettingsState,
       // localStorage is used by default
     },

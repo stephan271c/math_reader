@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -123,6 +123,24 @@ class DocumentsRepository:
         await self.session.flush()
         await self.session.refresh(document)
         return document
+
+    async def mark_statement_extraction_pending_if_failed(
+        self, document_id: UUID
+    ) -> Document | None:
+        result = await self.session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.status == DocumentStatus.statement_failed,
+            )
+            .values(
+                status=DocumentStatus.statements_pending,
+                processing_progress_json=None,
+            )
+        )
+        if result.rowcount == 0:
+            return None
+        return await self.get(document_id)
 
     async def update_processing_progress(
         self,

@@ -11,6 +11,7 @@ from app.core.config import Settings
 _PROVIDER_ALIASES = {"openai-compatible": "openai", "openai_compatible": "openai"}
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
+_REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 
 
 class ExtractionPipelineConfig(BaseModel):
@@ -19,8 +20,9 @@ class ExtractionPipelineConfig(BaseModel):
     provider: str | None = Field(default=None, min_length=1)
     base_url: str | None = Field(default=None, min_length=1)
     chunk_limit: int | None = Field(default=None, ge=1)
+    reasoning_effort: str | None = Field(default=None, min_length=1)
 
-    @field_validator("api_key", "model", "base_url", mode="before")
+    @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")
     @classmethod
     def _strip_optional_string(cls, value: Any) -> Any:
         if not isinstance(value, str):
@@ -36,6 +38,11 @@ class ExtractionPipelineConfig(BaseModel):
         stripped = value.strip()
         return _normalize_provider_value(stripped) if stripped else None
 
+    @field_validator("reasoning_effort")
+    @classmethod
+    def _validate_reasoning_effort(cls, value: str | None) -> str | None:
+        return _validate_reasoning_effort_value(value)
+
 
 class ResolvedExtractionPipelineConfig(BaseModel):
     api_key: str = Field(min_length=1)
@@ -43,13 +50,15 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     provider: str = Field(min_length=1)
     base_url: str = Field(min_length=1)
     chunk_limit: int = Field(ge=1)
+    reasoning_effort: str | None = Field(default=None, min_length=1)
 
-    @field_validator("api_key", "model", "base_url", mode="before")
+    @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")
     @classmethod
     def _strip_required_string(cls, value: Any) -> Any:
         if not isinstance(value, str):
             return value
-        return value.strip()
+        stripped = value.strip()
+        return stripped or None
 
     @field_validator("provider", mode="before")
     @classmethod
@@ -57,6 +66,11 @@ class ResolvedExtractionPipelineConfig(BaseModel):
         if not isinstance(value, str):
             return value
         return _normalize_provider_value(value.strip())
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def _validate_reasoning_effort(cls, value: str | None) -> str | None:
+        return _validate_reasoning_effort_value(value)
 
 
 def resolve_extraction_pipeline_config(
@@ -78,6 +92,11 @@ def resolve_extraction_pipeline_config(
         if config is not None and config.chunk_limit is not None
         else None
     )
+    request_reasoning_effort = (
+        config.reasoning_effort
+        if config is not None and config.reasoning_effort is not None
+        else None
+    )
 
     if config is not None and has_request_llm_config:
         return ResolvedExtractionPipelineConfig(
@@ -89,6 +108,11 @@ def resolve_extraction_pipeline_config(
                 request_chunk_limit
                 if request_chunk_limit is not None
                 else settings.app_extraction_chunk_max_chars
+            ),
+            reasoning_effort=(
+                request_reasoning_effort
+                if request_reasoning_effort is not None
+                else settings.app_extraction_llm_reasoning_effort
             ),
         )
 
@@ -113,6 +137,11 @@ def resolve_extraction_pipeline_config(
             if request_chunk_limit is not None
             else settings.app_extraction_chunk_max_chars
         ),
+        reasoning_effort=(
+            request_reasoning_effort
+            if request_reasoning_effort is not None
+            else settings.app_extraction_llm_reasoning_effort
+        ),
     )
 
 
@@ -127,3 +156,14 @@ def _normalize_provider_value(value: str) -> str:
             f"Unsupported LLM provider: {value!r}. Expected one of: {allowed}."
         )
     return normalized
+
+
+def _validate_reasoning_effort_value(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value not in _REASONING_EFFORTS:
+        allowed = ", ".join(sorted(_REASONING_EFFORTS))
+        raise ValueError(
+            f"Unsupported reasoning effort: {value!r}. Expected one of: {allowed}."
+        )
+    return value

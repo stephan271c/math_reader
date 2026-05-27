@@ -10,7 +10,7 @@ from .shutdown import (
     setup_signal_handlers,
 )
 
-MAX_RETRIES = 3
+MAX_RETRIES = 5
 INITIAL_RETRY_DELAY = 10.0
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,8 @@ async def send_llm_request(
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": content},
                 ],
-                extra_body={"thinking": client.thinking} if client.thinking else None,
+                extra_body=client.extra_body,
+                **(client.model_kwargs or {}),
             )
             return completion.model_dump()
 

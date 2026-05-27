@@ -69,6 +69,12 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="document",
         cascade="all, delete-orphan",
     )
+    statement_extraction_parts: Mapped[list["DocumentStatementExtractionPart"]] = (
+        relationship(
+            back_populates="document",
+            cascade="all, delete-orphan",
+        )
+    )
     project_links: Mapped[list["ProjectDocument"]] = relationship(
         back_populates="document"
     )
@@ -107,6 +113,44 @@ class DocumentArtifact(TimestampMixin, Base):
     annotation_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="artifact")
+
+
+class DocumentStatementExtractionPart(TimestampMixin, Base):
+    __tablename__ = "document_statement_extraction_parts"
+    __table_args__ = (
+        Index(
+            "ix_document_statement_extraction_parts_document_run",
+            "document_id",
+            "run_key",
+        ),
+    )
+
+    document_id: Mapped[object] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    run_key: Mapped[str] = mapped_column(
+        NulStrippingString(64),
+        primary_key=True,
+    )
+    chunk_id: Mapped[str] = mapped_column(
+        NulStrippingString(64),
+        primary_key=True,
+    )
+    source_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_text_sha256: Mapped[str] = mapped_column(
+        NulStrippingString(64),
+        nullable=False,
+    )
+    payload_json: Mapped[dict[str, Any]] = mapped_column(
+        NulStrippingJSON(),
+        nullable=False,
+    )
+
+    document: Mapped["Document"] = relationship(
+        back_populates="statement_extraction_parts"
+    )
 
 
 class DocumentAlignmentPage(TimestampMixin, Base):

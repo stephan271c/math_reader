@@ -8,6 +8,7 @@ import {
   listDocumentChatAnchors,
   listDocumentStatementCatalog,
   resolveDocumentSelection,
+  resumeDocumentStatements,
   retryDocumentOcr,
   saveAnnotatedDocumentPdf,
   updateProjectName,
@@ -92,6 +93,7 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       provider: "openrouter",
       baseUrl: "https://openrouter.ai/api/v1",
       chunkLimit: 30000,
+      reasoningEffort: "high",
     });
 
     assert.equal(calls.length, 1);
@@ -110,6 +112,7 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       "https://openrouter.ai/api/v1",
     );
     assert.equal(body.get("extraction_chunk_limit"), "30000");
+    assert.equal(body.get("extraction_reasoning_effort"), "high");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -141,6 +144,37 @@ test("uploadProjectDocument sends chunk limit without partial credentials", asyn
     assert.equal(body.get("extraction_provider"), null);
     assert.equal(body.get("extraction_base_url"), null);
     assert.equal(body.get("extraction_chunk_limit"), "30000");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("uploadProjectDocument sends reasoning effort without partial credentials", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+  };
+
+  try {
+    const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
+    await uploadProjectDocument("http://api.test", "project-1", file, "Paper", {
+      apiKey: "",
+      model: "",
+      provider: "",
+      baseUrl: "",
+      reasoningEffort: "none",
+    });
+
+    assert.equal(calls.length, 1);
+    const body = calls[0].formData;
+    assert.ok(body instanceof FormData);
+    assert.equal(body.get("extraction_api_key"), null);
+    assert.equal(body.get("extraction_model"), null);
+    assert.equal(body.get("extraction_provider"), null);
+    assert.equal(body.get("extraction_base_url"), null);
+    assert.equal(body.get("extraction_reasoning_effort"), "none");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -221,6 +255,7 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
       provider: "openrouter",
       baseUrl: "https://openrouter.ai/api/v1",
       chunkLimit: 30000,
+      reasoningEffort: "high",
     });
 
     assert.equal(calls.length, 1);
@@ -234,6 +269,7 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
       provider: "openrouter",
       base_url: "https://openrouter.ai/api/v1",
       chunk_limit: 30000,
+      reasoning_effort: "high",
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -260,6 +296,32 @@ test("retryDocumentOcr sends chunk limit without partial credentials", async () 
     assert.equal(calls.length, 1);
     assert.deepEqual(JSON.parse(calls[0].bodyText), {
       chunk_limit: 30000,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("retryDocumentOcr sends reasoning effort without partial credentials", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+  };
+
+  try {
+    await retryDocumentOcr("http://api.test", "doc-1", {
+      apiKey: "frontend-key",
+      model: "",
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      reasoningEffort: "none",
+    });
+
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
+      reasoning_effort: "none",
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -313,6 +375,73 @@ test("retryDocumentOcr defaults omitted provider to openai", async () => {
       provider: "openai",
       base_url: "https://openrouter.ai/api/v1",
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("resumeDocumentStatements sends extraction settings as JSON", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({
+      id: "doc-1",
+      title: "Doc",
+      status: "statements_pending",
+    });
+  };
+
+  try {
+    await resumeDocumentStatements("http://api.test", "doc-1", {
+      apiKey: "frontend-key",
+      model: "openrouter/owl-alpha",
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      chunkLimit: 30000,
+      reasoningEffort: "high",
+    });
+
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/statements/resume",
+    );
+    assert.deepEqual(JSON.parse(calls[0].bodyText), {
+      api_key: "frontend-key",
+      model: "openrouter/owl-alpha",
+      provider: "openrouter",
+      base_url: "https://openrouter.ai/api/v1",
+      chunk_limit: 30000,
+      reasoning_effort: "high",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("resumeDocumentStatements can request force refresh", async () => {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    calls.push(await captureCall(input));
+    return jsonResponse({
+      id: "doc-1",
+      title: "Doc",
+      status: "statements_pending",
+    });
+  };
+
+  try {
+    await resumeDocumentStatements("http://api.test", "doc-1", undefined, {
+      forceRefresh: true,
+    });
+
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].url,
+      "http://api.test/api/v1/documents/doc-1/statements/resume?force_refresh=true",
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
