@@ -5,6 +5,7 @@ import { getContentString } from "../utils";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { CommandBar } from "./shared";
+import { toast } from "sonner";
 import {
   annotateMarkdownWithCitations,
   citationTargetsFromMessageParts,
@@ -151,16 +152,23 @@ function AssistantMessageBody({
     setSelectedCitationId(target.id);
     clearDocumentHighlights();
     void (async () => {
-      const hydratedTarget = hydrateCitationTarget
-        ? await hydrateCitationTarget(target)
-        : target;
-      await highlightDocumentRegions(
-        hydratedTarget.documentId,
-        hydratedTarget.regions,
-        {
-          pageIndices: hydratedTarget.pageIndices,
-        },
-      );
+      try {
+        const hydratedTarget = hydrateCitationTarget
+          ? await hydrateCitationTarget(target)
+          : target;
+        await highlightDocumentRegions(
+          hydratedTarget.documentId,
+          hydratedTarget.regions,
+          {
+            pageIndices: hydratedTarget.pageIndices,
+          },
+        );
+      } catch (error) {
+        toast.error("Unable to load citation highlight.", {
+          description:
+            error instanceof Error ? error.message : "Please try again.",
+        });
+      }
     })();
   };
 

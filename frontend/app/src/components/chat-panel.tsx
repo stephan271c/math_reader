@@ -296,12 +296,7 @@ export function ChatPanel() {
         statementDetailRequests.current.set(cacheKey, request);
       }
 
-      try {
-        return await request;
-      } catch (error) {
-        console.error(error);
-        return target;
-      }
+      return await request;
     },
     [apiUrl],
   );
