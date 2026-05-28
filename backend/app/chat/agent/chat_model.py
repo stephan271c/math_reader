@@ -53,6 +53,18 @@ class EchoChatModel(BaseChatModel):
         return self
 
 
+class OpenRouterChatLiteLLM(ChatLiteLLM):
+    """ChatLiteLLM variant for OpenRouter providers with strict content parsing."""
+
+    def _create_message_dicts(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        message_dicts, params = super()._create_message_dicts(messages, stop)
+        return [_openrouter_message_dict(message) for message in message_dicts], params
+
+
 def create_chat_model(
     *,
     settings: Settings | None = None,
@@ -105,7 +117,12 @@ def create_chat_model(
             ),
         )
 
-    return ChatLiteLLM(
+    model_class = (
+        OpenRouterChatLiteLLM
+        if _is_openrouter_route(custom_llm_provider, base_url, model_name)
+        else ChatLiteLLM
+    )
+    return model_class(
         model=model_name,
         api_key=str(api_key),
         api_base=base_url,
@@ -119,6 +136,34 @@ def create_chat_model(
             raw_model_kwargs_json=settings.llm_model_kwargs_json,
         ),
     )
+
+
+def _openrouter_message_dict(message: dict[str, Any]) -> dict[str, Any]:
+    role = message.get("role")
+    if role not in {"system", "user", "assistant", "tool"}:
+        return message
+
+    content = message.get("content")
+    if content is None:
+        return message
+
+    normalized = dict(message)
+    if role == "assistant" and normalized.get("tool_calls") and content == "":
+        normalized["content"] = None
+    else:
+        normalized["content"] = _openrouter_content_parts(content)
+    return normalized
+
+
+def _openrouter_content_parts(content: Any) -> Any:
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    if not isinstance(content, list):
+        return content
+    return [
+        {"type": "text", "text": item} if isinstance(item, str) else item
+        for item in content
+    ]
 
 
 def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
@@ -198,7 +243,10 @@ def _resolve_llm_route(
     if provider is None:
         raise ValueError(f"An LLM provider must be provided via {source}.")
 
-    return model_name, base_url, _normalize_provider(provider)
+    normalized_provider = _normalize_provider(provider)
+    if _is_openrouter_route(normalized_provider, base_url, model_name):
+        normalized_provider = "openrouter"
+    return model_name, base_url, normalized_provider
 
 
 def _blank_to_none(value: object | None) -> str | None:
@@ -246,6 +294,15 @@ def _is_zai_route(provider: str, base_url: str) -> bool:
         return False
     hostname = urlparse(base_url).hostname or ""
     return hostname == "z.ai" or hostname.endswith(".z.ai")
+
+
+def _is_openrouter_route(provider: str, base_url: str | None, model: str) -> bool:
+    if provider == "openrouter":
+        return True
+    if model.startswith("openrouter/"):
+        return True
+    hostname = urlparse(base_url or "").hostname or ""
+    return hostname == "openrouter.ai" or hostname.endswith(".openrouter.ai")
 
 
 def _zai_extra_body(

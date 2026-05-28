@@ -18,7 +18,11 @@ from sqlalchemy.orm import selectinload
 
 import app.chat.agent.pdf_chat as pdf_chat_module
 import app.chat.agent.zai_chat_model as zai_chat_model_module
-from app.chat.agent.chat_model import EchoChatModel, create_chat_model
+from app.chat.agent.chat_model import (
+    EchoChatModel,
+    OpenRouterChatLiteLLM,
+    create_chat_model,
+)
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.generated_context import (
     CurrentPdfContext,
@@ -1116,6 +1120,7 @@ def test_create_chat_model_routes_explicit_openrouter_reasoning_settings() -> No
     )
 
     assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
     assert model.custom_llm_provider == "openrouter"
     assert model.model_kwargs == {"reasoning_effort": "high", "drop_params": True}
 
@@ -1137,6 +1142,7 @@ def test_create_chat_model_routes_prefixed_openrouter_model_with_base_url() -> N
     )
 
     assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
     assert model.custom_llm_provider == "openrouter"
     assert model.model == "openrouter/google/gemma-4-26b-a4b-it:free"
     assert model.api_base == "https://openrouter.ai/api/v1"
@@ -1159,6 +1165,7 @@ def test_create_chat_model_preserves_native_openrouter_model_ids() -> None:
     )
 
     assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
     assert model.custom_llm_provider == "openrouter"
     assert model.model == "openrouter/elephant-alpha"
     assert model.api_base == "https://openrouter.ai/api/v1"
@@ -1181,7 +1188,77 @@ def test_create_chat_model_omits_openrouter_reasoning_by_default() -> None:
     )
 
     assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
     assert model.model_kwargs == {"drop_params": True}
+
+
+def test_create_chat_model_detects_openrouter_from_base_url() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openai",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.custom_llm_provider == "openrouter"
+
+
+def test_openrouter_chat_model_wraps_text_messages_as_content_parts() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openrouter",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    messages, _ = model._create_message_dicts(
+        [
+            SystemMessage(content="system"),
+            HumanMessage(content="question"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call-read",
+                        "name": "read_file",
+                        "args": {"document_id": "doc-1"},
+                    }
+                ],
+            ),
+            ToolMessage(content='{"ok": true}', tool_call_id="call-read"),
+            AIMessage(content=""),
+            HumanMessage(content=["hello", {"type": "text", "text": "world"}]),
+        ],
+        stop=None,
+    )
+
+    assert messages[0]["content"] == [{"type": "text", "text": "system"}]
+    assert messages[1]["content"] == [{"type": "text", "text": "question"}]
+    assert messages[2]["content"] is None
+    assert messages[3]["content"] == [{"type": "text", "text": '{"ok": true}'}]
+    assert messages[4]["content"] == [{"type": "text", "text": ""}]
+    assert messages[5]["content"] == [
+        {"type": "text", "text": "hello"},
+        {"type": "text", "text": "world"},
+    ]
 
 
 def test_create_chat_model_can_enable_explicit_thinking() -> None:

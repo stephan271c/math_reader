@@ -90,3 +90,77 @@ async def test_send_llm_request_forwards_reasoning_params_without_thinking(
     assert captured["reasoning_effort"] == "medium"
     assert captured["drop_params"] is True
     assert captured["extra_body"] is None
+
+
+async def test_send_llm_request_wraps_openrouter_text_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any):
+        captured.update(kwargs)
+
+        class _Completion:
+            def model_dump(self) -> dict[str, Any]:
+                return {"choices": []}
+
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+    client = get_client(
+        api_key="key",
+        base_url="https://openrouter.ai/api/v1",
+        custom_llm_provider="openrouter",
+    )
+
+    await send_llm_request(client, "content", "system", "model")
+
+    assert captured["messages"] == [
+        {"role": "system", "content": [{"type": "text", "text": "system"}]},
+        {"role": "user", "content": [{"type": "text", "text": "content"}]},
+    ]
+
+
+async def test_send_llm_request_wraps_openrouter_base_url_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any):
+        captured.update(kwargs)
+
+        class _Completion:
+            def model_dump(self) -> dict[str, Any]:
+                return {"choices": []}
+
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+    client = get_client(
+        api_key="key",
+        base_url="https://openrouter.ai/api/v1",
+        custom_llm_provider="openai",
+    )
+
+    await send_llm_request(client, "content", "system", "google/gemma")
+
+    assert captured["messages"] == [
+        {"role": "system", "content": [{"type": "text", "text": "system"}]},
+        {"role": "user", "content": [{"type": "text", "text": "content"}]},
+    ]
