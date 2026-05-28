@@ -21,7 +21,7 @@ import {
 } from "@/lib/chat-api";
 import { createDocumentChatAnchor as createDocumentChatAnchorForApi } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
-import type { Message } from "@/lib/chat-types";
+import type { ChatThread, Message } from "@/lib/chat-types";
 import {
   contentToString,
   removeMessageAndFollowing,
@@ -69,6 +69,13 @@ interface StreamContextType {
 
 const StreamContext = createContext<StreamContextType | undefined>(undefined);
 
+function upsertThreadAtTop(
+  threads: ChatThread[],
+  thread: ChatThread,
+): ChatThread[] {
+  return [thread, ...threads.filter((item) => item.id !== thread.id)];
+}
+
 export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
@@ -113,16 +120,23 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
 
   const processStreamResponse = useCallback(
     async (activeThreadId: string, source: ChatUiMessageStream) => {
-      for await (const assistant of readChatSse(source)) {
-        if (assistant.parts.length === 0) {
-          continue;
+      try {
+        for await (const assistant of readChatSse(source)) {
+          if (assistant.parts.length === 0) {
+            continue;
+          }
+          setMessages((current) =>
+            upsertStreamingAssistantMessage(current, assistant),
+          );
         }
-        setMessages((current) =>
-          upsertStreamingAssistantMessage(current, assistant),
-        );
-      }
-      if (activeThreadId) {
-        setThreads(await getThreads());
+      } finally {
+        if (activeThreadId) {
+          void getThreads()
+            .then(setThreads)
+            .catch((error) => {
+              console.error("Failed to refresh threads", error);
+            });
+        }
       }
     },
     [getThreads, setThreads],
@@ -195,6 +209,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
             userText,
           );
           activeThreadId = thread.id;
+          setThreads((current) => upsertThreadAtTop(current, thread));
           skipInitialFetchForThreadId.current = thread.id;
           setThreadId(thread.id);
         }
@@ -240,6 +255,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       refreshDocumentChatAnchors,
       runStreamingRequest,
       setThreadId,
+      setThreads,
       threadId,
     ],
   );
