@@ -6,7 +6,7 @@ from math import isfinite
 
 from rapidfuzz import fuzz
 
-from .types import Candidate, GoldStatement, MatchScores, ThresholdConfig
+from .types import Candidate, GoldStatement, MatchScores
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,28 +149,3 @@ def composite_upper_bound(
 ) -> float:
     weights = composite_weights or DEFAULT_COMPOSITE_WEIGHTS
     return weights.upper_bound(scores.token_set_ratio, scores.token_ratio)
-
-
-def is_full_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:
-    return (
-        scores.composite >= cfg.min_composite
-        and scores.token_set_ratio >= cfg.min_token_set
-        and scores.partial_ratio >= cfg.min_partial
-        and scores.len_ratio >= cfg.min_len_ratio
-    )
-
-
-def is_covered_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:
-    return (
-        scores.composite >= cfg.cov_min_composite
-        and scores.token_set_ratio >= cfg.cov_min_token_set
-        and scores.token_recall >= cfg.cov_min_recall
-        and scores.len_ratio >= cfg.min_len_ratio
-    )
-
-
-def is_truncated_like(scores: MatchScores, cfg: ThresholdConfig) -> bool:
-    return (
-        scores.partial_ratio >= max(88.0, cfg.min_partial)
-        and scores.len_ratio < cfg.min_len_ratio
-    )
