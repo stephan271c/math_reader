@@ -289,14 +289,6 @@ class ChatMessageMetadata(TypedDict, total=False):
     ui_parts: list[PersistedUiPart]
     empty_response: bool
     citation_context: dict[str, str | None]
-    generated_context: bool
-    context_event: Literal[
-        "active_selection",
-        "reading_position",
-        "project_document_added",
-        "project_document_changed",
-    ]
-    human_message_id: str
     reading_position: dict[str, Any]
     current_pdf_page: CurrentPdfPageContext | None
     project_document: ProjectDocumentContextItem

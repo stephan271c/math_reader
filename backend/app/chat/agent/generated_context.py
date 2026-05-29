@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from html import escape
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -21,16 +21,13 @@ from app.chat.agent.types import (
     SelectionPageInput,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.generated_context_records import (
+    ContextEvent,
+    GeneratedContextRecord,
+)
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
-
-ContextEvent = Literal[
-    "active_selection",
-    "reading_position",
-    "project_document_added",
-    "project_document_changed",
-]
 
 CONTEXT_EVENT_ORDER: dict[str, int] = {
     "project_document_added": 0,
@@ -72,8 +69,6 @@ def build_turn_generated_context(
                 event="project_document_added",
                 content=render_project_document_added_context(item),
                 metadata_json=_generated_context_metadata(
-                    event="project_document_added",
-                    human_message_id=human_message_id,
                     extra={
                         "project_document": item,
                         "project_document_snapshot": event_payload["snapshot"],
@@ -88,8 +83,6 @@ def build_turn_generated_context(
                 event="project_document_changed",
                 content=render_project_document_changed_context(item),
                 metadata_json=_generated_context_metadata(
-                    event="project_document_changed",
-                    human_message_id=human_message_id,
                     extra={
                         "project_document": item,
                         "project_document_snapshot": event_payload["snapshot"],
@@ -105,8 +98,6 @@ def build_turn_generated_context(
                     event="reading_position",
                     content=reading_position,
                     metadata_json=_generated_context_metadata(
-                        event="reading_position",
-                        human_message_id=human_message_id,
                         extra={
                             "reading_position": {
                                 "current_pdf_name": current_pdf.name,
@@ -123,8 +114,6 @@ def build_turn_generated_context(
                 event="active_selection",
                 content=render_active_selection_context(selection),
                 metadata_json=_generated_context_metadata(
-                    event="active_selection",
-                    human_message_id=human_message_id,
                     extra={"selection": selection},
                 ),
             )
@@ -248,7 +237,8 @@ def sort_chat_messages_with_context(
     context_by_human: dict[str, list[ChatMessage]] = {}
     passthrough: list[ChatMessage] = []
     for message in messages:
-        human_message_id = generated_context_human_message_id(message)
+        record = GeneratedContextRecord.from_message(message)
+        human_message_id = record.human_message_id_str() if record else None
         if human_message_id is not None:
             context_by_human.setdefault(human_message_id, []).append(message)
         else:
@@ -287,123 +277,69 @@ def chat_messages_to_langchain_messages(
 def draft_from_context_message(
     message: "ChatMessage",
 ) -> GeneratedContextMessageDraft | None:
-    if message.role != ChatMessageRole.context:
+    record = GeneratedContextRecord.from_message(message)
+    if record is None:
         return None
-    metadata = message.metadata_json
-    if not isinstance(metadata, dict) or not is_generated_context_message(message):
-        return None
-    event = context_event(message)
+    event = record.event
     if event not in CONTEXT_EVENT_ORDER:
         return None
     return GeneratedContextMessageDraft(
         event=cast(ContextEvent, event),
         content=message.content,
-        metadata_json=cast(ChatMessageMetadata, metadata),
+        metadata_json=record.to_message_metadata(),
     )
 
 
 def generated_context_human_message_id(message: "ChatMessage") -> str | None:
-    if message.role != ChatMessageRole.context:
-        return None
-    if getattr(message, "is_generated_context", False):
-        human_message_id = getattr(message, "context_human_message_id", None)
-        if human_message_id is not None:
-            return str(human_message_id)
-    metadata = message.metadata_json
-    if not isinstance(metadata, dict) or metadata.get("generated_context") is not True:
-        return None
-    human_message_id = metadata.get("human_message_id")
-    return human_message_id if isinstance(human_message_id, str) else None
+    record = GeneratedContextRecord.from_message(message)
+    return record.human_message_id_str() if record is not None else None
 
 
 def is_generated_context_message(message: "ChatMessage") -> bool:
-    return generated_context_human_message_id(message) is not None
+    return GeneratedContextRecord.from_message(message) is not None
 
 
 def context_event(message: "ChatMessage") -> str | None:
-    event = getattr(message, "context_event", None)
-    if isinstance(event, str):
-        return event
-    metadata = message.metadata_json
-    if not isinstance(metadata, dict):
-        return None
-    event = metadata.get("context_event")
-    return event if isinstance(event, str) else None
+    record = GeneratedContextRecord.from_message(message)
+    return record.event if record is not None else None
 
 
 def current_pdf_from_context_message(
     message: "ChatMessage",
 ) -> CurrentPdfContext | None:
-    if context_event(message) != "reading_position":
+    record = GeneratedContextRecord.from_message(message)
+    if record is None:
         return None
-    metadata = message.metadata_json
-    if not isinstance(metadata, dict):
+    current_pdf = record.current_pdf()
+    if current_pdf is None:
         return None
-    reading_position = metadata.get("reading_position")
-    if not isinstance(reading_position, dict):
-        return None
-    name = reading_position.get("current_pdf_name")
-    document_id = reading_position.get("document_id")
     return CurrentPdfContext(
-        name=name if isinstance(name, str) else None,
-        document_id=document_id if isinstance(document_id, str) else None,
-        page=current_pdf_page_from_context_message(message),
+        name=current_pdf.name,
+        document_id=current_pdf.document_id,
+        page=current_pdf.page,
     )
 
 
 def current_pdf_page_from_context_message(
     message: "ChatMessage",
 ) -> CurrentPdfPageContext | None:
-    metadata = message.metadata_json
-    if not isinstance(metadata, dict):
-        return None
-    page = metadata.get("current_pdf_page")
-    if not isinstance(page, dict):
-        return None
-    document_id = page.get("document_id")
-    page_index = page.get("page_index")
-    page_number = page.get("page_number")
-    if (
-        not isinstance(document_id, str)
-        or not isinstance(page_index, int)
-        or not isinstance(page_number, int)
-    ):
-        return None
-    result: CurrentPdfPageContext = {
-        "document_id": document_id,
-        "page_index": page_index,
-        "page_number": page_number,
-    }
-    for key in (
-        "markdown_start_line",
-        "markdown_end_line",
-        "mapping_method",
-        "confidence",
-    ):
-        value = page.get(key)
-        if value is not None:
-            result[key] = value
-    return result
+    record = GeneratedContextRecord.from_message(message)
+    return record.current_pdf_page() if record is not None else None
 
 
 def _generated_context_metadata(
     *,
-    event: ContextEvent,
-    human_message_id: UUID,
     extra: dict[str, Any] | None = None,
 ) -> ChatMessageMetadata:
-    metadata: dict[str, Any] = {
-        "generated_context": True,
-        "context_event": event,
-        "human_message_id": str(human_message_id),
-    }
+    metadata: dict[str, Any] = {}
     if extra:
         metadata.update(extra)
     return cast(ChatMessageMetadata, metadata)
 
 
 def _context_sort_key(message: "ChatMessage") -> tuple[int, str]:
-    event = context_event(message)
+    record = GeneratedContextRecord.from_message(message)
+    event = record.event if record is not None else None
     return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
 
 

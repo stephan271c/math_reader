@@ -1320,10 +1320,9 @@ async def test_rerun_success_does_not_duplicate_generated_context(
         if message.role == ChatMessageRole.context
     ]
     assert len(context_messages) == 1
-    assert context_messages[0].metadata_json["context_event"] == "active_selection"
+    assert context_messages[0].context_event == "active_selection"
     assert (
-        context_messages[0].metadata_json["human_message_id"]
-        == visible_messages[0]["id"]
+        str(context_messages[0].context_human_message_id) == visible_messages[0]["id"]
     )
     assert "selected theorem" in context_messages[0].content
 

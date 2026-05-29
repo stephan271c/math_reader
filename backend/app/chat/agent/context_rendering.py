@@ -9,7 +9,7 @@ from app.chat.agent.types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
-from app.chat.agent.tools import MAX_READ_FILE_LIMIT
+from app.chat.agent.tool.read_file import MAX_READ_FILE_LIMIT
 from app.projects.repository import ProjectDocumentSnapshot
 
 MAX_PROJECT_DOCUMENT_ENTRIES = 500

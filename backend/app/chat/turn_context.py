@@ -13,10 +13,8 @@ from app.chat.agent.generated_context import (
     CurrentPdfContext,
     GeneratedContextMessageDraft,
     build_turn_generated_context,
-    context_event,
-    current_pdf_page_from_context_message,
-    current_pdf_from_context_message,
 )
+from app.chat.generated_context_records import GeneratedContextRecord
 from app.chat.agent.page_context import (
     current_page_context_key,
     resolve_current_page_context,
@@ -463,16 +461,16 @@ def current_pdf_from_existing_context(
     human_message_id: UUID,
 ) -> CurrentPdfContext | None:
     for message in messages:
-        metadata = message.metadata_json
-        if not isinstance(metadata, dict):
+        record = GeneratedContextRecord.from_message(message)
+        if record is None or record.human_message_id != human_message_id:
             continue
-        if metadata.get("human_message_id") != str(human_message_id):
-            continue
-        if context_event(message) != "reading_position":
-            continue
-        current_pdf = current_pdf_from_context_message(message)
+        current_pdf = record.current_pdf()
         if current_pdf is not None:
-            return current_pdf
+            return CurrentPdfContext(
+                name=current_pdf.name,
+                document_id=current_pdf.document_id,
+                page=current_pdf.page,
+            )
     return None
 
 
@@ -481,14 +479,10 @@ def current_page_from_existing_context(
     human_message_id: UUID,
 ) -> CurrentPdfPageContext | None:
     for message in messages:
-        metadata = message.metadata_json
-        if not isinstance(metadata, dict):
+        record = GeneratedContextRecord.from_message(message)
+        if record is None or record.human_message_id != human_message_id:
             continue
-        if metadata.get("human_message_id") != str(human_message_id):
-            continue
-        if context_event(message) != "reading_position":
-            continue
-        page = current_pdf_page_from_context_message(message)
+        page = record.current_pdf_page()
         if page is not None:
             return page
     return None

@@ -22,7 +22,7 @@ from app.chat.agent.tool_call_safety import (
     build_tool_call_safety_middleware,
     build_tool_call_safety_tools,
 )
-from app.chat.agent.tools import build_pdf_chat_tools
+from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.types import PdfChatContext
 
 

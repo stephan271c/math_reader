@@ -12,17 +12,15 @@ from sqlalchemy.orm import selectinload
 from app.chat.models import (
     ChatMessage,
     ChatThread,
-    generated_context_fields_from_metadata,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.agent.generated_context import (
     CONTEXT_EVENT_ORDER,
     GeneratedContextMessageDraft,
-    context_event,
-    current_pdf_page_from_context_message,
     sort_chat_messages_with_context,
 )
 from app.chat.agent.types import CurrentPdfPageContext
+from app.chat.generated_context_records import GeneratedContextRecord
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # Chat ordering is intentionally timestamp-based for this local single-user app.
@@ -233,7 +231,7 @@ class ChatRepository:
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         )
         for message in result.all():
-            page = current_pdf_page_from_context_message(message)
+            page = _generated_context_record(message).current_pdf_page()
             if page is not None:
                 return page
         return None
@@ -298,10 +296,9 @@ class ChatRepository:
     ) -> ChatMessage:
         message.content = content
         message.metadata_json = metadata_json
-        for field_name, field_value in generated_context_fields_from_metadata(
-            metadata_json
-        ).items():
-            setattr(message, field_name, field_value)
+        message.is_generated_context = False
+        message.context_event = None
+        message.context_human_message_id = None
         if turn_id is not None:
             message.turn_id = turn_id
         await self._touch_thread(UUID(str(message.thread_id)))
@@ -345,10 +342,11 @@ class ChatRepository:
         deleted_count = result.rowcount or 0
         for context_message in context_messages:
             self.session.add(
-                _new_chat_message(
+                _new_generated_context_message(
                     thread_id=thread_id,
-                    role=ChatMessageRole.context,
+                    human_message_id=human_message_id,
                     content=context_message.content,
+                    event=context_message.event,
                     metadata_json=context_message.metadata_json,
                     turn_id=turn_id,
                 )
@@ -366,8 +364,15 @@ class ChatRepository:
 
 
 def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
-    event = context_event(message)
+    event = _generated_context_record(message).event
     return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
+
+
+def _generated_context_record(message: ChatMessage) -> GeneratedContextRecord:
+    record = GeneratedContextRecord.from_message(message)
+    if record is None:
+        raise ValueError("Expected a generated context message.")
+    return record
 
 
 def _visible_message_filters(thread_id: UUID) -> tuple[object, object]:
@@ -446,11 +451,35 @@ def _new_chat_message(
         "turn_id": turn_id,
         "created_at": created_at,
         "updated_at": updated_at,
-        **generated_context_fields_from_metadata(metadata_json),
+        "is_generated_context": False,
+        "context_event": None,
+        "context_human_message_id": None,
     }
     if message_id is not None:
         values["id"] = message_id
     return ChatMessage(**values)
+
+
+def _new_generated_context_message(
+    *,
+    thread_id: UUID,
+    human_message_id: UUID,
+    content: str,
+    event: str,
+    metadata_json: dict[str, Any] | None = None,
+    turn_id: UUID | None = None,
+) -> ChatMessage:
+    message = _new_chat_message(
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content=content,
+        metadata_json=metadata_json,
+        turn_id=turn_id,
+    )
+    message.is_generated_context = True
+    message.context_event = event
+    message.context_human_message_id = human_message_id
+    return message
 
 
 def _normalize_thread_title(text: str) -> str:

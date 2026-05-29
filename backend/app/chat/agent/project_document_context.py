@@ -7,14 +7,13 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.context_rendering import build_project_document_context_item
-from app.chat.agent.generated_context import context_event
 from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.types import (
     PdfChatContextBaseline,
     ProjectDocumentContextEvent,
-    ProjectDocumentContextItem,
     ProjectDocumentSnapshotContext,
 )
+from app.chat.generated_context_records import GeneratedContextRecord
 from app.chat.models import ChatMessage
 from app.projects.repository import ProjectDocumentSnapshot
 
@@ -80,14 +79,12 @@ def project_documents_from_turn(
 ) -> tuple[ProjectDocumentContextEvent, ...]:
     events: list[ProjectDocumentContextEvent] = []
     for message in messages:
-        if context_event(message) != event:
+        record = GeneratedContextRecord.from_message(message)
+        if record is None or record.event != event:
             continue
-        metadata = message.metadata_json
-        if not isinstance(metadata, dict):
+        if record.human_message_id != human_message_id:
             continue
-        if metadata.get("human_message_id") != str(human_message_id):
-            continue
-        event_payload = _project_document_context_event_from_metadata(metadata)
+        event_payload = record.project_document_event()
         if event_payload is not None:
             events.append(event_payload)
     return tuple(events)
@@ -101,17 +98,15 @@ def _latest_project_document_snapshots(
 ) -> dict[str, dict[str, Any]]:
     snapshots = dict(_baseline_project_document_snapshots(baseline))
     for message in messages:
-        if context_event(message) not in {
+        record = GeneratedContextRecord.from_message(message)
+        if record is None or record.event not in {
             "project_document_added",
             "project_document_changed",
         }:
             continue
-        metadata = message.metadata_json
-        if not isinstance(metadata, dict):
+        if record.human_message_id == exclude_human_id:
             continue
-        if metadata.get("human_message_id") == str(exclude_human_id):
-            continue
-        snapshot = _project_document_snapshot_from_metadata(metadata)
+        snapshot = record.project_document_snapshot()
         if snapshot is not None:
             snapshots[snapshot["id"]] = snapshot
     return snapshots
@@ -127,25 +122,6 @@ def _project_document_context_event(
         ),
         "snapshot": cast(ProjectDocumentSnapshotContext, document.as_metadata()),
     }
-
-
-def _project_document_context_event_from_metadata(
-    metadata: dict[str, Any],
-) -> ProjectDocumentContextEvent | None:
-    item = _coerce_project_document_context_item(metadata.get("project_document"))
-    snapshot = _project_document_snapshot_from_metadata(metadata)
-    if item is None or snapshot is None:
-        return None
-    return {
-        "item": cast(ProjectDocumentContextItem, item),
-        "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
-    }
-
-
-def _project_document_snapshot_from_metadata(
-    metadata: dict[str, Any],
-) -> dict[str, Any] | None:
-    return _coerce_project_document_snapshot(metadata.get("project_document_snapshot"))
 
 
 def _baseline_project_document_snapshots(

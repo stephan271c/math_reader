@@ -42,20 +42,22 @@ from app.chat.agent.page_context import (
 )
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.prompt import build_pdf_chat_system_prompt
-from app.chat.agent.runtime import pdf_chat_agent_config
-from app.chat.agent.scope import extract_scope
-from app.chat.agent.tools import (
+from app.chat.agent.tool.read_file import (
     MAX_READ_FILE_LINE_CHARS,
     MAX_READ_FILE_TOTAL_CHARS,
+    read_file_impl,
+)
+from app.chat.agent.tool.retrieval import retrieve_project_context_impl
+from app.chat.agent.runtime import pdf_chat_agent_config
+from app.chat.agent.scope import extract_scope
+from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.tool.scope import (
     _resolve_read_file_document_id,
     _resolve_retrieval_document_id,
     _resolve_statement_search_document_id,
-    build_pdf_chat_tools,
     list_project_documents_impl,
-    read_file_impl,
-    retrieve_project_context_impl,
-    statement_search_impl,
 )
+from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.types import PdfChatContext, SelectionInput
 from app.chat.agent.zai_chat_model import ZaiChatModel, messages_to_zai_payload
 from app.chat.enums import ChatMessageRole
@@ -461,7 +463,7 @@ def test_page_markdown_window_maps_character_offsets_to_one_indexed_lines() -> N
     }
 
 
-def test_persisted_generated_context_reconstructs_before_human_message() -> None:
+def test_metadata_only_context_does_not_reconstruct_before_human_message() -> None:
     thread_id = uuid4()
     human_message_id = uuid4()
     context_message = ChatMessage(
@@ -493,10 +495,43 @@ def test_persisted_generated_context_reconstructs_before_human_message() -> None
     )
 
     assert [type(message) for message in messages] == [
-        SystemMessage,
         HumanMessage,
         AIMessage,
+        SystemMessage,
     ]
+    assert messages[0].content == "Typed text"
+
+
+def test_projected_generated_context_reconstructs_before_human_message() -> None:
+    thread_id = uuid4()
+    human_message_id = uuid4()
+    context_message = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content="<active_selection>\nText\n</active_selection>",
+        metadata_json={
+            "selection": {
+                "document_id": "doc-1",
+                "pages": [{"page_index": 0, "rects": []}],
+                "text": "Text",
+            }
+        },
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=human_message_id,
+    )
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        content="Typed text",
+    )
+
+    messages = chat_messages_to_langchain_messages([human_message, context_message])
+
+    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
+    assert messages[0].content == "<active_selection>\nText\n</active_selection>"
     assert messages[1].content == "Typed text"
 
 

@@ -15,6 +15,7 @@ import app.chat.run_service as chat_run_service_module
 import app.chat.turn_context as chat_turn_context_module
 from app.chat.agent.generated_context import (
     CurrentPdfContext,
+    GeneratedContextMessageDraft,
     build_turn_generated_context,
 )
 from app.chat.enums import ChatMessageRole
@@ -470,12 +471,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         (messages[0].id, ChatMessageRole.context),
         (message_id, ChatMessageRole.human),
     ]
-    assert messages[0].metadata_json == {
-        "generated_context": True,
-        "context_event": "active_selection",
-        "human_message_id": str(message_id),
-        "selection": enriched_selection,
-    }
+    assert messages[0].metadata_json == {"selection": enriched_selection}
+    assert messages[0].is_generated_context is True
+    assert messages[0].context_event == "active_selection"
+    assert UUID(str(messages[0].context_human_message_id)) == message_id
     assert messages[1].metadata_json == {"selection": selection}
     assert messages[1].turn_id == prepared.turn_id
 
@@ -611,16 +610,17 @@ async def test_replace_context_messages_for_human_batches_context_creation(
             message_id=human_id,
             turn_id=old_turn_id,
         )
-        await repository.create_message(
+        await repository.replace_context_messages_for_human(
             thread_id=thread_id,
-            role=ChatMessageRole.context,
-            content="old context",
-            metadata_json={
-                "generated_context": True,
-                "context_event": "active_selection",
-                "human_message_id": str(human_id),
-            },
+            human_message_id=human_id,
             turn_id=old_turn_id,
+            context_messages=(
+                GeneratedContextMessageDraft(
+                    event="active_selection",
+                    content="old context",
+                    metadata_json={"selection": {"text": "old selected text"}},
+                ),
+            ),
         )
         await session.commit()
 
@@ -1099,8 +1099,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
         message
         for message in messages
         if message.role == ChatMessageRole.context
-        and message.metadata_json
-        and message.metadata_json.get("context_event") == "reading_position"
+        and message.context_event == "reading_position"
     ]
     assert len(reading_events) == 1
     assert reading_events[0].metadata_json["current_pdf_page"]["page_number"] == 2
@@ -1183,8 +1182,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
         message
         for message in messages
         if message.role == ChatMessageRole.context
-        and message.metadata_json
-        and message.metadata_json.get("context_event") == "project_document_changed"
+        and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 1
     assert changed_events[0].metadata_json["project_document"]["id"] == str(document_id)
@@ -1259,15 +1257,13 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
         message
         for message in messages
         if message.role == ChatMessageRole.context
-        and message.metadata_json
-        and message.metadata_json.get("context_event") == "project_document_added"
+        and message.context_event == "project_document_added"
     ]
     changed_events = [
         message
         for message in messages
         if message.role == ChatMessageRole.context
-        and message.metadata_json
-        and message.metadata_json.get("context_event") == "project_document_changed"
+        and message.context_event == "project_document_changed"
     ]
     assert len(added_events) == 1
     assert added_events[0].metadata_json["project_document_snapshot"]["id"] == str(
@@ -1357,8 +1353,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
         message
         for message in messages
         if message.role == ChatMessageRole.context
-        and message.metadata_json
-        and message.metadata_json.get("context_event") == "project_document_changed"
+        and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 2
     first_snapshot = changed_events[0].metadata_json["project_document_snapshot"]
@@ -1660,20 +1655,22 @@ async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
                 "initialCurrentPdfPage": None,
             }
         }
-        await ChatRepository(session).create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.context,
-            content="<reading_position>Current visible page: 5</reading_position>",
-            metadata_json={
-                "generated_context": True,
-                "context_event": "reading_position",
-                "human_message_id": str(human_id),
-                "reading_position": {
-                    "current_pdf_name": "paper.pdf",
-                    "document_id": page_context["document_id"],
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<reading_position>Current visible page: 5</reading_position>",
+                metadata_json={
+                    "reading_position": {
+                        "current_pdf_name": "paper.pdf",
+                        "document_id": page_context["document_id"],
+                    },
+                    "current_pdf_page": page_context,
                 },
-                "current_pdf_page": page_context,
-            },
+                is_generated_context=True,
+                context_event="reading_position",
+                context_human_message_id=human_id,
+            )
         )
         await session.commit()
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
@@ -1695,6 +1692,71 @@ async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
     assert prepared.replacement_plan.context_messages[0].event == "reading_position"
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "Current visible page: 5" in prepared.agent_input["messages"][0].content
+
+
+async def test_prepare_rerun_replays_projected_project_document_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id, assistant_id = await _seed_messages(
+        session_factory,
+        thread_id,
+        [
+            (ChatMessageRole.human, "question with document context"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+    )
+    document_id = str(uuid4())
+
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<project_document_added>doc</project_document_added>",
+                metadata_json={
+                    "project_document": {
+                        "id": document_id,
+                        "title": "Added.pdf",
+                        "status": "ocr_ready",
+                        "has_ocr": True,
+                    },
+                    "project_document_snapshot": {
+                        "id": document_id,
+                        "title": "Added.pdf",
+                        "status": "ocr_ready",
+                        "has_ocr": True,
+                        "checksum_sha256": None,
+                        "source_pdf_sha256": None,
+                        "ocr_markdown_sha256": "ocr",
+                        "ocr_blocks_sha256": "blocks",
+                    },
+                },
+                is_generated_context=True,
+                context_event="project_document_added",
+                context_human_message_id=human_id,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_rerun(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert len(prepared.replacement_plan.context_messages) == 1
+    assert (
+        prepared.replacement_plan.context_messages[0].event == "project_document_added"
+    )
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "<project_document_added>" in prepared.agent_input["messages"][0].content
+    assert document_id in prepared.agent_input["messages"][0].content
 
 
 async def test_prepare_rerun_rejects_missing_checkpoint_history(
@@ -1958,20 +2020,22 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
                 "initialCurrentPdfPage": None,
             }
         }
-        await ChatRepository(session).create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.context,
-            content="<reading_position>Current visible page: 3</reading_position>",
-            metadata_json={
-                "generated_context": True,
-                "context_event": "reading_position",
-                "human_message_id": str(human_id),
-                "reading_position": {
-                    "current_pdf_name": "paper.pdf",
-                    "document_id": page_context["document_id"],
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<reading_position>Current visible page: 3</reading_position>",
+                metadata_json={
+                    "reading_position": {
+                        "current_pdf_name": "paper.pdf",
+                        "document_id": page_context["document_id"],
+                    },
+                    "current_pdf_page": page_context,
                 },
-                "current_pdf_page": page_context,
-            },
+                is_generated_context=True,
+                context_event="reading_position",
+                context_human_message_id=human_id,
+            )
         )
         await session.commit()
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)

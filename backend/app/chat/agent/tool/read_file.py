@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from typing import Literal
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.chat.agent.scope import ChatScope
+from app.chat.agent.types import ReadFileResult
+from app.documents.repository import DocumentsRepository
+from app.projects.repository import ProjectsRepository
+
+DEFAULT_READ_FILE_LIMIT = 200
+MAX_READ_FILE_LIMIT = 2000
+MAX_READ_FILE_LINE_CHARS = 5000
+MAX_READ_FILE_TOTAL_CHARS = 50_000
+
+
+async def read_file_impl(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    scope: ChatScope,
+    document_id: str,
+    offset: int = 1,
+    limit: int = DEFAULT_READ_FILE_LIMIT,
+) -> ReadFileResult:
+    requested_document_id = UUID(document_id)
+    if offset < 1:
+        raise ValueError("Markdown read offset must be greater than or equal to 1.")
+    if limit < 1:
+        raise ValueError("Markdown read limit must be greater than or equal to 1.")
+
+    effective_limit = min(limit, MAX_READ_FILE_LIMIT)
+    async with session_factory() as session:
+        if not await ProjectsRepository(session).has_document(
+            scope.project_id, requested_document_id
+        ):
+            raise ValueError(
+                "Requested document is not linked to the configured project."
+            )
+
+        document = await DocumentsRepository(session).get_for_markdown_read(
+            requested_document_id
+        )
+        if document is None:
+            raise ValueError("Requested document does not exist.")
+
+    markdown = document.artifact.ocr_markdown if document.artifact else None
+    if not markdown:
+        raise ValueError("Requested document does not have OCR markdown available.")
+
+    lines = markdown.splitlines()
+    total_lines = len(lines)
+    if offset > total_lines:
+        raise ValueError(
+            f"Markdown read offset {offset} is beyond end of document ({total_lines} lines total)."
+        )
+
+    start_index = offset - 1
+    rendered_lines: list[str] = []
+    rendered_chars = 0
+    next_line_number = offset
+    truncated_by: Literal["line_limit", "total_chars"] | None = None
+    source_lines_read = 0
+    for line_number, line in enumerate(lines[start_index:], start=offset):
+        if source_lines_read >= effective_limit:
+            truncated_by = "line_limit"
+            next_line_number = line_number
+            break
+
+        rendered_lines_for_source = _format_file_read_lines(line_number, line)
+        additional_chars = _additional_rendered_chars(
+            existing_line_count=len(rendered_lines),
+            new_lines=rendered_lines_for_source,
+        )
+        if rendered_chars + additional_chars > MAX_READ_FILE_TOTAL_CHARS:
+            truncated_by = "total_chars"
+            if rendered_lines:
+                next_line_number = line_number
+                break
+
+            rendered_line = _format_total_char_truncated_line(line_number, line)
+            rendered_lines.append(rendered_line)
+            rendered_chars = len(rendered_line)
+            source_lines_read += 1
+            next_line_number = line_number + 1
+            break
+
+        rendered_lines.extend(rendered_lines_for_source)
+        rendered_chars += additional_chars
+        source_lines_read += 1
+        next_line_number = line_number + 1
+
+    has_more = next_line_number <= total_lines
+    return {
+        "document_id": str(document.id),
+        "title": document.title,
+        "content_type": "ocr_markdown",
+        "line_numbering": "1-indexed",
+        "offset": offset,
+        "limit": effective_limit,
+        "total_lines": total_lines,
+        "start_line": offset,
+        "end_line": next_line_number - 1,
+        "has_more": has_more,
+        "next_offset": next_line_number if has_more else None,
+        "truncated_by": truncated_by,
+        "text": "\n".join(rendered_lines),
+    }
+
+
+def _format_file_read_lines(line_number: int, line: str) -> list[str]:
+    if len(line) <= MAX_READ_FILE_LINE_CHARS:
+        return [f"{line_number:05d} | {line}"]
+
+    rendered_lines: list[str] = []
+    for chunk_index, start in enumerate(range(0, len(line), MAX_READ_FILE_LINE_CHARS)):
+        marker = (
+            f"{line_number:05d}"
+            if chunk_index == 0
+            else f"{line_number:05d}.{chunk_index}"
+        )
+        rendered_lines.append(
+            f"{marker} | {line[start : start + MAX_READ_FILE_LINE_CHARS]}"
+        )
+    return rendered_lines
+
+
+def _additional_rendered_chars(
+    *,
+    existing_line_count: int,
+    new_lines: list[str],
+) -> int:
+    total = 0
+    for index, rendered_line in enumerate(new_lines):
+        separator_chars = 1 if existing_line_count > 0 or index > 0 else 0
+        total += separator_chars + len(rendered_line)
+    return total
+
+
+def _format_total_char_truncated_line(line_number: int, line: str) -> str:
+    prefix = f"{line_number:05d} | "
+    marker = "... [line truncated to fit read_file total char limit]"
+    available_chars = max(MAX_READ_FILE_TOTAL_CHARS - len(prefix) - len(marker), 0)
+    return f"{prefix}{line[:available_chars]}{marker}"
