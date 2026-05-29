@@ -7,7 +7,6 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.core.config import Settings
 from app.core.config import get_settings
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
@@ -23,7 +22,9 @@ from app.rag.tasks import (
     process_document_rag_task,
 )
 from app.ingestion.tasks import (
+    enqueue_document_ocr,
     enqueue_document_statements,
+    process_document_ocr_task,
     process_document_statements,
     process_document_statements_task,
 )
@@ -51,6 +52,27 @@ async def _seed_document(
         session.add(document)
         session.add(artifact)
         await session.commit()
+
+
+def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_apply_async(*, args, queue):
+        captured["args"] = args
+        captured["queue"] = queue
+
+    monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
+
+    document_id = uuid4()
+    extraction_config = {
+        "api_key": "test-key",
+        "model": "test-model",
+        "base_url": "https://example.test",
+    }
+    enqueue_document_ocr(document_id, extraction_config)
+
+    assert captured["args"] == [str(document_id), extraction_config]
+    assert captured["queue"] == "math_reader.ocr"
 
 
 def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
@@ -93,31 +115,30 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("env", "expected_queue"),
+    "env",
     [
-        ({"OCR_QUEUE_NAME": "legacy.documents"}, "legacy.documents"),
-        (
-            {
-                "OCR_QUEUE_NAME": "legacy.documents",
-                "DOCUMENT_PIPELINE_QUEUE_NAME": "pipeline.documents",
-            },
-            "pipeline.documents",
-        ),
+        {},
+        {"OCR_QUEUE_NAME": "legacy.documents"},
+        {"DOCUMENT_PIPELINE_QUEUE_NAME": "pipeline.documents"},
+        {
+            "OCR_QUEUE_NAME": "legacy.documents",
+            "DOCUMENT_PIPELINE_QUEUE_NAME": "pipeline.documents",
+        },
     ],
 )
-def test_imported_task_modules_use_configured_document_queue(
-    monkeypatch, env: dict[str, str], expected_queue: str
+def test_imported_task_modules_ignore_queue_env_vars(
+    monkeypatch, env: dict[str, str]
 ) -> None:
     for env_name in ("OCR_QUEUE_NAME", "DOCUMENT_PIPELINE_QUEUE_NAME"):
         monkeypatch.delenv(env_name, raising=False)
     for env_name, value in env.items():
         monkeypatch.setenv(env_name, value)
 
-    settings = Settings(_env_file=None)
-    monkeypatch.setattr(ingestion_tasks, "settings", settings)
-    monkeypatch.setattr(rag_tasks, "settings", settings)
-
     captured: dict[str, object] = {}
+
+    def capture_ocr_task(*, args, queue):
+        captured["ocr_args"] = args
+        captured["ocr_queue"] = queue
 
     def capture_statement_task(*, args, queue):
         captured["statement_args"] = args
@@ -127,6 +148,11 @@ def test_imported_task_modules_use_configured_document_queue(
         captured["rag_args"] = args
         captured["rag_queue"] = queue
 
+    monkeypatch.setattr(
+        ingestion_tasks.process_document_ocr_task,
+        "apply_async",
+        capture_ocr_task,
+    )
     monkeypatch.setattr(
         ingestion_tasks.process_document_statements_task,
         "apply_async",
@@ -142,14 +168,17 @@ def test_imported_task_modules_use_configured_document_queue(
         "model": "test-model",
         "base_url": "https://example.test",
     }
+    ingestion_tasks.enqueue_document_ocr(document_id, extraction_config)
     enqueue_document_statements(document_id, extraction_config)
     enqueue_document_rag(document_id)
 
     assert captured == {
+        "ocr_args": [str(document_id), extraction_config],
+        "ocr_queue": "math_reader.ocr",
         "statement_args": [str(document_id), extraction_config],
-        "statement_queue": expected_queue,
+        "statement_queue": "math_reader.ocr",
         "rag_args": [str(document_id)],
-        "rag_queue": expected_queue,
+        "rag_queue": "math_reader.ocr",
     }
 
 

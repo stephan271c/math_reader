@@ -18,7 +18,6 @@ from app.core.config import Settings, get_settings
 
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 _DISABLED_REASONING_EFFORTS = {"default", "none"}
-_PROVIDER_ALIASES = {"openai-compatible": "openai", "openai_compatible": "openai"}
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 
@@ -251,7 +250,6 @@ def _blank_to_none(value: object | None) -> str | None:
 
 def _normalize_provider(provider: str) -> str:
     normalized = str(provider).strip().lower()
-    normalized = _PROVIDER_ALIASES.get(normalized, normalized)
     if normalized == "auto":
         raise ValueError("Unsupported LLM provider: 'auto'. Provider must be explicit.")
     if normalized not in _LITELLM_CHAT_PROVIDER_SET | _CUSTOM_CHAT_PROVIDERS:

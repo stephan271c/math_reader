@@ -963,7 +963,7 @@ def test_create_chat_model_requires_llm_configuration() -> None:
         )
 
 
-def test_create_chat_model_builds_openai_compatible_chat_model() -> None:
+def test_create_chat_model_builds_openai_chat_model() -> None:
     model = create_chat_model(
         context={
             "agentModel": "zai-org/GLM-5.5",
@@ -1111,6 +1111,42 @@ def test_create_chat_model_rejects_auto_provider() -> None:
                 llm_api_key="fallback",
                 llm_provider="openai",
                 llm_base_url="http://fallback.local/v1",
+            ),
+        )
+
+
+@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+def test_create_chat_model_rejects_legacy_frontend_provider_names(
+    provider: str,
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        create_chat_model(
+            context={
+                "agentModel": "gpt-5-mini",
+                "agentApiKey": "key",
+                "agentProvider": provider,
+                "agentBaseUrl": "https://api.openai.com/v1",
+            },
+            settings=Settings(
+                llm_model="fallback",
+                llm_api_key="fallback",
+                llm_provider="openai",
+                llm_base_url="http://fallback.local/v1",
+            ),
+        )
+
+
+@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+def test_create_chat_model_rejects_legacy_backend_provider_names(
+    provider: str,
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="gpt-5-mini",
+                llm_api_key="key",
+                llm_provider=provider,
+                llm_base_url="https://api.openai.com/v1",
             ),
         )
 

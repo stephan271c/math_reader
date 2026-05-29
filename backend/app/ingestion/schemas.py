@@ -8,7 +8,6 @@ from litellm import LITELLM_CHAT_PROVIDERS
 from app.core.config import Settings
 
 
-_PROVIDER_ALIASES = {"openai-compatible": "openai", "openai_compatible": "openai"}
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
@@ -146,7 +145,7 @@ def resolve_extraction_pipeline_config(
 
 
 def _normalize_provider_value(value: str) -> str:
-    normalized = _PROVIDER_ALIASES.get(value.lower(), value.lower())
+    normalized = value.lower()
     if normalized == "auto":
         raise ValueError("Unsupported LLM provider: 'auto'. Provider must be explicit.")
     allowed_providers = _LITELLM_CHAT_PROVIDER_SET | _CUSTOM_CHAT_PROVIDERS

@@ -7,6 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
 
 
+DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
+
+
 class Settings(BaseSettings):
     app_name: str = "Math Reader API"
     api_v1_prefix: str = "/api/v1"
@@ -44,8 +47,6 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
-    document_pipeline_queue_name: str | None = None
-    ocr_queue_name: str = "math_reader.ocr"
     ocr_task_soft_time_limit_seconds: int = 1800
     ocr_task_time_limit_seconds: int = 2100
     statement_task_soft_time_limit_seconds: int = 18000
@@ -97,10 +98,6 @@ class Settings(BaseSettings):
     @property
     def resolved_celery_broker_url(self) -> str:
         return self.celery_broker_url or self.redis_url
-
-    @property
-    def worker_queue_name(self) -> str:
-        return self.document_pipeline_queue_name or self.ocr_queue_name
 
     @property
     def ocr_artifacts_mount_dir(self) -> Path:

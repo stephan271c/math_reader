@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.celery_app import celery_app
-from app.core.config import get_settings
+from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.db.session import get_session_factory, task_session_factory_context
 from app.documents.enums import DocumentStatus
 from app.ingestion.document_processing_state import update_document_status
@@ -56,5 +56,5 @@ def process_document_rag_task(document_id: str) -> None:
 def enqueue_document_rag(document_id: UUID | str) -> None:
     process_document_rag_task.apply_async(
         args=[str(document_id)],
-        queue=settings.worker_queue_name,
+        queue=DOCUMENT_PIPELINE_QUEUE_NAME,
     )

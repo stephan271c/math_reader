@@ -3,7 +3,7 @@ from __future__ import annotations
 from celery import Celery
 
 import app.db.models  # noqa: F401
-from app.core.config import get_settings
+from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 
 
 settings = get_settings()
@@ -14,16 +14,16 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
-    task_default_queue=settings.worker_queue_name,
+    task_default_queue=DOCUMENT_PIPELINE_QUEUE_NAME,
     task_routes={
         "app.ingestion.tasks.process_document_ocr_task": {
-            "queue": settings.worker_queue_name
+            "queue": DOCUMENT_PIPELINE_QUEUE_NAME
         },
         "app.ingestion.tasks.process_document_statements_task": {
-            "queue": settings.worker_queue_name
+            "queue": DOCUMENT_PIPELINE_QUEUE_NAME
         },
         "app.rag.tasks.process_document_rag_task": {
-            "queue": settings.worker_queue_name
+            "queue": DOCUMENT_PIPELINE_QUEUE_NAME
         },
     },
     task_serializer="json",

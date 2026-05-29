@@ -2,38 +2,25 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.config import Settings
+from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, Settings
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
     resolve_extraction_pipeline_config,
 )
 
 
-def test_worker_queue_name_defaults_to_legacy_ocr_queue(
+def test_document_pipeline_queue_name_is_hardcoded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("DOCUMENT_PIPELINE_QUEUE_NAME", raising=False)
-    monkeypatch.delenv("OCR_QUEUE_NAME", raising=False)
-
-    assert Settings(_env_file=None).worker_queue_name == "math_reader.ocr"
-
-
-def test_worker_queue_name_uses_legacy_ocr_queue_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("DOCUMENT_PIPELINE_QUEUE_NAME", raising=False)
     monkeypatch.setenv("OCR_QUEUE_NAME", "legacy.queue")
-
-    assert Settings(_env_file=None).worker_queue_name == "legacy.queue"
-
-
-def test_worker_queue_name_prefers_document_pipeline_queue_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
     monkeypatch.setenv("DOCUMENT_PIPELINE_QUEUE_NAME", "pipeline.queue")
-    monkeypatch.setenv("OCR_QUEUE_NAME", "legacy.queue")
 
-    assert Settings(_env_file=None).worker_queue_name == "pipeline.queue"
+    settings = Settings(_env_file=None)
+
+    assert DOCUMENT_PIPELINE_QUEUE_NAME == "math_reader.ocr"
+    assert not hasattr(settings, "document_pipeline_queue_name")
+    assert not hasattr(settings, "ocr_queue_name")
+    assert not hasattr(settings, "worker_queue_name")
 
 
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,6 +297,12 @@ def test_resolve_extraction_config_uses_env_reasoning_default() -> None:
 def test_resolve_extraction_config_rejects_unknown_reasoning_effort() -> None:
     with pytest.raises(ValueError, match="Unsupported reasoning effort"):
         ExtractionPipelineConfig(reasoning_effort="extreme")
+
+
+@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+def test_extraction_config_rejects_legacy_openai_provider_names(provider: str) -> None:
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        ExtractionPipelineConfig(provider=provider)
 
 
 def test_resolve_extraction_config_rejects_unfilled_partial_config() -> None:
