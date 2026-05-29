@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
-from urllib.parse import urlparse
 
 from .client_config import LiteLLMClientConfig, get_client
 from .shutdown import (
@@ -54,7 +52,10 @@ async def send_llm_request(
                 timeout=client.timeout,
                 extra_headers=client.extra_headers,
                 model=model,
-                messages=_request_messages(client, system_prompt, content, model),
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": content},
+                ],
                 extra_body=client.extra_body,
                 **(client.model_kwargs or {}),
             )
@@ -121,47 +122,6 @@ async def send_llm_request(
                 retry_delay *= 2
                 continue
             raise
-
-
-def _request_messages(
-    client: LiteLLMClientConfig,
-    system_prompt: str,
-    content: str,
-    model: str,
-) -> list[dict]:
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": content},
-    ]
-    if not _is_openrouter_route(client, model):
-        return messages
-    return [
-        {
-            "role": message["role"],
-            "content": _openrouter_content_parts(message["content"]),
-        }
-        for message in messages
-    ]
-
-
-def _openrouter_content_parts(content: Any) -> Any:
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    if not isinstance(content, list):
-        return content
-    return [
-        {"type": "text", "text": item} if isinstance(item, str) else item
-        for item in content
-    ]
-
-
-def _is_openrouter_route(client: LiteLLMClientConfig, model: str) -> bool:
-    if client.custom_llm_provider == "openrouter":
-        return True
-    if model.startswith("openrouter/"):
-        return True
-    hostname = urlparse(client.base_url or "").hostname or ""
-    return hostname == "openrouter.ai" or hostname.endswith(".openrouter.ai")
 
 
 __all__ = [

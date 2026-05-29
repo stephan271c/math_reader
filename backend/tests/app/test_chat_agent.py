@@ -1212,7 +1212,7 @@ def test_create_chat_model_detects_openrouter_from_base_url() -> None:
     assert model.custom_llm_provider == "openrouter"
 
 
-def test_openrouter_chat_model_wraps_text_messages_as_content_parts() -> None:
+def test_openrouter_chat_model_preserves_text_messages_and_nulls_tool_calls() -> None:
     model = create_chat_model(
         context={
             "agentModel": "google/gemma-4-26b-a4b-it:free",
@@ -1250,11 +1250,11 @@ def test_openrouter_chat_model_wraps_text_messages_as_content_parts() -> None:
         stop=None,
     )
 
-    assert messages[0]["content"] == [{"type": "text", "text": "system"}]
-    assert messages[1]["content"] == [{"type": "text", "text": "question"}]
+    assert messages[0]["content"] == "system"
+    assert messages[1]["content"] == "question"
     assert messages[2]["content"] is None
-    assert messages[3]["content"] == [{"type": "text", "text": '{"ok": true}'}]
-    assert messages[4]["content"] == [{"type": "text", "text": ""}]
+    assert messages[3]["content"] == '{"ok": true}'
+    assert messages[4]["content"] == ""
     assert messages[5]["content"] == [
         {"type": "text", "text": "hello"},
         {"type": "text", "text": "world"},

@@ -92,7 +92,7 @@ async def test_send_llm_request_forwards_reasoning_params_without_thinking(
     assert captured["extra_body"] is None
 
 
-async def test_send_llm_request_wraps_openrouter_text_messages(
+async def test_send_llm_request_preserves_openrouter_text_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, Any] = {}
@@ -124,12 +124,12 @@ async def test_send_llm_request_wraps_openrouter_text_messages(
     await send_llm_request(client, "content", "system", "model")
 
     assert captured["messages"] == [
-        {"role": "system", "content": [{"type": "text", "text": "system"}]},
-        {"role": "user", "content": [{"type": "text", "text": "content"}]},
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "content"},
     ]
 
 
-async def test_send_llm_request_wraps_openrouter_base_url_messages(
+async def test_send_llm_request_preserves_openrouter_base_url_text_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, Any] = {}
@@ -161,6 +161,43 @@ async def test_send_llm_request_wraps_openrouter_base_url_messages(
     await send_llm_request(client, "content", "system", "google/gemma")
 
     assert captured["messages"] == [
-        {"role": "system", "content": [{"type": "text", "text": "system"}]},
-        {"role": "user", "content": [{"type": "text", "text": "content"}]},
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "content"},
+    ]
+
+
+async def test_send_llm_request_preserves_novita_text_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any):
+        captured.update(kwargs)
+
+        class _Completion:
+            def model_dump(self) -> dict[str, Any]:
+                return {"choices": []}
+
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+    client = get_client(
+        api_key="key",
+        base_url="https://api.novita.ai/openai/v1",
+        custom_llm_provider="novita",
+    )
+
+    await send_llm_request(client, "content", "system", "deepseek/deepseek_v3")
+
+    assert captured["messages"] == [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "content"},
     ]

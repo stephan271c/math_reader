@@ -140,26 +140,19 @@ def create_chat_model(
 
 def _openrouter_message_dict(message: dict[str, Any]) -> dict[str, Any]:
     role = message.get("role")
-    if role not in {"system", "user", "assistant", "tool"}:
-        return message
-
     content = message.get("content")
-    if content is None:
-        return message
-
-    normalized = dict(message)
-    if role == "assistant" and normalized.get("tool_calls") and content == "":
+    if role == "assistant" and message.get("tool_calls") and content == "":
+        normalized = dict(message)
         normalized["content"] = None
-    else:
-        normalized["content"] = _openrouter_content_parts(content)
-    return normalized
+        return normalized
+    if role == "user" and isinstance(content, list):
+        normalized = dict(message)
+        normalized["content"] = _openrouter_user_content_parts(content)
+        return normalized
+    return message
 
 
-def _openrouter_content_parts(content: Any) -> Any:
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    if not isinstance(content, list):
-        return content
+def _openrouter_user_content_parts(content: list[Any]) -> list[Any]:
     return [
         {"type": "text", "text": item} if isinstance(item, str) else item
         for item in content
