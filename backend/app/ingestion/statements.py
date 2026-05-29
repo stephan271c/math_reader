@@ -5,8 +5,11 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.enums import DocumentStatus
-from app.documents.repository import DocumentsRepository, statement_extraction_progress
-from app.ingestion.document_processing_state import DocumentProcessingStateService
+from app.documents.repository import DocumentsRepository
+from app.ingestion.document_processing_state import (
+    DocumentProcessingStateService,
+    statement_extraction_progress,
+)
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -44,7 +47,9 @@ class StatementExtractionService:
 
         async def report_progress(completed: int, total: int) -> None:
             async with self.session_factory() as progress_session:
-                await DocumentsRepository(progress_session).update_processing_progress(
+                await DocumentProcessingStateService(
+                    progress_session
+                ).update_processing_progress(
                     document_id=document_id,
                     progress=statement_extraction_progress(
                         completed=completed,

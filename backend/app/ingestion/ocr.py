@@ -114,9 +114,10 @@ class DocumentOcrService:
 
     async def _mark_failed(self, document_id: UUID) -> None:
         async with self.session_factory() as session:
-            repository = DocumentsRepository(session)
             try:
-                await repository.update_status(document_id, DocumentStatus.failed)
+                await DocumentProcessingStateService(session).update_status(
+                    document_id, DocumentStatus.failed
+                )
             except ValueError:
                 return
             await session.commit()

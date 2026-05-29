@@ -7,9 +7,9 @@ from uuid import UUID
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
-from app.documents.repository import DocumentsRepository
 from app.rag.models import DocumentChunk
 from app.region_geometry import (
     normalize_line_regions_for_app,
@@ -85,9 +85,9 @@ class RAGRepository:
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
 
-        artifact = await DocumentsRepository(self.session).get_or_create_artifact(
-            document_id
-        )
+        artifact = await DocumentArtifactRepository(
+            self.session
+        ).get_or_create_artifact(document_id)
         artifact.rag_manifest_json = rag_manifest_json
         await self.replace_document_chunks(
             document_id=document_id,

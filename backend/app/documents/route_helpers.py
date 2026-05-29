@@ -8,6 +8,7 @@ from app.documents.exceptions import (
     DocumentOcrNotReadyError,
     DocumentPdfNotFoundError,
 )
+from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
 from app.documents.pdf_helpers import current_pdf_content, original_pdf_content
 from app.documents.repository import DocumentsRepository
 
@@ -78,12 +79,13 @@ async def require_selection_document(
 
 async def require_chat_anchor_for_document(
     repository: DocumentsRepository,
+    chat_anchors: DocumentChatAnchorRepository,
     *,
     document_id: UUID,
     anchor_id: UUID,
 ):
     await require_basic_document(repository, document_id)
-    anchor = await repository.get_chat_anchor(anchor_id)
+    anchor = await chat_anchors.get_chat_anchor(anchor_id)
     if anchor is None or anchor.document_id != document_id:
         raise ChatAnchorNotFoundError()
     return anchor

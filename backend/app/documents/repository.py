@@ -1,69 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.documents.alignment_repository import DocumentAlignmentRepository
-from app.documents.artifact_repository import (
-    DocumentArtifactRepository,
-    artifact_source_hashes as artifact_source_hashes,
-    set_artifact_source_hashes as set_artifact_source_hashes,
-)
-from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
-from app.documents.models import (
-    Document,
-    DocumentAlignmentPage,
-    DocumentArtifact,
-    DocumentChatAnchor,
-)
 from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
 from app.projects.models import ProjectDocument
-from doc_processing.selection.alignment import SelectionAlignmentPageShard
-
-if TYPE_CHECKING:
-    from app.chat.models import ChatMessage, ChatThread
-
-
-async def update_document_status(
-    session_factory: async_sessionmaker[AsyncSession],
-    document_id: UUID,
-    status: DocumentStatus,
-) -> None:
-    async with session_factory() as session:
-        repository = DocumentsRepository(session)
-        await repository.update_status(document_id, status)
-        await session.commit()
-
-
-def statement_extraction_progress(
-    *,
-    completed: int,
-    total: int | None,
-    message: str | None = None,
-) -> dict[str, Any]:
-    return {
-        "phase": "statement_extraction",
-        "completed": max(0, completed),
-        "total": total if total is None else max(0, total),
-        "unit": "parts",
-        "message": message,
-    }
 
 
 class DocumentsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-
-    async def _get_document_or_raise(self, document_id: UUID) -> Document:
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
-        return document
 
     async def create_document(
         self,
@@ -87,184 +39,6 @@ class DocumentsRepository:
         await self.session.flush()
         await self.session.refresh(document)
         return document
-
-    async def create_artifact(
-        self,
-        *,
-        document_id: UUID,
-        source_pdf: bytes | None = None,
-        ocr_markdown: str | None = None,
-        ocr_blocks_json: dict[str, Any] | list[Any] | None = None,
-        rag_manifest_json: dict[str, Any] | None = None,
-    ) -> DocumentArtifact:
-        return await DocumentArtifactRepository(self.session).create_artifact(
-            document_id=document_id,
-            source_pdf=source_pdf,
-            ocr_markdown=ocr_markdown,
-            ocr_blocks_json=ocr_blocks_json,
-            rag_manifest_json=rag_manifest_json,
-        )
-
-    async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:
-        return await DocumentArtifactRepository(self.session).get_artifact(document_id)
-
-    async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
-        return await DocumentArtifactRepository(self.session).get_or_create_artifact(
-            document_id
-        )
-
-    async def update_status(
-        self, document_id: UUID, status: DocumentStatus
-    ) -> Document:
-        document = await self._get_document_or_raise(document_id)
-        document.status = status
-        if status != DocumentStatus.statement_failed:
-            document.processing_progress_json = None
-        await self.session.flush()
-        await self.session.refresh(document)
-        return document
-
-    async def mark_statement_extraction_pending_if_failed(
-        self, document_id: UUID
-    ) -> Document | None:
-        result = await self.session.execute(
-            update(Document)
-            .where(
-                Document.id == document_id,
-                Document.status == DocumentStatus.statement_failed,
-            )
-            .values(
-                status=DocumentStatus.statements_pending,
-                processing_progress_json=None,
-            )
-        )
-        if result.rowcount == 0:
-            return None
-        return await self.get(document_id)
-
-    async def update_processing_progress(
-        self,
-        *,
-        document_id: UUID,
-        progress: dict[str, Any] | None,
-    ) -> Document:
-        document = await self._get_document_or_raise(document_id)
-        document.processing_progress_json = progress
-        await self.session.flush()
-        await self.session.refresh(document)
-        return document
-
-    async def store_ocr_result(
-        self,
-        *,
-        document_id: UUID,
-        ocr_markdown: str,
-        ocr_blocks_json: dict[str, Any] | list[Any],
-        status: DocumentStatus,
-    ) -> Document:
-        from app.ingestion.document_processing_state import (
-            DocumentProcessingStateService,
-        )
-
-        return await DocumentProcessingStateService(self.session).store_ocr_success(
-            document_id=document_id,
-            ocr_markdown=ocr_markdown,
-            ocr_blocks_json=ocr_blocks_json,
-            status=status,
-        )
-
-    async def refresh_artifact_source_hashes(
-        self,
-        *,
-        document_id: UUID,
-    ) -> DocumentArtifact | None:
-        return await DocumentArtifactRepository(
-            self.session
-        ).refresh_artifact_source_hashes(document_id=document_id)
-
-    async def replace_alignment_pages(
-        self,
-        *,
-        document_id: UUID,
-        shards: Sequence[SelectionAlignmentPageShard],
-    ) -> list[DocumentAlignmentPage]:
-        return await DocumentAlignmentRepository(self.session).replace_alignment_pages(
-            document_id=document_id,
-            shards=shards,
-        )
-
-    async def add_alignment_page(
-        self,
-        *,
-        document_id: UUID,
-        shard: SelectionAlignmentPageShard,
-    ) -> DocumentAlignmentPage:
-        return await DocumentAlignmentRepository(self.session).add_alignment_page(
-            document_id=document_id,
-            shard=shard,
-        )
-
-    async def delete_alignment_pages(self, *, document_id: UUID) -> None:
-        await DocumentAlignmentRepository(self.session).delete_alignment_pages(
-            document_id=document_id
-        )
-
-    async def list_alignment_pages(
-        self,
-        *,
-        document_id: UUID,
-        page_indices: Sequence[int] | None = None,
-    ) -> list[DocumentAlignmentPage]:
-        return await DocumentAlignmentRepository(self.session).list_alignment_pages(
-            document_id=document_id,
-            page_indices=page_indices,
-        )
-
-    async def get_alignment_page(
-        self,
-        *,
-        document_id: UUID,
-        page_index: int,
-    ) -> DocumentAlignmentPage | None:
-        return await DocumentAlignmentRepository(self.session).get_alignment_page(
-            document_id=document_id,
-            page_index=page_index,
-        )
-
-    async def store_annotated_pdf(
-        self,
-        *,
-        document_id: UUID,
-        annotated_pdf: bytes,
-    ) -> DocumentArtifact:
-        return await DocumentArtifactRepository(self.session).store_annotated_pdf(
-            document_id=document_id,
-            annotated_pdf=annotated_pdf,
-        )
-
-    async def clear_annotated_pdf(self, *, document_id: UUID) -> DocumentArtifact:
-        return await DocumentArtifactRepository(self.session).clear_annotated_pdf(
-            document_id=document_id
-        )
-
-    async def store_statement_pipeline_result(
-        self,
-        *,
-        document_id: UUID,
-        resolved_statements_json: dict[str, Any],
-        status: DocumentStatus,
-    ) -> Document:
-        from app.ingestion.document_processing_state import (
-            DocumentProcessingStateService,
-        )
-
-        return await DocumentProcessingStateService(
-            self.session
-        ).store_statement_extraction_success(
-            document_id=document_id,
-            resolved_statements_json=resolved_statements_json,
-            status=status,
-        )
 
     async def get(self, document_id: UUID) -> Document | None:
         result = await self.session.scalar(
@@ -366,51 +140,3 @@ class DocumentsRepository:
             )
         )
         return list(result.all())
-
-    async def get_thread(self, thread_id: UUID) -> "ChatThread | None":
-        return await DocumentChatAnchorRepository(self.session).get_thread(thread_id)
-
-    async def get_thread_message(
-        self, *, thread_id: UUID, message_id: UUID
-    ) -> "ChatMessage | None":
-        return await DocumentChatAnchorRepository(self.session).get_thread_message(
-            thread_id=thread_id,
-            message_id=message_id,
-        )
-
-    async def create_chat_anchor(
-        self,
-        *,
-        document_id: UUID,
-        thread_id: UUID,
-        message_id: UUID | None,
-        selected_text: str | None,
-        pages_json: list[dict[str, Any]],
-        source_offsets_json: dict[str, Any] | None,
-        sentence_indices_json: list[int] | None,
-    ) -> DocumentChatAnchor:
-        return await DocumentChatAnchorRepository(self.session).create_chat_anchor(
-            document_id=document_id,
-            thread_id=thread_id,
-            message_id=message_id,
-            selected_text=selected_text,
-            pages_json=pages_json,
-            source_offsets_json=source_offsets_json,
-            sentence_indices_json=sentence_indices_json,
-        )
-
-    async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
-        return await DocumentChatAnchorRepository(self.session).list_chat_anchors(
-            document_id=document_id
-        )
-
-    async def get_chat_anchor(self, anchor_id: UUID) -> DocumentChatAnchor | None:
-        return await DocumentChatAnchorRepository(self.session).get_chat_anchor(
-            anchor_id
-        )
-
-    async def delete_chat_anchor(self, *, document_id: UUID, anchor_id: UUID) -> None:
-        await DocumentChatAnchorRepository(self.session).delete_chat_anchor(
-            document_id=document_id,
-            anchor_id=anchor_id,
-        )

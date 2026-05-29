@@ -10,7 +10,7 @@ from app.celery_app import celery_app
 from app.core.config import get_settings
 from app.db.session import get_session_factory, task_session_factory_context
 from app.documents.enums import DocumentStatus
-from app.documents.repository import update_document_status
+from app.ingestion.document_processing_state import update_document_status
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig

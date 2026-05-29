@@ -6,6 +6,7 @@ from app.chat.exceptions import (
     ChatMessageThreadMismatchError,
     ChatThreadNotFoundForAnchorError,
 )
+from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import (
     require_basic_document,
@@ -15,8 +16,13 @@ from app.documents.schemas import DocumentChatAnchorCreate
 
 
 class DocumentChatAnchorService:
-    def __init__(self, repository: DocumentsRepository) -> None:
-        self.repository = repository
+    def __init__(
+        self,
+        documents: DocumentsRepository,
+        chat_anchors: DocumentChatAnchorRepository,
+    ) -> None:
+        self.documents = documents
+        self.chat_anchors = chat_anchors
 
     async def validate_scope(
         self,
@@ -25,11 +31,11 @@ class DocumentChatAnchorService:
         thread_id: UUID,
         message_id: UUID | None = None,
     ) -> None:
-        await require_basic_document(self.repository, document_id)
-        if await self.repository.get_thread(thread_id) is None:
+        await require_basic_document(self.documents, document_id)
+        if await self.chat_anchors.get_thread(thread_id) is None:
             raise ChatThreadNotFoundForAnchorError()
         if message_id is not None and (
-            await self.repository.get_thread_message(
+            await self.chat_anchors.get_thread_message(
                 thread_id=thread_id,
                 message_id=message_id,
             )
@@ -48,7 +54,7 @@ class DocumentChatAnchorService:
             thread_id=payload.thread_id,
             message_id=payload.message_id,
         )
-        return await self.repository.create_chat_anchor(
+        return await self.chat_anchors.create_chat_anchor(
             document_id=document_id,
             thread_id=payload.thread_id,
             message_id=payload.message_id,
@@ -65,7 +71,8 @@ class DocumentChatAnchorService:
         anchor_id: UUID,
     ):
         return await require_chat_anchor_for_document(
-            self.repository,
+            self.documents,
+            self.chat_anchors,
             document_id=document_id,
             anchor_id=anchor_id,
         )
@@ -80,7 +87,7 @@ class DocumentChatAnchorService:
             document_id=document_id,
             anchor_id=anchor_id,
         )
-        await self.repository.delete_chat_anchor(
+        await self.chat_anchors.delete_chat_anchor(
             document_id=document_id,
             anchor_id=anchor_id,
         )

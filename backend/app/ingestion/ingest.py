@@ -18,7 +18,9 @@ from app.documents.exceptions import (
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document
+from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
+from app.ingestion.document_processing_state import DocumentProcessingStateService
 from app.ingestion.exceptions import (
     DocumentOcrEnqueueError,
     DocumentStatementExtractionEnqueueError,
@@ -35,6 +37,8 @@ class DocumentIngestService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self.documents = DocumentsRepository(session)
+        self.artifacts = DocumentArtifactRepository(session)
+        self.document_state = DocumentProcessingStateService(session)
         self.projects = ProjectsRepository(session)
         self.settings = get_settings()
 
@@ -62,7 +66,7 @@ class DocumentIngestService:
             checksum_sha256=checksum,
             status=initial_status,
         )
-        await self.documents.create_artifact(
+        await self.artifacts.create_artifact(
             document_id=document.id, source_pdf=payload
         )
         await self.projects.add_documents(project_id, [document.id])
@@ -90,7 +94,7 @@ class DocumentIngestService:
             )
             await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
         except Exception as exc:
-            await self.documents.update_status(document_id, DocumentStatus.failed)
+            await self.document_state.update_status(document_id, DocumentStatus.failed)
             await self.session.commit()
             logger.exception(
                 "Document %s was saved, but OCR could not be queued.", document_id
@@ -112,7 +116,7 @@ class DocumentIngestService:
         if document.artifact is None or document.artifact.source_pdf is None:
             raise DocumentPdfNotFoundError()
 
-        document = await self.documents.update_status(
+        document = await self.document_state.update_status(
             document_id, DocumentStatus.ocr_pending
         )
         await self.session.commit()
@@ -146,8 +150,10 @@ class DocumentIngestService:
                 }
             )
 
-        document = await self.documents.mark_statement_extraction_pending_if_failed(
-            document_id
+        document = (
+            await self.document_state.mark_statement_extraction_pending_if_failed(
+                document_id
+            )
         )
         if document is None:
             document = await self.documents.get(document_id)
@@ -173,7 +179,7 @@ class DocumentIngestService:
                 force_refresh,
             )
         except Exception as exc:
-            await self.documents.update_status(
+            await self.document_state.update_status(
                 document_id, DocumentStatus.statement_failed
             )
             await self.session.commit()

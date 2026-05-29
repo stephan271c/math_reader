@@ -30,9 +30,9 @@ from app.chat.repository import ChatRepository
 from app.chat.run_service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.alignment import AlignmentIndexService
+from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.documents.repository import set_artifact_source_hashes
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 from doc_processing.selection.alignment import (

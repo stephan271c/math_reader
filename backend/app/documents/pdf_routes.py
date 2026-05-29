@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.pdf_helpers import (
     annotation_metadata,
     pdf_response,
@@ -80,11 +81,12 @@ async def save_annotated_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
+    artifacts = DocumentArtifactRepository(session)
     await require_source_pdf_document(repository, document_id)
 
     payload = await file.read()
     validate_pdf_upload(file, payload)
-    artifact = await repository.store_annotated_pdf(
+    artifact = await artifacts.store_annotated_pdf(
         document_id=document_id,
         annotated_pdf=payload,
     )
@@ -102,8 +104,9 @@ async def reset_annotated_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
+    artifacts = DocumentArtifactRepository(session)
     await require_source_pdf_document(repository, document_id)
 
-    artifact = await repository.clear_annotated_pdf(document_id=document_id)
+    artifact = await artifacts.clear_annotated_pdf(document_id=document_id)
     await session.commit()
     return annotation_metadata(document_id, artifact)

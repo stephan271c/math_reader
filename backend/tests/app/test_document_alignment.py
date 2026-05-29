@@ -8,9 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.documents.alignment as document_alignment_module
 from app.documents.alignment import AlignmentIndexService
+from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.documents.repository import set_artifact_source_hashes
 
 
 async def test_rebuild_alignment_pages_stops_producer_on_cancellation(

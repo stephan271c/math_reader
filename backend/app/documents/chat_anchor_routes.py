@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
 from app.documents.chat_anchor_service import DocumentChatAnchorService
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_basic_document
@@ -24,9 +25,10 @@ async def list_document_chat_anchors(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> list[DocumentChatAnchorRead]:
-    repository = DocumentsRepository(session)
-    await require_basic_document(repository, document_id)
-    anchors = await repository.list_chat_anchors(document_id=document_id)
+    documents = DocumentsRepository(session)
+    chat_anchors = DocumentChatAnchorRepository(session)
+    await require_basic_document(documents, document_id)
+    anchors = await chat_anchors.list_chat_anchors(document_id=document_id)
     return [serialize_chat_anchor(anchor) for anchor in anchors]
 
 
@@ -41,8 +43,9 @@ async def create_document_chat_anchor(
     payload: DocumentChatAnchorCreate,
     session: AsyncSession = Depends(get_session),
 ) -> DocumentChatAnchorRead:
-    repository = DocumentsRepository(session)
-    anchor = await DocumentChatAnchorService(repository).create_anchor(
+    documents = DocumentsRepository(session)
+    chat_anchors = DocumentChatAnchorRepository(session)
+    anchor = await DocumentChatAnchorService(documents, chat_anchors).create_anchor(
         document_id=document_id,
         payload=payload,
     )
@@ -60,8 +63,9 @@ async def delete_document_chat_anchor(
     anchor_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> None:
-    repository = DocumentsRepository(session)
-    await DocumentChatAnchorService(repository).delete_anchor(
+    documents = DocumentsRepository(session)
+    chat_anchors = DocumentChatAnchorRepository(session)
+    await DocumentChatAnchorService(documents, chat_anchors).delete_anchor(
         document_id=document_id,
         anchor_id=anchor_id,
     )

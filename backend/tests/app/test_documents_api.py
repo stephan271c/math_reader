@@ -10,9 +10,9 @@ from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.core.config import get_settings
 from app.documents.alignment import AlignmentIndexService
+from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.documents.repository import set_artifact_source_hashes
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel

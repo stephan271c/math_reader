@@ -8,12 +8,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.models import Document
-from app.documents.repository import (
-    DocumentsRepository,
+from app.documents.alignment_repository import DocumentAlignmentRepository
+from app.documents.artifact_repository import (
     artifact_source_hashes,
     set_artifact_source_hashes,
 )
+from app.documents.models import Document
+from app.documents.repository import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
@@ -32,8 +33,9 @@ class AlignmentIndexService:
         session: AsyncSession,
         commit_on_rebuild: bool = True,
     ) -> bool:
-        repository = DocumentsRepository(session)
-        full_document = await repository.get_for_alignment_rebuild(document.id)
+        documents = DocumentsRepository(session)
+        alignment_pages = DocumentAlignmentRepository(session)
+        full_document = await documents.get_for_alignment_rebuild(document.id)
         artifact = full_document.artifact if full_document else None
         if (
             artifact is None
@@ -53,14 +55,14 @@ class AlignmentIndexService:
 
         try:
             async with session.begin_nested():
-                await repository.delete_alignment_pages(document_id=document.id)
+                await alignment_pages.delete_alignment_pages(document_id=document.id)
                 producer.start()
                 pending_pages = 0
                 while True:
                     item = await producer.next()
                     if item is None:
                         break
-                    await repository.add_alignment_page(
+                    await alignment_pages.add_alignment_page(
                         document_id=document.id,
                         shard=item,
                     )
@@ -100,16 +102,17 @@ class AlignmentIndexService:
         if not page_indices:
             return []
 
-        repository = DocumentsRepository(session)
+        documents = DocumentsRepository(session)
+        alignment_pages = DocumentAlignmentRepository(session)
         artifact = document.artifact
         if artifact is None:
-            document = await repository.get_for_selection_resolution(document.id)
+            document = await documents.get_for_selection_resolution(document.id)
             artifact = document.artifact if document else None
         if artifact is None or artifact.ocr_markdown is None:
             return []
 
         current_hashes = artifact_source_hashes(artifact)
-        stored_pages = await repository.list_alignment_pages(
+        stored_pages = await alignment_pages.list_alignment_pages(
             document_id=document.id,
             page_indices=sorted(page_indices),
         )
@@ -127,11 +130,11 @@ class AlignmentIndexService:
         if not rebuilt:
             return []
 
-        refreshed_document = await repository.get_for_selection_resolution(document.id)
+        refreshed_document = await documents.get_for_selection_resolution(document.id)
         refreshed_hashes = artifact_source_hashes(
             refreshed_document.artifact if refreshed_document else None
         )
-        stored_pages = await repository.list_alignment_pages(
+        stored_pages = await alignment_pages.list_alignment_pages(
             document_id=document.id,
             page_indices=sorted(page_indices),
         )
@@ -150,10 +153,10 @@ class AlignmentIndexService:
         session: AsyncSession,
         commit_on_rebuild: bool = True,
     ) -> dict[str, Any] | None:
-        repository = DocumentsRepository(session)
+        documents = DocumentsRepository(session)
         artifact = document.artifact
         if artifact is None:
-            document = await repository.get_for_page_summary(document.id)
+            document = await documents.get_for_page_summary(document.id)
             artifact = document.artifact if document else None
         if artifact is None:
             return None
@@ -175,7 +178,7 @@ class AlignmentIndexService:
         if not rebuilt:
             return None
 
-        refreshed_document = await repository.get_for_page_summary(document.id)
+        refreshed_document = await documents.get_for_page_summary(document.id)
         refreshed_hashes = artifact_source_hashes(
             refreshed_document.artifact if refreshed_document else None
         )
@@ -194,7 +197,7 @@ class AlignmentIndexService:
         session: AsyncSession,
         source_hashes: dict[str, str | None],
     ) -> dict[str, Any] | None:
-        page = await DocumentsRepository(session).get_alignment_page(
+        page = await DocumentAlignmentRepository(session).get_alignment_page(
             document_id=document.id,
             page_index=page_index,
         )

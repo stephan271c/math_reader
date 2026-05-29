@@ -3,21 +3,99 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
+from app.documents.artifact_repository import (
+    DocumentArtifactRepository,
+    set_artifact_source_hashes,
+)
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from app.documents.repository import DocumentsRepository, set_artifact_source_hashes
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 
 
+async def update_document_status(
+    session_factory: async_sessionmaker[AsyncSession],
+    document_id: UUID,
+    status: DocumentStatus,
+) -> None:
+    async with session_factory() as session:
+        await DocumentProcessingStateService(session).update_status(document_id, status)
+        await session.commit()
+
+
+def statement_extraction_progress(
+    *,
+    completed: int,
+    total: int | None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "phase": "statement_extraction",
+        "completed": max(0, completed),
+        "total": total if total is None else max(0, total),
+        "unit": "parts",
+        "message": message,
+    }
+
+
 class DocumentProcessingStateService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    async def _get_document_or_raise(self, document_id: UUID) -> Document:
+        document = await self.session.get(Document, document_id)
+        if document is None:
+            raise ValueError(f"Document {document_id} was not found.")
+        return document
+
+    async def update_status(
+        self, document_id: UUID, status: DocumentStatus
+    ) -> Document:
+        document = await self._get_document_or_raise(document_id)
+        document.status = status
+        if status != DocumentStatus.statement_failed:
+            document.processing_progress_json = None
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
+
+    async def mark_statement_extraction_pending_if_failed(
+        self, document_id: UUID
+    ) -> Document | None:
+        result = await self.session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.status == DocumentStatus.statement_failed,
+            )
+            .values(
+                status=DocumentStatus.statements_pending,
+                processing_progress_json=None,
+            )
+        )
+        if result.rowcount == 0:
+            return None
+        document = await self.session.get(Document, document_id)
+        if document is not None:
+            await self.session.refresh(document)
+        return document
+
+    async def update_processing_progress(
+        self,
+        *,
+        document_id: UUID,
+        progress: dict[str, Any] | None,
+    ) -> Document:
+        document = await self._get_document_or_raise(document_id)
+        document.processing_progress_json = progress
+        await self.session.flush()
+        await self.session.refresh(document)
+        return document
 
     async def store_ocr_success(
         self,
@@ -31,9 +109,9 @@ class DocumentProcessingStateService:
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
 
-        artifact = await DocumentsRepository(self.session).get_or_create_artifact(
-            document_id
-        )
+        artifact = await DocumentArtifactRepository(
+            self.session
+        ).get_or_create_artifact(document_id)
         artifact.ocr_markdown = ocr_markdown
         artifact.ocr_blocks_json = ocr_blocks_json
         artifact.rag_manifest_json = None
@@ -68,9 +146,9 @@ class DocumentProcessingStateService:
             resolved_statements_json
         )
 
-        artifact = await DocumentsRepository(self.session).get_or_create_artifact(
-            document_id
-        )
+        artifact = await DocumentArtifactRepository(
+            self.session
+        ).get_or_create_artifact(document_id)
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             resolved_statements_json=sanitized_resolved_statements_json,
