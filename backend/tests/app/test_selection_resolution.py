@@ -9,12 +9,23 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import Rect, SelectionPageRequest
-from app.documents.selection_resolution import SelectionResolutionService
+from app.documents.selection_resolution import (
+    ResolvedSelectionDraft,
+    SelectionResolutionService,
+)
 from app.statement_index.repository import StatementIndexRepository
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )
+
+
+def _selection_payload(result):
+    if hasattr(result, "to_response"):
+        return result.to_response().model_dump(mode="python")
+    if hasattr(result, "model_dump"):
+        return result.model_dump(mode="python")
+    return result
 
 
 async def _seed_statement_document(
@@ -173,6 +184,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
             raw_text=statement,
             session=session,
         )
+    result = _selection_payload(result)
 
     assert result["text"] == statement
     assert result["selection_expansion"] is None
@@ -281,6 +293,7 @@ async def test_selection_resolution_expands_statement_and_proof(
             raw_text=statement,
             session=session,
         )
+    result = _selection_payload(result)
 
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
@@ -346,20 +359,40 @@ async def test_selection_resolution_expands_statement_without_proof(
                 id=document_id,
                 artifact=SimpleNamespace(ocr_markdown=statement),
             ),
-            result={
-                "document_id": document_id,
-                "text": statement[:selected_end],
-                "raw_pdf_text": statement[:selected_end],
-                "sentence_indices": [0],
-                "source_offsets": {"start": 0, "end": selected_end},
-                "matched_page_indices": [0],
-                "line_regions": [],
-                "matched_blocks_by_page": [],
-                "text_match_score": 1.0,
-                "resolution_method": "selection_alignment",
-            },
+            result=ResolvedSelectionDraft.from_resolver_output(
+                document_id=document_id,
+                result={
+                    "text": statement[:selected_end],
+                    "raw_pdf_text": statement[:selected_end],
+                    "sentence_indices": [0],
+                    "source_offsets": {"start": 0, "end": selected_end},
+                    "matched_page_indices": [0],
+                    "line_regions": [],
+                    "matched_blocks_by_page": [],
+                    "text_match_score": 1.0,
+                    "resolution_method": "selection_alignment",
+                    "debug_metrics": {
+                        "resolution_method": "selection_alignment",
+                        "final_resolution_method": "selection_alignment",
+                        "text_match_score": 1.0,
+                        "raw_text_length": selected_end,
+                        "resolved_text_length": selected_end,
+                        "selected_line_count": 1,
+                        "mapped_line_count": 1,
+                        "raw_line_count": 0,
+                        "selected_page_indices": [0],
+                        "preserved_raw_edges": False,
+                        "fell_back_to_raw": False,
+                        "partial_line_expanded": False,
+                        "partial_line_expansion_count": 0,
+                        "has_source_offsets": True,
+                        "statement_expanded": False,
+                    },
+                },
+            ),
             session=session,
         )
+    result = _selection_payload(result)
 
     assert result["text"] == statement
     assert result["source_offsets"] == {"start": 0, "end": len(statement)}
@@ -369,10 +402,47 @@ async def test_selection_resolution_expands_statement_without_proof(
 
 async def test_selection_resolution_raw_fallback_has_no_statement_metadata() -> None:
     result = SelectionResolutionService()._raw_fallback(uuid4(), "raw text")
+    result = _selection_payload(result)
 
     assert result["statements"] == []
     assert result["selection_expansion"] is None
     assert result["resolved_pages"] is None
+
+
+def test_resolved_selection_draft_rejects_malformed_core_output() -> None:
+    with pytest.raises(ValueError, match="text"):
+        ResolvedSelectionDraft.from_resolver_output(
+            document_id=uuid4(),
+            result={
+                "text": 123,
+                "raw_pdf_text": "raw text",
+                "source_offsets": {"start": None, "end": None},
+                "text_match_score": 0.0,
+                "resolution_method": "raw_pdf_text",
+            },
+        )
+
+
+def test_resolved_selection_draft_normalizes_optional_lists() -> None:
+    draft = ResolvedSelectionDraft.from_resolver_output(
+        document_id=uuid4(),
+        result={
+            "text": "raw text",
+            "raw_pdf_text": "raw text",
+            "sentence_indices": "invalid",
+            "source_offsets": {"start": None, "end": None},
+            "matched_page_indices": None,
+            "line_regions": "invalid",
+            "matched_blocks_by_page": None,
+            "text_match_score": 0.0,
+            "resolution_method": "raw_pdf_text",
+        },
+    )
+
+    assert draft.sentence_indices == []
+    assert draft.matched_page_indices == []
+    assert draft.line_regions == []
+    assert draft.matched_blocks_by_page == []
 
 
 def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
@@ -1459,6 +1529,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
         raw_text="Raw EmbedPDF text",
         session=None,
     )
+    result = _selection_payload(result)
 
     assert result["text"] == "Raw EmbedPDF text"
     assert result["source_offsets"] == {"start": None, "end": None}

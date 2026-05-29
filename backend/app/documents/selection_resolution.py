@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+import math
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment import AlignmentIndexService
 from app.documents.models import Document
-from app.documents.schemas import SelectionPageRequest
+from app.documents.schemas import ResolvedSelectionResponse, SelectionPageRequest
 from app.statement_index.context import statement_context, statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
@@ -23,7 +24,229 @@ class ExpandedOffsets(TypedDict):
     end: int | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class SelectionOffsets:
+    start: int | None
+    end: int | None
+
+    @classmethod
+    def from_mapping(cls, value: object) -> SelectionOffsets:
+        if not isinstance(value, dict):
+            raise ValueError("selection source_offsets must be an object")
+        return cls(
+            start=_nullable_int(value.get("start"), field_name="source_offsets.start"),
+            end=_nullable_int(value.get("end"), field_name="source_offsets.end"),
+        )
+
+    @property
+    def has_valid_span(self) -> bool:
+        return (
+            isinstance(self.start, int)
+            and isinstance(self.end, int)
+            and self.start < self.end
+        )
+
+    def to_payload(self) -> dict[str, int | None]:
+        return {"start": self.start, "end": self.end}
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionExpansionDraft:
+    original_offsets: SelectionOffsets
+    expanded_offsets: SelectionOffsets
+    threshold: float
+    expanded_statement_indices: list[int]
+    expanded_statement_names: list[str] = field(default_factory=list)
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "original_offsets": self.original_offsets.to_payload(),
+            "expanded_offsets": self.expanded_offsets.to_payload(),
+            "threshold": self.threshold,
+            "expanded_statement_indices": self.expanded_statement_indices,
+            "expanded_statement_names": self.expanded_statement_names,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionDebugMetricsDraft:
+    resolution_method: str
+    final_resolution_method: str
+    text_match_score: float
+    raw_text_length: int
+    resolved_text_length: int
+    selected_line_count: int
+    mapped_line_count: int
+    raw_line_count: int
+    selected_page_indices: list[int]
+    preserved_raw_edges: bool
+    fell_back_to_raw: bool
+    partial_line_expanded: bool
+    partial_line_expansion_count: int
+    has_source_offsets: bool
+    statement_expanded: bool
+    expanded_statement_indices: list[int] | None = None
+
+    @classmethod
+    def from_mapping(cls, value: object) -> SelectionDebugMetricsDraft | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("selection debug_metrics must be an object")
+        return cls(
+            resolution_method=_required_str(value, "resolution_method"),
+            final_resolution_method=_required_str(value, "final_resolution_method"),
+            text_match_score=_required_number(value, "text_match_score"),
+            raw_text_length=_required_non_negative_int(value, "raw_text_length"),
+            resolved_text_length=_required_non_negative_int(
+                value, "resolved_text_length"
+            ),
+            selected_line_count=_required_non_negative_int(
+                value, "selected_line_count"
+            ),
+            mapped_line_count=_required_non_negative_int(value, "mapped_line_count"),
+            raw_line_count=_required_non_negative_int(value, "raw_line_count"),
+            selected_page_indices=_int_list(value.get("selected_page_indices")),
+            preserved_raw_edges=_required_bool(value, "preserved_raw_edges"),
+            fell_back_to_raw=_required_bool(value, "fell_back_to_raw"),
+            partial_line_expanded=_required_bool(value, "partial_line_expanded"),
+            partial_line_expansion_count=_required_non_negative_int(
+                value, "partial_line_expansion_count"
+            ),
+            has_source_offsets=_required_bool(value, "has_source_offsets"),
+            statement_expanded=_required_bool(value, "statement_expanded"),
+            expanded_statement_indices=(
+                _int_list(value.get("expanded_statement_indices"))
+                if "expanded_statement_indices" in value
+                else None
+            ),
+        )
+
+    def with_selection_state(
+        self,
+        *,
+        text: str,
+        offsets: SelectionOffsets,
+        final_resolution_method: str,
+        statement_expanded: bool,
+        expanded_statement_indices: list[int] | None = None,
+    ) -> SelectionDebugMetricsDraft:
+        return replace(
+            self,
+            final_resolution_method=final_resolution_method,
+            statement_expanded=statement_expanded,
+            resolved_text_length=len(text),
+            has_source_offsets=offsets.has_valid_span,
+            expanded_statement_indices=expanded_statement_indices
+            if expanded_statement_indices is not None
+            else self.expanded_statement_indices,
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "resolution_method": self.resolution_method,
+            "final_resolution_method": self.final_resolution_method,
+            "text_match_score": self.text_match_score,
+            "raw_text_length": self.raw_text_length,
+            "resolved_text_length": self.resolved_text_length,
+            "selected_line_count": self.selected_line_count,
+            "mapped_line_count": self.mapped_line_count,
+            "raw_line_count": self.raw_line_count,
+            "selected_page_indices": self.selected_page_indices,
+            "preserved_raw_edges": self.preserved_raw_edges,
+            "fell_back_to_raw": self.fell_back_to_raw,
+            "partial_line_expanded": self.partial_line_expanded,
+            "partial_line_expansion_count": self.partial_line_expansion_count,
+            "has_source_offsets": self.has_source_offsets,
+            "statement_expanded": self.statement_expanded,
+        }
+        if self.expanded_statement_indices is not None:
+            payload["expanded_statement_indices"] = self.expanded_statement_indices
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedSelectionDraft:
+    document_id: UUID
+    text: str
+    raw_pdf_text: str
+    sentence_indices: list[int]
+    source_offsets: SelectionOffsets
+    matched_page_indices: list[int]
+    line_regions: list[dict[str, Any]]
+    matched_blocks_by_page: list[dict[str, Any]]
+    text_match_score: float
+    resolution_method: str
+    statements: list[dict[str, Any]] = field(default_factory=list)
+    selection_expansion: SelectionExpansionDraft | None = None
+    resolved_pages: list[dict[str, Any]] | None = None
+    debug_metrics: SelectionDebugMetricsDraft | None = None
+
+    @classmethod
+    def from_resolver_output(
+        cls,
+        *,
+        document_id: UUID,
+        result: object,
+    ) -> ResolvedSelectionDraft:
+        if not isinstance(result, dict):
+            raise ValueError("selection resolver output must be an object")
+        return cls(
+            document_id=document_id,
+            text=_required_str(result, "text"),
+            raw_pdf_text=_required_str(result, "raw_pdf_text"),
+            sentence_indices=_int_list(result.get("sentence_indices")),
+            source_offsets=SelectionOffsets.from_mapping(result.get("source_offsets")),
+            matched_page_indices=_int_list(result.get("matched_page_indices")),
+            line_regions=_list_of_dicts(result.get("line_regions")),
+            matched_blocks_by_page=_list_of_dicts(result.get("matched_blocks_by_page")),
+            text_match_score=_required_number(result, "text_match_score"),
+            resolution_method=_required_str(result, "resolution_method"),
+            debug_metrics=SelectionDebugMetricsDraft.from_mapping(
+                result.get("debug_metrics")
+            ),
+        ).with_updated_debug_metrics()
+
+    def with_updated_debug_metrics(self) -> ResolvedSelectionDraft:
+        if self.debug_metrics is None:
+            return self
+        return replace(
+            self,
+            debug_metrics=self.debug_metrics.with_selection_state(
+                text=self.text,
+                offsets=self.source_offsets,
+                final_resolution_method=self.resolution_method,
+                statement_expanded=self.debug_metrics.statement_expanded,
+            ),
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "document_id": self.document_id,
+            "text": self.text,
+            "raw_pdf_text": self.raw_pdf_text,
+            "sentence_indices": self.sentence_indices,
+            "source_offsets": self.source_offsets.to_payload(),
+            "matched_page_indices": self.matched_page_indices,
+            "line_regions": self.line_regions,
+            "matched_blocks_by_page": self.matched_blocks_by_page,
+            "text_match_score": self.text_match_score,
+            "resolution_method": self.resolution_method,
+            "statements": self.statements,
+            "selection_expansion": self.selection_expansion.to_payload()
+            if self.selection_expansion
+            else None,
+            "resolved_pages": self.resolved_pages,
+            "debug_metrics": self.debug_metrics.to_payload()
+            if self.debug_metrics
+            else None,
+        }
+
+    def to_response(self) -> ResolvedSelectionResponse:
+        return ResolvedSelectionResponse(**self.to_payload())
+
+
+@dataclass(frozen=True, slots=True)
 class ScoredStatement:
     statement: StatementIndexRecord
     coverage: float
@@ -39,13 +262,13 @@ class SelectionResolutionService:
         pages: list[SelectionPageRequest],
         raw_text: str,
         session: AsyncSession,
-    ) -> dict[str, Any]:
+    ) -> ResolvedSelectionResponse:
         """Resolve selection geometry using cached page alignment shards."""
         artifact = document.artifact
         if artifact is None or artifact.ocr_markdown is None:
-            return self._raw_fallback(document.id, raw_text)
+            return self._raw_fallback(document.id, raw_text).to_response()
         if session is None:
-            return self._raw_fallback(document.id, raw_text)
+            return self._raw_fallback(document.id, raw_text).to_response()
 
         page_indices = {page.page_index for page in pages}
         alignment_pages = await AlignmentIndexService().get_current_page_shards(
@@ -69,31 +292,34 @@ class SelectionResolutionService:
             markdown_text=artifact.ocr_markdown,
         )
         if result is not None:
-            result["document_id"] = document.id
-            return await self._with_statement_context(
-                document=document,
+            draft = ResolvedSelectionDraft.from_resolver_output(
+                document_id=document.id,
                 result=result,
+            )
+            draft = await self._with_statement_context(
+                document=document,
+                result=draft,
                 session=session,
             )
+            return draft.to_response()
 
-        return self._raw_fallback(document.id, raw_text)
+        return self._raw_fallback(document.id, raw_text).to_response()
 
     async def _with_statement_context(
         self,
         *,
         document: Document,
-        result: dict[str, Any],
+        result: ResolvedSelectionDraft,
         session: AsyncSession,
-    ) -> dict[str, Any]:
+    ) -> ResolvedSelectionDraft:
         artifact = document.artifact
         markdown_text = artifact.ocr_markdown if artifact else None
         if not markdown_text:
-            return _ensure_statement_fields(result)
+            return result.with_updated_debug_metrics()
 
         service = StatementIndexService(session)
-        offsets = result.get("source_offsets")
-        start = offsets.get("start") if isinstance(offsets, dict) else None
-        end = offsets.get("end") if isinstance(offsets, dict) else None
+        start = result.source_offsets.start
+        end = result.source_offsets.end
 
         if isinstance(start, int) and isinstance(end, int) and start < end:
             candidates = await service.find_overlapping_offsets(
@@ -106,9 +332,9 @@ class SelectionResolutionService:
                 for statement in candidates
             ]
         else:
-            line_regions = _list_of_dicts(result.get("line_regions"))
+            line_regions = result.line_regions
             if not line_regions:
-                return _ensure_statement_fields(result)
+                return result.with_updated_debug_metrics()
             candidates = await service.list_statement_details_by_document(
                 document_id=document.id
             )
@@ -122,7 +348,7 @@ class SelectionResolutionService:
 
         scored = [item for item in scored if item is not None and item.coverage > 0]
         if not scored:
-            return _ensure_statement_fields(result)
+            return result.with_updated_debug_metrics()
 
         statement_names_by_index = _catalog_names_by_index(
             await service.list_catalog_by_document(document_id=document.id)
@@ -135,106 +361,63 @@ class SelectionResolutionService:
             and item.expanded_offsets["start"] is not None
             and item.expanded_offsets["end"] is not None
         ]
-        _apply_statement_expansion(
+        result = _apply_statement_expansion(
             result=result,
             markdown_text=markdown_text,
             expanded=expanded,
-            original_start=start,
-            original_end=end,
         )
 
-        result["statements"] = [
-            _selection_statement_context(
-                item.statement,
-                statement_names_by_index=statement_names_by_index,
-                matched_parts=item.matched_parts,
-                coverage=item.coverage,
-            )
-            for item in scored
-        ]
-        return _ensure_statement_fields(result)
+        return replace(
+            result,
+            statements=[
+                _selection_statement_context(
+                    item.statement,
+                    statement_names_by_index=statement_names_by_index,
+                    matched_parts=item.matched_parts,
+                    coverage=item.coverage,
+                )
+                for item in scored
+            ],
+        ).with_updated_debug_metrics()
 
-    def _raw_fallback(self, document_id: UUID, raw_text: str) -> dict[str, Any]:
-        return {
-            "document_id": document_id,
-            "text": raw_text,
-            "raw_pdf_text": raw_text,
-            "sentence_indices": [],
-            "source_offsets": {"start": None, "end": None},
-            "matched_page_indices": [],
-            "line_regions": [],
-            "matched_blocks_by_page": [],
-            "text_match_score": 0.0,
-            "resolution_method": "raw_pdf_text",
-            "statements": [],
-            "selection_expansion": None,
-            "resolved_pages": None,
-            "debug_metrics": {
-                "resolution_method": "raw_pdf_text",
-                "final_resolution_method": "raw_pdf_text",
-                "text_match_score": 0.0,
-                "raw_text_length": len(raw_text),
-                "resolved_text_length": len(raw_text),
-                "selected_line_count": 0,
-                "mapped_line_count": 0,
-                "raw_line_count": 0,
-                "selected_page_indices": [],
-                "preserved_raw_edges": False,
-                "fell_back_to_raw": True,
-                "partial_line_expanded": False,
-                "partial_line_expansion_count": 0,
-                "has_source_offsets": False,
-                "statement_expanded": False,
-            },
-        }
-
-
-def _ensure_statement_fields(result: dict[str, Any]) -> dict[str, Any]:
-    result.setdefault("statements", [])
-    result.setdefault("selection_expansion", None)
-    result.setdefault("resolved_pages", None)
-    metrics = result.get("debug_metrics")
-    _update_debug_metrics(
-        result,
-        final_resolution_method=str(result.get("resolution_method") or ""),
-        statement_expanded=bool(
-            metrics.get("statement_expanded") if isinstance(metrics, dict) else False
-        ),
-    )
-    return result
-
-
-def _update_debug_metrics(
-    result: dict[str, Any],
-    *,
-    final_resolution_method: str,
-    statement_expanded: bool,
-    expanded_statement_indices: list[int] | None = None,
-) -> None:
-    metrics = result.get("debug_metrics")
-    if not isinstance(metrics, dict):
-        return
-    metrics["final_resolution_method"] = final_resolution_method
-    metrics["statement_expanded"] = statement_expanded
-    metrics["resolved_text_length"] = len(str(result.get("text") or ""))
-    offsets = result.get("source_offsets")
-    start = offsets.get("start") if isinstance(offsets, dict) else None
-    end = offsets.get("end") if isinstance(offsets, dict) else None
-    metrics["has_source_offsets"] = (
-        isinstance(start, int) and isinstance(end, int) and start < end
-    )
-    if expanded_statement_indices is not None:
-        metrics["expanded_statement_indices"] = expanded_statement_indices
+    def _raw_fallback(self, document_id: UUID, raw_text: str) -> ResolvedSelectionDraft:
+        return ResolvedSelectionDraft(
+            document_id=document_id,
+            text=raw_text,
+            raw_pdf_text=raw_text,
+            sentence_indices=[],
+            source_offsets=SelectionOffsets(start=None, end=None),
+            matched_page_indices=[],
+            line_regions=[],
+            matched_blocks_by_page=[],
+            text_match_score=0.0,
+            resolution_method="raw_pdf_text",
+            debug_metrics=SelectionDebugMetricsDraft(
+                resolution_method="raw_pdf_text",
+                final_resolution_method="raw_pdf_text",
+                text_match_score=0.0,
+                raw_text_length=len(raw_text),
+                resolved_text_length=len(raw_text),
+                selected_line_count=0,
+                mapped_line_count=0,
+                raw_line_count=0,
+                selected_page_indices=[],
+                preserved_raw_edges=False,
+                fell_back_to_raw=True,
+                partial_line_expanded=False,
+                partial_line_expansion_count=0,
+                has_source_offsets=False,
+                statement_expanded=False,
+            ),
+        )
 
 
 def _apply_statement_expansion(
     *,
-    result: dict[str, Any],
+    result: ResolvedSelectionDraft,
     markdown_text: str,
     expanded: list[ScoredStatement],
-    original_start: object,
-    original_end: object,
-) -> None:
+) -> ResolvedSelectionDraft:
     ranges = [
         (start, end)
         for item in expanded
@@ -242,43 +425,100 @@ def _apply_statement_expansion(
         and isinstance((end := item.expanded_offsets["end"]), int)
     ]
     if not ranges:
-        return
+        return result
 
     expand_start = min(start for start, _end in ranges)
     expand_end = max(end for _start, end in ranges)
-    result["text"] = markdown_text[expand_start:expand_end].strip()
-    result["source_offsets"] = {"start": expand_start, "end": expand_end}
-    result["line_regions"] = _merge_line_regions(item.statement for item in expanded)
-    result["matched_page_indices"] = _page_indices_from_line_regions(
-        result["line_regions"]
-    )
-    result["matched_blocks_by_page"] = _blocks_by_page_from_line_regions(
-        result["line_regions"]
-    )
-    result["resolved_pages"] = _selection_pages_from_line_regions(
-        result["line_regions"]
+    expanded_text = markdown_text[expand_start:expand_end].strip()
+    expanded_offsets = SelectionOffsets(start=expand_start, end=expand_end)
+    line_regions = _merge_line_regions(item.statement for item in expanded)
+    expanded_statement_indices = [item.statement.statement_index for item in expanded]
+    resolution_method = result.resolution_method
+    if not resolution_method.endswith("_statement_expanded"):
+        resolution_method = f"{resolution_method}_statement_expanded"
+    debug_metrics = (
+        result.debug_metrics.with_selection_state(
+            text=expanded_text,
+            offsets=expanded_offsets,
+            final_resolution_method=resolution_method,
+            statement_expanded=True,
+            expanded_statement_indices=expanded_statement_indices,
+        )
+        if result.debug_metrics
+        else None
     )
 
-    expanded_statement_indices = [item.statement.statement_index for item in expanded]
-    result["selection_expansion"] = {
-        "original_offsets": {"start": original_start, "end": original_end},
-        "expanded_offsets": {"start": expand_start, "end": expand_end},
-        "threshold": _STATEMENT_EXPANSION_THRESHOLD,
-        "expanded_statement_indices": expanded_statement_indices,
-        "expanded_statement_names": _statement_names(
-            item.statement for item in expanded
-        ),
-    }
-    if not str(result.get("resolution_method", "")).endswith("_statement_expanded"):
-        result["resolution_method"] = (
-            f"{result.get('resolution_method')}_statement_expanded"
-        )
-    _update_debug_metrics(
+    return replace(
         result,
-        final_resolution_method=result["resolution_method"],
-        statement_expanded=True,
-        expanded_statement_indices=expanded_statement_indices,
+        text=expanded_text,
+        source_offsets=expanded_offsets,
+        line_regions=line_regions,
+        matched_page_indices=_page_indices_from_line_regions(line_regions),
+        matched_blocks_by_page=_blocks_by_page_from_line_regions(line_regions),
+        resolved_pages=_selection_pages_from_line_regions(line_regions),
+        selection_expansion=SelectionExpansionDraft(
+            original_offsets=result.source_offsets,
+            expanded_offsets=expanded_offsets,
+            threshold=_STATEMENT_EXPANSION_THRESHOLD,
+            expanded_statement_indices=expanded_statement_indices,
+            expanded_statement_names=_statement_names(
+                item.statement for item in expanded
+            ),
+        ),
+        resolution_method=resolution_method,
+        debug_metrics=debug_metrics,
     )
+
+
+def _required_str(payload: dict[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise ValueError(f"selection resolver output field {key} must be a string")
+    return value
+
+
+def _required_number(payload: dict[str, Any], key: str) -> float:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"selection resolver output field {key} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"selection resolver output field {key} must be finite")
+    return number
+
+
+def _required_non_negative_int(payload: dict[str, Any], key: str) -> int:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            f"selection resolver output field {key} must be a non-negative integer"
+        )
+    return value
+
+
+def _required_bool(payload: dict[str, Any], key: str) -> bool:
+    value = payload.get(key)
+    if not isinstance(value, bool):
+        raise ValueError(f"selection resolver output field {key} must be a boolean")
+    return value
+
+
+def _nullable_int(value: object, *, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"selection resolver output field {field_name} must be an int")
+    return value
+
+
+def _int_list(value: object) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    return [
+        item
+        for item in value
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 0
+    ]
 
 
 def _list_of_dicts(value: object) -> list[dict[str, Any]]:

@@ -32,7 +32,7 @@ async def resolve_document_selection(
 
     service = SelectionResolutionService()
     try:
-        result = await service.resolve_with_alignment(
+        return await service.resolve_with_alignment(
             document=document,
             pages=body.pages,
             raw_text=body.text,
@@ -40,5 +40,3 @@ async def resolve_document_selection(
         )
     except ValueError as exc:
         raise DocumentSelectionUnresolvableError(details={"reason": str(exc)}) from exc
-
-    return ResolvedSelectionResponse(**result)
