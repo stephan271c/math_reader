@@ -105,7 +105,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
             self.assertEqual(written["response"][0]["type"], "Theorem")
             self.assertNotIn("raw_completion", written)
 
-    def test_process_files_async_normalizes_equation_ids_alias(self) -> None:
+    def test_process_files_async_rejects_equation_ids_alias(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             split_file, prompt_file = self._setup_split_tree(root)
@@ -147,13 +147,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 model="openrouter/owl-alpha",
             )
 
-            self.assertEqual((processed, skipped, errors), (1, 0, 0))
+            self.assertEqual((processed, skipped, errors), (0, 0, 1))
             output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            written = json.loads(output_path.read_text(encoding="utf-8"))
-            self.assertEqual(written["response"][0]["equations"], ["(1.1)"])
-            self.assertNotIn("equation_ids", written["response"][0])
+            self.assertFalse(output_path.exists())
 
-    def test_process_files_async_normalizes_statement_type_alias(self) -> None:
+    def test_process_files_async_rejects_statement_type_alias(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             split_file, prompt_file = self._setup_split_tree(root)
@@ -195,12 +193,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 model="openrouter/owl-alpha",
             )
 
-            self.assertEqual((processed, skipped, errors), (1, 0, 0))
+            self.assertEqual((processed, skipped, errors), (0, 0, 1))
             output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            written = json.loads(output_path.read_text(encoding="utf-8"))
-            self.assertEqual(written["response"][0]["type"], "Proposition")
+            self.assertFalse(output_path.exists())
 
-    def test_process_files_async_unwraps_statement_response_object(self) -> None:
+    def test_process_files_async_rejects_legacy_statement_wrapper(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             split_file, prompt_file = self._setup_split_tree(root)
@@ -244,12 +241,11 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 model="openrouter/owl-alpha",
             )
 
-            self.assertEqual((processed, skipped, errors), (1, 0, 0))
+            self.assertEqual((processed, skipped, errors), (0, 0, 1))
             output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            written = json.loads(output_path.read_text(encoding="utf-8"))
-            self.assertEqual(written["response"][0]["type"], "Lemma")
+            self.assertFalse(output_path.exists())
 
-    def test_process_files_async_skips_equation_entries(self) -> None:
+    def test_process_files_async_rejects_equation_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             split_file, prompt_file = self._setup_split_tree(root)
@@ -301,11 +297,9 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 model="openrouter/owl-alpha",
             )
 
-            self.assertEqual((processed, skipped, errors), (1, 0, 0))
+            self.assertEqual((processed, skipped, errors), (0, 0, 1))
             output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            written = json.loads(output_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(written["response"]), 1)
-            self.assertEqual(written["response"][0]["type"], "Lemma")
+            self.assertFalse(output_path.exists())
 
     def test_process_files_async_rejects_invalid_statement_shape(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

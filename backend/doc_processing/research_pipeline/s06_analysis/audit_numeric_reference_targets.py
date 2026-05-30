@@ -197,7 +197,7 @@ def repair_response(
 
 
 def _load_statements(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    return parse_response_entries(payload.get("response", payload))
+    return parse_response_entries(payload)
 
 
 def analyze_path(
@@ -218,7 +218,15 @@ def analyze_path(
         except (OSError, json.JSONDecodeError):
             counts["file_read_error"] += 1
             continue
-        statements = _load_statements(payload)
+        try:
+            statements = _load_statements(payload)
+        except ValueError as exc:
+            counts["invalid_payload_schema"] += 1
+            if len(sampled_examples["invalid_payload_schema"]) < sample_limit:
+                sampled_examples["invalid_payload_schema"].append(
+                    {"path": str(path), "error": str(exc)}
+                )
+            continue
         counts["files_seen"] += 1
         file_audit = audit_response(statements, tracked_types)
         file_count_map = file_audit["counts"]
@@ -299,7 +307,11 @@ def repair_path(
         except (OSError, json.JSONDecodeError):
             counts["file_read_error"] += 1
             continue
-        statements = _load_statements(payload)
+        try:
+            statements = _load_statements(payload)
+        except ValueError:
+            counts["invalid_payload_schema"] += 1
+            continue
         repaired_statements, repair_counts = repair_response(
             statements,
             tracked_types=tracked_types,
@@ -337,6 +349,7 @@ def render_text(report: dict[str, Any]) -> str:
         f"model: {report['model']}",
         f"tracked_types: {', '.join(report['tracked_types'])}",
         f"files_seen: {counts.get('files_seen', 0)}",
+        f"invalid_payload_schema: {counts.get('invalid_payload_schema', 0)}",
         f"candidate_references: {counts.get('candidate_references', 0)}",
         f"overall_obeyed: {counts.get('overall_obeyed', 0)}",
         f"overall_not_obeyed: {counts.get('overall_not_obeyed', 0)}",
@@ -359,6 +372,11 @@ def render_text(report: dict[str, Any]) -> str:
         lines.append("top_bad_files:")
         for path, bad_count in report["top_bad_files"]:
             lines.append(f"  {bad_count}  {path}")
+    invalid_payload_examples = report.get("examples", {}).get("invalid_payload_schema")
+    if invalid_payload_examples:
+        lines.append("invalid_payload_schema_examples:")
+        for example in invalid_payload_examples:
+            lines.append(f"  {example.get('path')}: {example.get('error')}")
     return "\n".join(lines)
 
 

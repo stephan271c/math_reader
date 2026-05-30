@@ -172,41 +172,34 @@ def _coerce_reasoning(reasoning: Any) -> list[Any]:
     return []
 
 
-def _parse_response_json(raw_text: str) -> list[Any] | dict[str, Any]:
+def _parse_response_json(raw_text: str) -> list[Any]:
     extracted_json = extract_json_from_text(raw_text)
     if extracted_json is None:
         raise ValueError("Could not extract valid JSON from response text")
     parsed = json.loads(extracted_json)
-    if not isinstance(parsed, (list, dict)):
-        raise ValueError("Extracted response JSON is not an object or array")
-    return parsed
+    if isinstance(parsed, list):
+        return parsed
+    if not isinstance(parsed, dict):
+        raise ValueError("Extracted response JSON is not an array or response object")
+    legacy_keys = sorted({"statements", "results"} & set(parsed))
+    if legacy_keys:
+        raise ValueError(
+            "Extracted response object uses legacy wrapper key(s) "
+            f"{legacy_keys}; expected 'response'"
+        )
+    if "response" not in parsed:
+        raise ValueError("Extracted response object does not contain 'response'")
+    response = parsed.get("response")
+    if not isinstance(response, list):
+        raise ValueError("Extracted response object field 'response' is not a list")
+    return response
 
 
 def extract_response_text(payload: dict[str, Any]) -> str | None:
-    """Extract best-effort response text from known payload shapes."""
-    content = _message_content_to_text(payload.get("content"))
-    if content:
-        return content
-
-    response = payload.get("response")
-    if isinstance(response, str):
-        return response
-
-    output = payload.get("output")
-    if isinstance(output, str):
-        return output
-
-    raw_completion = payload.get("raw_completion")
-    completion: dict[str, Any] | None = None
-    if isinstance(raw_completion, dict):
-        completion = raw_completion
-    elif isinstance(payload.get("choices"), list):
-        completion = payload
-
-    if completion is None:
+    """Extract response text from a live provider completion object."""
+    if not isinstance(payload, dict):
         return None
-
-    choices = completion.get("choices")
+    choices = payload.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return None
     message = choices[0].get("message")
@@ -216,37 +209,38 @@ def extract_response_text(payload: dict[str, Any]) -> str | None:
 
 
 def parse_response_entries(value: Any) -> list[dict[str, Any]]:
-    """Parse response payload into a list of dictionary entries."""
+    """Return entries from the canonical normalized response shape."""
     if isinstance(value, list):
-        return [item for item in value if isinstance(item, dict)]
+        response = value
 
-    if isinstance(value, str):
-        extracted = extract_json_from_text(value)
-        if extracted is None:
-            return []
-        try:
-            parsed = json.loads(extracted)
-        except json.JSONDecodeError:
-            return []
-        if isinstance(parsed, list):
-            return [item for item in parsed if isinstance(item, dict)]
-        return []
-
-    if isinstance(value, dict):
+    elif isinstance(value, dict):
+        legacy_keys = sorted({"output", "statements", "results"} & set(value))
+        if legacy_keys:
+            raise ValueError(f"Legacy payload key(s) {legacy_keys} are not accepted")
         response = value.get("response")
         if isinstance(response, list):
-            return [item for item in response if isinstance(item, dict)]
-        if isinstance(response, str):
-            return parse_response_entries(response)
-        text = extract_response_text(value)
-        if isinstance(text, str):
-            return parse_response_entries(text)
+            pass
+        elif isinstance(response, str):
+            raise ValueError("Canonical response must be a list, not a string")
+        elif isinstance(value.get("choices"), list):
+            raise ValueError("Raw provider completions are not normalized artifacts")
+        else:
+            raise ValueError("Canonical payload must contain a 'response' list")
+    else:
+        raise ValueError(
+            f"Canonical response is not a list or payload object: {type(value).__name__}"
+        )
 
-    return []
+    entries: list[dict[str, Any]] = []
+    for index, item in enumerate(response):
+        if not isinstance(item, dict):
+            raise ValueError(f"Response item {index} is not an object")
+        entries.append(item)
+    return entries
 
 
 def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Normalize known LLM output payload shapes into a common schema."""
+    """Normalize a canonical payload or explicit live completion into one schema."""
     if not isinstance(payload, dict):
         raise ValueError("Payload must be a dictionary")
 
@@ -260,28 +254,14 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
     reasoning = payload.get("reasoning")
     raw_response_chars = payload.get("raw_response_chars")
 
-    response_data: list[Any] | dict[str, Any]
+    response_data: list[Any]
     raw_response_text: str | None = None
 
-    response = payload.get("response")
-    if isinstance(response, (list, dict)):
-        response_data = response
-    elif isinstance(response, str):
-        raw_response_text = response
-        response_data = _parse_response_json(response)
-    elif isinstance(payload.get("output"), str):
-        raw_response_text = payload["output"]
-        response_data = _parse_response_json(raw_response_text)
-    else:
-        raw_completion = payload.get("raw_completion")
-        completion: dict[str, Any] | None = None
-        if isinstance(raw_completion, dict):
-            completion = raw_completion
-        elif isinstance(payload.get("choices"), list):
-            completion = payload
-
-        if completion is None:
-            raise ValueError("Input JSON does not contain a parseable response field")
+    raw_completion = payload.get("raw_completion")
+    if raw_completion is not None:
+        if not isinstance(raw_completion, dict):
+            raise ValueError("'raw_completion' must be a provider completion object")
+        completion = raw_completion
 
         choices = completion.get("choices")
         first_choice: dict[str, Any] = (
@@ -315,9 +295,30 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
             reasoning_content = message.get("reasoning_content")
             if isinstance(reasoning_content, str) and reasoning_content.strip():
                 reasoning = reasoning_content
+    else:
+        legacy_keys = sorted({"output", "statements", "results"} & set(payload))
+        if legacy_keys:
+            raise ValueError(f"Legacy payload key(s) {legacy_keys} are not accepted")
+        response = payload.get("response")
+        if isinstance(response, list):
+            response_data = response
+        elif isinstance(response, str):
+            raise ValueError("Canonical payload field 'response' must be a list")
+        elif isinstance(response, dict):
+            raise ValueError(
+                "Canonical payload field 'response' must be a list, not an object"
+            )
+        elif isinstance(payload.get("choices"), list):
+            raise ValueError(
+                "Raw provider completions must be passed as {'raw_completion': ...}"
+            )
+        else:
+            raise ValueError("Canonical payload must contain a 'response' list")
 
     if not isinstance(model, str):
         model = ""
+    if not isinstance(usage, dict):
+        usage = {}
     if not isinstance(finish_reason, str):
         finish_reason = None
     reasoning_list = _coerce_reasoning(reasoning)

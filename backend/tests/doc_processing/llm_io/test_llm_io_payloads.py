@@ -11,6 +11,18 @@ from doc_processing.llm_io.payloads import (
 
 
 class PayloadNormalizationTests(unittest.TestCase):
+    def _minimal_statement(self, statement_type: str = "Theorem") -> dict:
+        return {
+            "type": statement_type,
+            "author_label": None,
+            "system_number": None,
+            "inferred": False,
+            "statement": "A result.",
+            "proof": None,
+            "equations": [],
+            "references": [],
+        }
+
     def test_normalize_preserves_already_processed_response(self) -> None:
         payload = {
             "source_file": "dummy.md",
@@ -19,7 +31,7 @@ class PayloadNormalizationTests(unittest.TestCase):
             "finish_reason": "stop",
             "reasoning": [],
             "raw_response_chars": 12,
-            "response": [{"type": "Theorem", "statement": "A result."}],
+            "response": [self._minimal_statement()],
         }
 
         normalized = normalize_llm_payload(payload)
@@ -29,8 +41,10 @@ class PayloadNormalizationTests(unittest.TestCase):
         self.assertEqual(normalized["raw_response_chars"], 12)
         self.assertEqual(normalized["response"][0]["type"], "Theorem")
 
-    def test_normalize_openrouter_raw_completion_shape(self) -> None:
-        content = '[{"type":"Lemma","statement":"If f is smooth, then f extends."}]'
+    def test_normalize_raw_completion_shape(self) -> None:
+        statement = self._minimal_statement("Lemma")
+        statement["statement"] = "If f is smooth, then f extends."
+        content = json.dumps([statement])
         payload = {
             "source_file": "dummy.md",
             "raw_completion": {
@@ -62,7 +76,7 @@ class PayloadNormalizationTests(unittest.TestCase):
         )
         self.assertTrue(normalized["reasoning"])
 
-    def test_normalize_nvidia_output_shape(self) -> None:
+    def test_normalize_rejects_legacy_output_shape(self) -> None:
         payload = {
             "source_file": "dummy.md",
             "model": "z-ai/glm5",
@@ -71,12 +85,55 @@ class PayloadNormalizationTests(unittest.TestCase):
             "output": '[{"type":"Definition","statement":"A definition."}]',
         }
 
-        normalized = normalize_llm_payload(payload)
-        self.assertEqual(normalized["model"], "z-ai/glm5")
-        self.assertEqual(normalized["usage"]["total_tokens"], 7)
-        self.assertEqual(normalized["response"][0]["type"], "Definition")
-        self.assertEqual(normalized["response"][0]["statement"], "A definition.")
-        self.assertTrue(normalized["reasoning"])
+        with self.assertRaisesRegex(ValueError, "Legacy payload key"):
+            normalize_llm_payload(payload)
+
+    def test_normalize_rejects_saved_response_string(self) -> None:
+        payload = {
+            "source_file": "dummy.md",
+            "response": json.dumps([self._minimal_statement("Definition")]),
+        }
+
+        with self.assertRaisesRegex(ValueError, "response.*list"):
+            normalize_llm_payload(payload)
+
+    def test_normalize_rejects_legacy_keys_even_with_response(self) -> None:
+        payload = {
+            "source_file": "dummy.md",
+            "response": [self._minimal_statement()],
+            "results": [],
+        }
+
+        with self.assertRaisesRegex(ValueError, "Legacy payload key"):
+            normalize_llm_payload(payload)
+
+    def test_normalize_rejects_bare_provider_completion(self) -> None:
+        completion = {
+            "choices": [
+                {"message": {"content": json.dumps([self._minimal_statement()])}}
+            ]
+        }
+
+        with self.assertRaisesRegex(ValueError, "raw_completion"):
+            normalize_llm_payload(completion)
+
+    def test_normalize_rejects_legacy_raw_completion_wrappers(self) -> None:
+        completion = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {"results": [self._minimal_statement("Definition")]}
+                        )
+                    }
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(ValueError, "legacy wrapper"):
+            normalize_llm_payload(
+                {"source_file": "dummy.md", "raw_completion": completion}
+            )
 
     def test_extract_json_from_text_handles_invalid_escapes(self) -> None:
         raw = r'[{"type":"Definition","statement":"\alpha + \beta"}]'
@@ -90,22 +147,31 @@ class PayloadNormalizationTests(unittest.TestCase):
         extracted = extract_json_from_text("not json at all")
         self.assertIsNone(extracted)
 
-    def test_parse_response_entries_accepts_completion_dict(self) -> None:
-        content = '[{"type":"Theorem","statement":"A theorem."}]'
-        completion = {"choices": [{"message": {"content": content}}]}
-        entries = parse_response_entries(completion)
+    def test_parse_response_entries_accepts_canonical_payload(self) -> None:
+        entries = parse_response_entries({"response": [self._minimal_statement()]})
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["type"], "Theorem")
 
-    def test_parse_response_entries_accepts_string_and_list(self) -> None:
-        from_string = parse_response_entries(
-            '[{"type":"Lemma","statement":"A lemma."}]'
-        )
-        from_list = parse_response_entries(
-            [{"type": "Remark", "statement": "A remark."}]
-        )
-        self.assertEqual(from_string[0]["type"], "Lemma")
+    def test_parse_response_entries_accepts_response_list(self) -> None:
+        from_list = parse_response_entries([self._minimal_statement("Remark")])
         self.assertEqual(from_list[0]["type"], "Remark")
+
+    def test_parse_response_entries_rejects_legacy_shapes(self) -> None:
+        with self.assertRaisesRegex(ValueError, "not a list"):
+            parse_response_entries(json.dumps([self._minimal_statement("Lemma")]))
+
+        with self.assertRaisesRegex(ValueError, "Raw provider completions"):
+            parse_response_entries(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps([self._minimal_statement()])
+                            }
+                        }
+                    ]
+                }
+            )
 
 
 if __name__ == "__main__":
