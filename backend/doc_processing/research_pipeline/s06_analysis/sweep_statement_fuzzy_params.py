@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
-from doc_processing.llm_io.model_paths import sanitize_model_name
+from doc_processing.llm_io.model_paths import find_llm_output_dir, sanitize_model_name
 from doc_processing.statement_verifier.io import (
     find_all_statements_files,
     load_candidates,
@@ -262,29 +262,16 @@ def baseline_profile(
 def find_llm_output_dirs(
     processed_dir: Path, paper_id: str, model: str | None
 ) -> list[Path]:
+    llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
+    if llm_output_dir is None:
+        return []
+
     model_dir_name = sanitize_model_name(model) if model else None
-    direct_candidates = [
-        processed_dir / paper_id / "llm_output",
-        processed_dir / paper_id / paper_id / "llm_output",
-        processed_dir / paper_id / paper_id / paper_id / "llm_output",
-    ]
-    llm_output_dirs = [path for path in direct_candidates if path.is_dir()]
-    if not llm_output_dirs:
-        llm_output_dirs = sorted(
-            path
-            for path in processed_dir.rglob("llm_output")
-            if path.is_dir() and path.parent.name == paper_id
-        )
-
     if model_dir_name is None:
-        return llm_output_dirs[:1]
+        return [llm_output_dir]
 
-    model_dirs = [
-        path / model_dir_name
-        for path in llm_output_dirs
-        if (path / model_dir_name).is_dir()
-    ]
-    return model_dirs[:1]
+    model_dir = llm_output_dir / model_dir_name
+    return [model_dir] if model_dir.is_dir() else []
 
 
 def load_sweep_papers(
