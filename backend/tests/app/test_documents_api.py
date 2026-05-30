@@ -17,6 +17,7 @@ from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.selection.alignment import (
+    SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
 )
@@ -1667,9 +1668,11 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
                 markdown_end_line=1,
                 confidence="high",
                 alignment_json={
-                    "version": 2,
+                    "version": SELECTION_ALIGNMENT_SHARD_VERSION,
                     "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+                    "document_id": str(document.id),
                     "page_index": 0,
+                    "source_hashes": source_hashes,
                     "lines": [
                         {
                             "global_line_index": 0,
@@ -1683,6 +1686,10 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
                             ],
                         }
                     ],
+                    "build_summary": {
+                        "line_count": 1,
+                        "mapped_line_count": 1,
+                    },
                 },
             )
         )

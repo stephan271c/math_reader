@@ -1,10 +1,10 @@
-"""Selection alignment index builder.
+"""Selection alignment page-shard builder.
 
-Builds and validates a cached JSON index that maps rendered PDF line geometry
-to OCR markdown fragments. New runtime caches are stored as per-page
-``DocumentAlignmentPage`` shards and used by the selection resolution endpoint
-to convert raw EmbedPDF selection rects to OCR markdown where alignment exists,
-while preserving raw PDF line text for unmapped lines.
+Builds per-page JSON shards that map rendered PDF line geometry to OCR markdown
+fragments. Runtime caches are stored as ``DocumentAlignmentPage`` rows and used
+by the selection resolution endpoint to convert raw EmbedPDF selection rects to
+OCR markdown where alignment exists, while preserving raw PDF line text for
+unmapped lines.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from doc_processing.layout.fragment_alignment import build_page_fragment_spans
-from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.geometry import _bbox_index_with_pdf_page_bboxes
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
@@ -726,11 +725,7 @@ def iter_selection_alignment_page_shards(
     ocr_blocks: dict[str, Any] | list[Any],
     source_pdf: bytes | None,
 ) -> Iterator[SelectionAlignmentPageShard]:
-    """Yield page-sharded selection alignment JSON payloads.
-
-    Each yielded shard stores the same line shape used by the legacy full
-    document index, scoped to one physical PDF page.
-    """
+    """Yield canonical page-sharded selection alignment JSON payloads."""
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
     raw_pages = _raw_ocr_pages(ocr_blocks)
     page_block_counts = _ocr_page_block_counts(raw_pages)
@@ -882,196 +877,4 @@ def _build_page_shard_from_parts(
         markdown_start_line=markdown_start_line,
         markdown_end_line=markdown_end_line,
         confidence=confidence,
-    )
-
-
-def _build_selection_alignment_index_from_layout_context(
-    *,
-    document_id: str,
-    markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
-    source_pdf: bytes | None,
-) -> dict[str, Any]:
-    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    layout_context = build_document_layout_context(
-        document_id=document_id,
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
-    )
-    fragment_spans: list[DocumentFragmentSpan] = (
-        layout_context.region_resolver.document_fragment_spans
-    )
-    line_records_by_index: dict[int, dict[str, Any]] = {}
-    if layout_context.region_resolver.pdf_line_index:
-        for line in layout_context.region_resolver.pdf_line_index.get("lines", []):
-            if not isinstance(line, dict):
-                continue
-            global_line_index = line.get("global_line_index")
-            if not isinstance(global_line_index, int):
-                continue
-            line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
-
-    _apply_fragment_spans_to_line_records(
-        markdown_text=markdown_text,
-        fragment_spans=fragment_spans,
-        line_records_by_index=line_records_by_index,
-    )
-    lines = _finalize_line_records(line_records_by_index)
-    return {
-        "version": SELECTION_ALIGNMENT_VERSION,
-        "source_hashes": source_hashes,
-        "lines": lines,
-        "build_summary": {
-            "line_count": len(lines),
-            "mapped_line_count": sum(
-                1 for line in lines if line.get("markdown_fragments")
-            ),
-        },
-    }
-
-
-def build_selection_alignment_index(
-    *,
-    document_id: str,
-    markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
-    source_pdf: bytes | None,
-) -> dict[str, Any]:
-    """Build a legacy full-document selection alignment JSON index."""
-    if (
-        build_document_layout_context.__module__
-        != "doc_processing.layout.document_layout"
-    ):
-        return _build_selection_alignment_index_from_layout_context(
-            document_id=document_id,
-            markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
-        )
-
-    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    shards = list(
-        iter_selection_alignment_page_shards(
-            document_id=document_id,
-            markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
-        )
-    )
-    lines = [
-        line
-        for shard in sorted(shards, key=lambda item: item.page_index)
-        for line in shard.alignment_json.get("lines", [])
-        if isinstance(line, dict)
-    ]
-    mapped_line_count = sum(1 for line in lines if line.get("markdown_fragments"))
-    total_line_count = len(lines)
-
-    return {
-        "version": SELECTION_ALIGNMENT_VERSION,
-        "source_hashes": source_hashes,
-        "lines": lines,
-        "build_summary": {
-            "line_count": total_line_count,
-            "mapped_line_count": mapped_line_count,
-        },
-    }
-
-
-def page_shards_from_selection_alignment_index(
-    *,
-    document_id: str,
-    markdown_text: str,
-    alignment: dict[str, Any],
-) -> list[SelectionAlignmentPageShard]:
-    source_hashes = alignment.get("source_hashes")
-    if not isinstance(source_hashes, dict):
-        source_hashes = {}
-    lines = alignment.get("lines")
-    if not isinstance(lines, list):
-        return []
-
-    lines_by_page: dict[int, list[dict[str, Any]]] = {}
-    for line in lines:
-        if not isinstance(line, dict):
-            continue
-        page_index = line.get("page_index")
-        if not isinstance(page_index, int):
-            continue
-        lines_by_page.setdefault(page_index, []).append(line)
-
-    shards: list[SelectionAlignmentPageShard] = []
-    for page_index, page_lines in sorted(lines_by_page.items()):
-        page_lines = sorted(
-            page_lines,
-            key=lambda line: (
-                line.get("global_line_index", -1),
-                line.get("line_index", -1),
-            ),
-        )
-        (
-            markdown_start_offset,
-            markdown_end_offset,
-            markdown_start_line,
-            markdown_end_line,
-            confidence,
-            mapped_line_count,
-        ) = _page_window_from_lines(markdown_text=markdown_text, lines=page_lines)
-        shard_json = {
-            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-            "source_alignment_version": int(
-                alignment.get("version") or SELECTION_ALIGNMENT_VERSION
-            ),
-            "document_id": document_id,
-            "page_index": page_index,
-            "source_hashes": source_hashes,
-            "lines": page_lines,
-            "build_summary": {
-                "line_count": len(page_lines),
-                "mapped_line_count": mapped_line_count,
-            },
-        }
-        shards.append(
-            SelectionAlignmentPageShard(
-                page_index=page_index,
-                alignment_json=shard_json,
-                source_hashes=source_hashes,
-                pdf_line_count=len(page_lines),
-                mapped_line_count=mapped_line_count,
-                markdown_start_offset=markdown_start_offset,
-                markdown_end_offset=markdown_end_offset,
-                markdown_start_line=markdown_start_line,
-                markdown_end_line=markdown_end_line,
-                confidence=confidence,
-            )
-        )
-    return shards
-
-
-# ---------------------------------------------------------------------------
-# Staleness check
-# ---------------------------------------------------------------------------
-
-
-def selection_alignment_is_current(
-    alignment: dict[str, Any] | None,
-    *,
-    markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
-    source_pdf: bytes | None,
-) -> bool:
-    """Return True if *alignment* was built from the same source artifacts."""
-    if alignment is None:
-        return False
-    if alignment.get("version") != SELECTION_ALIGNMENT_VERSION:
-        return False
-    stored = alignment.get("source_hashes")
-    if not isinstance(stored, dict):
-        return False
-    current = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    return (
-        stored.get("ocr_markdown_sha256") == current["ocr_markdown_sha256"]
-        and stored.get("ocr_blocks_sha256") == current["ocr_blocks_sha256"]
-        and stored.get("source_pdf_sha256") == current["source_pdf_sha256"]
     )

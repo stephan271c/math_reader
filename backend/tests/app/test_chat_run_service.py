@@ -36,6 +36,7 @@ from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifa
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 from doc_processing.selection.alignment import (
+    SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
 )
@@ -250,18 +251,26 @@ def _service_request(
     return type("Request", (), {"app": app})()
 
 
-def _rebuilt_page_alignment() -> dict[str, Any]:
+def _page_alignment_json(
+    *,
+    document_id: UUID,
+    page_index: int,
+    source_hashes: dict[str, str | None],
+    lines: list[dict[str, Any]],
+) -> dict[str, Any]:
     return {
-        "version": 999,
-        "lines": [
-            {
-                "page_index": 2,
-                "markdown_fragments": [
-                    {"markdown_offsets": {"start": 7, "end": 13}},
-                    {"markdown_offsets": {"start": 14, "end": 20}},
-                ],
-            }
-        ],
+        "version": SELECTION_ALIGNMENT_SHARD_VERSION,
+        "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+        "document_id": str(document_id),
+        "page_index": page_index,
+        "source_hashes": source_hashes,
+        "lines": lines,
+        "build_summary": {
+            "line_count": len(lines),
+            "mapped_line_count": sum(
+                1 for line in lines if line.get("markdown_fragments")
+            ),
+        },
     }
 
 
@@ -298,7 +307,20 @@ async def _fake_rebuild_alignment_pages(
             markdown_start_line=2,
             markdown_end_line=3,
             confidence="high",
-            alignment_json=_rebuilt_page_alignment(),
+            alignment_json=_page_alignment_json(
+                document_id=document.id,
+                page_index=2,
+                source_hashes=source_hashes,
+                lines=[
+                    {
+                        "page_index": 2,
+                        "markdown_fragments": [
+                            {"markdown_offsets": {"start": 7, "end": 13}},
+                            {"markdown_offsets": {"start": 14, "end": 20}},
+                        ],
+                    }
+                ],
+            ),
         )
     )
     await session.flush()
@@ -894,7 +916,12 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
                 markdown_start_line=2,
                 markdown_end_line=3,
                 confidence="high",
-                alignment_json={"lines": []},
+                alignment_json=_page_alignment_json(
+                    document_id=document_id,
+                    page_index=2,
+                    source_hashes=source_hashes,
+                    lines=[],
+                ),
             )
         )
         await session.commit()
@@ -952,7 +979,16 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
                 markdown_start_line=99,
                 markdown_end_line=100,
                 confidence="high",
-                alignment_json={"lines": []},
+                alignment_json=_page_alignment_json(
+                    document_id=document_id,
+                    page_index=2,
+                    source_hashes={
+                        "ocr_markdown_sha256": "stale",
+                        "ocr_blocks_sha256": "stale",
+                        "source_pdf_sha256": "stale",
+                    },
+                    lines=[],
+                ),
             )
         )
         await session.commit()
