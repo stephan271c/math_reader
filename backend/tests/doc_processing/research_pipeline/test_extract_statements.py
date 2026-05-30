@@ -67,7 +67,7 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         item = statements[0]
         self.assertEqual(item["statement"], "A statement.")
-        self.assertTrue(item["proof"].startswith(r"\begin{proof}"))
+        self.assertEqual(item["proof"], r"\begin{proof}A proof body.\end{proof}")
 
     def test_inline_backslash_proof_endproof_is_split(self) -> None:
         tex = r"\begin{lemma}A statement. \proof Work follows. \endproof\end{lemma}"
@@ -75,7 +75,7 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         item = statements[0]
         self.assertEqual(item["statement"], "A statement.")
-        self.assertTrue(item["proof"].startswith(r"\proof"))
+        self.assertEqual(item["proof"], r"\proof Work follows. \endproof")
 
     def test_inline_line_start_proof_is_split(self) -> None:
         tex = "\\begin{lemma}A statement.\nProof. Details follow.\n\\end{lemma}"
@@ -83,7 +83,7 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         item = statements[0]
         self.assertEqual(item["statement"], "A statement.")
-        self.assertTrue(item["proof"].startswith("Proof."))
+        self.assertEqual(item["proof"], "Proof. Details follow.")
 
     def test_inline_proof_word_inside_math_does_not_split(self) -> None:
         tex = "\\begin{lemma}Let $x=\nProof.\\ y$ be fixed. Continue.\\end{lemma}"
@@ -128,7 +128,7 @@ class ExtractStatementsTests(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         item = statements[0]
         self.assertEqual(item["statement"], "A theorem statement.")
-        self.assertTrue(item["proof"].startswith(r"\begin{proof}"))
+        self.assertEqual(item["proof"], r"\begin{proof}Proof text.\end{proof}")
 
     def test_commented_out_marker_does_not_split(self) -> None:
         tex = (

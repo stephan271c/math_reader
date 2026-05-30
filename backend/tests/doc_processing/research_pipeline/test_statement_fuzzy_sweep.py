@@ -161,12 +161,11 @@ class StatementFuzzySweepTests(unittest.TestCase):
         self.assertEqual(low_row["truncated_like"], 0)
 
     def test_case_id_is_stable_across_configs(self) -> None:
-        first = build_case_id("9999.12345", 7, 22)
-        second = build_case_id("9999.12345", 7, 22)
+        case_id = build_case_id("9999.12345", 7, 22)
         different_candidate = build_case_id("9999.12345", 7, 23)
 
-        self.assertEqual(first, second)
-        self.assertNotEqual(first, different_candidate)
+        self.assertEqual(case_id, "c3fe56aa34f821f5")
+        self.assertNotEqual(case_id, different_candidate)
 
     def test_wrong_candidate_label_counts_as_false_positive_under_lenient_match(
         self,

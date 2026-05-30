@@ -575,6 +575,35 @@ class SplitMarkdownTests(unittest.TestCase):
             split_ocr_markdown.parse_markdown_text, split_md.parse_markdown_text
         )
         self.assertIs(split_ocr_markdown.main, split_md.main)
+        content = "\n".join(
+            [
+                "Intro paragraph.",
+                "# One",
+                "Body before fence.",
+                "```python",
+                "# not a heading",
+                "print('x')",
+                "```",
+                "## Two",
+                "Body two.",
+                "",
+            ]
+        )
+
+        sections = split_ocr_markdown.parse_markdown_text(content)
+
+        self.assertEqual(
+            [(section.heading, section.level, section.text) for section in sections],
+            [
+                ("", 1, "Intro paragraph."),
+                (
+                    "One",
+                    1,
+                    "Body before fence.\n```python\n# not a heading\nprint('x')\n```",
+                ),
+                ("Two", 2, "Body two."),
+            ],
+        )
         self.assertNotIn("_FenceTracker", split_ocr_markdown.__all__)
 
 
