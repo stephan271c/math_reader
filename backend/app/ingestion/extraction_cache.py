@@ -8,8 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.models import DocumentStatementExtractionPart
-from doc_processing.extraction.statement_pipeline import (
-    MarkdownChunk,
+from doc_processing.extraction.chunks import MarkdownChunk
+from doc_processing.extraction.extraction_runner import (
     extraction_source_text_sha256,
 )
 

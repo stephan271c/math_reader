@@ -10,14 +10,13 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
-from doc_processing.extraction.statement_pipeline import (
-    MarkdownChunk,
-    _build_markdown_chunks,
+from doc_processing.extraction.chunks import MarkdownChunk, _build_markdown_chunks
+from doc_processing.extraction.extraction_runner import (
     _run_llm_extraction,
-    _suffix_anchor_span,
     build_extraction_run_key,
-    run_statement_pipeline_async,
 )
+from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_spans import _suffix_anchor_span
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 
 
@@ -148,14 +147,14 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         return {"raw": "completion"}
 
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.get_client", fake_get_client
+        "doc_processing.extraction.extraction_runner.get_client", fake_get_client
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
         lambda path, completion: {"response": []},
     )
 
@@ -219,15 +218,15 @@ async def test_llm_extraction_stores_successful_parts_before_later_failure(
         return {"raw": content}
 
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.get_client",
+        "doc_processing.extraction.extraction_runner.get_client",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
         lambda path, completion: {"response": [{"statement": completion["raw"]}]},
     )
 
@@ -286,15 +285,15 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         return {"raw": content}
 
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.get_client",
+        "doc_processing.extraction.extraction_runner.get_client",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
         lambda path, completion: {"response": [{"statement": completion["raw"]}]},
     )
 
@@ -347,15 +346,15 @@ async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> 
         return {"raw": content}
 
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.get_client",
+        "doc_processing.extraction.extraction_runner.get_client",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.send_llm_request",
+        "doc_processing.extraction.extraction_runner.send_llm_request",
         fake_send_llm_request,
     )
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.normalize_extraction_completion",
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
         lambda path, completion: {"response": [{"statement": completion["raw"]}]},
     )
 

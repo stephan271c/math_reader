@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from statistics import median
 from typing import Any
 
 from .layout_region_config import (
@@ -254,6 +255,116 @@ def _center_inside(
     cx = (rect[0] + rect[2]) / 2.0
     cy = (rect[1] + rect[3]) / 2.0
     return container[0] <= cx <= container[2] and container[1] <= cy <= container[3]
+
+
+def _line_region_bbox_2d(
+    region: dict[str, Any],
+) -> tuple[float, float, float, float] | None:
+    bbox = region.get("bbox_2d")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    values: list[float] = []
+    for value in bbox:
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        values.append(float(value))
+    return values[0], values[1], values[2], values[3]
+
+
+def _page_heights_by_index(pdf_line_index: dict[str, Any] | None) -> dict[int, float]:
+    if not isinstance(pdf_line_index, dict):
+        return {}
+
+    heights: dict[int, float] = {}
+    for page in pdf_line_index.get("pages", []):
+        if not isinstance(page, dict):
+            continue
+        page_index = page.get("page_index")
+        height = page.get("height")
+        if (
+            isinstance(page_index, int)
+            and isinstance(height, (int, float))
+            and not isinstance(height, bool)
+            and height > 0
+        ):
+            heights[page_index] = float(height)
+    return heights
+
+
+def _line_region_page_bounds(
+    *,
+    line_regions: list[dict[str, Any]],
+    page_heights: dict[int, float],
+) -> dict[int, tuple[float, float]] | None:
+    page_bounds: dict[int, tuple[float, float]] = {}
+    for region in line_regions:
+        page_index = region.get("page_index")
+        if not isinstance(page_index, int) or page_index not in page_heights:
+            return None
+        bbox = _line_region_bbox_2d(region)
+        if bbox is None:
+            return None
+        _x0, y0, _x1, y1 = bbox
+        top = min(y0, y1)
+        bottom = max(y0, y1)
+        current = page_bounds.get(page_index)
+        if current is None:
+            page_bounds[page_index] = (top, bottom)
+        else:
+            page_bounds[page_index] = (min(current[0], top), max(current[1], bottom))
+
+    if not page_bounds:
+        return None
+    return page_bounds
+
+
+def _line_region_extent(
+    *,
+    line_regions: list[dict[str, Any]],
+    page_heights: dict[int, float],
+) -> float | None:
+    page_bounds = _line_region_page_bounds(
+        line_regions=line_regions,
+        page_heights=page_heights,
+    )
+    if page_bounds is None:
+        return None
+
+    pages = sorted(page_bounds)
+    if len(pages) == 1:
+        top, bottom = page_bounds[pages[0]]
+        return max(0.0, bottom - top)
+
+    extent = 0.0
+    first_page = pages[0]
+    last_page = pages[-1]
+    first_top, _first_bottom = page_bounds[first_page]
+    _last_top, last_bottom = page_bounds[last_page]
+    extent += max(0.0, page_heights[first_page] - first_top)
+    extent += max(0.0, last_bottom)
+    for page_index in range(first_page + 1, last_page):
+        if page_index not in page_heights:
+            return None
+        extent += page_heights[page_index]
+    return extent
+
+
+def _line_regions_within_page_ratio(
+    *,
+    pdf_line_index: dict[str, Any] | None,
+    line_regions: list[dict[str, Any]],
+    max_page_ratio: float,
+) -> bool:
+    page_heights = _page_heights_by_index(pdf_line_index)
+    if not page_heights:
+        return False
+
+    extent = _line_region_extent(line_regions=line_regions, page_heights=page_heights)
+    if extent is None:
+        return False
+
+    page_height = median(page_heights.values())
+    return extent <= page_height * max_page_ratio
 
 
 def _line_spatial_score(

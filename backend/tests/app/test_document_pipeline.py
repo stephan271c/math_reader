@@ -24,8 +24,8 @@ from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.service import StatementIndexService
+from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
-from doc_processing.extraction.statement_pipeline import MarkdownChunk
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 
