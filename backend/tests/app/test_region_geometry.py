@@ -17,7 +17,6 @@ def test_app_region_normalizers_drop_negative_page_indices() -> None:
         ]
     ) == [
         {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
-        {"page_index": 1, "bbox_2d": [5.0, 6.0, 7.0, 8.0]},
     ]
 
     assert normalize_line_regions_for_app(
@@ -29,7 +28,6 @@ def test_app_region_normalizers_drop_negative_page_indices() -> None:
         ]
     ) == [
         {"page_index": 0, "bbox_2d": None, "global_line_index": 7},
-        {"page_index": 1, "bbox_2d": None, "block_index": 2, "line_index": 3},
     ]
 
 
@@ -42,4 +40,4 @@ def test_page_indices_from_app_regions_drops_negative_page_indices() -> None:
             {"page": -2},
         ],
         [{"page_index": 0}],
-    ) == [0, 1, 2]
+    ) == [0, 2]

@@ -79,10 +79,11 @@ class RagChunkingTests(unittest.TestCase):
                     "type": "Theorem",
                     "author_label": "2.1",
                     "statement": statement,
-                    "document_offsets": {"start": start, "end": start + len(statement)},
-                    "highlight_regions": [],
-                    "references": [{"raw": "Lemma 2.0", "resolved_index": 6}],
-                    "used_by": [{"statement_index": 8}],
+                    "markdown_start_offset": start,
+                    "markdown_end_offset": start + len(statement),
+                    "pdf_regions": [],
+                    "references": [6],
+                    "used_by": [8],
                 }
             ]
         }
@@ -121,11 +122,9 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(statement_chunk["statements"][0]["name"], "Theorem 2.1")
         self.assertEqual(
             statement_chunk["statements"][0]["references"],
-            [{"raw": "Lemma 2.0", "resolved_index": 6}],
+            [6],
         )
-        self.assertEqual(
-            statement_chunk["statements"][0]["used_by"], [{"statement_index": 8}]
-        )
+        self.assertEqual(statement_chunk["statements"][0]["used_by"], [8])
         self.assertEqual(statement_chunk["page_indices"], [2])
         self.assertEqual(statement_chunk["page_start_index"], 2)
         self.assertEqual(statement_chunk["page_end_index"], 2)
@@ -198,8 +197,9 @@ class RagChunkingTests(unittest.TestCase):
                 {
                     "index": 42,
                     "statement": statement,
-                    "document_offsets": {"start": 0, "end": len(statement)},
-                    "highlight_regions": [],
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "pdf_regions": [],
                 }
             ]
         }

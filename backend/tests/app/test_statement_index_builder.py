@@ -43,7 +43,7 @@ def test_build_statement_row_drafts_handles_empty_and_malformed_payloads() -> No
 
     assert len(drafts) == 1
     assert drafts[0].statement_index == 2
-    assert drafts[0].statement_text == "Fallback statement text."
+    assert drafts[0].statement_text == ""
     assert drafts[0].source_resolved_statements_sha256 == "payload-hash"
 
 
@@ -60,15 +60,25 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
                         "author_label": "1",
                         "statement": "Lemma 1. A.",
                         "proof": "Proof of Lemma 1.",
-                        "document_offsets": {"start": 0, "end": 11},
-                        "highlight_regions": [
-                            {"page": 0, "bbox_2d": [1, 2, 3, 4]},
-                            {"page": 9, "bbox_2d": "bad"},
+                        "markdown_start_offset": 0,
+                        "markdown_end_offset": 11,
+                        "document_offsets": {"start": 99, "end": 111},
+                        "pdf_regions": [
+                            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+                            {"page_index": 9, "bbox_2d": "bad"},
                         ],
-                        "line_regions": [{"page": 0, "global_line_index": 3}],
-                        "proof_document_offsets": {"start": 12, "end": 29},
-                        "proof_highlight_regions": [
+                        "highlight_regions": [
+                            {"page_index": 99, "bbox_2d": [9, 9, 9, 9]}
+                        ],
+                        "line_regions": [{"page_index": 0, "global_line_index": 3}],
+                        "proof_markdown_start_offset": 12,
+                        "proof_markdown_end_offset": 29,
+                        "proof_document_offsets": {"start": 99, "end": 111},
+                        "proof_pdf_regions": [
                             {"page_index": 1, "bbox_2d": [5, 6, 7, 8]}
+                        ],
+                        "proof_highlight_regions": [
+                            {"page_index": 99, "bbox_2d": [9, 9, 9, 9]}
                         ],
                         "proof_line_regions": [
                             {"page_index": 1, "block_index": 0, "line_index": 2}
@@ -121,6 +131,45 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert theorem.markdown_start_line == 4
     assert theorem.pdf_regions == [{"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}]
     assert theorem.page_indices == [2]
+
+
+def test_build_statement_row_drafts_ignores_legacy_alias_fields() -> None:
+    drafts = build_statement_row_drafts(
+        _statement_input(
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "content": "Legacy content.",
+                        "document_offsets": {"start": 0, "end": 15},
+                        "highlight_regions": [
+                            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]}
+                        ],
+                        "line_regions": [{"page": 0, "global_line_index": 3}],
+                        "proof_document_offsets": {"start": 16, "end": 25},
+                        "proof_highlight_regions": [
+                            {"page_index": 1, "bbox_2d": [5, 6, 7, 8]}
+                        ],
+                        "proof_line_regions": [{"page": 1, "global_line_index": 4}],
+                    }
+                ]
+            },
+            ocr_markdown="Legacy content.",
+        )
+    )
+
+    assert len(drafts) == 1
+    assert drafts[0].statement_text == ""
+    assert drafts[0].markdown_start_offset is None
+    assert drafts[0].markdown_end_offset is None
+    assert drafts[0].pdf_regions == []
+    assert drafts[0].line_regions == []
+    assert drafts[0].proof_markdown_start_offset is None
+    assert drafts[0].proof_markdown_end_offset is None
+    assert drafts[0].proof_pdf_regions == []
+    assert drafts[0].proof_line_regions == []
 
 
 def test_build_statement_row_drafts_preserves_current_line_fallbacks() -> None:

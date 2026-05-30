@@ -20,9 +20,7 @@ def normalize_region(
     source: str,
 ) -> dict[str, Any] | None:
     page_index = region.get("page_index")
-    if not isinstance(page_index, int):
-        page_index = region.get("page")
-    if not isinstance(page_index, int):
+    if not isinstance(page_index, int) or isinstance(page_index, bool):
         return None
 
     bbox = _number_list(region.get("bbox_2d"))

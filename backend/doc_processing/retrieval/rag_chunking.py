@@ -250,6 +250,19 @@ def _statement_index(statement: dict[str, Any], fallback: int) -> int:
     return index if isinstance(index, int) else fallback
 
 
+def _strict_int_list(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    output: list[int] = []
+    seen: set[int] = set()
+    for item in value:
+        if not isinstance(item, int) or isinstance(item, bool) or item in seen:
+            continue
+        seen.add(item)
+        output.append(item)
+    return output
+
+
 def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> str:
     statement_type = statement.get("type")
     label = statement.get("author_label") or statement.get("system_number")
@@ -275,12 +288,8 @@ def _statement_context_from_payload(
         "labels": statement.get("labels")
         if isinstance(statement.get("labels"), list)
         else [],
-        "references": statement.get("references")
-        if isinstance(statement.get("references"), list)
-        else [],
-        "used_by": statement.get("used_by")
-        if isinstance(statement.get("used_by"), list)
-        else [],
+        "references": _strict_int_list(statement.get("references")),
+        "used_by": _strict_int_list(statement.get("used_by")),
     }
 
 
@@ -323,11 +332,6 @@ def _statement_intervals(text: str, resolved_payload: dict[str, Any]) -> list[In
         end = None
         raw_start = statement.get("markdown_start_offset")
         raw_end = statement.get("markdown_end_offset")
-        if not isinstance(raw_start, int) or not isinstance(raw_end, int):
-            document_offsets = statement.get("document_offsets")
-            if isinstance(document_offsets, dict):
-                raw_start = document_offsets.get("start")
-                raw_end = document_offsets.get("end")
         if (
             isinstance(raw_start, int)
             and isinstance(raw_end, int)
@@ -549,8 +553,6 @@ def build_rag_chunks(
             fallback_index=fallback_index,
         )
         pdf_regions = statement.get("pdf_regions")
-        if not isinstance(pdf_regions, list):
-            pdf_regions = statement.get("highlight_regions")
         if not isinstance(pdf_regions, list):
             continue
         statement_regions_by_index[index] = [

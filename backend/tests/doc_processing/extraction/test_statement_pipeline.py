@@ -602,21 +602,17 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
         "start": statement_start,
         "end": statement_start + len(statement_text),
     }
-    assert statement["document_offsets"] == {
-        "start": statement_start,
-        "end": statement_start + len(statement_text),
-    }
+    assert statement["markdown_start_offset"] == statement_start
+    assert statement["markdown_end_offset"] == statement_start + len(statement_text)
     assert statement["proof_source_offsets"] == {
         "start": proof_start,
         "end": proof_start + len(proof_text),
     }
-    assert statement["proof_document_offsets"] == {
-        "start": proof_start,
-        "end": proof_start + len(proof_text),
-    }
-    assert statement["highlight_regions"]
-    assert statement["proof_highlight_regions"]
-    assert statement["highlight_regions"] != statement["proof_highlight_regions"]
+    assert statement["proof_markdown_start_offset"] == proof_start
+    assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
+    assert statement["pdf_regions"]
+    assert statement["proof_pdf_regions"]
+    assert statement["pdf_regions"] != statement["proof_pdf_regions"]
 
 
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
@@ -636,8 +632,9 @@ async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> N
     statement = result["resolved_statements"]["statements"][0]
 
     assert statement["proof_source_offsets"] is None
-    assert statement["proof_document_offsets"] is None
-    assert statement["proof_highlight_regions"] == []
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
     assert statement["proof_line_regions"] == []
 
 
@@ -666,10 +663,11 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"]["start"] == markdown.index(statement_text)
+    assert statement["markdown_start_offset"] == markdown.index(statement_text)
     assert statement["proof_source_offsets"] is None
-    assert statement["proof_document_offsets"] is None
-    assert statement["proof_highlight_regions"] == []
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
     assert statement["proof_line_regions"] == []
 
 
@@ -718,9 +716,10 @@ async def test_statement_pipeline_falls_back_to_ocr_regions_for_unaligned_proof(
     statement = result["resolved_statements"]["statements"][0]
 
     assert statement["proof_source_offsets"] is None
-    assert statement["proof_document_offsets"] is None
-    assert statement["proof_highlight_regions"]
-    assert statement["proof_highlight_regions"][0]["global_block_index"] == 1
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"]
+    assert statement["proof_pdf_regions"][0]["global_block_index"] == 1
 
 
 async def test_statement_pipeline_resolves_proof_line_regions_separately() -> None:
@@ -818,10 +817,8 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"] == {
-        "start": 0,
-        "end": markdown.index(proof_text) - 1,
-    }
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [
         0,
         1,
@@ -872,10 +869,8 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"] == {
-        "start": 0,
-        "end": len(statement_line),
-    }
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == len(statement_line)
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
@@ -946,7 +941,7 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"]["end"] < markdown.index(markdown_lines[-2])
+    assert statement["markdown_end_offset"] < markdown.index(markdown_lines[-2])
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -995,10 +990,8 @@ async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> 
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"] == {
-        "start": 0,
-        "end": markdown.index(proof_text) - 1,
-    }
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [
         0,
         1,
@@ -1053,7 +1046,7 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"]["end"] < markdown.index(next_statement_text)
+    assert statement["markdown_end_offset"] < markdown.index(next_statement_text)
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1104,7 +1097,7 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"]["end"] < markdown.index(markdown_lines[1])
+    assert statement["markdown_end_offset"] < markdown.index(markdown_lines[1])
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1157,16 +1150,15 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"] == {
-        "start": 0,
-        "end": markdown.index(next_statement_text) - 1,
-    }
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(next_statement_text) - 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [
         0,
         1,
         2,
     ]
-    assert statement["proof_document_offsets"] is None
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
 
 
 async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page() -> (
@@ -1216,5 +1208,5 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["document_offsets"]["end"] < markdown.index(third_page_lines[0])
+    assert statement["markdown_end_offset"] < markdown.index(third_page_lines[0])
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]

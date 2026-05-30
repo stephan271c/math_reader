@@ -2088,14 +2088,14 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                             {"page_index": 3, "global_line_index": 12}
                         ],
                         "equations": ["4.5"],
-                        "references": [{"resolved_index": 0}],
+                        "references": [0],
                     },
                     {
                         "index": 2,
                         "type": "Corollary",
                         "author_label": "4.6",
                         "statement": "Corollary 4.6. Uses Theorem 4.5.",
-                        "references": [{"resolved_index": 1}],
+                        "references": [1],
                     },
                 ]
             },

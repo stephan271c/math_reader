@@ -216,8 +216,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                     "type": "Theorem",
                     "author_label": "1",
                     "statement": "Statement text.",
-                    "references": [{"raw": "Bad ref"}],
-                    "used_by": [{"note": "Used later"}],
+                    "references": [],
+                    "used_by": [],
                 }
             ],
             "summary": {"note": "badchar"},
@@ -534,8 +534,9 @@ async def test_document_pipeline_service_stores_rag_chunks(
                 "type": "Theorem",
                 "author_label": "1",
                 "statement": statement,
-                "document_offsets": {"start": start, "end": start + len(statement)},
-                "highlight_regions": [],
+                "markdown_start_offset": start,
+                "markdown_end_offset": start + len(statement),
+                "pdf_regions": [],
             }
         ],
         "summary": {},

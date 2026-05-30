@@ -96,11 +96,10 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     "author_label": "1",
                     "statement": statement,
                     "proof": proof,
-                    "document_offsets": {"start": 0, "end": len(statement)},
-                    "proof_document_offsets": {
-                        "start": len(statement) + 1,
-                        "end": len(markdown),
-                    },
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "proof_markdown_start_offset": len(statement) + 1,
+                    "proof_markdown_end_offset": len(markdown),
                     "line_regions": [
                         {
                             "page_index": 0,
@@ -119,10 +118,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                             "bbox_2d": [0, 20, 100, 40],
                         }
                     ],
-                    "references": [
-                        {"raw": "Theorem 0", "resolved_index": 0},
-                        {"raw": "Unlabeled statement", "resolved_index": 2},
-                    ],
+                    "references": [0, 2],
                     "used_by": [{"statement_index": 4}],
                 },
                 {
@@ -130,7 +126,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     "type": "Corollary",
                     "author_label": "4",
                     "statement": "Corollary 4.",
-                    "references": [{"raw": "Lemma 1", "resolved_index": 3}],
+                    "references": [3],
                     "used_by": [],
                 },
             ]
@@ -218,11 +214,10 @@ async def test_selection_resolution_expands_statement_and_proof(
                     "author_label": "2",
                     "statement": statement,
                     "proof": proof,
-                    "document_offsets": {"start": 0, "end": len(statement)},
-                    "proof_document_offsets": {
-                        "start": len(statement) + 1,
-                        "end": len(markdown),
-                    },
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "proof_markdown_start_offset": len(statement) + 1,
+                    "proof_markdown_end_offset": len(markdown),
                     "line_regions": [
                         {
                             "page_index": 0,
@@ -338,7 +333,8 @@ async def test_selection_resolution_expands_statement_without_proof(
                     "type": "Corollary",
                     "author_label": "5",
                     "statement": statement,
-                    "document_offsets": {"start": 0, "end": len(statement)},
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
                     "line_regions": [
                         {
                             "page_index": 0,

@@ -25,9 +25,6 @@ def _page_index_or_none(region: dict[str, Any]) -> int | None:
     page_index = _strict_int_or_none(region.get("page_index"))
     if page_index is not None and page_index >= 0:
         return page_index
-    legacy_page_index = _strict_int_or_none(region.get("page"))
-    if legacy_page_index is not None and legacy_page_index >= 0:
-        return legacy_page_index
     return None
 
 

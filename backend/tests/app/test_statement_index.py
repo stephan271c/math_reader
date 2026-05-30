@@ -93,12 +93,16 @@ def _resolved_payload() -> dict:
                 "part_statement_index": 0,
                 "source_chunk": "chunk_001",
                 "source_offsets": {"start": 0, "end": 11},
-                "document_offsets": {"start": 0, "end": 11},
-                "highlight_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                "line_regions": [{"page": 0, "line_index": 1}],
-                "proof_document_offsets": {"start": 12, "end": 29},
-                "proof_highlight_regions": [{"page_index": 0, "bbox_2d": [1, 5, 3, 6]}],
-                "proof_line_regions": [{"page": 0, "line_index": 2}],
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 11,
+                "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                "line_regions": [{"page_index": 0, "block_index": 0, "line_index": 1}],
+                "proof_markdown_start_offset": 12,
+                "proof_markdown_end_offset": 29,
+                "proof_pdf_regions": [{"page_index": 0, "bbox_2d": [1, 5, 3, 6]}],
+                "proof_line_regions": [
+                    {"page_index": 0, "block_index": 0, "line_index": 2}
+                ],
                 "equations": ["1.1"],
                 "references": [],
                 "used_by": [
@@ -116,18 +120,9 @@ def _resolved_payload() -> dict:
                 "author_label": "2",
                 "system_number": "2",
                 "statement": "Theorem 2. By Lemma 1, B.",
-                "document_offsets": {
-                    "start": theorem_start,
-                    "end": theorem_start + len(theorem),
-                },
-                "references": [
-                    {
-                        "raw": "Lemma 1",
-                        "kind": "absolute",
-                        "resolved_index": 0,
-                        "resolved_type": "Lemma",
-                    }
-                ],
+                "markdown_start_offset": theorem_start,
+                "markdown_end_offset": theorem_start + len(theorem),
+                "references": [0],
                 "used_by": [],
             },
         ],
@@ -151,7 +146,7 @@ def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
             {
                 "index": 0,
                 "statement": "A\x00 statement.",
-                "references": [{"raw": "Lemma\x00 1"}],
+                "references": [{"raw": "Lemma\x00 1", "resolved_index": 2}],
                 "used_by": [{"statement_index": 2}],
                 "equations": ["1.1"],
                 "markdown_start_offset": 10,
@@ -177,8 +172,8 @@ def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
     sanitized = sanitize_resolved_statements_for_app(payload)
     statement = sanitized["statements"][0]
     assert statement["statement"] == "A statement."
-    assert statement["references"] == [{"raw": "Lemma 1"}]
-    assert statement["used_by"] == [{"statement_index": 2}]
+    assert statement["references"] == [2]
+    assert statement["used_by"] == [2]
     assert statement["equations"] == ["1.1"]
     assert statement["markdown_start_offset"] == 10
     assert statement["pdf_regions"] == [{"page_index": 0}]
@@ -225,9 +220,10 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
                 "author_label": "2",
                 "statement": "Theorem 2. By Lemma 1.",
                 "references": [
-                    {"raw": "Lemma 1", "resolved_index": 0},
-                    {"raw": "Lemma 1 duplicate", "resolved_index": 0},
-                    {"raw": "  Unresolved   Ref  ", "resolved_index": 99},
+                    0,
+                    0,
+                    99,
+                    {"resolved_index": 0},
                     {"raw": "Raw unresolved"},
                     {"raw": "   "},
                     {"resolved_index": True},
@@ -246,7 +242,7 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
                 "type": "Corollary",
                 "author_label": "3",
                 "statement": "Corollary 3. Uses the unlabeled statement.",
-                "references": [{"resolved_index": 2}],
+                "references": [2],
                 "used_by": [],
             },
         ]
@@ -318,7 +314,9 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.page_start_index == 0
         assert lemma.page_end_index == 0
         assert lemma.pdf_regions == [{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
-        assert lemma.line_regions == []
+        assert lemma.line_regions == [
+            {"page_index": 0, "bbox_2d": None, "block_index": 0, "line_index": 1}
+        ]
         assert lemma.proof_markdown_start_offset == 12
         assert lemma.proof_markdown_end_offset == 29
         assert lemma.proof_markdown_start_line == 2
@@ -327,7 +325,9 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.proof_pdf_regions == [
             {"page_index": 0, "bbox_2d": [1.0, 5.0, 3.0, 6.0]}
         ]
-        assert lemma.proof_line_regions == []
+        assert lemma.proof_line_regions == [
+            {"page_index": 0, "bbox_2d": None, "block_index": 0, "line_index": 2}
+        ]
         assert lemma.equations == ["1.1"]
         assert lemma.used_by == [1]
 
@@ -562,7 +562,7 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                         "markdown_start_offset": 0,
                         "markdown_end_offset": 21,
                         "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                        "line_regions": [{"page": 0, "line_index": 1}],
+                        "line_regions": [{"page_index": 0, "line_index": 1}],
                         "references": [],
                     },
                     {
@@ -581,14 +581,14 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                             {"page_index": 1, "global_line_index": 3}
                         ],
                         "equations": ["2.1"],
-                        "references": [{"resolved_index": 0}],
+                        "references": [0],
                     },
                     {
                         "index": 2,
                         "type": "Corollary",
                         "author_label": "3",
                         "statement": "Corollary 3. Uses Theorem 2.",
-                        "references": [{"resolved_index": 1}],
+                        "references": [1],
                     },
                     {
                         "index": 3,
@@ -836,9 +836,9 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
                 "type": "Lemma",
                 "author_label": "1\x00",
                 "statement": "A\x00 statement.",
-                "proof_highlight_regions": [
+                "proof_pdf_regions": [
                     {
-                        "page": 0,
+                        "page_index": 0,
                         "bbox_2d": [1, 2, 3, 4],
                         "text_excerpt": "Bad\x00 proof region",
                     }

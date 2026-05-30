@@ -25,6 +25,72 @@ SUMMARY_AUDIT_FIELDS = frozenset(
 )
 
 
+def _strict_int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _dedupe_ints(values: list[int]) -> list[int]:
+    output: list[int] = []
+    seen: set[int] = set()
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        output.append(value)
+    return output
+
+
+def _reference_pointer_indices(raw_references: Any) -> list[int]:
+    if not isinstance(raw_references, list):
+        return []
+    indices: list[int] = []
+    for reference in raw_references:
+        direct_index = _strict_int_or_none(reference)
+        if direct_index is not None:
+            indices.append(direct_index)
+            continue
+        if not isinstance(reference, dict):
+            continue
+        resolved_index = _strict_int_or_none(reference.get("resolved_index"))
+        if resolved_index is not None:
+            indices.append(resolved_index)
+    return _dedupe_ints(indices)
+
+
+def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
+    if not isinstance(raw_used_by, list):
+        return []
+    indices: list[int] = []
+    for pointer in raw_used_by:
+        direct_index = _strict_int_or_none(pointer)
+        if direct_index is not None:
+            indices.append(direct_index)
+            continue
+        if not isinstance(pointer, dict):
+            continue
+        statement_index = _strict_int_or_none(pointer.get("statement_index"))
+        if statement_index is not None:
+            indices.append(statement_index)
+    return _dedupe_ints(indices)
+
+
+def _sanitize_statement(statement: dict[str, Any]) -> dict[str, Any]:
+    sanitized_statement = {
+        key: value
+        for key, value in statement.items()
+        if key not in STATEMENT_AUDIT_FIELDS
+    }
+    if "references" in sanitized_statement:
+        sanitized_statement["references"] = _reference_pointer_indices(
+            sanitized_statement["references"]
+        )
+    if "used_by" in sanitized_statement:
+        sanitized_statement["used_by"] = _used_by_pointer_indices(
+            sanitized_statement["used_by"]
+        )
+    return sanitized_statement
+
+
 def sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
     sanitized = strip_nul_chars(payload)
     if not isinstance(sanitized, dict):
@@ -34,13 +100,7 @@ def sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
     statements = app_payload.get("statements")
     if isinstance(statements, list):
         app_payload["statements"] = [
-            {
-                key: value
-                for key, value in statement.items()
-                if key not in STATEMENT_AUDIT_FIELDS
-            }
-            if isinstance(statement, dict)
-            else statement
+            _sanitize_statement(statement) if isinstance(statement, dict) else statement
             for statement in statements
         ]
 

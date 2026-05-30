@@ -935,7 +935,7 @@ def _attach_statement_regions(
                 statement_span=statement_span,
             )
 
-        highlight_regions, line_regions = _text_regions(
+        pdf_regions, line_regions = _text_regions(
             layout_context=layout_context,
             span=statement_span.document_span,
             text=statement_text,
@@ -946,31 +946,47 @@ def _attach_statement_regions(
             part_file.removesuffix(".json") if isinstance(part_file, str) else None
         )
         statement["source_offsets"] = _offset_dict(statement_span.source_span)
-        statement["document_offsets"] = _offset_dict(statement_span.document_span)
-        statement["highlight_regions"] = highlight_regions
+        statement["markdown_start_offset"] = (
+            statement_span.document_span[0]
+            if statement_span.document_span is not None
+            else None
+        )
+        statement["markdown_end_offset"] = (
+            statement_span.document_span[1]
+            if statement_span.document_span is not None
+            else None
+        )
+        statement["pdf_regions"] = pdf_regions
         statement["line_regions"] = line_regions
 
         if isinstance(proof_text, str):
-            proof_highlight_regions, proof_line_regions = _text_regions(
+            proof_pdf_regions, proof_line_regions = _text_regions(
                 layout_context=layout_context,
                 span=proof_span.document_span,
                 text=proof_text,
                 config=config,
             )
         else:
-            proof_highlight_regions = []
+            proof_pdf_regions = []
             proof_line_regions = []
 
         statement["proof_source_offsets"] = _optional_offset_dict(
             proof_span.source_span
         )
-        statement["proof_document_offsets"] = _optional_offset_dict(
-            proof_span.document_span
+        statement["proof_markdown_start_offset"] = (
+            proof_span.document_span[0]
+            if proof_span.document_span is not None
+            else None
         )
-        statement["proof_highlight_regions"] = proof_highlight_regions
+        statement["proof_markdown_end_offset"] = (
+            proof_span.document_span[1]
+            if proof_span.document_span is not None
+            else None
+        )
+        statement["proof_pdf_regions"] = proof_pdf_regions
         statement["proof_line_regions"] = proof_line_regions
 
-        if highlight_regions or line_regions:
+        if pdf_regions or line_regions:
             highlighted_count += 1
 
     return highlighted_count

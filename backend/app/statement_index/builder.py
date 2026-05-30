@@ -175,19 +175,9 @@ def _build_statement_row_draft(
     ):
         return None
 
-    document_offsets = raw_statement.get("document_offsets")
-    proof_document_offsets = raw_statement.get("proof_document_offsets")
     statement_index = _int_or_none(raw_statement.get("index"))
-    markdown_start_offset = (
-        _int_or_none(raw_statement.get("markdown_start_offset"))
-        if "markdown_start_offset" in raw_statement
-        else _offset_value(document_offsets, "start")
-    )
-    markdown_end_offset = (
-        _int_or_none(raw_statement.get("markdown_end_offset"))
-        if "markdown_end_offset" in raw_statement
-        else _offset_value(document_offsets, "end")
-    )
+    markdown_start_offset = _int_or_none(raw_statement.get("markdown_start_offset"))
+    markdown_end_offset = _int_or_none(raw_statement.get("markdown_end_offset"))
     markdown_start_line, markdown_end_line = _span_line_numbers(
         line_starts=line_starts,
         start=markdown_start_offset,
@@ -199,11 +189,7 @@ def _build_statement_row_draft(
         markdown_end_line = _int_or_none(raw_statement.get("markdown_end_line"))
 
     pdf_regions = normalize_pdf_regions_for_app(
-        _list_of_dicts(
-            raw_statement.get("pdf_regions")
-            if "pdf_regions" in raw_statement
-            else raw_statement.get("highlight_regions")
-        )
+        _list_of_dicts(raw_statement.get("pdf_regions"))
     )
     line_regions = normalize_line_regions_for_app(
         _list_of_dicts(raw_statement.get("line_regions"))
@@ -211,15 +197,11 @@ def _build_statement_row_draft(
     page_indices = page_indices_from_app_regions(pdf_regions, line_regions)
     page_start_index, page_end_index = _page_bounds(page_indices)
 
-    proof_markdown_start_offset = (
-        _int_or_none(raw_statement.get("proof_markdown_start_offset"))
-        if "proof_markdown_start_offset" in raw_statement
-        else _offset_value(proof_document_offsets, "start")
+    proof_markdown_start_offset = _int_or_none(
+        raw_statement.get("proof_markdown_start_offset")
     )
-    proof_markdown_end_offset = (
-        _int_or_none(raw_statement.get("proof_markdown_end_offset"))
-        if "proof_markdown_end_offset" in raw_statement
-        else _offset_value(proof_document_offsets, "end")
+    proof_markdown_end_offset = _int_or_none(
+        raw_statement.get("proof_markdown_end_offset")
     )
     proof_markdown_start_line, proof_markdown_end_line = _span_line_numbers(
         line_starts=line_starts,
@@ -235,11 +217,7 @@ def _build_statement_row_draft(
             raw_statement.get("proof_markdown_end_line")
         )
     proof_pdf_regions = normalize_pdf_regions_for_app(
-        _list_of_dicts(
-            raw_statement.get("proof_pdf_regions")
-            if "proof_pdf_regions" in raw_statement
-            else raw_statement.get("proof_highlight_regions")
-        )
+        _list_of_dicts(raw_statement.get("proof_pdf_regions"))
     )
     proof_line_regions = normalize_line_regions_for_app(
         _list_of_dicts(raw_statement.get("proof_line_regions"))
@@ -307,12 +285,6 @@ def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def _offset_value(payload: Any, field_name: str) -> int | None:
-    if not isinstance(payload, dict):
-        return None
-    return _int_or_none(payload.get(field_name))
-
-
 def _line_starts(markdown_text: str) -> list[int]:
     return [0] + [match.end() for match in re.finditer(r"\n", markdown_text)]
 
@@ -345,8 +317,7 @@ def _statement_text(statement: dict[str, Any]) -> str:
     raw_statement = statement.get("statement")
     if isinstance(raw_statement, str):
         return raw_statement
-    content = statement.get("content")
-    return content if isinstance(content, str) else ""
+    return ""
 
 
 def _reference_pointer_indices(raw_references: Any) -> list[int]:
@@ -357,12 +328,6 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
         direct_index = _strict_int_or_none(reference)
         if direct_index is not None:
             indices.append(direct_index)
-            continue
-        if not isinstance(reference, dict):
-            continue
-        resolved_index = _strict_int_or_none(reference.get("resolved_index"))
-        if resolved_index is not None:
-            indices.append(resolved_index)
     return _dedupe_ints(indices)
 
 
