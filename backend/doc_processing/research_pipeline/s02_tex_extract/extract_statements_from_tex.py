@@ -9,24 +9,29 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from project_paths import DATA_ROOT
-from .latex_parser import (
+from doc_processing.latex_utils.references.bibliography import (
+    extract_bibliography_registry,
+)
+from doc_processing.latex_utils.references.policy import (
     ReferencePolicy,
-    _collect_blocked_spans,
-    _strip_internal_statement_fields,
-    build_global_label_index,
     build_reference_policy,
+)
+from doc_processing.latex_utils.statements.aliases import (
+    normalize_latex_structure_aliases,
+)
+from doc_processing.latex_utils.statements.discovery import (
+    discover_statement_environments,
+)
+from project_paths import DATA_ROOT
+from .latex_parser.cleanup import _strip_internal_statement_fields
+from .latex_parser.equation_candidates import extract_equation_candidates
+from .latex_parser.label_index import build_global_label_index
+from .latex_parser.non_math_labels import (
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
-    discover_statement_environments,
-    extract_bibliography_registry,
-    extract_equation_candidates,
-    extract_references_from_text,  # noqa: F401 - compatibility re-export for tests/scripts
-    link_references,
-    normalize_latex_structure_aliases,
-    normalize_shorthand_env_endings,  # noqa: F401 - compatibility re-export for tests/scripts
-    parse_statements,
 )
+from .latex_parser.reference_linking import link_references
+from .latex_parser.statement_extraction import _collect_blocked_spans, parse_statements
 from .source_archive_utils import (
     compile_aux_mappings,
     extract_source,

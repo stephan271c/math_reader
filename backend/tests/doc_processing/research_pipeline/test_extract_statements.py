@@ -1,28 +1,48 @@
 import unittest
+from importlib import import_module
 from pathlib import Path
 import tempfile
 
-from doc_processing.research_pipeline.s02_tex_extract.extract_statements_from_tex import (
-    ReferencePolicy,
-    _dedupe_statement_rows,
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.equation_candidates import (
+    extract_equation_candidates,
+)
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.label_index import (
     build_global_label_index,
+)
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.non_math_labels import (
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
-    discover_statement_environments,
-    extract_bibliography_registry,
-    extract_equation_candidates,
-    extract_references_from_text,
+)
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking import (
     link_references,
-    normalize_latex_structure_aliases,
-    normalize_shorthand_env_endings,
+)
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import (
     parse_statements,
+)
+from doc_processing.latex_utils.references.bibliography import (
+    extract_bibliography_registry,
+)
+from doc_processing.latex_utils.references.mentions import extract_references_from_text
+from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.latex_utils.statements.aliases import (
+    normalize_latex_structure_aliases,
 )
 from doc_processing.latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
 )
+from doc_processing.latex_utils.statements.discovery import (
+    discover_statement_environments,
+)
+from doc_processing.latex_utils.statements.shorthand import (
+    normalize_shorthand_env_endings,
+)
 from doc_processing.latex_utils.syntax.math_spans import collect_latex_math_spans
 
+
+_dedupe_statement_rows = import_module(
+    "doc_processing.research_pipeline.s02_tex_extract.extract_statements_from_tex"
+)._dedupe_statement_rows
 
 DATA_ROOT = Path(__file__).resolve().parents[3].parent / "data"
 

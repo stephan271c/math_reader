@@ -344,19 +344,29 @@ def test_latex_parser_root_import_does_not_load_implementation_modules() -> None
     assert "reference_linking False" in output
 
 
-def test_latex_parser_lazy_attribute_resolves_expected_object() -> None:
+def test_package_roots_do_not_expose_compatibility_symbols() -> None:
     output = run_probe(
         """
-        import doc_processing.research_pipeline.s02_tex_extract.latex_parser as latex_parser
+        from importlib import import_module
 
-        value = latex_parser.ReferencePolicy
+        latex_utils = import_module("doc_processing.latex_utils")
+        statement_verifier = import_module("doc_processing.statement_verifier")
+        latex_parser = import_module(
+            "doc_processing.research_pipeline.s02_tex_extract.latex_parser"
+        )
 
-        from doc_processing.latex_utils.references.policy import ReferencePolicy
-
-        print("same", value is ReferencePolicy)
-        print("module", value.__module__)
+        print("latex_utils_all", hasattr(latex_utils, "__all__"))
+        print("latex_utils_policy", hasattr(latex_utils, "ReferencePolicy"))
+        print("verifier_all", hasattr(statement_verifier, "__all__"))
+        print("verifier_entrypoint", hasattr(statement_verifier, "verify_paper"))
+        print("latex_parser_all", hasattr(latex_parser, "__all__"))
+        print("latex_parser_parse", hasattr(latex_parser, "parse_statements"))
         """
     )
 
-    assert "same True" in output
-    assert "module doc_processing.latex_utils.references.policy" in output
+    assert "latex_utils_all False" in output
+    assert "latex_utils_policy False" in output
+    assert "verifier_all False" in output
+    assert "verifier_entrypoint False" in output
+    assert "latex_parser_all False" in output
+    assert "latex_parser_parse False" in output
