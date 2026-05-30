@@ -30,17 +30,12 @@ def model_document_status(
     raw_status: str | None,
     *,
     has_ocr_markdown: bool = False,
-    legacy_has_ocr: bool | None = None,
 ) -> ModelDocumentStatus:
     if raw_status in _SIMPLIFIED_STATUSES:
         return cast(ModelDocumentStatus, raw_status)
     if raw_status == "indexed":
         return "fully_indexed"
-    if (
-        raw_status in _OCR_MARKDOWN_STATUSES
-        or has_ocr_markdown
-        or legacy_has_ocr is True
-    ):
+    if raw_status in _OCR_MARKDOWN_STATUSES or has_ocr_markdown:
         return "ocr_markdown_no_rag_chunks"
     return "no_ocr_markdown"
 

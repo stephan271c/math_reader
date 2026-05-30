@@ -49,6 +49,12 @@ from app.chat.agent.tool.read_file import (
 )
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.runtime import pdf_chat_agent_config
+from app.chat.agent.runtime_config import (
+    CHAT_THREAD_ID_METADATA_KEY,
+    CHAT_TURN_ID_METADATA_KEY,
+    PDF_CHAT_CHECKPOINT_NS,
+    PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+)
 from app.chat.agent.scope import extract_scope
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.tool.scope import (
@@ -220,7 +226,6 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                             "id": "doc-1",
                             "title": "Paper.pdf",
                             "status": "ocr_ready",
-                            "has_ocr": True,
                             "is_current": True,
                         }
                     ],
@@ -396,22 +401,19 @@ def test_model_document_status_maps_internal_document_state() -> None:
     ):
         assert model_document_status(raw_status) == "ocr_markdown_no_rag_chunks"
 
+    # DocumentStatus.indexed is still emitted by the current DB pipeline.
     assert model_document_status("indexed") == "fully_indexed"
     assert model_document_status("indexed", has_ocr_markdown=True) == "fully_indexed"
     assert (
         model_document_status("uploaded", has_ocr_markdown=True)
         == "ocr_markdown_no_rag_chunks"
     )
-    assert (
-        model_document_status("uploaded", legacy_has_ocr=True)
-        == "ocr_markdown_no_rag_chunks"
-    )
 
 
-def test_project_document_manifest_uses_legacy_has_ocr_without_hash() -> None:
+def test_project_document_manifest_uses_current_status_without_hash() -> None:
     document = ProjectDocumentSnapshot(
         id=str(uuid4()),
-        title="Legacy OCR Ready.pdf",
+        title="OCR Ready.pdf",
         status=DocumentStatus.ocr_ready.value,
         has_ocr=True,
         checksum_sha256=uuid4().hex,
@@ -719,45 +721,22 @@ def test_registered_tool_names_includes_middleware_tool_shapes() -> None:
     assert names == {"regular_tool", "flat_dict_tool", "openai_dict_tool"}
 
 
-async def test_pdf_chat_agent_config_ignores_legacy_unnamespaced_thread_state() -> None:
-    agent = create_pdf_chat_agent(
-        model=ScriptedToolChatModel(
-            responses=[
-                AIMessage(content="Legacy response."),
-                AIMessage(content="Fresh response."),
-            ]
-        ),
-        checkpointer=create_memory_checkpointer(),
-    )
-    thread_id = "thread-with-legacy-state"
-    context = _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
-
-    await agent.ainvoke(
-        {"messages": [HumanMessage(content="Legacy question")]},
-        config={"configurable": {"thread_id": thread_id}},
-        context=context,
-    )
-    legacy_state = await agent.aget_state({"configurable": {"thread_id": thread_id}})
-    assert [
-        message.content
-        for message in legacy_state.values["messages"]
-        if getattr(message, "type", None) in {"human", "ai"}
-    ] == ["Legacy question", "Legacy response."]
-
-    isolated_state = await agent.aget_state(pdf_chat_agent_config(thread_id))
-    assert not (isolated_state.values or {}).get("messages")
-
-    fresh = await agent.ainvoke(
-        {"messages": [HumanMessage(content="Fresh question")]},
-        config=pdf_chat_agent_config(thread_id),
-        context=context,
+def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
+    config = pdf_chat_agent_config(
+        "thread-id",
+        checkpoint_id="checkpoint-id",
+        turn_id="turn-id",
     )
 
-    assert [
-        message.content
-        for message in fresh["messages"]
-        if getattr(message, "type", None) in {"human", "ai"}
-    ] == ["Fresh question", "Fresh response."]
+    assert config["configurable"] == {
+        "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:thread-id",
+        "checkpoint_id": "checkpoint-id",
+    }
+    assert config["metadata"] == {
+        CHAT_THREAD_ID_METADATA_KEY: "thread-id",
+        PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
+        CHAT_TURN_ID_METADATA_KEY: "turn-id",
+    }
 
 
 def test_pdf_chat_tools_do_not_include_selection_inspection_tool() -> None:

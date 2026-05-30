@@ -9,7 +9,10 @@ from app.chat.agent.chat_model import EchoChatModel
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
-from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.agent.runtime_config import (
+    CHAT_TURN_ID_METADATA_KEY,
+    pdf_chat_agent_config,
+)
 from app.chat.agent.types import PdfChatContext
 
 
@@ -203,6 +206,38 @@ async def test_checkpoint_lookup_returns_none_without_turn_metadata() -> None:
         await history.checkpoint_before_turn(
             thread_id=thread_id,
             turn_id=uuid4(),
+        )
+        is None
+    )
+
+
+async def test_checkpoint_history_reads_only_current_namespaced_thread_state() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    thread_id = uuid4()
+    turn_id = uuid4()
+
+    agent = create_pdf_chat_agent(model=EchoChatModel(), checkpointer=checkpointer)
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Unnamespaced question", id=str(uuid4()))]},
+        config={
+            "configurable": {"thread_id": str(thread_id)},
+            "metadata": {CHAT_TURN_ID_METADATA_KEY: str(turn_id)},
+        },
+        context=_chat_context(),
+    )
+
+    assert (
+        await history.checkpoint_after_human_turn(
+            thread_id=thread_id,
+            turn_id=turn_id,
+        )
+        is None
+    )
+    assert (
+        await history.checkpoint_before_turn(
+            thread_id=thread_id,
+            turn_id=turn_id,
         )
         is None
     )

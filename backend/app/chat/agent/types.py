@@ -61,7 +61,6 @@ class ProjectDocumentSnapshotContext(TypedDict):
     id: str
     title: str
     status: str
-    has_ocr: bool
     checksum_sha256: str | None
     source_pdf_sha256: str | None
     ocr_markdown_sha256: str | None

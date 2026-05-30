@@ -124,14 +124,12 @@ def test_generated_context_record_reads_project_document_event() -> None:
             "project_document": {
                 "id": document_id,
                 "title": "Paper.pdf",
-                "status": "ocr_ready",
-                "has_ocr": True,
+                "status": "uploaded",
             },
             "project_document_snapshot": {
                 "id": document_id,
                 "title": "Paper.pdf",
-                "status": "ocr_ready",
-                "has_ocr": True,
+                "status": "uploaded",
                 "checksum_sha256": None,
                 "source_pdf_sha256": None,
                 "ocr_markdown_sha256": "ocr",
@@ -151,3 +149,4 @@ def test_generated_context_record_reads_project_document_event() -> None:
     assert event["item"]["id"] == document_id
     assert event["item"]["status"] == "ocr_markdown_no_rag_chunks"
     assert event["snapshot"]["ocr_markdown_sha256"] == "ocr"
+    assert "has_ocr" not in event["snapshot"]

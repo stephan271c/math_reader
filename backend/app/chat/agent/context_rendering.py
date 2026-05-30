@@ -212,10 +212,8 @@ def _clean_text(value: str | None) -> str | None:
 def _model_status_for_context_item(item: ProjectDocumentContextItem) -> str:
     raw_item = cast(dict[str, Any], item)
     raw_status = raw_item.get("status")
-    legacy_has_ocr = raw_item.get("has_ocr")
     return model_document_status(
         raw_status if isinstance(raw_status, str) else None,
-        legacy_has_ocr=legacy_has_ocr if isinstance(legacy_has_ocr, bool) else None,
     )
 
 
@@ -230,7 +228,6 @@ def build_project_document_context_item(
         "status": model_document_status(
             document.status,
             has_ocr_markdown=bool(document.ocr_markdown_sha256),
-            legacy_has_ocr=document.has_ocr,
         ),
         "is_current": bool(current_document_id and document.id == current_document_id),
     }

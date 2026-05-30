@@ -34,12 +34,11 @@ class ProjectDocumentSnapshot:
     ocr_markdown_sha256: str | None
     ocr_blocks_sha256: str | None
 
-    def as_metadata(self) -> dict[str, str | bool | None]:
+    def as_metadata(self) -> dict[str, str | None]:
         return {
             "id": self.id,
             "title": self.title,
             "status": self.status,
-            "has_ocr": self.has_ocr,
             "checksum_sha256": self.checksum_sha256,
             "source_pdf_sha256": self.source_pdf_sha256,
             "ocr_markdown_sha256": self.ocr_markdown_sha256,

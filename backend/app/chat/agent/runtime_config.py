@@ -17,8 +17,6 @@ def pdf_chat_agent_config(
     checkpoint_id: str | None = None,
     turn_id: str | None = None,
 ) -> RunnableConfig:
-    # Prefix thread_id so LangChain checkpoint memory ignores old unnamespaced
-    # state from the previous agent implementation.
     configurable: dict[str, Any] = {
         "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
     }

@@ -459,7 +459,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert baseline["projectDocumentSnapshots"][0]["id"] == str(document_id)
     assert baseline["projectDocumentSnapshots"][0]["title"] == "Scoped document"
     assert baseline["projectDocumentSnapshots"][0]["status"] == "uploaded"
-    assert baseline["projectDocumentSnapshots"][0]["has_ocr"] is False
+    assert "has_ocr" not in baseline["projectDocumentSnapshots"][0]
     assert [(message.role, message.content) for message in messages] == [
         (
             ChatMessageRole.context,
@@ -799,7 +799,7 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     assert snapshots[0]["id"] == str(document_id)
     assert snapshots[0]["title"] == "Scoped document"
     assert snapshots[0]["status"] == "uploaded"
-    assert snapshots[0]["has_ocr"] is False
+    assert "has_ocr" not in snapshots[0]
     assert isinstance(snapshots[0]["checksum_sha256"], str)
     assert snapshots[0]["source_pdf_sha256"] is None
     assert snapshots[0]["ocr_markdown_sha256"] is None
@@ -1361,7 +1361,8 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     assert first_snapshot["id"] == str(document_id)
     assert second_snapshot["id"] == str(document_id)
     assert first_snapshot["status"] == second_snapshot["status"] == "ocr_ready"
-    assert first_snapshot["has_ocr"] is second_snapshot["has_ocr"] is True
+    assert "has_ocr" not in first_snapshot
+    assert "has_ocr" not in second_snapshot
     assert (
         first_snapshot["ocr_markdown_sha256"] != second_snapshot["ocr_markdown_sha256"]
     )
@@ -1402,7 +1403,6 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
                     "id": str(document_id),
                     "title": "Scoped document with OCR",
                     "status": "ocr_ready",
-                    "has_ocr": True,
                     "is_current": False,
                 },
             },
@@ -1440,7 +1440,6 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
                     "id": str(document_id),
                     "title": "Scoped document",
                     "status": "uploaded",
-                    "has_ocr": False,
                     "is_current": False,
                 }
             ],
@@ -1718,14 +1717,12 @@ async def test_prepare_rerun_replays_projected_project_document_context(
                     "project_document": {
                         "id": document_id,
                         "title": "Added.pdf",
-                        "status": "ocr_ready",
-                        "has_ocr": True,
+                        "status": "uploaded",
                     },
                     "project_document_snapshot": {
                         "id": document_id,
                         "title": "Added.pdf",
-                        "status": "ocr_ready",
-                        "has_ocr": True,
+                        "status": "uploaded",
                         "checksum_sha256": None,
                         "source_pdf_sha256": None,
                         "ocr_markdown_sha256": "ocr",
@@ -1757,6 +1754,10 @@ async def test_prepare_rerun_replays_projected_project_document_context(
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<project_document_added>" in prepared.agent_input["messages"][0].content
     assert document_id in prepared.agent_input["messages"][0].content
+    assert (
+        'status="ocr_markdown_no_rag_chunks"'
+        in prepared.agent_input["messages"][0].content
+    )
 
 
 async def test_prepare_rerun_rejects_missing_checkpoint_history(

@@ -7,7 +7,6 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.context_rendering import build_project_document_context_item
-from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.types import (
     PdfChatContextBaseline,
     ProjectDocumentContextEvent,
@@ -145,9 +144,6 @@ def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
         candidate = value.get(key)
         if isinstance(candidate, str):
             snapshot[key] = candidate
-    has_ocr = value.get("has_ocr")
-    if isinstance(has_ocr, bool):
-        snapshot["has_ocr"] = has_ocr
     for key in (
         "checksum_sha256",
         "source_pdf_sha256",
@@ -158,22 +154,6 @@ def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
         if isinstance(candidate, str) or candidate is None:
             snapshot[key] = candidate
     return snapshot
-
-
-def _coerce_project_document_context_item(value: object) -> dict[str, Any] | None:
-    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
-        return None
-    item: dict[str, Any] = {"id": value["id"]}
-    title = value.get("title")
-    if isinstance(title, str):
-        item["title"] = title
-    status = value.get("status")
-    has_ocr = value.get("has_ocr")
-    item["status"] = model_document_status(
-        status if isinstance(status, str) else None,
-        legacy_has_ocr=has_ocr if isinstance(has_ocr, bool) else None,
-    )
-    return item
 
 
 def _project_document_snapshot_changed(

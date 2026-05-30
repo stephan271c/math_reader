@@ -131,10 +131,11 @@ class GeneratedContextRecord:
             "project_document_changed",
         }:
             return None
-        item = _coerce_project_document_context_item(
-            self.payload.get("project_document")
-        )
         snapshot = self.project_document_snapshot()
+        item = _coerce_project_document_context_item(
+            self.payload.get("project_document"),
+            snapshot=snapshot,
+        )
         if item is None or snapshot is None:
             return None
         return {
@@ -181,9 +182,6 @@ def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
         candidate = value.get(key)
         if isinstance(candidate, str):
             snapshot[key] = candidate
-    has_ocr = value.get("has_ocr")
-    if isinstance(has_ocr, bool):
-        snapshot["has_ocr"] = has_ocr
     for key in (
         "checksum_sha256",
         "source_pdf_sha256",
@@ -196,7 +194,11 @@ def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
     return snapshot
 
 
-def _coerce_project_document_context_item(value: object) -> dict[str, Any] | None:
+def _coerce_project_document_context_item(
+    value: object,
+    *,
+    snapshot: dict[str, Any] | None,
+) -> dict[str, Any] | None:
     if not isinstance(value, dict) or not isinstance(value.get("id"), str):
         return None
     item: dict[str, Any] = {"id": value["id"]}
@@ -204,9 +206,10 @@ def _coerce_project_document_context_item(value: object) -> dict[str, Any] | Non
     if isinstance(title, str):
         item["title"] = title
     status = value.get("status")
-    has_ocr = value.get("has_ocr")
     item["status"] = model_document_status(
         status if isinstance(status, str) else None,
-        legacy_has_ocr=has_ocr if isinstance(has_ocr, bool) else None,
+        has_ocr_markdown=bool(
+            snapshot and isinstance(snapshot.get("ocr_markdown_sha256"), str)
+        ),
     )
     return item
