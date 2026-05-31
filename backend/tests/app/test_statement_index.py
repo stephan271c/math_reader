@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -18,11 +16,6 @@ from app.statement_index.sanitization import sanitize_resolved_statements_for_ap
 from app.statement_index.service import StatementIndexService
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
-
-
-def _canonical_json_sha256(payload: Any) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _context_statement(**overrides: Any) -> SimpleNamespace:
@@ -885,7 +878,7 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         "summary": {"note": "bad\x00char", "programmatic_reference_total": 1},
     }
     sanitized_payload = sanitize_resolved_statements_for_app(payload)
-    expected_hash = _canonical_json_sha256(sanitized_payload)
+    expected_hash = "05f5e1b63da38c2373a946a341338424aedf7b3623b5b0a562ae28843ed1b61b"
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(

@@ -200,34 +200,85 @@ def test_pipeline_tasks_use_dedicated_time_limits() -> None:
     assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
 
 
-def test_process_document_statements_task_uses_task_scoped_session_factory(
+def test_process_document_statements_task_delegates_to_scoped_runner(
     monkeypatch,
 ) -> None:
-    captured: dict[str, object] = {"factories": [], "exits": 0}
-    factories = iter(["factory-a", "factory-b"])
+    captured: dict[str, object] = {}
+
+    async def fake_run_document_statements_task(
+        document_id: str,
+        extraction_config: dict[str, object] | None = None,
+        force_refresh: bool = False,
+    ) -> None:
+        captured["document_id"] = document_id
+        captured["extraction_config"] = extraction_config
+        captured["force_refresh"] = force_refresh
+
+    monkeypatch.setattr(
+        ingestion_tasks,
+        "_run_document_statements_task",
+        fake_run_document_statements_task,
+    )
+
+    extraction_config = {"api_key": "key"}
+
+    process_document_statements_task.run("doc-id", extraction_config, True)
+
+    assert captured["document_id"] == "doc-id"
+    assert captured["extraction_config"] is extraction_config
+    assert captured["force_refresh"] is True
+
+
+def test_process_document_rag_task_delegates_to_scoped_runner(
+    monkeypatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_run_document_rag_task(document_id: str) -> None:
+        captured["document_id"] = document_id
+
+    monkeypatch.setattr(
+        rag_tasks,
+        "_run_document_rag_task",
+        fake_run_document_rag_task,
+    )
+
+    process_document_rag_task.run("doc-id")
+
+    assert captured == {"document_id": "doc-id"}
+
+
+async def test_run_document_statements_task_uses_task_scoped_session_factory(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    captured: dict[str, object] = {"entries": 0, "exits": 0}
 
     @asynccontextmanager
     async def fake_context():
-        factory = next(factories)
-        captured["factories"].append(factory)
+        captured["entries"] += 1
         try:
-            yield factory
+            yield session_factory
         finally:
             captured["exits"] += 1
 
     class _FakeService:
         def __init__(self, session_factory_arg) -> None:
             captured["service_factory"] = session_factory_arg
+            self.session_factory = session_factory_arg
 
         async def run_statement_extraction(
             self, *, document_id: UUID, config, extraction_payloads=None
         ):
             captured["document_id"] = document_id
             captured["config_model"] = config.extraction.model
-
-    async def fake_update_document_status(session_factory_arg, document_id, status):
-        captured["last_status_factory"] = session_factory_arg
-        captured["last_status"] = status
+            async with self.session_factory() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                captured["status_when_service_called"] = document.status
+            return {"resolved_statements": {"statements": [], "summary": {}}}
 
     def fail_get_session_factory():
         raise AssertionError("global factory was reused")
@@ -238,12 +289,12 @@ def test_process_document_statements_task_uses_task_scoped_session_factory(
     monkeypatch.setattr(
         "app.ingestion.tasks.get_session_factory", fail_get_session_factory
     )
-    monkeypatch.setattr(
-        "app.ingestion.tasks.update_document_status", fake_update_document_status
-    )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_rag", lambda document_id: None
+        "app.ingestion.tasks.enqueue_document_rag",
+        lambda queued_document_id: captured.update(
+            {"queued_document_id": queued_document_id}
+        ),
     )
 
     extraction_config = {
@@ -253,62 +304,77 @@ def test_process_document_statements_task_uses_task_scoped_session_factory(
         "base_url": "https://openrouter.ai/api/v1",
         "chunk_limit": 10000,
     }
-    first_document_id = uuid4()
-    second_document_id = uuid4()
 
-    process_document_statements_task.run(str(first_document_id), extraction_config)
-    process_document_statements_task.run(str(second_document_id), extraction_config)
+    await ingestion_tasks._run_document_statements_task(
+        str(document_id), extraction_config
+    )
 
-    assert captured["factories"] == ["factory-a", "factory-b"]
-    assert captured["exits"] == 2
-    assert captured["last_status_factory"] == "factory-b"
-    assert captured["last_status"] == DocumentStatus.statements_pending
-    assert captured["service_factory"] == "factory-b"
-    assert captured["document_id"] == second_document_id
+    assert captured["entries"] == 1
+    assert captured["exits"] == 1
+    assert captured["service_factory"] is session_factory
+    assert captured["document_id"] == document_id
     assert captured["config_model"] == "openrouter/owl-alpha"
+    assert captured["status_when_service_called"] == DocumentStatus.statements_pending
+    assert captured["queued_document_id"] == document_id
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statements_pending
 
 
-def test_process_document_rag_task_uses_task_scoped_session_factory(
+async def test_run_document_rag_task_uses_task_scoped_session_factory(
+    session_factory,
     monkeypatch,
 ) -> None:
-    captured: dict[str, object] = {}
+    document_id = uuid4()
+    await _seed_document(
+        session_factory, document_id, status=DocumentStatus.statements_ready
+    )
+    captured: dict[str, object] = {"entries": 0, "exits": 0}
 
     @asynccontextmanager
     async def fake_context():
-        yield "rag-factory"
+        captured["entries"] += 1
+        try:
+            yield session_factory
+        finally:
+            captured["exits"] += 1
 
     class _FakeService:
         def __init__(self, session_factory_arg) -> None:
             captured["service_factory"] = session_factory_arg
+            self.session_factory = session_factory_arg
 
         async def run_rag_chunking(self, *, document_id: UUID, config):
             captured["document_id"] = document_id
             captured["config_type"] = type(config).__name__
-
-    async def fake_update_document_status(session_factory_arg, document_id, status):
-        captured["status_factory"] = session_factory_arg
-        captured["status"] = status
+            async with self.session_factory() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                captured["status_when_service_called"] = document.status
+            return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
 
     def fail_get_session_factory():
         raise AssertionError("global factory was reused")
 
     monkeypatch.setattr("app.rag.tasks.task_session_factory_context", fake_context)
     monkeypatch.setattr("app.rag.tasks.get_session_factory", fail_get_session_factory)
-    monkeypatch.setattr(
-        "app.rag.tasks.update_document_status", fake_update_document_status
-    )
     monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
 
-    document_id = uuid4()
-    process_document_rag_task.run(str(document_id))
+    await rag_tasks._run_document_rag_task(str(document_id))
 
-    assert captured == {
-        "status_factory": "rag-factory",
-        "status": DocumentStatus.indexing_pending,
-        "service_factory": "rag-factory",
-        "document_id": document_id,
-        "config_type": "RAGChunkingConfig",
-    }
+    assert captured["entries"] == 1
+    assert captured["exits"] == 1
+    assert captured["service_factory"] is session_factory
+    assert captured["document_id"] == document_id
+    assert captured["config_type"] == "RAGChunkingConfig"
+    assert captured["status_when_service_called"] == DocumentStatus.indexing_pending
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.indexing_pending
 
 
 async def test_process_document_statements_task_delegates_config_and_enqueues_rag(

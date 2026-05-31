@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
-from typing import Any
 from uuid import uuid4
 
 import pymupdf
@@ -28,11 +25,6 @@ from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
-
-
-def _canonical_json_sha256(payload: Any) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 async def _seed_document(
@@ -209,21 +201,9 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
             )
         )
         assert statement_row is not None
-        expected_sanitized_payload = {
-            "statements": [
-                {
-                    "index": 0,
-                    "type": "Theorem",
-                    "author_label": "1",
-                    "statement": "Statement text.",
-                    "references": [],
-                    "used_by": [],
-                }
-            ],
-            "summary": {"note": "badchar"},
-        }
-        assert statement_row.source_resolved_statements_sha256 == (
-            _canonical_json_sha256(expected_sanitized_payload)
+        assert (
+            statement_row.source_resolved_statements_sha256
+            == "04a82e1d79077e8eea5e32cd143097bd0c13fe6840dea930b3815a8d4113de35"
         )
 
 
@@ -571,7 +551,8 @@ async def test_document_pipeline_service_stores_rag_chunks(
         config=RAGChunkingConfig(model="test-model", max_chars=120, min_chunk_chars=20),
     )
 
-    assert result["chunk_count"] >= 1
+    assert result["chunk_count"] == 2
+    assert result["rag_manifest"]["chunk_count"] == 2
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -581,22 +562,83 @@ async def test_document_pipeline_service_stores_rag_chunks(
         chunk_rows = list(
             (
                 await session.scalars(
-                    select(DocumentChunk).where(
-                        DocumentChunk.document_id == document_id
-                    )
+                    select(DocumentChunk)
+                    .where(DocumentChunk.document_id == document_id)
+                    .order_by(DocumentChunk.chunk_id)
                 )
             ).all()
         )
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.indexed
-        assert artifact.rag_manifest_json is not None
-        assert artifact.rag_manifest_json["chunk_count"] == len(chunk_rows)
-        assert chunk_rows
-        assert any(row.pdf_regions_json for row in chunk_rows)
-        assert any(row.line_regions_json for row in chunk_rows)
-        assert all(row.chunker_config_json for row in chunk_rows)
-        assert all(row.search_text for row in chunk_rows)
+        expected_chunker_config = {
+            "model": "test-model",
+            "max_chars": 120,
+            "min_chunk_chars": 20,
+        }
+        expected_manifest = {
+            "document_id": str(document_id),
+            "chunker_version": "1",
+            "chunker_config": expected_chunker_config,
+            "model": "test-model",
+            "chunk_count": 2,
+            "oversized_chunk_count": 0,
+            "source_hashes": {
+                "ocr_markdown_sha256": None,
+                "ocr_blocks_sha256": None,
+                "source_pdf_sha256": None,
+            },
+        }
+        assert artifact.rag_manifest_json == expected_manifest
+        assert [row.chunk_id for row in chunk_rows] == ["chunk_001", "chunk_002"]
+        assert [row.text for row in chunk_rows] == [
+            "# Section\n\nIntroductory text before the theorem statement.",
+            (
+                "Theorem 1. For every epsilon there exists delta.\n\n"
+                "Closing paragraph after the theorem statement."
+            ),
+        ]
+        assert [row.search_text for row in chunk_rows] == [
+            "section introductory text before the theorem statement",
+            (
+                "theorem 1 for every epsilon there exists delta closing paragraph "
+                "after the theorem statement"
+            ),
+        ]
+        assert [row.chunker_version for row in chunk_rows] == ["1", "1"]
+        assert [row.chunker_config_json for row in chunk_rows] == [
+            expected_chunker_config,
+            expected_chunker_config,
+        ]
+
+        intro_chunk, statement_chunk = chunk_rows
+        assert intro_chunk.statement_indices_json == []
+        assert intro_chunk.pdf_regions_json == []
+        assert intro_chunk.line_regions_json == []
+
+        bbox = [float(value) for value in statement_line["bbox_2d"]]
+        expected_pdf_region = {
+            "page_index": 0,
+            "bbox_2d": bbox,
+        }
+        expected_line_region = {
+            "page_index": 0,
+            "bbox_2d": bbox,
+            "block_index": 0,
+            "line_index": 0,
+            "global_line_index": 0,
+        }
+        assert statement_chunk.statement_indices_json == [3]
+        assert statement_chunk.markdown_start_line == 5
+        assert statement_chunk.markdown_end_line == 7
+        assert statement_chunk.markdown_start_offset == 60
+        assert statement_chunk.markdown_end_offset == 156
+        assert statement_chunk.source_offsets == {"start": 60, "end": 156}
+        assert statement_chunk.page_indices_json == [0]
+        assert statement_chunk.page_start_index == 0
+        assert statement_chunk.page_end_index == 0
+        assert statement_chunk.pdf_regions_json == [expected_pdf_region]
+        assert statement_chunk.line_regions_json == [expected_line_region]
 
 
 async def test_rag_chunking_fails_without_statement_rows(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 import warnings
 from types import SimpleNamespace
@@ -3023,13 +3024,53 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
     tool_messages = [
         message for message in result["messages"] if isinstance(message, ToolMessage)
     ]
-    assert len(tool_messages) >= 2
-    assert (
-        "00002 | This theorem statement is stored for retrieval."
-        in tool_messages[-1].content
-    )
+    assert len(tool_messages) == 2
+    assert [(message.name, message.tool_call_id) for message in tool_messages] == [
+        ("retrieve_project_context", "call-retrieve"),
+        ("read_file", "call-read-file"),
+    ]
+
+    retrieval_results = json.loads(tool_messages[0].content)
+    assert retrieval_results == [
+        {
+            "document_id": document["id"],
+            "document_title": "paper",
+            "chunk_id": "chunk-1",
+            "citation_id": f"{document['id']}:chunk:chunk-1",
+            "score": 0.03278688524590164,
+            "text": "This theorem statement is stored for retrieval.",
+            "markdown_location": {
+                "start_line": 1,
+                "end_line": 2,
+                "start_offset": 0,
+                "end_offset": 41,
+            },
+            "statements": [],
+        }
+    ]
+    assert json.loads(tool_messages[1].content) == {
+        "document_id": document["id"],
+        "title": "paper",
+        "content_type": "ocr_markdown",
+        "line_numbering": "1-indexed",
+        "offset": 1,
+        "limit": 2,
+        "total_lines": 2,
+        "start_line": 1,
+        "end_line": 2,
+        "has_more": False,
+        "next_offset": None,
+        "truncated_by": None,
+        "text": (
+            "00001 | Selected text appears in markdown.\n"
+            "00002 | This theorem statement is stored for retrieval."
+        ),
+    }
     assert isinstance(result["messages"][-1], AIMessage)
-    assert "ocr lines" in result["messages"][-1].content.lower()
+    assert (
+        result["messages"][-1].content
+        == "The theorem statement is confirmed by retrieval and OCR lines."
+    )
 
 
 async def test_agent_uses_selection_prompt_context_and_persists_messages(
