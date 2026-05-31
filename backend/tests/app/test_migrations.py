@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 from uuid import uuid4
 
 from alembic import command
@@ -9,6 +12,89 @@ import sqlalchemy as sa
 from sqlalchemy import create_engine, inspect, select
 
 from app.core.config import get_settings
+
+
+def _load_migration_module(filename: str) -> ModuleType:
+    path = Path("alembic/versions") / filename
+    spec = importlib.util.spec_from_file_location(f"test_migration_{path.stem}", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _compact_sql(sql: object) -> str:
+    return " ".join(str(sql).split())
+
+
+class _EmptyResult:
+    def all(self) -> list[Any]:
+        return []
+
+
+class _PostgresBind:
+    def __init__(self, operations: list[tuple[str, Any]]) -> None:
+        self.dialect = type("Dialect", (), {"name": "postgresql"})()
+        self._operations = operations
+
+    def execute(self, statement: Any) -> _EmptyResult:
+        self._operations.append(("bind_execute", statement))
+        return _EmptyResult()
+
+
+class _AutocommitBlock:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+
+class _MigrationContext:
+    def autocommit_block(self) -> _AutocommitBlock:
+        return _AutocommitBlock()
+
+
+class _BatchRecorder:
+    def __init__(self, operations: list[tuple[str, Any]], table_name: str) -> None:
+        self._operations = operations
+        self._table_name = table_name
+
+    def __enter__(self) -> "_BatchRecorder":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    def add_column(self, column: sa.Column[Any]) -> None:
+        self._operations.append(("batch_add_column", self._table_name, column))
+
+    def alter_column(self, column_name: str, **kwargs: Any) -> None:
+        self._operations.append(
+            ("batch_alter_column", self._table_name, column_name, kwargs)
+        )
+
+    def drop_column(self, column_name: str) -> None:
+        self._operations.append(("batch_drop_column", self._table_name, column_name))
+
+
+class _AlembicOpRecorder:
+    def __init__(self) -> None:
+        self.operations: list[tuple[str, Any]] = []
+        self.bind = _PostgresBind(self.operations)
+
+    def get_bind(self) -> _PostgresBind:
+        return self.bind
+
+    def get_context(self) -> _MigrationContext:
+        return _MigrationContext()
+
+    def execute(self, statement: Any) -> None:
+        self.operations.append(("execute", statement))
+
+    def batch_alter_table(self, table_name: str) -> _BatchRecorder:
+        return _BatchRecorder(self.operations, table_name)
 
 
 def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) -> None:
@@ -230,15 +316,33 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
 
 
 def test_hnsw_inner_product_migration_uses_pgvector_ip_ops() -> None:
-    migration = Path("alembic/versions/0006_add_hnsw_inner_product_index.py").read_text(
-        encoding="utf-8"
-    )
+    migration = _load_migration_module("0006_add_hnsw_inner_product_index.py")
+    recorder = _AlembicOpRecorder()
+    migration.op = recorder
 
-    assert "USING hnsw" in migration
-    assert "embedding vector_ip_ops" in migration
-    assert "CREATE INDEX CONCURRENTLY" in migration
-    assert "ix_document_chunks_embedding_hnsw_ip" in migration
-    assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+    migration.upgrade()
+
+    assert len(recorder.operations) == 1
+    assert recorder.operations[0][0] == "execute"
+    create_sql = _compact_sql(recorder.operations[0][1])
+    assert (
+        "CREATE INDEX CONCURRENTLY ix_document_chunks_embedding_hnsw_ip" in create_sql
+    )
+    assert "ON document_chunks" in create_sql
+    assert "USING hnsw (embedding vector_ip_ops)" in create_sql
+    assert "WHERE embedding IS NOT NULL" in create_sql
+
+    downgrade_recorder = _AlembicOpRecorder()
+    migration.op = downgrade_recorder
+
+    migration.downgrade()
+
+    assert downgrade_recorder.operations == [
+        (
+            "execute",
+            "DROP INDEX CONCURRENTLY IF EXISTS ix_document_chunks_embedding_hnsw_ip",
+        )
+    ]
 
 
 def test_drop_artifact_resolved_statements_migration_backfills_statement_rows(
@@ -738,45 +842,168 @@ def test_generated_context_metadata_migration_backfills_human_message_fk(
     assert orphan_context.context_human_message_id is None
 
 
-def test_artifact_source_hash_migration_clears_legacy_alignment_caches() -> None:
-    migration = Path("alembic/versions/0014_add_artifact_source_hashes.py").read_text(
-        encoding="utf-8"
-    )
+def test_artifact_source_hash_migration_clears_legacy_alignment_caches(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "legacy-alignment-caches.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
 
-    assert "DELETE FROM document_alignment_pages" in migration
-    assert "selection_alignment_json = NULL" in migration
+    config = Config("alembic.ini")
+    command.upgrade(config, "0013_add_document_alignment_pages")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4()
+    documents = sa.table(
+        "documents",
+        sa.column("id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("original_filename", sa.String()),
+        sa.column("content_type", sa.String()),
+        sa.column("file_size", sa.Integer()),
+        sa.column("checksum_sha256", sa.String()),
+        sa.column("status", sa.String()),
+    )
+    artifacts = sa.table(
+        "document_artifacts",
+        sa.column("document_id", sa.Uuid()),
+        sa.column("selection_alignment_json", sa.JSON()),
+    )
+    alignment_pages = sa.table(
+        "document_alignment_pages",
+        sa.column("document_id", sa.Uuid()),
+        sa.column("page_index", sa.Integer()),
+        sa.column("alignment_version", sa.Integer()),
+        sa.column("alignment_json", sa.JSON()),
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            documents.insert().values(
+                id=document_id,
+                title="Legacy",
+                original_filename="legacy.pdf",
+                content_type="application/pdf",
+                file_size=1,
+                checksum_sha256="a" * 64,
+                status="aligned",
+            )
+        )
+        connection.execute(
+            artifacts.insert().values(
+                document_id=document_id,
+                selection_alignment_json={"legacy": "cache"},
+            )
+        )
+        connection.execute(
+            alignment_pages.insert().values(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=1,
+                alignment_json={"legacy": "page-cache"},
+            )
+        )
+
+    command.upgrade(config, "0014_add_artifact_source_hashes")
+
+    with engine.connect() as connection:
+        alignment_count = connection.execute(
+            select(sa.func.count()).select_from(alignment_pages)
+        ).scalar_one()
+        artifact = connection.execute(select(artifacts)).one()
+
+    assert alignment_count == 0
+    assert artifact.selection_alignment_json is None
 
 
 def test_document_chunks_text_search_migration_uses_simple_gin_index() -> None:
-    migration = Path(
-        "alembic/versions/0007_add_document_chunks_text_search_index.py"
-    ).read_text(encoding="utf-8")
+    migration = _load_migration_module("0007_add_document_chunks_text_search_index.py")
+    recorder = _AlembicOpRecorder()
+    migration.op = recorder
 
-    assert "USING gin" in migration
-    assert "to_tsvector('simple', text)" in migration
-    assert "CREATE INDEX CONCURRENTLY" in migration
-    assert "ix_document_chunks_text_search_gin" in migration
-    assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
+    migration.upgrade()
+
+    assert len(recorder.operations) == 1
+    assert recorder.operations[0][0] == "execute"
+    create_sql = _compact_sql(recorder.operations[0][1])
+    assert "CREATE INDEX CONCURRENTLY ix_document_chunks_text_search_gin" in create_sql
+    assert "ON document_chunks" in create_sql
+    assert "USING gin (to_tsvector('simple', text))" in create_sql
+
+    downgrade_recorder = _AlembicOpRecorder()
+    migration.op = downgrade_recorder
+
+    migration.downgrade()
+
+    assert downgrade_recorder.operations == [
+        (
+            "execute",
+            "DROP INDEX CONCURRENTLY IF EXISTS ix_document_chunks_text_search_gin",
+        )
+    ]
 
 
 def test_document_chunks_search_text_migration_replaces_raw_text_gin_index() -> None:
-    migration = Path(
-        "alembic/versions/0029_add_document_chunk_search_text.py"
-    ).read_text(encoding="utf-8")
+    migration = _load_migration_module("0029_add_document_chunk_search_text.py")
+    recorder = _AlembicOpRecorder()
+    migration.op = recorder
 
-    assert "search_text" in migration
-    assert "normalize_search_text" in migration
-    assert "from doc_processing" not in migration
-    assert "BACKFILL_BATCH_SIZE" in migration
-    assert 'alter_column("search_text", nullable=False)' in migration
-    assert "USING gin" in migration
-    assert "to_tsvector('simple', search_text)" in migration
-    assert "coalesce(search_text, text)" not in migration
-    assert "CREATE INDEX CONCURRENTLY" in migration
-    assert "DROP INDEX CONCURRENTLY IF EXISTS" in migration
-    assert "ix_document_chunks_search_text_gin" in migration
-    assert "ix_document_chunks_text_search_gin" in migration
-    assert "to_tsvector('simple', text)" in migration
+    migration.upgrade()
+
+    assert [operation[0] for operation in recorder.operations] == [
+        "batch_add_column",
+        "bind_execute",
+        "batch_alter_column",
+        "execute",
+        "execute",
+    ]
+    add_column_operation = recorder.operations[0]
+    assert add_column_operation[1] == "document_chunks"
+    added_column = add_column_operation[2]
+    assert added_column.name == "search_text"
+    assert added_column.nullable is True
+
+    alter_operation = recorder.operations[2]
+    assert alter_operation == (
+        "batch_alter_column",
+        "document_chunks",
+        "search_text",
+        {"nullable": False},
+    )
+
+    create_sql = _compact_sql(recorder.operations[3][1])
+    drop_sql = _compact_sql(recorder.operations[4][1])
+    assert "CREATE INDEX CONCURRENTLY ix_document_chunks_search_text_gin" in create_sql
+    assert "USING gin (to_tsvector('simple', search_text))" in create_sql
+    assert "coalesce(search_text, text)" not in create_sql
+    assert drop_sql == (
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_document_chunks_text_search_gin"
+    )
+
+    downgrade_recorder = _AlembicOpRecorder()
+    migration.op = downgrade_recorder
+
+    migration.downgrade()
+
+    assert [operation[0] for operation in downgrade_recorder.operations] == [
+        "execute",
+        "execute",
+        "batch_drop_column",
+    ]
+    recreate_sql = _compact_sql(downgrade_recorder.operations[0][1])
+    drop_new_sql = _compact_sql(downgrade_recorder.operations[1][1])
+    assert (
+        "CREATE INDEX CONCURRENTLY ix_document_chunks_text_search_gin" in recreate_sql
+    )
+    assert "USING gin (to_tsvector('simple', text))" in recreate_sql
+    assert drop_new_sql == (
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_document_chunks_search_text_gin"
+    )
+    assert downgrade_recorder.operations[2] == (
+        "batch_drop_column",
+        "document_chunks",
+        "search_text",
+    )
 
 
 def test_document_chunks_search_text_migration_backfills_existing_chunks(

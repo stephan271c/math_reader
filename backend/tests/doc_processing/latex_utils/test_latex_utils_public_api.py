@@ -23,6 +23,27 @@ def test_canonical_modules_expose_supported_latex_helper_names() -> None:
     assert LABEL_RE.__class__.__name__ == "Pattern"
 
 
+def test_canonical_modules_execute_supported_latex_helpers() -> None:
+    assert (
+        normalization.normalize_reference_label_canonical("  (Thm:Main.(a))  ")
+        == "thm:main"
+    )
+    assert parsing.parse_equation_labels(
+        "Eq. (1.2), (1.3)",
+        normalize_reference_label_fn=normalization.normalize_reference_label_canonical,
+    ) == ["1.2", "1.3"]
+    assert (
+        text.normalize_latex_text(
+            r"Let $\alpha <= \beta$ and \mathrm{Rank}(A) >= 1. % comment"
+        )
+        == "let alpha le beta and rank a ge 1"
+    )
+
+    match = LABEL_RE.search(r"\label{Thm:Main-1}")
+    assert match is not None
+    assert match.group(1) == "Thm:Main-1"
+
+
 def test_canonical_subpackages_expose_supported_parser_entrypoints() -> None:
     assert reference_parsing.parse_equation_labels is parsing.parse_equation_labels
     assert shorthand.normalize_shorthand_env_endings.__module__.endswith(
