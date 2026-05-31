@@ -24,6 +24,13 @@ export function useTransientHighlights({
     {},
   );
 
+  const setDocumentHighlightRefs = useCallback(
+    (documentId: string, refs: ViewerHighlightAnnotationRef[]) => {
+      highlightRefs.current[documentId] = refs;
+    },
+    [],
+  );
+
   const clearDocumentHighlights = useCallback(
     (documentId?: string) => {
       const documentIds = documentId
@@ -156,9 +163,9 @@ export function useTransientHighlights({
         });
         refs.push({ id, pageIndex, rect, segmentRects });
       });
-      highlightRefs.current[documentId] = refs;
+      setDocumentHighlightRefs(documentId, refs);
     },
-    [annotationRef, clearDocumentHighlights],
+    [annotationRef, clearDocumentHighlights, setDocumentHighlightRefs],
   );
 
   const clearHighlightState = useCallback(() => {
@@ -171,5 +178,6 @@ export function useTransientHighlights({
     highlightOpenDocumentRegions,
     highlightRefs,
     restoreDocumentHighlights,
+    setDocumentHighlightRefs,
   };
 }

@@ -1,0 +1,433 @@
+import {
+  useCallback,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
+import { toast } from "sonner";
+
+import { isApiErrorCode } from "@/lib/api-errors";
+import {
+  getDocumentPdfBuffer,
+  getProjectByName,
+  uploadProjectDocument,
+  type DocumentRead,
+  type ExtractionPipelineSettings,
+  type ProjectRead,
+} from "@/lib/backend-api";
+import { isDocumentRetryableFailure } from "@/lib/document-status";
+import {
+  applyViewerActiveDocument,
+  applyViewerDocumentOrder,
+  upsertViewerDocument,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
+import { projectNameFromFileName } from "@/lib/projects";
+import {
+  taskToPromise,
+  type DocumentManagerCapability,
+} from "./embedpdf-capabilities";
+
+interface UseDocumentOpenActionsOptions {
+  apiUrl: string;
+  bufferCacheRef: RefObject<Map<string, ArrayBuffer>>;
+  createProject: (name: string) => Promise<ProjectRead>;
+  docManagerRef: RefObject<DocumentManagerCapability | null>;
+  extractionSettings: ExtractionPipelineSettings;
+  fileCacheRef: RefObject<Map<string, File>>;
+  hasPendingAnnotationSave: (documentId: string) => boolean;
+  idMapRef: RefObject<Map<string, string>>;
+  openingRef: RefObject<Set<string>>;
+  projectId: string;
+  refreshDocumentChatAnchors: (documentId: string) => Promise<void>;
+  refreshProjectDocuments: (projectIdOverride?: string) => void;
+  scheduleAnnotationAutosave: (documentId: string) => void;
+  setSelectedDocumentIds: (documentIds: string[]) => void;
+  setViewerState: Dispatch<SetStateAction<ViewerState>>;
+  syncFromManager: () => void;
+  syncResolvedDocumentSelection: () => void;
+  viewerOpenDocumentIds: string[];
+}
+
+function showUploadFinishedToast(fileName: string, document: DocumentRead) {
+  if (isDocumentRetryableFailure(document)) {
+    toast.warning("PDF saved, OCR could not be queued", {
+      description: `${fileName} is synced to the project. Retry OCR from the document list.`,
+    });
+    return;
+  }
+
+  toast.success("Upload complete", {
+    description: `${fileName} is now synced to the project.`,
+  });
+}
+
+export function useDocumentOpenActions({
+  apiUrl,
+  bufferCacheRef,
+  createProject,
+  docManagerRef,
+  extractionSettings,
+  fileCacheRef,
+  hasPendingAnnotationSave,
+  idMapRef,
+  openingRef,
+  projectId,
+  refreshDocumentChatAnchors,
+  refreshProjectDocuments,
+  scheduleAnnotationAutosave,
+  setSelectedDocumentIds,
+  setViewerState,
+  syncFromManager,
+  syncResolvedDocumentSelection,
+  viewerOpenDocumentIds,
+}: UseDocumentOpenActionsOptions) {
+  const openDocument = useCallback(
+    async (document: DocumentRead) => {
+      const docManager = docManagerRef.current;
+      if (!docManager) {
+        toast.error("PDF viewer is still initializing.");
+        return;
+      }
+      if (docManager.isDocumentOpen(document.id)) {
+        docManager.setActiveDocument(document.id);
+        syncFromManager();
+        return;
+      }
+      if (openingRef.current.has(document.id)) {
+        return;
+      }
+
+      openingRef.current.add(document.id);
+      const nextOrder = [...docManager.getDocumentOrder(), document.id];
+      setViewerState((current) =>
+        upsertViewerDocument(applyViewerDocumentOrder(current, nextOrder), {
+          id: document.id,
+          name: document.title,
+          status: "loading",
+          error: null,
+        }),
+      );
+      setSelectedDocumentIds(nextOrder);
+
+      try {
+        const buffer = await getDocumentPdfBuffer(document.id, apiUrl);
+        await taskToPromise(
+          docManager.openDocumentBuffer({
+            buffer,
+            name: document.title,
+            documentId: document.id,
+            autoActivate: true,
+          }),
+        );
+        syncFromManager();
+        await refreshDocumentChatAnchors(document.id);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Unable to open the PDF.";
+        setViewerState((current) =>
+          upsertViewerDocument(current, {
+            id: document.id,
+            name: document.title,
+            status: "error",
+            error: message,
+          }),
+        );
+        syncFromManager();
+        toast.error("Failed to open PDF", {
+          description: message,
+        });
+      } finally {
+        openingRef.current.delete(document.id);
+      }
+    },
+    [
+      apiUrl,
+      docManagerRef,
+      openingRef,
+      refreshDocumentChatAnchors,
+      setSelectedDocumentIds,
+      setViewerState,
+      syncFromManager,
+    ],
+  );
+
+  const openLocalDocument = useCallback(
+    async (file: File): Promise<string | null> => {
+      const docManager = docManagerRef.current;
+      if (!docManager) {
+        toast.error("PDF viewer is still initializing.");
+        return null;
+      }
+
+      if (!projectId) {
+        try {
+          const desiredName = projectNameFromFileName(file.name);
+          let project = await getProjectByName(apiUrl, desiredName);
+          if (!project) {
+            try {
+              project = await createProject(desiredName);
+            } catch (error) {
+              if (isApiErrorCode(error, "project_name_conflict")) {
+                project = await getProjectByName(apiUrl, desiredName);
+              }
+              if (!project) throw error;
+            }
+          }
+          const document = await uploadProjectDocument(
+            apiUrl,
+            project.id,
+            file,
+            file.name,
+            extractionSettings,
+          );
+          refreshProjectDocuments(project.id);
+          setSelectedDocumentIds([document.id]);
+          showUploadFinishedToast(file.name, document);
+          return document.id;
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "Upload failed.";
+          toast.error("Upload failed", {
+            description: message,
+          });
+          return null;
+        }
+      }
+
+      const tempId = crypto.randomUUID();
+
+      try {
+        const buffer = await file.arrayBuffer();
+        bufferCacheRef.current.set(tempId, buffer);
+        fileCacheRef.current.set(tempId, file);
+
+        const nextOrder = [...docManager.getDocumentOrder(), tempId];
+        setViewerState((current) =>
+          upsertViewerDocument(applyViewerDocumentOrder(current, nextOrder), {
+            id: tempId,
+            name: file.name,
+            status: "loading",
+            error: null,
+            uploadStatus: "uploading",
+          }),
+        );
+        setSelectedDocumentIds(nextOrder);
+
+        await taskToPromise(
+          docManager.openDocumentBuffer({
+            buffer,
+            name: file.name,
+            documentId: tempId,
+            autoActivate: true,
+          }),
+        );
+
+        syncFromManager();
+
+        // Fire-and-forget background upload.
+        void uploadProjectDocument(
+          apiUrl,
+          projectId,
+          file,
+          file.name,
+          extractionSettings,
+        )
+          .then((doc) => {
+            idMapRef.current.set(tempId, doc.id);
+            setViewerState((current) =>
+              upsertViewerDocument(current, {
+                id: tempId,
+                name: current.documents[tempId]?.name ?? file.name,
+                status: current.documents[tempId]?.status ?? "loaded",
+                error: null,
+                uploadStatus: "synced",
+              }),
+            );
+            refreshProjectDocuments(projectId);
+            showUploadFinishedToast(file.name, doc);
+            syncResolvedDocumentSelection();
+            void refreshDocumentChatAnchors(tempId);
+            if (hasPendingAnnotationSave(tempId)) {
+              scheduleAnnotationAutosave(tempId);
+            }
+          })
+          .catch((error) => {
+            const message =
+              error instanceof Error ? error.message : "Upload failed.";
+            setViewerState((current) =>
+              upsertViewerDocument(current, {
+                id: tempId,
+                name: current.documents[tempId]?.name ?? file.name,
+                status: current.documents[tempId]?.status ?? "loaded",
+                error: null,
+                uploadStatus: "error",
+              }),
+            );
+            refreshProjectDocuments(projectId);
+            toast.error("Upload failed", {
+              description: `The PDF is viewable locally, but backend upload failed. ${message}`,
+            });
+          });
+
+        return tempId;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Unable to open the PDF.";
+        setViewerState((current) =>
+          upsertViewerDocument(current, {
+            id: tempId,
+            name: file.name,
+            status: "error",
+            error: message,
+            uploadStatus: "error",
+          }),
+        );
+        syncFromManager();
+        toast.error("Failed to open PDF", { description: message });
+        return null;
+      }
+    },
+    [
+      apiUrl,
+      bufferCacheRef,
+      createProject,
+      docManagerRef,
+      extractionSettings,
+      fileCacheRef,
+      hasPendingAnnotationSave,
+      idMapRef,
+      projectId,
+      refreshDocumentChatAnchors,
+      refreshProjectDocuments,
+      scheduleAnnotationAutosave,
+      setSelectedDocumentIds,
+      setViewerState,
+      syncFromManager,
+      syncResolvedDocumentSelection,
+    ],
+  );
+
+  const retryUpload = useCallback(
+    (viewerDocumentId: string) => {
+      const file = fileCacheRef.current.get(viewerDocumentId);
+      if (!file || !projectId) return;
+
+      setViewerState((current) =>
+        upsertViewerDocument(current, {
+          id: viewerDocumentId,
+          name: current.documents[viewerDocumentId]?.name ?? file.name,
+          status: current.documents[viewerDocumentId]?.status ?? "loaded",
+          error: null,
+          uploadStatus: "uploading",
+        }),
+      );
+
+      void uploadProjectDocument(
+        apiUrl,
+        projectId,
+        file,
+        file.name,
+        extractionSettings,
+      )
+        .then((doc) => {
+          idMapRef.current.set(viewerDocumentId, doc.id);
+          setViewerState((current) =>
+            upsertViewerDocument(current, {
+              id: viewerDocumentId,
+              name: current.documents[viewerDocumentId]?.name ?? file.name,
+              status: current.documents[viewerDocumentId]?.status ?? "loaded",
+              error: null,
+              uploadStatus: "synced",
+            }),
+          );
+          refreshProjectDocuments(projectId);
+          showUploadFinishedToast(file.name, doc);
+          syncResolvedDocumentSelection();
+          void refreshDocumentChatAnchors(viewerDocumentId);
+          if (hasPendingAnnotationSave(viewerDocumentId)) {
+            scheduleAnnotationAutosave(viewerDocumentId);
+          }
+        })
+        .catch((error) => {
+          const message =
+            error instanceof Error ? error.message : "Upload failed.";
+          setViewerState((current) =>
+            upsertViewerDocument(current, {
+              id: viewerDocumentId,
+              name: current.documents[viewerDocumentId]?.name ?? file.name,
+              status: current.documents[viewerDocumentId]?.status ?? "loaded",
+              error: null,
+              uploadStatus: "error",
+            }),
+          );
+          refreshProjectDocuments(projectId);
+          toast.error("Upload failed", {
+            description: message,
+          });
+        });
+    },
+    [
+      apiUrl,
+      extractionSettings,
+      fileCacheRef,
+      hasPendingAnnotationSave,
+      idMapRef,
+      projectId,
+      refreshDocumentChatAnchors,
+      refreshProjectDocuments,
+      scheduleAnnotationAutosave,
+      setViewerState,
+      syncResolvedDocumentSelection,
+    ],
+  );
+
+  const activateDocument = useCallback(
+    (documentId: string) => {
+      const docManager = docManagerRef.current;
+      if (!docManager || !docManager.isDocumentOpen(documentId)) {
+        return;
+      }
+      docManager.setActiveDocument(documentId);
+      setViewerState((current) =>
+        applyViewerActiveDocument(current, documentId),
+      );
+    },
+    [docManagerRef, setViewerState],
+  );
+
+  const closeDocument = useCallback(
+    async (documentId: string) => {
+      const docManager = docManagerRef.current;
+      if (!docManager || !docManager.isDocumentOpen(documentId)) {
+        return;
+      }
+      await taskToPromise(docManager.closeDocument(documentId));
+      idMapRef.current.delete(documentId);
+      bufferCacheRef.current.delete(documentId);
+      fileCacheRef.current.delete(documentId);
+      syncFromManager();
+    },
+    [bufferCacheRef, docManagerRef, fileCacheRef, idMapRef, syncFromManager],
+  );
+
+  const isDocumentOpen = useCallback(
+    (documentId: string) => viewerOpenDocumentIds.includes(documentId),
+    [viewerOpenDocumentIds],
+  );
+
+  const resolveDocumentId = useCallback(
+    (viewerId: string): string => idMapRef.current.get(viewerId) ?? viewerId,
+    [idMapRef],
+  );
+
+  return {
+    activateDocument,
+    closeDocument,
+    isDocumentOpen,
+    openDocument,
+    openLocalDocument,
+    resolveDocumentId,
+    retryUpload,
+  };
+}
