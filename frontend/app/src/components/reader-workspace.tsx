@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -19,7 +20,6 @@ import {
 
 import { ChatPanel } from "@/components/chat-panel";
 import { NavigationSidebar } from "@/components/navigation-sidebar";
-import { PdfViewerCenter } from "@/components/pdf-viewer-center";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -46,6 +46,17 @@ const STORAGE_KEYS = {
   rightWidth: "math-reader:right-panel-width",
   leftCollapsed: "math-reader:left-panel-collapsed",
 } as const;
+
+const PdfViewerCenter = dynamic(
+  () =>
+    import("@/components/pdf-viewer-center").then(
+      (mod) => mod.PdfViewerCenter,
+    ),
+  {
+    ssr: false,
+    loading: () => <PdfViewerCenterLoading />,
+  },
+);
 
 type ResizeTarget = "left" | "right";
 
@@ -87,28 +98,26 @@ function readStoredBoolean(key: string, fallback: boolean) {
   return fallback;
 }
 
+function PdfViewerCenterLoading() {
+  return (
+    <div className="flex h-full w-full items-center justify-center rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
+      <div className="flex flex-col items-center gap-4">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-slate-200/50 border-t-slate-800" />
+        <p className="text-sm font-medium tracking-tight text-slate-600">
+          Loading workspace...
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function ReaderWorkspace() {
   const [leftMobileOpen, setLeftMobileOpen] = useState(false);
   const [chatMobileOpen, setChatMobileOpen] = useState(false);
-  const [leftPanelWidth, setLeftPanelWidth] = useState(() =>
-    readStoredNumber(
-      STORAGE_KEYS.leftWidth,
-      LEFT_PANEL_DEFAULT,
-      LEFT_PANEL_MIN,
-      LEFT_PANEL_MAX,
-    ),
-  );
-  const [rightPanelWidth, setRightPanelWidth] = useState(() =>
-    readStoredNumber(
-      STORAGE_KEYS.rightWidth,
-      RIGHT_PANEL_DEFAULT,
-      RIGHT_PANEL_MIN,
-      RIGHT_PANEL_MAX,
-    ),
-  );
-  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(() =>
-    readStoredBoolean(STORAGE_KEYS.leftCollapsed, false),
-  );
+  const [leftPanelWidth, setLeftPanelWidth] = useState(LEFT_PANEL_DEFAULT);
+  const [rightPanelWidth, setRightPanelWidth] = useState(RIGHT_PANEL_DEFAULT);
+  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
+  const [layoutStorageLoaded, setLayoutStorageLoaded] = useState(false);
   const [resizingTarget, setResizingTarget] = useState<ResizeTarget | null>(
     null,
   );
@@ -201,31 +210,56 @@ export function ReaderWorkspace() {
   }, [getWorkspaceWidth, leftPanelCollapsed, leftPanelWidth, rightPanelWidth]);
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEYS.leftWidth, String(leftPanelWidth));
-  }, [leftPanelWidth]);
+    setLeftPanelWidth(
+      readStoredNumber(
+        STORAGE_KEYS.leftWidth,
+        LEFT_PANEL_DEFAULT,
+        LEFT_PANEL_MIN,
+        LEFT_PANEL_MAX,
+      ),
+    );
+    setRightPanelWidth(
+      readStoredNumber(
+        STORAGE_KEYS.rightWidth,
+        RIGHT_PANEL_DEFAULT,
+        RIGHT_PANEL_MIN,
+        RIGHT_PANEL_MAX,
+      ),
+    );
+    setLeftPanelCollapsed(readStoredBoolean(STORAGE_KEYS.leftCollapsed, false));
+    setLayoutStorageLoaded(true);
+  }, []);
 
   useEffect(() => {
+    if (!layoutStorageLoaded) return;
+    window.localStorage.setItem(STORAGE_KEYS.leftWidth, String(leftPanelWidth));
+  }, [layoutStorageLoaded, leftPanelWidth]);
+
+  useEffect(() => {
+    if (!layoutStorageLoaded) return;
     window.localStorage.setItem(
       STORAGE_KEYS.rightWidth,
       String(rightPanelWidth),
     );
-  }, [rightPanelWidth]);
+  }, [layoutStorageLoaded, rightPanelWidth]);
 
   useEffect(() => {
+    if (!layoutStorageLoaded) return;
     window.localStorage.setItem(
       STORAGE_KEYS.leftCollapsed,
       String(leftPanelCollapsed),
     );
-  }, [leftPanelCollapsed]);
+  }, [layoutStorageLoaded, leftPanelCollapsed]);
 
   useEffect(() => {
+    if (!layoutStorageLoaded) return;
     clampPanelWidthsToWorkspace();
 
     window.addEventListener("resize", clampPanelWidthsToWorkspace);
     return () => {
       window.removeEventListener("resize", clampPanelWidthsToWorkspace);
     };
-  }, [clampPanelWidthsToWorkspace]);
+  }, [clampPanelWidthsToWorkspace, layoutStorageLoaded]);
 
   useEffect(() => {
     if (!resizingTarget) return;

@@ -3,6 +3,7 @@ import {
   useContext,
   ReactNode,
   useCallback,
+  useMemo,
   useState,
   Dispatch,
   SetStateAction,
@@ -32,13 +33,16 @@ export function ThreadProvider({ children }: { children: ReactNode }) {
     return listProjectChatThreadsForApi(apiUrl, projectId);
   }, [apiUrl, projectId]);
 
-  const value = {
-    getThreads,
-    threads,
-    setThreads,
-    threadsLoading,
-    setThreadsLoading,
-  };
+  const value = useMemo<ThreadContextType>(
+    () => ({
+      getThreads,
+      threads,
+      setThreads,
+      threadsLoading,
+      setThreadsLoading,
+    }),
+    [getThreads, threads, setThreads, threadsLoading, setThreadsLoading],
+  );
 
   return (
     <ThreadContext.Provider value={value}>{children}</ThreadContext.Provider>

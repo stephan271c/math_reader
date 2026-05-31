@@ -4,6 +4,7 @@ import React, {
   useContext,
   ReactNode,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -75,6 +76,9 @@ function upsertThreadAtTop(
 ): ChatThread[] {
   return [thread, ...threads.filter((item) => item.id !== thread.id)];
 }
+
+const getMessagesMetadata = () => undefined;
+const setBranch = () => undefined;
 
 export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   children,
@@ -315,19 +319,24 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     [apiUrl, isLoading, messages, runStreamingRequest, threadId],
   );
 
-  const value: StreamContextType = {
-    messages,
-    values: { messages },
-    isLoading,
-    error,
-    interrupt: undefined,
-    submit,
-    rerun,
-    edit,
-    stop,
-    getMessagesMetadata: () => undefined,
-    setBranch: () => undefined,
-  };
+  const values = useMemo<StateType>(() => ({ messages }), [messages]);
+
+  const value = useMemo<StreamContextType>(
+    () => ({
+      messages,
+      values,
+      isLoading,
+      error,
+      interrupt: undefined,
+      submit,
+      rerun,
+      edit,
+      stop,
+      getMessagesMetadata,
+      setBranch,
+    }),
+    [messages, values, isLoading, error, submit, rerun, edit, stop],
+  );
 
   return (
     <StreamContext.Provider value={value}>{children}</StreamContext.Provider>

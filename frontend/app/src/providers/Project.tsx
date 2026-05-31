@@ -215,25 +215,39 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     [apiUrl, projectId],
   );
 
+  const value = useMemo<ProjectContextType>(
+    () => ({
+      apiUrl,
+      assistantId,
+      projectId,
+      setProjectId,
+      selectedDocumentIds,
+      setSelectedDocumentIds,
+      projects,
+      projectDocuments,
+      loading,
+      createProject,
+      renameProject,
+      refreshProjectDocuments,
+    }),
+    [
+      apiUrl,
+      assistantId,
+      projectId,
+      setProjectId,
+      selectedDocumentIds,
+      setSelectedDocumentIds,
+      projects,
+      projectDocuments,
+      loading,
+      createProject,
+      renameProject,
+      refreshProjectDocuments,
+    ],
+  );
+
   return (
-    <ProjectContext.Provider
-      value={{
-        apiUrl,
-        assistantId,
-        projectId,
-        setProjectId,
-        selectedDocumentIds,
-        setSelectedDocumentIds,
-        projects,
-        projectDocuments,
-        loading,
-        createProject,
-        renameProject,
-        refreshProjectDocuments,
-      }}
-    >
-      {children}
-    </ProjectContext.Provider>
+    <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>
   );
 }
 
@@ -257,11 +271,13 @@ const SelectionContext = createContext<SelectionContextType | undefined>(
 export function SelectionProvider({ children }: { children: ReactNode }) {
   const [pendingSelection, setPendingSelection] =
     useState<PendingSelection | null>(null);
+  const value = useMemo<SelectionContextType>(
+    () => ({ pendingSelection, setPendingSelection }),
+    [pendingSelection],
+  );
 
   return (
-    <SelectionContext.Provider
-      value={{ pendingSelection, setPendingSelection }}
-    >
+    <SelectionContext.Provider value={value}>
       {children}
     </SelectionContext.Provider>
   );
