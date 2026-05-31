@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import app.chat.agent.tool_call_safety as safety_module
@@ -213,16 +214,61 @@ def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> Non
     assert "thread-a" not in middleware._windows
 
 
-def test_build_tool_call_safety_middleware_includes_safety_layers() -> None:
+def test_build_tool_call_safety_middleware_includes_default_stack() -> None:
     middleware = build_tool_call_safety_middleware(
         registered_tool_names=REGISTERED_TOOLS
     )
 
     names = [item.__class__.__name__ for item in middleware]
-    assert "HideSafetyToolsMiddleware" in names
-    assert "PatchToolCallsMiddleware" in names
-    assert "ToolCallNameRepairMiddleware" in names
-    assert "RepeatedToolCallMiddleware" in names
+    assert names == [
+        "HideSafetyToolsMiddleware",
+        "ModelCallLimitMiddleware",
+        "ToolCallLimitMiddleware",
+        "PatchToolCallsMiddleware",
+        "RepeatedToolCallMiddleware",
+        "ToolCallNameRepairMiddleware",
+    ]
+
+
+def test_build_tool_call_safety_middleware_can_disable_model_limit() -> None:
+    middleware = build_tool_call_safety_middleware(
+        registered_tool_names=REGISTERED_TOOLS,
+        model_call_run_limit=None,
+    )
+
+    names = [item.__class__.__name__ for item in middleware]
+    assert "ModelCallLimitMiddleware" not in names
+    assert "ToolCallLimitMiddleware" in names
+
+
+def test_build_tool_call_safety_middleware_can_disable_tool_limit() -> None:
+    middleware = build_tool_call_safety_middleware(
+        registered_tool_names=REGISTERED_TOOLS,
+        tool_call_run_limit=None,
+    )
+
+    names = [item.__class__.__name__ for item in middleware]
+    assert "ModelCallLimitMiddleware" in names
+    assert "ToolCallLimitMiddleware" not in names
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"model_call_run_limit": 0},
+        {"model_call_run_limit": -1},
+        {"tool_call_run_limit": 0},
+        {"tool_call_run_limit": -1},
+    ],
+)
+def test_build_tool_call_safety_middleware_rejects_invalid_limits(
+    kwargs: dict[str, int],
+) -> None:
+    with pytest.raises(ValueError, match="must be at least 1, or None to disable"):
+        build_tool_call_safety_middleware(
+            registered_tool_names=REGISTERED_TOOLS,
+            **kwargs,
+        )
 
 
 def test_patch_tool_calls_adds_tool_message_for_dangling_call() -> None:

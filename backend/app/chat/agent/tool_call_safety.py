@@ -10,8 +10,10 @@ from typing import Any
 
 from langchain.agents.middleware import (
     AgentMiddleware,
+    ModelCallLimitMiddleware,
     ModelRequest,
     ModelResponse,
+    ToolCallLimitMiddleware,
     hook_config,
 )
 from langchain.tools import tool
@@ -51,19 +53,30 @@ def build_tool_call_safety_tools(*, available_tool_names: set[str]) -> list[Any]
 def build_tool_call_safety_middleware(
     *,
     registered_tool_names: set[str],
-    model_call_run_limit: int = PDF_CHAT_MODEL_CALL_RUN_LIMIT,
-    tool_call_run_limit: int = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
+    model_call_run_limit: int | None = PDF_CHAT_MODEL_CALL_RUN_LIMIT,
+    tool_call_run_limit: int | None = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
     repeated_tool_call_threshold: int = REPEATED_TOOL_CALL_THRESHOLD,
 ) -> list[AgentMiddleware]:
     middleware: list[AgentMiddleware] = [HideSafetyToolsMiddleware()]
 
-    model_limit = _build_model_call_limit_middleware(model_call_run_limit)
-    if model_limit is not None:
-        middleware.append(model_limit)
+    _validate_run_limit("model_call_run_limit", model_call_run_limit)
+    _validate_run_limit("tool_call_run_limit", tool_call_run_limit)
 
-    tool_limit = _build_tool_call_limit_middleware(tool_call_run_limit)
-    if tool_limit is not None:
-        middleware.append(tool_limit)
+    if model_call_run_limit is not None:
+        middleware.append(
+            ModelCallLimitMiddleware(
+                run_limit=model_call_run_limit,
+                exit_behavior="end",
+            )
+        )
+
+    if tool_call_run_limit is not None:
+        middleware.append(
+            ToolCallLimitMiddleware(
+                run_limit=tool_call_run_limit,
+                exit_behavior="continue",
+            )
+        )
 
     # Adapted from deepagents.middleware.patch_tool_calls. This keeps message
     # history structurally valid when a prior run stopped after an AI tool call
@@ -79,26 +92,9 @@ def build_tool_call_safety_middleware(
     return middleware
 
 
-def _build_model_call_limit_middleware(run_limit: int) -> AgentMiddleware | None:
-    if run_limit < 1:
-        return None
-    try:
-        from langchain.agents.middleware import ModelCallLimitMiddleware
-    except ImportError:
-        logger.debug("ModelCallLimitMiddleware unavailable; skipping model limit")
-        return None
-    return ModelCallLimitMiddleware(run_limit=run_limit, exit_behavior="end")
-
-
-def _build_tool_call_limit_middleware(run_limit: int) -> AgentMiddleware | None:
-    if run_limit < 1:
-        return None
-    try:
-        from langchain.agents.middleware import ToolCallLimitMiddleware
-    except ImportError:
-        logger.debug("ToolCallLimitMiddleware unavailable; skipping tool limit")
-        return None
-    return ToolCallLimitMiddleware(run_limit=run_limit, exit_behavior="continue")
+def _validate_run_limit(name: str, value: int | None) -> None:
+    if value is not None and value < 1:
+        raise ValueError(f"{name} must be at least 1, or None to disable.")
 
 
 class ToolCallNameRepairMiddleware(AgentMiddleware):
