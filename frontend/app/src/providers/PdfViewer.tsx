@@ -826,6 +826,19 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       });
 
       highlightRefs.current[documentId] = refs;
+      if (process.env.NODE_ENV !== "production") {
+        (
+          window as typeof window & {
+            __mathReaderLastHighlight?: {
+              documentId: string;
+              refCount: number;
+            };
+          }
+        ).__mathReaderLastHighlight = {
+          documentId,
+          refCount: refs.length,
+        };
+      }
       if (firstPageIndex !== undefined) {
         scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
       }

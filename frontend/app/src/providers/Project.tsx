@@ -276,6 +276,21 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
     [pendingSelection],
   );
 
+  useEffect(() => {
+    if (process.env.NODE_ENV === "production") return;
+
+    const testWindow = window as typeof window & {
+      __mathReaderSetPendingSelection?: (
+        selection: PendingSelection | null,
+      ) => void;
+    };
+    testWindow.__mathReaderSetPendingSelection = setPendingSelection;
+
+    return () => {
+      delete testWindow.__mathReaderSetPendingSelection;
+    };
+  }, []);
+
   return (
     <SelectionContext.Provider value={value}>
       {children}
