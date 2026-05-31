@@ -6,12 +6,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
-import { FC, memo, useMemo, useState } from "react";
+import { FC, lazy, memo, Suspense, useMemo, useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { SyntaxHighlighter } from "@/components/thread/syntax-highlighter";
 
 import { TooltipIconButton } from "@/components/thread/tooltip-icon-button";
-import { citationUrlTransform, type CitationTarget } from "@/lib/chat-citations";
+import {
+  citationUrlTransform,
+  type CitationTarget,
+} from "@/lib/chat-citations";
 import { cn } from "@/lib/utils";
 
 import "katex/dist/katex.min.css";
@@ -20,6 +22,18 @@ interface CodeHeaderProps {
   language?: string;
   code: string;
 }
+
+interface SyntaxHighlighterProps {
+  children: string;
+  language: string;
+  className?: string;
+}
+
+const LazySyntaxHighlighter = lazy(async () => {
+  const { SyntaxHighlighter } =
+    await import("@/components/thread/syntax-highlighter");
+  return { default: SyntaxHighlighter };
+});
 
 const useCopyToClipboard = ({
   copiedDuration = 3000,
@@ -55,6 +69,45 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
         {isCopied && <CheckIcon />}
       </TooltipIconButton>
     </div>
+  );
+};
+
+const SyntaxHighlighterFallback: FC<SyntaxHighlighterProps> = ({
+  children,
+  className,
+}) => {
+  return (
+    <code
+      className={cn(
+        "block whitespace-pre px-4 py-6 font-mono text-sm font-normal leading-6 text-zinc-100",
+        className,
+      )}
+    >
+      {children}
+    </code>
+  );
+};
+
+const FencedCodeBlock: FC<SyntaxHighlighterProps> = ({
+  children,
+  language,
+  className,
+}) => {
+  return (
+    <>
+      <CodeHeader language={language} code={children} />
+      <Suspense
+        fallback={
+          <SyntaxHighlighterFallback language={language} className={className}>
+            {children}
+          </SyntaxHighlighterFallback>
+        }
+      >
+        <LazySyntaxHighlighter language={language} className={className}>
+          {children}
+        </LazySyntaxHighlighter>
+      </Suspense>
+    </>
   );
 };
 
@@ -232,12 +285,9 @@ const defaultComponents: any = {
       const code = String(children).replace(/\n$/, "");
 
       return (
-        <>
-          <CodeHeader language={language} code={code} />
-          <SyntaxHighlighter language={language} className={className}>
-            {code}
-          </SyntaxHighlighter>
-        </>
+        <FencedCodeBlock language={language} className={className}>
+          {code}
+        </FencedCodeBlock>
       );
     }
 
@@ -258,7 +308,8 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   onCitationClick,
 }) => {
   const citationTargetById = useMemo(
-    () => new Map(citationTargets.map((target) => [target.id, target] as const)),
+    () =>
+      new Map(citationTargets.map((target) => [target.id, target] as const)),
     [citationTargets],
   );
   const components = useMemo(
@@ -278,7 +329,9 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
           return <span className={className}>{linkChildren}</span>;
         }
         const citationId = decodeCitationHref(href);
-        const target = citationId ? citationTargetById.get(citationId) : undefined;
+        const target = citationId
+          ? citationTargetById.get(citationId)
+          : undefined;
         if (target) {
           const selected = selectedCitationId === target.id;
           return (
@@ -298,7 +351,12 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
             </button>
           );
         }
-        return defaultComponents.a({ className, href, children: linkChildren, ...props });
+        return defaultComponents.a({
+          className,
+          href,
+          children: linkChildren,
+          ...props,
+        });
       },
       ...(suppressLinksAndImages
         ? {

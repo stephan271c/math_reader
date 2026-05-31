@@ -59,6 +59,7 @@ declare global {
       documentId: string;
       refCount: number;
     };
+    __mathReaderCopiedText?: string;
   }
 }
 
@@ -95,6 +96,42 @@ function threadFixture(id: string, title: string, preview: string) {
     title,
     updated_at: now,
   };
+}
+
+function chatAnchorFixture(documentId: string) {
+  return {
+    created_at: now,
+    document_id: documentId,
+    id: "anchor-1",
+    message_id: "assistant-anchor",
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 72, x1: 280, y0: 690, y1: 724 }],
+      },
+    ],
+    selected_text: "Anchor theorem text",
+    sentence_indices: null,
+    source_offsets: null,
+    thread_id: "thread-anchor",
+    updated_at: now,
+  };
+}
+
+function markdownVerificationResponse() {
+  return [
+    "Markdown browser verification with `inline_var`.",
+    "",
+    "$E = mc^2$",
+    "",
+    "```tsx",
+    "const value: number = 1;",
+    "```",
+    "",
+    "```python",
+    'print("ok")',
+    "```",
+  ].join("\n");
 }
 
 async function fulfillJson(route: Route, body: unknown, status = 200) {
@@ -326,7 +363,12 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       if (message.includes("Slow")) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
       }
-      await fulfillUiStream(route, `Streamed answer for ${message}`);
+      await fulfillUiStream(
+        route,
+        message.includes("Markdown verification")
+          ? markdownVerificationResponse()
+          : `Streamed answer for ${message}`,
+      );
       return;
     }
 
@@ -370,6 +412,19 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
         },
         status: 200,
       });
+      return;
+    }
+
+    const chatAnchorsMatch = path.match(
+      /^\/api\/v1\/documents\/([^/]+)\/chat-anchors$/,
+    );
+    if (chatAnchorsMatch && method === "GET") {
+      await fulfillJson(
+        route,
+        chatAnchorsMatch[1] === "doc-indexed"
+          ? [chatAnchorFixture(chatAnchorsMatch[1])]
+          : [],
+      );
       return;
     }
 
@@ -440,6 +495,39 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
   });
 
   return log;
+}
+
+async function installClipboardProbe(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: async () => window.__mathReaderCopiedText ?? "",
+        writeText: async (text: string) => {
+          window.__mathReaderCopiedText = text;
+        },
+      },
+    });
+  });
+}
+
+async function clickEmbedPdfShadowButton(page: Page, ariaLabel: string) {
+  const clicked = await page.evaluate((label) => {
+    const button = Array.from(document.querySelectorAll<HTMLElement>("*"))
+      .flatMap((element) =>
+        element.shadowRoot
+          ? Array.from(
+              element.shadowRoot.querySelectorAll<HTMLButtonElement>("button"),
+            )
+          : [],
+      )
+      .find((element) => element.getAttribute("aria-label") === label);
+
+    button?.click();
+    return !!button;
+  }, ariaLabel);
+
+  expect(clicked).toBe(true);
 }
 
 test("sidebar composition workflows use the mocked backend correctly", async ({
@@ -666,4 +754,103 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
   await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+});
+
+test("markdown rendering lazy-loads highlighted code while preserving math and copy actions", async ({
+  page,
+}) => {
+  await installClipboardProbe(page);
+  await setupMockApi(page);
+
+  await page.goto(APP_URL);
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await expect(composer).toBeVisible();
+  await composer.fill("Markdown verification");
+  await expect(composer).toHaveValue("Markdown verification");
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await expect(page.getByText("Markdown browser verification")).toBeVisible();
+
+  const inlineCode = page.locator("code").filter({ hasText: "inline_var" });
+  await expect(inlineCode).toBeVisible();
+  await expect
+    .poll(() =>
+      inlineCode.first().evaluate((element) => !!element.closest("pre")),
+    )
+    .toBe(false);
+
+  await expect(page.locator(".katex").first()).toBeVisible();
+
+  const tsCodeBlock = page.locator("pre.language-tsx").filter({
+    hasText: "const value: number = 1;",
+  });
+  await expect(tsCodeBlock).toBeVisible();
+  await expect(tsCodeBlock.locator("span").first()).toBeVisible({
+    timeout: 15000,
+  });
+
+  const pythonCodeBlock = page.locator("pre.language-python").filter({
+    hasText: 'print("ok")',
+  });
+  await expect(pythonCodeBlock).toBeVisible();
+  await expect(pythonCodeBlock.locator("span").first()).toBeVisible({
+    timeout: 15000,
+  });
+
+  const tsCodeHeader = page
+    .getByText("tsx", { exact: true })
+    .locator("xpath=ancestor::div[contains(@class, 'rounded-t-lg')][1]");
+  await tsCodeHeader.getByRole("button", { name: "Copy" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__mathReaderCopiedText))
+    .toBe("const value: number = 1;");
+
+  await page.getByText("Markdown browser verification").hover();
+  await page.getByRole("button", { name: "Copy content" }).last().click();
+  await expect
+    .poll(() => page.evaluate(() => window.__mathReaderCopiedText ?? ""))
+    .toContain("Markdown browser verification");
+});
+
+test("pdf chat anchors render, track viewport changes, and select their thread", async ({
+  page,
+}) => {
+  await setupMockApi(page);
+
+  await page.goto(APP_URL);
+  await page.getByRole("button", { name: "Projects" }).click();
+
+  const indexedCard = page
+    .getByText("Indexed Paper", { exact: true })
+    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
+  await indexedCard.getByRole("button", { name: "Open" }).click();
+  await expect(indexedCard.getByRole("button", { name: "Active" })).toBeVisible(
+    {
+      timeout: 15000,
+    },
+  );
+
+  const anchor = page.getByRole("button", { name: "Anchor theorem text" });
+  await expect(anchor).toBeVisible({ timeout: 20000 });
+  const beforeResize = await anchor.boundingBox();
+  expect(beforeResize).not.toBeNull();
+
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await expect(anchor).toBeVisible();
+  const afterResize = await anchor.boundingBox();
+  expect(afterResize).not.toBeNull();
+
+  await anchor.click();
+  await expect(page).toHaveURL(/threadId=thread-anchor/);
+
+  await clickEmbedPdfShadowButton(page, "Zoom Menu");
+  await clickEmbedPdfShadowButton(page, "Zoom In");
+  await expect
+    .poll(async () => {
+      const box = await anchor.boundingBox();
+      return box && afterResize
+        ? Math.abs(box.x - afterResize.x) + Math.abs(box.y - afterResize.y)
+        : 0;
+    })
+    .toBeGreaterThan(8);
 });

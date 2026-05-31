@@ -14,74 +14,11 @@ import {
   buildChatAnchorPositions,
   type PositionedChatAnchor,
 } from "@/lib/pdf-chat-anchor-positioning";
-
-function getEmbedPdfViewportElement(
-  container: HTMLElement | null | undefined,
-): HTMLElement | null {
-  const documentContent =
-    container?.shadowRoot?.getElementById("document-content");
-  if (!documentContent) return null;
-
-  const candidates = Array.from(
-    documentContent.querySelectorAll<HTMLElement>("*"),
-  ).filter((element) => {
-    const style = window.getComputedStyle(element);
-    const hasScrollableOverflow = [
-      style.overflow,
-      style.overflowX,
-      style.overflowY,
-    ].some((value) => value === "auto" || value === "scroll");
-    return (
-      hasScrollableOverflow &&
-      element.offsetWidth > 0 &&
-      element.offsetHeight > 0
-    );
-  });
-
-  return candidates.reduce<HTMLElement | null>((largest, element) => {
-    if (!largest) return element;
-    const largestArea = largest.offsetWidth * largest.offsetHeight;
-    const elementArea = element.offsetWidth * element.offsetHeight;
-    return elementArea > largestArea ? element : largest;
-  }, null);
-}
-
-function getEmbedPdfScrollerElement(
-  viewportElement: HTMLElement,
-): HTMLElement | null {
-  const candidates = Array.from(
-    viewportElement.querySelectorAll<HTMLElement>("*"),
-  ).filter((element) => {
-    const style = window.getComputedStyle(element);
-    return (
-      style.position === "relative" &&
-      element.offsetWidth > 0 &&
-      element.offsetHeight > 0
-    );
-  });
-
-  return candidates.reduce<HTMLElement | null>((largest, element) => {
-    if (!largest) return element;
-    const largestArea = largest.offsetWidth * largest.offsetHeight;
-    const elementArea = element.offsetWidth * element.offsetHeight;
-    return elementArea > largestArea ? element : largest;
-  }, null);
-}
-
-function getEmbedPdfLayoutElements(
-  container: HTMLElement | null | undefined,
-): {
-  viewportElement: HTMLElement;
-  scrollerElement: HTMLElement;
-} | null {
-  const viewportElement = getEmbedPdfViewportElement(container);
-  if (!viewportElement) return null;
-
-  const scrollerElement = getEmbedPdfScrollerElement(viewportElement);
-  if (!scrollerElement) return null;
-
-  return { viewportElement, scrollerElement };
-}
+import {
+  getEmbedPdfLayoutElements,
+  getEmbedPdfLayoutMutationTarget,
+  type EmbedPdfLayoutElements,
+} from "@/lib/embedpdf-layout-elements";
 
 export function ChatAnchorOverlay() {
   const [, setThreadId] = useQueryState("threadId");
@@ -95,6 +32,7 @@ export function ChatAnchorOverlay() {
     subscribeToPdfViewportChanges,
   } = usePdfViewer();
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const layoutElementsRef = useRef<EmbedPdfLayoutElements | null>(null);
   const missingViewportWarnedRef = useRef(false);
   const [positions, setPositions] = useState<PositionedChatAnchor[]>([]);
 
@@ -117,8 +55,12 @@ export function ChatAnchorOverlay() {
 
     const layoutElements = getEmbedPdfLayoutElements(
       viewerRef.current?.container,
+      {
+        cachedElements: layoutElementsRef.current,
+      },
     );
     if (!layoutElements) {
+      layoutElementsRef.current = null;
       setPositions([]);
       if (
         process.env.NODE_ENV !== "production" &&
@@ -133,6 +75,7 @@ export function ChatAnchorOverlay() {
     }
 
     missingViewportWarnedRef.current = false;
+    layoutElementsRef.current = layoutElements;
     const { viewportElement, scrollerElement } = layoutElements;
     const overlayRect = overlayElement.getBoundingClientRect();
     const viewportRect = viewportElement.getBoundingClientRect();
@@ -176,6 +119,7 @@ export function ChatAnchorOverlay() {
     let animationFrame: number | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let mutationObserver: MutationObserver | null = null;
+    let mutationObserverTarget: Node | null = null;
 
     const scheduleRecompute = () => {
       if (animationFrame !== null) {
@@ -187,7 +131,7 @@ export function ChatAnchorOverlay() {
       });
     };
 
-    const observeLayoutElements = () => {
+    const observeLayoutElements = (forceRescan = false) => {
       resizeObserver?.disconnect();
       if (typeof ResizeObserver === "undefined") {
         return;
@@ -199,32 +143,57 @@ export function ChatAnchorOverlay() {
       }
       const layoutElements = getEmbedPdfLayoutElements(
         viewerRef.current?.container,
+        {
+          cachedElements: layoutElementsRef.current,
+          forceRescan,
+        },
       );
+      layoutElementsRef.current = layoutElements;
       if (layoutElements) {
         resizeObserver.observe(layoutElements.viewportElement);
         resizeObserver.observe(layoutElements.scrollerElement);
       }
     };
 
+    const observeLayoutMutations = () => {
+      if (typeof MutationObserver === "undefined") {
+        return;
+      }
+
+      const nextTarget = getEmbedPdfLayoutMutationTarget(
+        viewerRef.current?.container,
+      );
+      if (nextTarget === mutationObserverTarget) {
+        return;
+      }
+
+      mutationObserver?.disconnect();
+      mutationObserver = null;
+      mutationObserverTarget = nextTarget;
+
+      if (!nextTarget) {
+        return;
+      }
+
+      mutationObserver = new MutationObserver(() => {
+        observeLayoutElements(true);
+        observeLayoutMutations();
+        scheduleRecompute();
+      });
+      mutationObserver.observe(nextTarget, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+    };
+
     observeLayoutElements();
+    observeLayoutMutations();
     scheduleRecompute();
     const unsubscribe = subscribeToPdfViewportChanges(
       activeDocumentId,
       scheduleRecompute,
     );
-
-    const shadowRoot = viewerRef.current?.container?.shadowRoot;
-    if (shadowRoot && typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver(() => {
-        observeLayoutElements();
-        scheduleRecompute();
-      });
-      mutationObserver.observe(shadowRoot, {
-        attributes: true,
-        childList: true,
-        subtree: true,
-      });
-    }
 
     window.addEventListener("resize", scheduleRecompute);
 

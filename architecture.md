@@ -48,7 +48,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 9. Message edit and regenerate are explicit streaming operations. They are limited to the latest editable turn, use turn IDs and checkpoint history, replace generated context messages, and then stream the replacement assistant response.
 
-10. REST client code generation is part of the frontend contract. FastAPI route `operation_id` values feed `@hey-api/openapi-ts`, producing `frontend/app/src/lib/api-client/`; handcrafted frontend API modules wrap generated REST calls while chat streaming keeps a raw `fetch` path.
+10. REST client code generation is part of the frontend contract. FastAPI route `operation_id` values feed `@hey-api/openapi-ts`, producing `frontend/src/lib/api-client/`; handcrafted frontend API modules wrap generated REST calls while chat streaming keeps a raw `fetch` path.
 
 11. Reference analysis tooling expanded. Reference sweeps now surface one-sided structured/programmatic mismatches with nearest counterpart diagnostics, and new stage-6 utilities build gold review queues, aggregate reference verifier reports, build balanced eval sets, and inventory benchmark refactors.
 
@@ -56,11 +56,11 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 ## 2. Core Components
 
-### 2.1 Frontend Reader Workspace (`frontend/app`)
+### 2.1 Frontend Reader Workspace (`frontend`)
 
 This is the user-facing Next.js application.
 
-- `src/app/page.tsx`: dynamically imports `AppWorkspace` with SSR disabled.
+- `src/app/page.tsx`: renders the workspace shell behind a Suspense boundary.
 - `src/components/app-workspace.tsx`: composes project, selection, thread, stream, and PDF-viewer providers.
 - `src/components/reader-workspace.tsx`: CSS Grid shell for navigation, PDF viewer, and chat.
 - `src/components/navigation-sidebar.tsx`: project/thread navigation, document scope controls, upload entrypoint, status display, and retry affordances.
@@ -298,7 +298,7 @@ This pipeline integrates through files, not the product database.
 Tests are split by architectural layer:
 - `backend/tests/app/`: API routes, chat streaming/edit/rerun, repositories, app-domain services, OCR tasks, statement-index persistence, RAG indexing/reindexing, selection resolution, migrations, annotations, tool-call safety, and agent behavior.
 - `backend/tests/doc_processing/`: document-processing algorithms, selection alignment/resolution core, TeX extraction, reference resolution, LLM payload handling, research scripts, and statement verification.
-- `frontend/app/src/**/*.test.ts`: frontend utility tests for chat APIs/state, scope construction, document status, projects, PDF viewer state, highlights, EmbedPDF selection conversion, annotations, and chat anchors.
+- `frontend/src/**/*.test.ts`: frontend utility tests for chat APIs/state, scope construction, document status, projects, PDF viewer state, highlights, EmbedPDF selection conversion, annotations, and chat anchors.
 
 ## 3. File Tree
 
@@ -429,57 +429,53 @@ Generated data directories, caches, dependency folders, and large experiment out
 │       ├── app/                                   # API/app-domain/chat/task tests
 │       └── doc_processing/                        # algorithm/research tests
 ├── frontend/
-│   ├── package.json                               # pnpm/turbo workspace root
-│   ├── pnpm-workspace.yaml
+│   ├── package.json                               # Next.js app package
 │   ├── pnpm-lock.yaml
-│   ├── turbo.json
-│   └── app/
-│       ├── package.json                           # Next.js app package
-│       ├── .openapi/
-│       │   └── backend.json                       # exported FastAPI schema
-│       ├── next.config.mjs
-│       ├── openapi-ts.config.ts                   # Hey API client generation config
-│       ├── tailwind.config.js
-│       ├── tsconfig.json
-│       ├── scripts/
-│       │   └── export-openapi.sh                  # exports backend OpenAPI JSON
-│       └── src/
-│           ├── app/
-│           │   ├── api/documents/[documentId]/pdf/route.ts
-│           │   ├── layout.tsx
-│           │   └── page.tsx
-│           ├── components/
-│           │   ├── app-workspace.tsx
-│           │   ├── reader-workspace.tsx
-│           │   ├── navigation-sidebar.tsx
-│           │   ├── document-upload.tsx
-│           │   ├── pdf-viewer-center.tsx
-│           │   ├── chat-panel.tsx
-│           │   ├── settings-dialog.tsx
-│           │   ├── thread/
-│           │   └── ui/
-│           ├── hooks/
-│           ├── lib/
-│           │   ├── api-client/                    # generated REST client
-│           │   ├── backend-api.ts
-│           │   ├── chat-api.ts
-│           │   ├── chat-config.ts
-│           │   ├── chat-scope.ts
-│           │   ├── chat-stream-state.ts
-│           │   ├── chat-types.ts
-│           │   ├── document-status.ts
-│           │   ├── embedpdf-selection.ts
-│           │   ├── pdf-highlights.ts
-│           │   ├── pdf-viewer-state.ts
-│           │   ├── projects.ts
-│           │   ├── settings-store.ts
-│           │   └── thread-preview.ts
-│           └── providers/
-│               ├── PdfViewer.tsx
-│               ├── Project.tsx
-│               ├── Stream.tsx
-│               ├── Thread.tsx
-│               └── client.ts
+│   ├── .openapi/
+│   │   └── backend.json                           # exported FastAPI schema
+│   ├── next.config.mjs
+│   ├── openapi-ts.config.ts                       # Hey API client generation config
+│   ├── tailwind.config.js
+│   ├── tsconfig.json
+│   ├── scripts/
+│   │   └── export-openapi.sh                      # exports backend OpenAPI JSON
+│   └── src/
+│       ├── app/
+│       │   ├── api/documents/[documentId]/pdf/route.ts
+│       │   ├── layout.tsx
+│       │   └── page.tsx
+│       ├── components/
+│       │   ├── app-workspace.tsx
+│       │   ├── reader-workspace.tsx
+│       │   ├── navigation-sidebar.tsx
+│       │   ├── document-upload.tsx
+│       │   ├── pdf-viewer-center.tsx
+│       │   ├── chat-panel.tsx
+│       │   ├── settings-dialog.tsx
+│       │   ├── thread/
+│       │   └── ui/
+│       ├── hooks/
+│       ├── lib/
+│       │   ├── api-client/                        # generated REST client
+│       │   ├── backend-api.ts
+│       │   ├── chat-api.ts
+│       │   ├── chat-config.ts
+│       │   ├── chat-scope.ts
+│       │   ├── chat-stream-state.ts
+│       │   ├── chat-types.ts
+│       │   ├── document-status.ts
+│       │   ├── embedpdf-selection.ts
+│       │   ├── pdf-highlights.ts
+│       │   ├── pdf-viewer-state.ts
+│       │   ├── projects.ts
+│       │   ├── settings-store.ts
+│       │   └── thread-preview.ts
+│       └── providers/
+│           ├── PdfViewer.tsx
+│           ├── Project.tsx
+│           ├── Stream.tsx
+│           ├── Thread.tsx
+│           └── client.ts
 ├── data/                                          # downloaded sources/gold artifacts
 ├── processed_data/                                # OCR chunks/intermediate outputs
 ├── processed_output/                              # normalized/resolved model outputs

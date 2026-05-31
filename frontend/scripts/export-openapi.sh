@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-REPO_ROOT="$(cd "$APP_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$APP_DIR/.." && pwd)"
 OUTPUT="$APP_DIR/.openapi/backend.json"
 
 mkdir -p "$(dirname "$OUTPUT")"

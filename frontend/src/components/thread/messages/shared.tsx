@@ -9,7 +9,6 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { TooltipIconButton } from "../tooltip-icon-button";
-import { AnimatePresence, motion } from "framer-motion";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
@@ -36,29 +35,11 @@ function ContentCopyable({
       tooltip="Copy content"
       disabled={disabled}
     >
-      <AnimatePresence mode="wait" initial={false}>
-        {copied ? (
-          <motion.div
-            key="check"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={{ duration: 0.15 }}
-          >
-            <CopyCheck className="text-green-500" />
-          </motion.div>
-        ) : (
-          <motion.div
-            key="copy"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={{ duration: 0.15 }}
-          >
-            <Copy />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {copied ? (
+        <CopyCheck className="text-green-500 transition-colors duration-150" />
+      ) : (
+        <Copy className="transition-colors duration-150" />
+      )}
     </TooltipIconButton>
   );
 }
