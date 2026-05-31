@@ -13,6 +13,25 @@ export interface DocumentHighlightTarget {
   regions: RegionGeometry[];
 }
 
+export interface HighlightRect {
+  origin: {
+    x: number;
+    y: number;
+  };
+  size: {
+    width: number;
+    height: number;
+  };
+}
+
+export interface HighlightScrollTarget {
+  pageIndex: number;
+  pageCoordinates: {
+    x: number;
+    y: number;
+  };
+}
+
 interface ChunkLikePayload {
   chunk_id?: unknown;
   line_regions?: unknown;
@@ -35,7 +54,11 @@ export function normalizeRegions(value: unknown): RegionGeometry[] {
 
     const pageIndex = (item as { page_index?: unknown }).page_index;
     const bbox = (item as { bbox_2d?: unknown }).bbox_2d;
-    if (!Number.isInteger(pageIndex) || !Array.isArray(bbox) || bbox.length !== 4) {
+    if (
+      !Number.isInteger(pageIndex) ||
+      !Array.isArray(bbox) ||
+      bbox.length !== 4
+    ) {
       return [];
     }
 
@@ -66,6 +89,90 @@ export function preferRegions(payload: {
   return normalizeRegions(payload.pdf_regions);
 }
 
+export function regionToHighlightRect(
+  region: RegionGeometry,
+): HighlightRect | null {
+  const bbox = region.bbox_2d;
+  if (!bbox || bbox.length !== 4) {
+    return null;
+  }
+  const [x0, y0, x1, y1] = bbox;
+  if ([x0, y0, x1, y1].some((value) => !Number.isFinite(value))) {
+    return null;
+  }
+
+  const left = Math.min(x0, x1);
+  const top = Math.min(y0, y1);
+  const right = Math.max(x0, x1);
+  const bottom = Math.max(y0, y1);
+  return {
+    origin: { x: left, y: top },
+    size: { width: right - left, height: bottom - top },
+  };
+}
+
+export function unionHighlightRects(
+  rects: HighlightRect[],
+): HighlightRect | null {
+  if (!rects.length) {
+    return null;
+  }
+  const left = Math.min(...rects.map((rect) => rect.origin.x));
+  const top = Math.min(...rects.map((rect) => rect.origin.y));
+  const right = Math.max(
+    ...rects.map((rect) => rect.origin.x + rect.size.width),
+  );
+  const bottom = Math.max(
+    ...rects.map((rect) => rect.origin.y + rect.size.height),
+  );
+  return {
+    origin: { x: left, y: top },
+    size: { width: right - left, height: bottom - top },
+  };
+}
+
+export function highlightScrollTargetFromRegions(
+  regions: RegionGeometry[],
+): HighlightScrollTarget | null {
+  const firstValid = regions
+    .map((region) => ({
+      pageIndex: region.page_index,
+      rect: regionToHighlightRect(region),
+    }))
+    .find(
+      (
+        item,
+      ): item is {
+        pageIndex: number;
+        rect: HighlightRect;
+      } =>
+        item.rect !== null &&
+        Number.isInteger(item.pageIndex) &&
+        item.pageIndex >= 0,
+    );
+
+  if (!firstValid) {
+    return null;
+  }
+
+  const rects = regions
+    .filter((region) => region.page_index === firstValid.pageIndex)
+    .map(regionToHighlightRect)
+    .filter((rect): rect is HighlightRect => rect !== null);
+  const rect = unionHighlightRects(rects);
+  if (!rect) {
+    return null;
+  }
+
+  return {
+    pageIndex: firstValid.pageIndex,
+    pageCoordinates: {
+      x: rect.origin.x + rect.size.width / 2,
+      y: rect.origin.y,
+    },
+  };
+}
+
 function buildChunkHighlightTarget(
   documentId: string,
   payload: ChunkLikePayload,
@@ -92,7 +199,9 @@ export function extractHighlightTargetsFromToolPayload(
   payload: unknown,
 ): DocumentHighlightTarget[] {
   if (Array.isArray(payload)) {
-    return payload.flatMap((item) => extractHighlightTargetsFromToolPayload(item));
+    return payload.flatMap((item) =>
+      extractHighlightTargetsFromToolPayload(item),
+    );
   }
 
   if (!payload || typeof payload !== "object") {

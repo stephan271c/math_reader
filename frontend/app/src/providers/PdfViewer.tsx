@@ -13,7 +13,10 @@ import {
   type SetStateAction,
 } from "react";
 import { PdfAnnotationSubtype } from "@embedpdf/models";
-import type { ScrollCapability } from "@embedpdf/plugin-scroll";
+import type {
+  ScrollCapability,
+  ScrollToPageOptions,
+} from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import { toast } from "sonner";
@@ -37,7 +40,14 @@ import {
   pendingSelectionFromResolutionFailure,
   pendingSelectionFromResolvedSelection,
 } from "@/lib/embedpdf-selection";
-import { normalizeRegions, type RegionGeometry } from "@/lib/pdf-highlights";
+import {
+  highlightScrollTargetFromRegions,
+  normalizeRegions,
+  regionToHighlightRect,
+  unionHighlightRects,
+  type HighlightRect,
+  type RegionGeometry,
+} from "@/lib/pdf-highlights";
 import {
   applyViewerActiveDocument,
   applyViewerClosedDocument,
@@ -283,58 +293,14 @@ function toViewerDocument(
 interface ViewerHighlightAnnotationRef {
   id: string;
   pageIndex: number;
-  rect: ViewerRect;
-  segmentRects: ViewerRect[];
+  rect: HighlightRect;
+  segmentRects: HighlightRect[];
 }
 
-interface ViewerRect {
-  origin: {
-    x: number;
-    y: number;
-  };
-  size: {
-    width: number;
-    height: number;
-  };
-}
-
-function toRect(region: RegionGeometry): ViewerRect | null {
-  const bbox = region.bbox_2d;
-  if (!bbox || bbox.length !== 4) {
-    return null;
-  }
-  const [x0, y0, x1, y1] = bbox;
-  if ([x0, y0, x1, y1].some((value) => !Number.isFinite(value))) {
-    return null;
-  }
-
-  const left = Math.min(x0, x1);
-  const top = Math.min(y0, y1);
-  const right = Math.max(x0, x1);
-  const bottom = Math.max(y0, y1);
-  return {
-    origin: { x: left, y: top },
-    size: { width: right - left, height: bottom - top },
-  };
-}
-
-function unionRects(rects: ViewerRect[]): ViewerRect | null {
-  if (!rects.length) {
-    return null;
-  }
-  const left = Math.min(...rects.map((rect) => rect.origin.x));
-  const top = Math.min(...rects.map((rect) => rect.origin.y));
-  const right = Math.max(
-    ...rects.map((rect) => rect.origin.x + rect.size.width),
-  );
-  const bottom = Math.max(
-    ...rects.map((rect) => rect.origin.y + rect.size.height),
-  );
-  return {
-    origin: { x: left, y: top },
-    size: { width: right - left, height: bottom - top },
-  };
-}
+type ScrollPageTargetOptions = Pick<
+  ScrollToPageOptions,
+  "alignX" | "alignY" | "pageCoordinates"
+>;
 
 export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const viewerRef = useRef<PDFViewerRef | null>(null);
@@ -534,15 +500,18 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       const normalized = regions
         .map((region) => ({
           pageIndex: region.page_index,
-          rect: toRect(region),
+          rect: regionToHighlightRect(region),
         }))
         .filter(
           (
             item,
           ): item is {
             pageIndex: number;
-            rect: ViewerRect;
-          } => item.rect !== null,
+            rect: HighlightRect;
+          } =>
+            item.rect !== null &&
+            Number.isInteger(item.pageIndex) &&
+            item.pageIndex >= 0,
         );
       if (!normalized.length) {
         return;
@@ -550,7 +519,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       const scope = annotation.forDocument(documentId);
       const refs: ViewerHighlightAnnotationRef[] = [];
-      const grouped = new Map<number, ViewerRect[]>();
+      const grouped = new Map<number, HighlightRect[]>();
       normalized.forEach(({ pageIndex, rect }) => {
         const existing = grouped.get(pageIndex) ?? [];
         existing.push(rect);
@@ -558,7 +527,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       });
 
       grouped.forEach((segmentRects, pageIndex) => {
-        const rect = unionRects(segmentRects);
+        const rect = unionHighlightRects(segmentRects);
         if (!rect) {
           return;
         }
@@ -587,7 +556,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   );
 
   const scrollDocumentToPage = useCallback(
-    (documentId: string, pageIndex: number) => {
+    (
+      documentId: string,
+      pageIndex: number,
+      options?: ScrollPageTargetOptions,
+    ) => {
       if (!Number.isInteger(pageIndex) || pageIndex < 0) {
         return;
       }
@@ -598,9 +571,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       const scope = scroll.forDocument?.(documentId) ?? scroll;
       scope.scrollToPage({
         pageNumber: pageIndex + 1,
+        pageCoordinates: options?.pageCoordinates,
         behavior: "smooth",
-        alignX: 50,
-        alignY: 50,
+        alignX: options?.alignX ?? 50,
+        alignY: options?.alignY ?? 50,
       });
     },
     [],
@@ -1521,20 +1495,31 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       const normalized = regions
         .map((region) => ({
           pageIndex: region.page_index,
-          rect: toRect(region),
+          rect: regionToHighlightRect(region),
         }))
         .filter(
           (
             item,
           ): item is {
             pageIndex: number;
-            rect: ViewerRect;
-          } => item.rect !== null,
+            rect: HighlightRect;
+          } =>
+            item.rect !== null &&
+            Number.isInteger(item.pageIndex) &&
+            item.pageIndex >= 0,
         );
 
+      const scrollTarget = highlightScrollTargetFromRegions(regions);
       const firstPageIndex =
-        normalized[0]?.pageIndex ??
+        scrollTarget?.pageIndex ??
         options?.pageIndices?.find((pageIndex) => Number.isInteger(pageIndex));
+      const scrollTargetOptions = scrollTarget
+        ? {
+            pageCoordinates: scrollTarget.pageCoordinates,
+            alignX: 50,
+            alignY: 20,
+          }
+        : undefined;
 
       if (!docManager.isDocumentOpen(documentId)) {
         const document = projectDocuments.find(
@@ -1555,7 +1540,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       if (!normalized.length) {
         if (firstPageIndex !== undefined) {
-          scrollDocumentToPage(documentId, firstPageIndex);
+          scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
           toast.warning("No usable highlight geometry was available.");
           return;
         }
@@ -1565,7 +1550,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       if (!annotation) {
         if (firstPageIndex !== undefined) {
-          scrollDocumentToPage(documentId, firstPageIndex);
+          scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
         }
         toast.error("PDF annotations are still initializing.");
         return;
@@ -1573,7 +1558,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       const scope = annotation.forDocument(documentId);
       const refs: ViewerHighlightAnnotationRef[] = [];
-      const grouped = new Map<number, ViewerRect[]>();
+      const grouped = new Map<number, HighlightRect[]>();
       normalized.forEach(({ pageIndex, rect }) => {
         const existing = grouped.get(pageIndex) ?? [];
         existing.push(rect);
@@ -1581,7 +1566,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       });
 
       grouped.forEach((segmentRects, pageIndex) => {
-        const rect = unionRects(segmentRects);
+        const rect = unionHighlightRects(segmentRects);
         if (!rect) {
           return;
         }
@@ -1607,7 +1592,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
       highlightRefs.current[documentId] = refs;
       if (firstPageIndex !== undefined) {
-        scrollDocumentToPage(documentId, firstPageIndex);
+        scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
       }
     },
     [

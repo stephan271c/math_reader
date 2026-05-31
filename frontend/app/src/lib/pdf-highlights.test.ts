@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   extractHighlightTargetsFromToolPayload,
+  highlightScrollTargetFromRegions,
   preferRegions,
 } from "@/lib/pdf-highlights";
 
@@ -65,4 +66,51 @@ test("extractHighlightTargetsFromToolPayload supports direct chunk regions and p
       regions: [{ page_index: 2, bbox_2d: [8, 9, 10, 11] }],
     },
   ]);
+});
+
+test("highlightScrollTargetFromRegions returns null without valid geometry", () => {
+  assert.equal(
+    highlightScrollTargetFromRegions([
+      { page_index: 0, bbox_2d: null },
+      { page_index: 1, bbox_2d: [1, 2, Number.NaN, 4] },
+    ]),
+    null,
+  );
+});
+
+test("highlightScrollTargetFromRegions targets the first valid geometry page", () => {
+  const target = highlightScrollTargetFromRegions([
+    { page_index: 2, bbox_2d: [10, 40, 30, 20] },
+    { page_index: 3, bbox_2d: [100, 200, 120, 240] },
+  ]);
+
+  assert.deepEqual(target, {
+    pageIndex: 2,
+    pageCoordinates: { x: 20, y: 20 },
+  });
+});
+
+test("highlightScrollTargetFromRegions uses the union of rects on the selected page", () => {
+  const target = highlightScrollTargetFromRegions([
+    { page_index: 4, bbox_2d: [10, 50, 20, 70] },
+    { page_index: 4, bbox_2d: [30, 20, 50, 60] },
+    { page_index: 5, bbox_2d: [0, 0, 200, 200] },
+  ]);
+
+  assert.deepEqual(target, {
+    pageIndex: 4,
+    pageCoordinates: { x: 30, y: 20 },
+  });
+});
+
+test("highlightScrollTargetFromRegions ignores invalid entries before later valid geometry", () => {
+  const target = highlightScrollTargetFromRegions([
+    { page_index: 1, bbox_2d: [1, 2, Infinity, 4] },
+    { page_index: 7, bbox_2d: [20, 30, 60, 90] },
+  ]);
+
+  assert.deepEqual(target, {
+    pageIndex: 7,
+    pageCoordinates: { x: 40, y: 30 },
+  });
 });
