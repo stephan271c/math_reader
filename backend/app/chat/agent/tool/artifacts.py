@@ -53,11 +53,19 @@ def retrieval_model_statement_context(
         "statement_type": statement["statement_type"],
         "author_label": statement["author_label"],
         "system_number": statement["system_number"],
+        "statement": statement["statement"],
+        "proof": statement["proof"],
         "reference_names": statement.get("reference_names", []),
         "used_by_names": statement.get("used_by_names", []),
         "markdown_location": {
             "start_line": statement["markdown_start_line"],
             "end_line": statement["markdown_end_line"],
+        },
+        "proof_markdown_location": {
+            "start_line": statement["proof_markdown_start_line"],
+            "end_line": statement["proof_markdown_end_line"],
+            "start_offset": statement["proof_markdown_start_offset"],
+            "end_offset": statement["proof_markdown_end_offset"],
         },
     }
 

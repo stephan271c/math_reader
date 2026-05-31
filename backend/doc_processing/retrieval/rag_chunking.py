@@ -45,6 +45,15 @@ class Interval:
     payload: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class StatementInterval:
+    statement_index: int
+    statement_span: TextSpan
+    proof_span: TextSpan | None
+    protected_span: TextSpan
+    part_file: str | None
+
+
 def _collect_fence_intervals(text: str) -> list[Interval]:
     intervals: list[Interval] = []
     marker: tuple[str, int] | None = None
@@ -263,6 +272,44 @@ def _strict_int_list(value: Any) -> list[int]:
     return output
 
 
+def _list_field(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _dict_list_field(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _strict_int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _valid_span_from_offsets(
+    text: str,
+    start_value: Any,
+    end_value: Any,
+) -> TextSpan | None:
+    start = _strict_int_or_none(start_value)
+    end = _strict_int_or_none(end_value)
+    if start is None or end is None or not (0 <= start < end <= len(text)):
+        return None
+    return TextSpan(start, end)
+
+
+def _bounded_span_or_none(
+    start: int | None,
+    end: int | None,
+    text_length: int | None,
+) -> TextSpan | None:
+    if start is None or end is None or start >= end:
+        return None
+    if text_length is not None and not (0 <= start < end <= text_length):
+        return None
+    return TextSpan(start, end)
+
+
 def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> str:
     statement_type = statement.get("type")
     label = statement.get("author_label") or statement.get("system_number")
@@ -277,19 +324,61 @@ def _statement_context_from_payload(
     statement: dict[str, Any],
     *,
     fallback_index: int,
+    line_starts: list[int] | None = None,
+    text_length: int | None = None,
 ) -> dict[str, Any]:
     statement_index = _statement_index(statement, fallback_index)
+    statement_start = _strict_int_or_none(statement.get("markdown_start_offset"))
+    statement_end = _strict_int_or_none(statement.get("markdown_end_offset"))
+    proof_start = _strict_int_or_none(statement.get("proof_markdown_start_offset"))
+    proof_end = _strict_int_or_none(statement.get("proof_markdown_end_offset"))
+    statement_span = _bounded_span_or_none(statement_start, statement_end, text_length)
+    proof_span = _bounded_span_or_none(proof_start, proof_end, text_length)
+    statement_start_line = _strict_int_or_none(statement.get("markdown_start_line"))
+    statement_end_line = _strict_int_or_none(statement.get("markdown_end_line"))
+    proof_start_line = _strict_int_or_none(statement.get("proof_markdown_start_line"))
+    proof_end_line = _strict_int_or_none(statement.get("proof_markdown_end_line"))
+    if line_starts is not None and statement_span is not None:
+        if statement_start_line is None:
+            statement_start_line = _line_number_for_offset(
+                line_starts, statement_span.start
+            )
+        if statement_end_line is None:
+            statement_end_line = _line_number_for_offset(
+                line_starts, max(statement_span.start, statement_span.end - 1)
+            )
+    if line_starts is not None and proof_span is not None:
+        if proof_start_line is None:
+            proof_start_line = _line_number_for_offset(line_starts, proof_span.start)
+        if proof_end_line is None:
+            proof_end_line = _line_number_for_offset(
+                line_starts, max(proof_span.start, proof_span.end - 1)
+            )
     return {
         "statement_index": statement_index,
         "name": _statement_display_name(statement, statement_index),
         "statement_type": statement.get("type"),
         "author_label": statement.get("author_label"),
         "system_number": statement.get("system_number"),
-        "labels": statement.get("labels")
-        if isinstance(statement.get("labels"), list)
-        else [],
+        "labels": _list_field(statement.get("labels")),
         "references": _strict_int_list(statement.get("references")),
         "used_by": _strict_int_list(statement.get("used_by")),
+        "statement": statement.get("statement"),
+        "markdown_start_offset": statement_span.start if statement_span else None,
+        "markdown_end_offset": statement_span.end if statement_span else None,
+        "markdown_start_line": statement_start_line,
+        "markdown_end_line": statement_end_line,
+        "page_indices": _strict_int_list(statement.get("page_indices")),
+        "pdf_regions": _dict_list_field(statement.get("pdf_regions")),
+        "line_regions": _dict_list_field(statement.get("line_regions")),
+        "proof": statement.get("proof"),
+        "proof_markdown_start_offset": proof_span.start if proof_span else None,
+        "proof_markdown_end_offset": proof_span.end if proof_span else None,
+        "proof_markdown_start_line": proof_start_line,
+        "proof_markdown_end_line": proof_end_line,
+        "proof_page_indices": _strict_int_list(statement.get("proof_page_indices")),
+        "proof_pdf_regions": _dict_list_field(statement.get("proof_pdf_regions")),
+        "proof_line_regions": _dict_list_field(statement.get("proof_line_regions")),
     }
 
 
@@ -316,8 +405,10 @@ def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
     }
 
 
-def _statement_intervals(text: str, resolved_payload: dict[str, Any]) -> list[Interval]:
-    intervals: list[Interval] = []
+def _statement_intervals(
+    text: str, resolved_payload: dict[str, Any]
+) -> list[StatementInterval]:
+    intervals: list[StatementInterval] = []
     cursor = 0
 
     for fallback, statement in enumerate(resolved_payload.get("statements", [])):
@@ -328,38 +419,45 @@ def _statement_intervals(text: str, resolved_payload: dict[str, Any]) -> list[In
         if not isinstance(statement_text, str) or not statement_text.strip():
             continue
 
-        start = None
-        end = None
-        raw_start = statement.get("markdown_start_offset")
-        raw_end = statement.get("markdown_end_offset")
-        if (
-            isinstance(raw_start, int)
-            and isinstance(raw_end, int)
-            and 0 <= raw_start < raw_end <= len(text)
-        ):
-            start = raw_start
-            end = raw_end
+        statement_span = _valid_span_from_offsets(
+            text,
+            statement.get("markdown_start_offset"),
+            statement.get("markdown_end_offset"),
+        )
+        start = statement_span.start if statement_span is not None else None
 
         if start is None:
             start = find_statement_start_offset(text, statement_text, start_at=cursor)
             if start is None:
                 start = find_statement_start_offset(text, statement_text)
             if isinstance(start, int):
-                end = start + len(statement_text)
+                statement_span = TextSpan(start, start + len(statement_text))
 
-        if not isinstance(start, int) or not isinstance(end, int):
+        if statement_span is None:
             continue
 
-        cursor = max(cursor, end)
+        proof_span = _valid_span_from_offsets(
+            text,
+            statement.get("proof_markdown_start_offset"),
+            statement.get("proof_markdown_end_offset"),
+        )
+        protected_span = statement_span
+        if proof_span is not None:
+            protected_span = TextSpan(
+                min(statement_span.start, proof_span.start),
+                max(statement_span.end, proof_span.end),
+            )
+
+        cursor = max(cursor, statement_span.end)
         intervals.append(
-            Interval(
-                start,
-                end,
-                "statement",
-                {
-                    "statement_index": _statement_index(statement, fallback),
-                    "part_file": statement.get("part_file"),
-                },
+            StatementInterval(
+                statement_index=_statement_index(statement, fallback),
+                statement_span=statement_span,
+                proof_span=proof_span,
+                protected_span=protected_span,
+                part_file=statement.get("part_file")
+                if isinstance(statement.get("part_file"), str)
+                else None,
             )
         )
 
@@ -512,7 +610,24 @@ def build_rag_chunks(
     fence_intervals = _collect_fence_intervals(text)
     math_intervals = _collect_math_intervals(text, excluded=fence_intervals)
     protected = _merge_intervals(
-        [*statement_intervals, *fence_intervals, *math_intervals]
+        [
+            *(
+                Interval(
+                    interval.protected_span.start,
+                    interval.protected_span.end,
+                    "statement_proof"
+                    if interval.proof_span is not None
+                    else "statement",
+                    {
+                        "statement_index": interval.statement_index,
+                        "part_file": interval.part_file,
+                    },
+                )
+                for interval in statement_intervals
+            ),
+            *fence_intervals,
+            *math_intervals,
+        ]
     )
     protected_starts = [interval.start for interval in protected]
     boundaries = _collect_boundary_positions(text)
@@ -543,6 +658,7 @@ def build_rag_chunks(
 
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
+    proof_regions_by_index: dict[int, list[dict[str, Any]]] = {}
     statement_context_by_index: dict[int, dict[str, Any]] = {}
     for fallback_index, statement in enumerate(resolved_payload.get("statements", [])):
         if not isinstance(statement, dict):
@@ -551,29 +667,36 @@ def build_rag_chunks(
         statement_context_by_index[index] = _statement_context_from_payload(
             statement,
             fallback_index=fallback_index,
+            line_starts=line_starts,
+            text_length=len(text),
         )
         pdf_regions = statement.get("pdf_regions")
-        if not isinstance(pdf_regions, list):
-            continue
-        statement_regions_by_index[index] = [
-            region for region in pdf_regions if isinstance(region, dict)
-        ]
+        statement_regions_by_index[index] = _dict_list_field(pdf_regions)
+        proof_regions_by_index[index] = _dict_list_field(
+            statement.get("proof_pdf_regions")
+        )
 
     for idx, span in enumerate(spans, start=1):
         chunk_text = text[span.start : span.end]
         markdown_start_line, markdown_end_line = _span_line_numbers(line_starts, span)
-        overlapping_statements = [
-            interval.payload["statement_index"]
+        overlapping_statement_intervals = [
+            interval
             for interval in statement_intervals
-            if interval.payload is not None
-            and spans_overlap(TextSpan(interval.start, interval.end), span)
+            if spans_overlap(interval.protected_span, span)
+            or spans_overlap(interval.statement_span, span)
+            or (
+                interval.proof_span is not None
+                and spans_overlap(interval.proof_span, span)
+            )
         ]
         overlapping_math = [
             interval.kind
             for interval in math_intervals
             if spans_overlap(TextSpan(interval.start, interval.end), span)
         ]
-        statement_indices = sorted(set(overlapping_statements))
+        statement_indices = sorted(
+            {interval.statement_index for interval in overlapping_statement_intervals}
+        )
         bbox_regions = layout_context.region_resolver.regions_for_span(
             span.start,
             span.end,
@@ -583,9 +706,20 @@ def build_rag_chunks(
         )
         pdf_region_source = "ocr_block"
         if not bbox_regions:
+            fallback_region_groups: list[list[dict[str, Any]]] = []
+            for interval in overlapping_statement_intervals:
+                if spans_overlap(interval.statement_span, span):
+                    fallback_region_groups.append(
+                        statement_regions_by_index.get(interval.statement_index, [])
+                    )
+                if interval.proof_span is not None and spans_overlap(
+                    interval.proof_span, span
+                ):
+                    fallback_region_groups.append(
+                        proof_regions_by_index.get(interval.statement_index, [])
+                    )
             bbox_regions = merge_regions(
-                statement_regions_by_index.get(statement_index, [])
-                for statement_index in statement_indices
+                region_group for region_group in fallback_region_groups
             )
             pdf_region_source = "statement_highlight"
         bbox_regions, line_regions = resolve_span_regions(

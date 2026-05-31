@@ -1781,6 +1781,9 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                     statement_type="Theorem",
                     author_label="9",
                     statement_text="Theorem 9. Retrieval metadata.",
+                    proof_text="Proof of Theorem 9 retrieval metadata.",
+                    markdown_start_offset=50,
+                    markdown_end_offset=80,
                     markdown_start_line=11,
                     markdown_end_line=13,
                     page_indices_json=[4],
@@ -1797,6 +1800,27 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
                             "page_index": 4,
                             "page_number": 5,
                             "bbox_2d": [11, 21, 31, 41],
+                            "source": "alignment",
+                        }
+                    ],
+                    proof_markdown_start_offset=81,
+                    proof_markdown_end_offset=120,
+                    proof_markdown_start_line=14,
+                    proof_markdown_end_line=16,
+                    proof_page_indices_json=[5],
+                    proof_pdf_regions_json=[
+                        {
+                            "page_index": 5,
+                            "page_number": 6,
+                            "bbox_2d": [12, 22, 32, 42],
+                            "source": "statement_highlight",
+                        }
+                    ],
+                    proof_line_regions_json=[
+                        {
+                            "page_index": 5,
+                            "page_number": 6,
+                            "bbox_2d": [13, 23, 33, 43],
                             "source": "alignment",
                         }
                     ],
@@ -1894,6 +1918,18 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["statements"][0]["markdown_location"] == {
         "start_line": 11,
         "end_line": 13,
+    }
+    assert project_results[0]["statements"][0]["statement"] == (
+        "Theorem 9. Retrieval metadata."
+    )
+    assert project_results[0]["statements"][0]["proof"] == (
+        "Proof of Theorem 9 retrieval metadata."
+    )
+    assert project_results[0]["statements"][0]["proof_markdown_location"] == {
+        "start_line": 14,
+        "end_line": 16,
+        "start_offset": 81,
+        "end_offset": 120,
     }
     assert "page_indices" not in project_results[0]["statements"][0]
     assert "line_regions" not in project_results[0]["statements"][0]

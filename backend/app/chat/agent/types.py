@@ -131,11 +131,22 @@ class StatementContextResult(TypedDict):
     used_by: NotRequired[list[int]]
     reference_names: NotRequired[list[str]]
     used_by_names: NotRequired[list[str]]
+    statement: str
+    proof: str | None
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
     pdf_regions: list[PdfRegion]
     line_regions: list[LineRegion]
+    proof_markdown_start_offset: int | None
+    proof_markdown_end_offset: int | None
+    proof_markdown_start_line: int | None
+    proof_markdown_end_line: int | None
+    proof_page_indices: list[int]
+    proof_pdf_regions: list[PdfRegion]
+    proof_line_regions: list[LineRegion]
     snippet: str | None
     matched_parts: NotRequired[list[str]]
     coverage: NotRequired[float]
@@ -151,6 +162,8 @@ class RetrievalMarkdownLocation(TypedDict):
 class RetrievalStatementMarkdownLocation(TypedDict):
     start_line: int | None
     end_line: int | None
+    start_offset: NotRequired[int | None]
+    end_offset: NotRequired[int | None]
 
 
 class RetrievalModelStatementContextResult(TypedDict):
@@ -158,9 +171,12 @@ class RetrievalModelStatementContextResult(TypedDict):
     statement_type: str | None
     author_label: str | None
     system_number: str | None
+    statement: str
+    proof: str | None
     reference_names: list[str]
     used_by_names: list[str]
     markdown_location: RetrievalStatementMarkdownLocation
+    proof_markdown_location: RetrievalStatementMarkdownLocation
 
 
 class RetrievalModelResult(TypedDict):

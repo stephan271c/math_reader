@@ -146,6 +146,174 @@ class RagChunkingTests(unittest.TestCase):
             statement_chunk["line_regions"][0]["geometry_relation"], "contained"
         )
 
+    def test_build_rag_chunks_keeps_statement_and_proof_atomic(self) -> None:
+        statement = "Theorem 2.1. Every compact operator has a spectral radius."
+        proof = (
+            "Proof. Choose approximate eigenvectors and pass to a convergent "
+            "subsequence to identify the required spectral value."
+        )
+        markdown = "\n".join(
+            [
+                "# Opening",
+                "",
+                "Introductory text before the theorem gives the splitter room to work.",
+                "",
+                statement,
+                "",
+                proof,
+                "",
+                "Additional closing discussion after the proof creates another boundary.",
+                "",
+            ]
+        )
+        statement_start = markdown.index(statement)
+        proof_start = markdown.index(proof)
+        proof_region = {"page_index": 1, "bbox_2d": [10, 20, 30, 40]}
+        resolved = {
+            "statements": [
+                {
+                    "index": 12,
+                    "type": "Theorem",
+                    "author_label": "2.1",
+                    "labels": [{"label": "spectral radius"}],
+                    "statement": statement,
+                    "markdown_start_offset": statement_start,
+                    "markdown_end_offset": statement_start + len(statement),
+                    "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                    "line_regions": [{"page_index": 0, "global_line_index": 4}],
+                    "proof": proof,
+                    "proof_markdown_start_offset": proof_start,
+                    "proof_markdown_end_offset": proof_start + len(proof),
+                    "proof_pdf_regions": [proof_region],
+                    "proof_line_regions": [{"page_index": 1, "global_line_index": 6}],
+                    "references": [2],
+                    "used_by": [14],
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            markdown,
+            resolved,
+            max_chars=180,
+            min_chunk_chars=0,
+        )
+
+        self.assertGreater(len(chunks), 1)
+        self._assert_atomic(chunks, statement_start, proof_start + len(proof))
+        statement_chunk = next(
+            chunk for chunk in chunks if 12 in chunk["statement_indices"]
+        )
+        self.assertIn(statement, statement_chunk["text"])
+        self.assertIn(proof, statement_chunk["text"])
+        self.assertEqual(statement_chunk["statement_indices"], [12])
+        self.assertEqual(statement_chunk["page_indices"], [0, 1])
+        self.assertEqual(len(statement_chunk["pdf_regions"]), 2)
+        context = statement_chunk["statements"][0]
+        self.assertEqual(context["statement_index"], 12)
+        self.assertEqual(context["name"], "Theorem 2.1")
+        self.assertEqual(context["statement"], statement)
+        self.assertEqual(context["markdown_start_offset"], statement_start)
+        self.assertEqual(
+            context["markdown_end_offset"], statement_start + len(statement)
+        )
+        self.assertEqual(context["markdown_start_line"], 5)
+        self.assertEqual(context["markdown_end_line"], 5)
+        self.assertEqual(
+            context["pdf_regions"], resolved["statements"][0]["pdf_regions"]
+        )
+        self.assertEqual(
+            context["line_regions"], resolved["statements"][0]["line_regions"]
+        )
+        self.assertEqual(context["proof"], proof)
+        self.assertEqual(context["proof_markdown_start_offset"], proof_start)
+        self.assertEqual(context["proof_markdown_end_offset"], proof_start + len(proof))
+        self.assertEqual(context["proof_markdown_start_line"], 7)
+        self.assertEqual(context["proof_markdown_end_line"], 7)
+        self.assertEqual(context["proof_pdf_regions"], [proof_region])
+        self.assertEqual(
+            context["proof_line_regions"], [{"page_index": 1, "global_line_index": 6}]
+        )
+        self.assertEqual(context["references"], [2])
+        self.assertEqual(context["used_by"], [14])
+
+    def test_build_rag_chunks_emits_oversized_statement_proof_atomic_unit(
+        self,
+    ) -> None:
+        statement = "Lemma 5.1. " + " ".join(f"alpha{i}" for i in range(20))
+        proof = "Proof. " + " ".join(f"beta{i}" for i in range(20))
+        markdown = f"{statement}\n\n{proof}"
+        proof_start = markdown.index(proof)
+        resolved = {
+            "statements": [
+                {
+                    "index": 5,
+                    "type": "Lemma",
+                    "author_label": "5.1",
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "proof": proof,
+                    "proof_markdown_start_offset": proof_start,
+                    "proof_markdown_end_offset": proof_start + len(proof),
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            markdown,
+            resolved,
+            max_chars=40,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["text"], markdown)
+        self.assertEqual(chunks[0]["statement_indices"], [5])
+        self.assertTrue(chunks[0]["oversized"])
+        self.assertEqual(chunks[0]["statements"][0]["statement"], statement)
+        self.assertEqual(chunks[0]["statements"][0]["proof"], proof)
+
+    def test_build_rag_chunks_ignores_invalid_proof_offsets(self) -> None:
+        statement = "Proposition 3.4. The statement is still atomic."
+        proof = "Proof. Invalid proof offsets should not be trusted."
+        markdown = "\n\n".join([statement, proof, "Tail text after the proof."])
+        resolved = {
+            "statements": [
+                {
+                    "index": 34,
+                    "type": "Proposition",
+                    "author_label": "3.4",
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "proof": proof,
+                    "proof_markdown_start_offset": True,
+                    "proof_markdown_end_offset": len(markdown) + 100,
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            markdown,
+            resolved,
+            max_chars=70,
+            min_chunk_chars=0,
+        )
+
+        self._assert_atomic(chunks, 0, len(statement))
+        statement_chunk = next(
+            chunk for chunk in chunks if 34 in chunk["statement_indices"]
+        )
+        self.assertEqual(statement_chunk["text"], statement)
+        self.assertEqual(
+            sum(1 for chunk in chunks if 34 in chunk["statement_indices"]), 1
+        )
+        self.assertIsNone(
+            statement_chunk["statements"][0]["proof_markdown_start_offset"]
+        )
+        self.assertIsNone(statement_chunk["statements"][0]["proof_markdown_end_offset"])
+
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
         inline_math = "$a_1 + a_2 + a_3 = b$"
         display_math = "$$\nE = mc^2 + \\int_0^1 x^2 \\, dx\n$$"

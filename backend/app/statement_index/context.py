@@ -106,11 +106,26 @@ def statement_context(
         "aliases": _aliases(statement),
         "references": statement.references,
         "used_by": statement.used_by,
+        "statement": statement.statement_text,
+        "proof": statement.proof_text,
+        "markdown_start_offset": getattr(statement, "markdown_start_offset", None),
+        "markdown_end_offset": getattr(statement, "markdown_end_offset", None),
         "markdown_start_line": _statement_markdown_start_line(statement),
         "markdown_end_line": _statement_markdown_end_line(statement),
         "page_indices": _statement_page_indices(statement),
         "pdf_regions": _statement_pdf_regions(statement),
         "line_regions": _statement_line_regions(statement),
+        "proof_markdown_start_offset": getattr(
+            statement, "proof_markdown_start_offset", None
+        ),
+        "proof_markdown_end_offset": getattr(
+            statement, "proof_markdown_end_offset", None
+        ),
+        "proof_markdown_start_line": statement.proof_markdown_start_line,
+        "proof_markdown_end_line": statement.proof_markdown_end_line,
+        "proof_page_indices": statement.proof_page_indices,
+        "proof_pdf_regions": statement.proof_pdf_regions,
+        "proof_line_regions": statement.proof_line_regions,
         "snippet": _snippet(statement.statement_text or statement.proof_text),
     }
     if matched_parts is not None:
