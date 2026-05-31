@@ -399,7 +399,6 @@ def _span_line_numbers(line_starts: list[int], span: TextSpan) -> tuple[int, int
 
 def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
     return {
-        "model": config.model,
         "max_chars": config.max_chars,
         "min_chunk_chars": config.min_chunk_chars,
     }
@@ -806,7 +805,6 @@ def run_rag_chunking(
         "document_id": document_id,
         "chunker_version": CHUNKER_VERSION,
         "chunker_config": _chunker_config(config),
-        "model": config.model,
         "chunk_count": len(chunks),
         "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
         "source_hashes": {
@@ -816,7 +814,6 @@ def run_rag_chunking(
         },
     }
     return {
-        "model": config.model,
         "chunk_count": manifest["chunk_count"],
         "oversized_chunk_count": manifest["oversized_chunk_count"],
         "chunks": chunks,

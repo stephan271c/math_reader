@@ -34,7 +34,6 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "APP_EXTRACTION_LLM_PROVIDER",
         "APP_EXTRACTION_LLM_BASE_URL",
         "APP_EXTRACTION_LLM_REASONING_EFFORT",
-        "APP_RAG_MODEL",
         "APP_RAG_CHUNK_MAX_CHARS",
         "APP_RAG_MIN_CHUNK_CHARS",
     ):
@@ -51,7 +50,6 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_extraction_llm_provider == "openai"
     assert settings.app_extraction_llm_base_url is None
     assert settings.app_extraction_llm_reasoning_effort is None
-    assert settings.app_rag_model == "GLM-5"
     assert settings.app_rag_chunk_max_chars == 4_000
     assert settings.app_rag_min_chunk_chars == 1_000
 
@@ -66,7 +64,6 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
     monkeypatch.setenv("APP_EXTRACTION_LLM_REASONING_EFFORT", "medium")
-    monkeypatch.setenv("APP_RAG_MODEL", "env-rag")
     monkeypatch.setenv("APP_RAG_CHUNK_MAX_CHARS", "5000")
     monkeypatch.setenv("APP_RAG_MIN_CHUNK_CHARS", "1250")
 
@@ -81,7 +78,6 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_extraction_llm_provider == "openrouter"
     assert settings.app_extraction_llm_base_url == "https://env.test/v1"
     assert settings.app_extraction_llm_reasoning_effort == "medium"
-    assert settings.app_rag_model == "env-rag"
     assert settings.app_rag_chunk_max_chars == 5_000
     assert settings.app_rag_min_chunk_chars == 1_250
 

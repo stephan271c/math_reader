@@ -38,7 +38,6 @@ async def test_reindex_document_id_runs_inline_indexing(monkeypatch) -> None:
         "get_settings",
         lambda: Settings(
             _env_file=None,
-            app_rag_model="app-rag",
             app_rag_chunk_max_chars=5_000,
             app_rag_min_chunk_chars=1_250,
         ),
@@ -49,7 +48,6 @@ async def test_reindex_document_id_runs_inline_indexing(monkeypatch) -> None:
 
     assert exit_code == 0
     assert [call[0] for call in calls] == [document_id]
-    assert calls[0][1].model == "app-rag"
     assert calls[0][1].max_chars == 5_000
     assert calls[0][1].min_chunk_chars == 1_250
 

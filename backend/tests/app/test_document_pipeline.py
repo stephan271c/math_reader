@@ -548,7 +548,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
     service = RAGIndexingService(session_factory)
     result = await service.run_rag_chunking(
         document_id=document_id,
-        config=RAGChunkingConfig(model="test-model", max_chars=120, min_chunk_chars=20),
+        config=RAGChunkingConfig(max_chars=120, min_chunk_chars=20),
     )
 
     assert result["chunk_count"] == 2
@@ -572,7 +572,6 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert artifact is not None
         assert document.status == DocumentStatus.indexed
         expected_chunker_config = {
-            "model": "test-model",
             "max_chars": 120,
             "min_chunk_chars": 20,
         }
@@ -580,7 +579,6 @@ async def test_document_pipeline_service_stores_rag_chunks(
             "document_id": str(document_id),
             "chunker_version": "1",
             "chunker_config": expected_chunker_config,
-            "model": "test-model",
             "chunk_count": 2,
             "oversized_chunk_count": 0,
             "source_hashes": {
@@ -662,5 +660,5 @@ async def test_rag_chunking_fails_without_statement_rows(
     with pytest.raises(ValueError, match="does not have resolved statements available"):
         await service.run_rag_chunking(
             document_id=document_id,
-            config=RAGChunkingConfig(model="test-model", max_chars=120),
+            config=RAGChunkingConfig(max_chars=120),
         )

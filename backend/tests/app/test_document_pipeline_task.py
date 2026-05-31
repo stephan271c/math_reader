@@ -720,7 +720,6 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 assert document is not None
                 captured["document_id"] = document_id
                 captured["config_type"] = type(config).__name__
-                captured["config_model"] = config.model
                 captured["config_max_chars"] = config.max_chars
                 captured["config_min_chunk_chars"] = config.min_chunk_chars
                 captured["status_when_service_called"] = document.status
@@ -745,7 +744,6 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
     assert captured == {
         "document_id": document_id,
         "config_type": "RAGChunkingConfig",
-        "config_model": "GLM-5",
         "config_max_chars": 4000,
         "config_min_chunk_chars": 1000,
         "status_when_service_called": DocumentStatus.indexing_pending,
