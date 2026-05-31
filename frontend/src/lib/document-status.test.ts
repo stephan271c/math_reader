@@ -10,7 +10,10 @@ import {
 
 test("isDocumentRetryableFailure identifies retryable failed documents", () => {
   assert.equal(isDocumentRetryableFailure({ status: "failed" }), true);
-  assert.equal(isDocumentRetryableFailure({ status: "statement_failed" }), true);
+  assert.equal(
+    isDocumentRetryableFailure({ status: "statement_failed" }),
+    true,
+  );
   assert.equal(isDocumentRetryableFailure({ status: "indexing_failed" }), true);
   assert.equal(isDocumentRetryableFailure({ status: "ocr_pending" }), false);
   assert.equal(isDocumentRetryableFailure({ status: "ocr_ready" }), false);
@@ -36,7 +39,10 @@ test("isDocumentProcessing identifies OCR and indexing work", () => {
 test("documentStatusLabel renders document statuses for readers", () => {
   assert.equal(documentStatusLabel("ocr_pending"), "OCR pending");
   assert.equal(documentStatusLabel("ocr_ready"), "OCR complete");
-  assert.equal(documentStatusLabel("statements_pending"), "Extracting statements");
+  assert.equal(
+    documentStatusLabel("statements_pending"),
+    "Extracting statements",
+  );
   assert.equal(documentStatusLabel("statements_ready"), "Statements ready");
   assert.equal(documentStatusLabel("indexing_pending"), "Indexing");
   assert.equal(documentStatusLabel("chunks_pending"), "Indexing");

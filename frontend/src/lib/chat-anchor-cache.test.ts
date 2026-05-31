@@ -42,5 +42,8 @@ test("removeChatAnchorsForThreadFromCache preserves cache identity when unchange
     "backend-doc": [anchor("anchor-keep", "thread-keep")],
   };
 
-  assert.equal(removeChatAnchorsForThreadFromCache(cache, "thread-delete"), cache);
+  assert.equal(
+    removeChatAnchorsForThreadFromCache(cache, "thread-delete"),
+    cache,
+  );
 });

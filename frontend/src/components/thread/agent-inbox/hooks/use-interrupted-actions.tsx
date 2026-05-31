@@ -78,19 +78,13 @@ export default function useInterruptedActions({
   // Whether or not the user has added a response.
   const [hasAddedResponse, setHasAddedResponse] = useState(false);
   const [acceptAllowed, setAcceptAllowed] = useState(false);
-  const runContext = buildRunContext(
-    projectId,
-    null,
-    null,
-    null,
-    {
-      agentApiKey,
-      agentModel,
-      agentProvider,
-      agentBaseUrl,
-      agentReasoningEffort,
-    },
-  );
+  const runContext = buildRunContext(projectId, null, null, null, {
+    agentApiKey,
+    agentModel,
+    agentProvider,
+    agentBaseUrl,
+    agentReasoningEffort,
+  });
 
   useEffect(() => {
     try {

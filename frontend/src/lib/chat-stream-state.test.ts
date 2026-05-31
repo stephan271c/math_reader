@@ -93,7 +93,11 @@ test("chat stream state only treats assistant text as answer output", () => {
 test("chat stream state removes stale assistant output for rerun", () => {
   const messages: Message[] = [
     human,
-    { id: "a1", role: "assistant", parts: [{ type: "text", text: "Old answer" }] },
+    {
+      id: "a1",
+      role: "assistant",
+      parts: [{ type: "text", text: "Old answer" }],
+    },
   ];
 
   assert.deepEqual(removeMessageAndFollowing(messages, "a1"), [human]);
@@ -105,10 +109,7 @@ test("chat stream state replaces edited human message and removes following outp
     {
       id: "a1",
       role: "assistant",
-      parts: [
-        { type: "step-start" },
-        { type: "text", text: "Old answer" },
-      ],
+      parts: [{ type: "step-start" }, { type: "text", text: "Old answer" }],
     },
   ];
 

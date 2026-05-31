@@ -78,10 +78,9 @@ test("selectionDocumentTitle prefers selection title, project title, then id", (
     "Selection Title",
   );
   assert.equal(
-    selectionDocumentTitle(
-      { document_id: "doc-1", document_title: "" },
-      [{ id: "doc-1", title: "Project Title" }],
-    ),
+    selectionDocumentTitle({ document_id: "doc-1", document_title: "" }, [
+      { id: "doc-1", title: "Project Title" },
+    ]),
     "Project Title",
   );
   assert.equal(selectionDocumentTitle({ document_id: "doc-1" }), "doc-1");

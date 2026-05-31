@@ -239,7 +239,9 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
               sentence_indices: context.selection.sentence_indices ?? null,
             },
           )
-            .then(() => refreshDocumentChatAnchors(context.selection!.document_id))
+            .then(() =>
+              refreshDocumentChatAnchors(context.selection!.document_id),
+            )
             .catch((error) => {
               const message =
                 error instanceof Error

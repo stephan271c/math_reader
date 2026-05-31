@@ -29,8 +29,8 @@ export function ThreadDeleteDialog(props: ThreadDeleteDialogProps) {
         <DialogHeader>
           <DialogTitle>Delete thread?</DialogTitle>
           <DialogDescription>
-            This will permanently delete "{props.thread?.preview}" and its
-            messages.
+            This will permanently delete &ldquo;{props.thread?.preview}&rdquo;
+            and its messages.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

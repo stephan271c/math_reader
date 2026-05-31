@@ -115,7 +115,9 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
   };
 }
 
-function ragSourceTarget(payload: Record<string, unknown>): CitationTarget | null {
+function ragSourceTarget(
+  payload: Record<string, unknown>,
+): CitationTarget | null {
   const documentId = stringValue(payload.documentId);
   const chunkId = stringValue(payload.chunkId);
   if (!documentId || !chunkId) return null;

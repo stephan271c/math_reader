@@ -117,7 +117,9 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
         : "",
       "call-1",
     );
-    const ragPart = final?.parts.find((part) => part.type === "data-rag-sources");
+    const ragPart = final?.parts.find(
+      (part) => part.type === "data-rag-sources",
+    );
     assert.equal(
       ragPart?.type === "data-rag-sources"
         ? ragPart.data.sources[0]?.sourceId

@@ -64,7 +64,9 @@ export function ProjectToolbar() {
                         ]);
                       } else {
                         setSelectedDocumentIds(
-                          selectedDocumentIds.filter((id) => id !== document.id),
+                          selectedDocumentIds.filter(
+                            (id) => id !== document.id,
+                          ),
                         );
                       }
                     }}

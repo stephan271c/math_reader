@@ -49,9 +49,7 @@ const STORAGE_KEYS = {
 
 const PdfViewerCenter = dynamic(
   () =>
-    import("@/components/pdf-viewer-center").then(
-      (mod) => mod.PdfViewerCenter,
-    ),
+    import("@/components/pdf-viewer-center").then((mod) => mod.PdfViewerCenter),
   {
     ssr: false,
     loading: () => <PdfViewerCenterLoading />,

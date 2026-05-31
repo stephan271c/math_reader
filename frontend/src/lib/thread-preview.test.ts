@@ -17,7 +17,10 @@ function thread(overrides: Partial<ChatThread>): ChatThread {
 }
 
 test("threadPreview prefers backend preview text", () => {
-  assert.equal(threadPreview(thread({ preview: "First question" })), "First question");
+  assert.equal(
+    threadPreview(thread({ preview: "First question" })),
+    "First question",
+  );
 });
 
 test("threadPreview falls back to title", () => {

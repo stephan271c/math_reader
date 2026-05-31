@@ -10,14 +10,20 @@ interface DocumentUploadProps {
   disabled?: boolean;
 }
 
-export function DocumentUpload({ onFileSelected, disabled }: DocumentUploadProps) {
+export function DocumentUpload({
+  onFileSelected,
+  disabled,
+}: DocumentUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+    if (
+      file.type !== "application/pdf" &&
+      !file.name.toLowerCase().endsWith(".pdf")
+    ) {
       return;
     }
 

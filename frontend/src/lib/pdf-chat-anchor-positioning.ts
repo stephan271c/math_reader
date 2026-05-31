@@ -100,9 +100,7 @@ export function buildChatAnchorPositions({
     pageIndex: number,
     rect: ChatAnchorViewportRect,
   ) => ChatAnchorViewportRect | null;
-  getPageContentBounds?: (
-    pageIndex: number,
-  ) => ChatAnchorViewportRect | null;
+  getPageContentBounds?: (pageIndex: number) => ChatAnchorViewportRect | null;
 }): PositionedChatAnchor[] {
   const viewportRight = viewportBounds.left + viewportBounds.width;
   const viewportBottom = viewportBounds.top + viewportBounds.height;
@@ -126,10 +124,7 @@ export function buildChatAnchorPositions({
       );
       if (!pageRect) return [];
 
-      const contentRect = getPageRectContentPosition(
-        page.page_index,
-        pageRect,
-      );
+      const contentRect = getPageRectContentPosition(page.page_index, pageRect);
       if (!contentRect) return [];
 
       const rectLeft = contentOrigin.left + contentRect.origin.x;

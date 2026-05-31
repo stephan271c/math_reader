@@ -24,6 +24,15 @@ The app will be available at `http://localhost:3000` by default.
 
 ## Testing
 
+Run the local quality gate:
+
+```bash
+pnpm test
+pnpm lint
+pnpm format:check
+pnpm build
+```
+
 Run Node unit tests:
 
 ```bash
@@ -49,6 +58,28 @@ Use the Playwright UI for headed debugging:
 ```bash
 pnpm test:e2e:ui
 ```
+
+## Formatting
+
+`pnpm format:check` is part of the frontend quality gate. Use
+`pnpm format` before committing source, test, and config changes. Generated
+OpenAPI output and `pnpm-lock.yaml` are excluded through `.prettierignore`;
+refresh generated API files with `pnpm api:generate` and let `pnpm` own lockfile
+formatting instead of formatting those files by hand.
+
+## Lint Baseline
+
+`pnpm lint` must exit successfully. As of this cleanup, the remaining warnings
+are deliberate residual React migration items rather than ignored noise:
+
+- 7 `react-refresh/only-export-components` warnings in files that currently mix
+  providers/components with exported constants or hooks.
+- 11 `react-hooks/set-state-in-effect` warnings in state synchronization flows
+  that need behavior-preserving React refactors.
+- 3 `react-hooks/refs` warnings around existing render-prop/ref ownership
+  patterns.
+
+Treat new warning categories or count increases as regressions.
 
 ## Usage
 
