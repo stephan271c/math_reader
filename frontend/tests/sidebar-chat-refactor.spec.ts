@@ -1,6 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
-const APP_URL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100";
 const API_ORIGIN = "http://localhost:8000";
 
 const corsHeaders = {
@@ -535,7 +534,7 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
 }) => {
   const log = await setupMockApi(page);
 
-  await page.goto(APP_URL);
+  await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "Threads" })).toBeVisible();
   await expect(page.getByText("First thread preview")).toBeVisible();
@@ -672,7 +671,7 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
 }) => {
   const log = await setupMockApi(page);
 
-  await page.goto(`${APP_URL}/?threadId=thread-1`);
+  await page.goto("/?threadId=thread-1");
 
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
   await expect(page.getByText("Existing answer cites")).toBeVisible();
@@ -762,7 +761,7 @@ test("markdown rendering lazy-loads highlighted code while preserving math and c
   await installClipboardProbe(page);
   await setupMockApi(page);
 
-  await page.goto(APP_URL);
+  await page.goto("/");
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
   await expect(composer).toBeVisible();
   await composer.fill("Markdown verification");
@@ -817,7 +816,7 @@ test("pdf chat anchors render, track viewport changes, and select their thread",
 }) => {
   await setupMockApi(page);
 
-  await page.goto(APP_URL);
+  await page.goto("/");
   await page.getByRole("button", { name: "Projects" }).click();
 
   const indexedCard = page
