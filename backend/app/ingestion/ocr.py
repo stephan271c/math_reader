@@ -11,10 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.db.sanitization import strip_nul_chars
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.alignment import AlignmentIndexService
-from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
-from app.ingestion.document_processing_state import DocumentProcessingStateService
 from app.ingestion.runtime import OcrRuntimeManager
 
 logger = logging.getLogger(__name__)
@@ -92,11 +91,10 @@ class DocumentOcrService:
         source_pdf: bytes,
     ) -> None:
         async with self.session_factory() as session:
-            document = await DocumentProcessingStateService(session).store_ocr_success(
+            document = await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
-                status=DocumentStatus.ocr_ready,
             )
             try:
                 await AlignmentIndexService().rebuild_alignment_pages(
@@ -115,9 +113,7 @@ class DocumentOcrService:
     async def _mark_failed(self, document_id: UUID) -> None:
         async with self.session_factory() as session:
             try:
-                await DocumentProcessingStateService(session).update_status(
-                    document_id, DocumentStatus.failed
-                )
+                await DocumentPipelineStateService(session).mark_ocr_failed(document_id)
             except ValueError:
                 return
             await session.commit()

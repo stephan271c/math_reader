@@ -8,9 +8,9 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
-from app.ingestion.document_processing_state import DocumentProcessingStateService
 import app.ingestion.tasks as ingestion_tasks
 import app.rag.tasks as rag_tasks
 from app.projects.models import Project, ProjectDocument
@@ -407,7 +407,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
                 assert document is not None
                 captured["status_when_service_called"] = document.status
             async with self.session_factory() as session:
-                await DocumentProcessingStateService(session).update_status(
+                await DocumentPipelineStateService(session).update_status(
                     document_id, DocumentStatus.chunks_pending
                 )
                 await session.commit()
@@ -515,9 +515,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             self, *, document_id: UUID, config, extraction_payloads=None
         ):
             async with self.session_factory() as session:
-                await DocumentProcessingStateService(
-                    session
-                ).update_processing_progress(
+                await DocumentPipelineStateService(session).update_processing_progress(
                     document_id=document_id,
                     progress={
                         "phase": "statement_extraction",
@@ -641,7 +639,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
             self, *, document_id: UUID, config, extraction_payloads=None
         ):
             async with self.session_factory() as session:
-                await DocumentProcessingStateService(session).update_status(
+                await DocumentPipelineStateService(session).update_status(
                     document_id, DocumentStatus.chunks_pending
                 )
                 await session.commit()

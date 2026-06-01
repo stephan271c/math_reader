@@ -4,9 +4,9 @@ import asyncio
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
-from app.ingestion.document_processing_state import DocumentProcessingStateService
 from app.ingestion.tasks import enqueue_document_ocr, process_document_ocr_task
 
 
@@ -164,7 +164,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
 
         async def process_document(self, document_id: UUID) -> None:
             async with self.session_factory() as session:
-                await DocumentProcessingStateService(session).update_status(
+                await DocumentPipelineStateService(session).update_status(
                     document_id, DocumentStatus.ocr_ready
                 )
                 await session.commit()

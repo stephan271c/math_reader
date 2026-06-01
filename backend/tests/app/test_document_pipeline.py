@@ -6,8 +6,10 @@ import pymupdf
 import pytest
 from sqlalchemy import select
 
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import (
     Document,
+    DocumentAlignmentPage,
     DocumentArtifact,
     DocumentStatementExtractionPart,
 )
@@ -366,6 +368,104 @@ async def test_statement_extraction_cache_ignores_stale_chunk_source(
     assert cached == {}
 
 
+async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    resolved_statements = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Theorem",
+                "author_label": "1",
+                "statement": "Old statement.",
+            }
+        ],
+        "summary": {},
+    }
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="old markdown",
+        blocks={"pages": [[{"index": 1, "content": "old"}]]},
+        resolved_statements=resolved_statements,
+    )
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Old chunk text.",
+                search_text="old chunk text",
+                statement_indices_json=[0],
+            )
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=1,
+                alignment_json={"source_alignment_version": 1},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        document = await DocumentPipelineStateService(session).store_ocr_success(
+            document_id=document_id,
+            ocr_markdown="new markdown",
+            ocr_blocks_json={"pages": [[{"index": 1, "content": "new"}]]},
+        )
+        await session.commit()
+        assert document.status == DocumentStatus.ocr_ready
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        statements = list(
+            (
+                await session.scalars(
+                    select(DocumentStatement).where(
+                        DocumentStatement.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+        chunks = list(
+            (
+                await session.scalars(
+                    select(DocumentChunk).where(
+                        DocumentChunk.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+        alignment_pages = list(
+            (
+                await session.scalars(
+                    select(DocumentAlignmentPage).where(
+                        DocumentAlignmentPage.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+
+        assert document is not None
+        assert artifact is not None
+        assert document.status == DocumentStatus.ocr_ready
+        assert document.processing_progress_json is None
+        assert artifact.ocr_markdown == "new markdown"
+        assert artifact.rag_manifest_json is None
+        assert artifact.ocr_markdown_sha256 is not None
+        assert artifact.ocr_blocks_sha256 is not None
+        assert statements == []
+        assert chunks == []
+        assert alignment_pages == []
+
+
 async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
     session_factory,
     monkeypatch,
@@ -662,3 +762,118 @@ async def test_rag_chunking_fails_without_statement_rows(
             document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
         )
+
+
+async def test_rag_indexing_releases_session_during_chunking_and_embedding(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    statement = "Theorem 1. Session boundaries stay short."
+    resolved = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Theorem",
+                "author_label": "1",
+                "statement": statement,
+                "markdown_start_offset": 0,
+                "markdown_end_offset": len(statement),
+                "pdf_regions": [],
+            }
+        ],
+        "summary": {},
+    }
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=statement,
+        blocks={"pages": [[{"index": 0, "content": statement}]]},
+        resolved_statements=resolved,
+        source_pdf=b"%PDF-1.4 indexed input",
+    )
+
+    class _TrackedSessionContext:
+        def __init__(self, session_context, tracker) -> None:
+            self._session_context = session_context
+            self._tracker = tracker
+
+        async def __aenter__(self):
+            session = await self._session_context.__aenter__()
+            self._tracker.active_count += 1
+            return session
+
+        async def __aexit__(self, *exc_info):
+            try:
+                return await self._session_context.__aexit__(*exc_info)
+            finally:
+                self._tracker.active_count -= 1
+
+    class _TrackedSessionFactory:
+        def __init__(self, factory) -> None:
+            self._factory = factory
+            self.active_count = 0
+
+        def __call__(self):
+            return _TrackedSessionContext(self._factory(), self)
+
+    tracked_session_factory = _TrackedSessionFactory(session_factory)
+    observed_active_counts: list[int] = []
+
+    def fake_run_rag_chunking(**kwargs):
+        observed_active_counts.append(tracked_session_factory.active_count)
+        assert kwargs["document_id"] == str(document_id)
+        assert kwargs["markdown_text"] == statement
+        payload_statement = kwargs["resolved_payload"]["statements"][0]
+        assert payload_statement["index"] == 0
+        assert payload_statement["statement"] == statement
+        assert kwargs["ocr_blocks"] == {"pages": [[{"index": 0, "content": statement}]]}
+        assert kwargs["source_pdf"] == b"%PDF-1.4 indexed input"
+        return {
+            "chunk_count": 1,
+            "rag_manifest": {
+                "document_id": str(document_id),
+                "chunk_count": 1,
+            },
+            "chunks": [
+                {
+                    "chunk_id": "chunk_001",
+                    "text": "Persisted chunk text.",
+                }
+            ],
+        }
+
+    def fake_embed_texts(texts):
+        observed_active_counts.append(tracked_session_factory.active_count)
+        assert texts == ["Persisted chunk text."]
+        return [[0.2] * 1024]
+
+    monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
+    monkeypatch.setattr("app.rag.indexing.embed_texts", fake_embed_texts)
+
+    service = RAGIndexingService(tracked_session_factory)
+    result = await service.run_rag_chunking(
+        document_id=document_id,
+        config=RAGChunkingConfig(max_chars=120),
+    )
+
+    assert result["chunk_count"] == 1
+    assert observed_active_counts == [0, 0]
+    assert tracked_session_factory.active_count == 0
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+
+    assert document is not None
+    assert artifact is not None
+    assert chunk is not None
+    assert document.status == DocumentStatus.indexed
+    assert artifact.rag_manifest_json == {
+        "document_id": str(document_id),
+        "chunk_count": 1,
+    }
+    assert chunk.text == "Persisted chunk text."

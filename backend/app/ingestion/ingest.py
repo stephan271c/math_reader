@@ -10,6 +10,7 @@ from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import (
     DocumentNotFoundError,
@@ -20,7 +21,6 @@ from app.documents.exceptions import (
 from app.documents.models import Document
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
-from app.ingestion.document_processing_state import DocumentProcessingStateService
 from app.ingestion.exceptions import (
     DocumentOcrEnqueueError,
     DocumentStatementExtractionEnqueueError,
@@ -38,7 +38,7 @@ class DocumentIngestService:
         self.session = session
         self.documents = DocumentsRepository(session)
         self.artifacts = DocumentArtifactRepository(session)
-        self.document_state = DocumentProcessingStateService(session)
+        self.document_state = DocumentPipelineStateService(session)
         self.projects = ProjectsRepository(session)
         self.settings = get_settings()
 
@@ -94,7 +94,7 @@ class DocumentIngestService:
             )
             await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
         except Exception as exc:
-            await self.document_state.update_status(document_id, DocumentStatus.failed)
+            await self.document_state.mark_ocr_failed(document_id)
             await self.session.commit()
             logger.exception(
                 "Document %s was saved, but OCR could not be queued.", document_id
@@ -116,9 +116,7 @@ class DocumentIngestService:
         if document.artifact is None or document.artifact.source_pdf is None:
             raise DocumentPdfNotFoundError()
 
-        document = await self.document_state.update_status(
-            document_id, DocumentStatus.ocr_pending
-        )
+        document = await self.document_state.mark_ocr_pending(document_id)
         await self.session.commit()
         await self.enqueue_ocr(document_id, extraction_config=extraction_config)
         return document
@@ -179,9 +177,7 @@ class DocumentIngestService:
                 force_refresh,
             )
         except Exception as exc:
-            await self.document_state.update_status(
-                document_id, DocumentStatus.statement_failed
-            )
+            await self.document_state.mark_statement_failed(document_id)
             await self.session.commit()
             logger.exception(
                 "Statement extraction for document %s could not be queued.",

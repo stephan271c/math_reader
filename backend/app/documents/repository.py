@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
@@ -92,6 +92,23 @@ class DocumentsRepository:
             DocumentArtifact.ocr_markdown_sha256,
             DocumentArtifact.ocr_blocks_sha256,
             DocumentArtifact.source_pdf_sha256,
+        )
+
+    async def get_for_rag_indexing(self, document_id: UUID) -> Document | None:
+        return await self.session.scalar(
+            select(Document)
+            .options(
+                load_only(Document.id),
+                selectinload(Document.artifact).load_only(
+                    DocumentArtifact.ocr_markdown,
+                    DocumentArtifact.ocr_blocks_json,
+                    DocumentArtifact.source_pdf,
+                    DocumentArtifact.ocr_markdown_sha256,
+                    DocumentArtifact.ocr_blocks_sha256,
+                    DocumentArtifact.source_pdf_sha256,
+                ),
+            )
+            .where(Document.id == document_id)
         )
 
     async def get_for_page_summary(self, document_id: UUID) -> Document | None:

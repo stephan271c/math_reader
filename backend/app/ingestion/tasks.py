@@ -9,8 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.celery_app import celery_app
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.db.session import get_session_factory, task_session_factory_context
-from app.documents.enums import DocumentStatus
-from app.ingestion.document_processing_state import update_document_status
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
@@ -23,6 +22,24 @@ from doc_processing.extraction.contracts import (
 
 
 settings = get_settings()
+
+
+async def _mark_statement_failed(
+    session_factory: async_sessionmaker[AsyncSession],
+    document_id: UUID,
+) -> None:
+    async with session_factory() as session:
+        await DocumentPipelineStateService(session).mark_statement_failed(document_id)
+        await session.commit()
+
+
+async def _mark_indexing_failed(
+    session_factory: async_sessionmaker[AsyncSession],
+    document_id: UUID,
+) -> None:
+    async with session_factory() as session:
+        await DocumentPipelineStateService(session).mark_indexing_failed(document_id)
+        await session.commit()
 
 
 async def _run_document_ocr_task(
@@ -41,11 +58,7 @@ async def _run_document_ocr_task(
         try:
             enqueue_document_statements(document_id, extraction_config)
         except Exception:
-            await update_document_status(
-                session_factory,
-                document_uuid,
-                DocumentStatus.statement_failed,
-            )
+            await _mark_statement_failed(session_factory, document_uuid)
             raise
 
 
@@ -106,9 +119,11 @@ async def process_document_statements(
     resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
     try:
-        await update_document_status(
-            resolved_session_factory, document_uuid, DocumentStatus.statements_pending
-        )
+        async with resolved_session_factory() as session:
+            await DocumentPipelineStateService(session).mark_statement_pending(
+                document_uuid
+            )
+            await session.commit()
         parsed_config = _normalize_extraction_config(extraction_config)
         extraction_kwargs: dict[str, Any] = {
             "document_id": document_uuid,
@@ -120,16 +135,12 @@ async def process_document_statements(
             resolved_session_factory
         ).run_statement_extraction(**extraction_kwargs)
     except Exception:
-        await update_document_status(
-            resolved_session_factory, document_uuid, DocumentStatus.statement_failed
-        )
+        await _mark_statement_failed(resolved_session_factory, document_uuid)
         raise
     try:
         enqueue_document_rag(document_uuid)
     except Exception:
-        await update_document_status(
-            resolved_session_factory, document_uuid, DocumentStatus.indexing_failed
-        )
+        await _mark_indexing_failed(resolved_session_factory, document_uuid)
         raise
 
 

@@ -8,8 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.artifact_repository import DocumentArtifactRepository
-from app.documents.models import Document
-from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
 from app.region_geometry import (
     normalize_line_regions_for_app,
@@ -79,8 +78,7 @@ class RAGRepository:
         rag_manifest_json: dict[str, Any],
         chunks: Sequence[dict[str, Any]],
         embeddings: Sequence[list[float]],
-        status: DocumentStatus,
-    ) -> Document:
+    ) -> DocumentArtifact:
         document = await self.session.get(Document, document_id)
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
@@ -94,8 +92,6 @@ class RAGRepository:
             chunks=chunks,
             embeddings=embeddings,
         )
-        document.status = status
-        document.processing_progress_json = None
         await self.session.flush()
-        await self.session.refresh(document)
-        return document
+        await self.session.refresh(artifact)
+        return artifact

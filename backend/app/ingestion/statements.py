@@ -4,12 +4,11 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.documents.enums import DocumentStatus
-from app.documents.repository import DocumentsRepository
-from app.ingestion.document_processing_state import (
-    DocumentProcessingStateService,
+from app.document_pipeline.state import (
+    DocumentPipelineStateService,
     statement_extraction_progress,
 )
+from app.documents.repository import DocumentsRepository
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.statement_index.sanitization import sanitize_resolved_statements_for_app
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -47,9 +46,9 @@ class StatementExtractionService:
 
         async def report_progress(completed: int, total: int) -> None:
             async with self.session_factory() as progress_session:
-                await DocumentProcessingStateService(
+                await DocumentPipelineStateService(
                     progress_session
-                ).update_processing_progress(
+                ).update_statement_progress(
                     document_id=document_id,
                     progress=statement_extraction_progress(
                         completed=completed,
@@ -74,15 +73,12 @@ class StatementExtractionService:
         )
         async with self.session_factory() as session:
             result = dict(result)
-            result["resolved_statements"] = sanitize_resolved_statements_for_app(
-                result["resolved_statements"]
-            )
-            await DocumentProcessingStateService(
-                session
-            ).store_statement_extraction_success(
+            await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
                 resolved_statements_json=result["resolved_statements"],
-                status=DocumentStatus.chunks_pending,
+            )
+            result["resolved_statements"] = sanitize_resolved_statements_for_app(
+                result["resolved_statements"]
             )
             await session.commit()
             return result
