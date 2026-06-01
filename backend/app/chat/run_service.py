@@ -78,9 +78,9 @@ class _ReplayPreparation:
 class ChatRunService:
     """Prepare chat runs before streaming starts.
 
-    The prepare methods commit and close the injected request session before
-    returning. Streaming uses a fresh session, so callers must not touch this
-    service session after preparation succeeds.
+    The ``*_for_streaming`` methods are explicit pre-stream transaction
+    boundaries: they commit the prepared human/context state before returning.
+    Streaming persists assistant output through a fresh session.
     """
 
     def __init__(self, session: AsyncSession, request: Request) -> None:
@@ -88,7 +88,7 @@ class ChatRunService:
         self.request = request
         self.repository = ChatRepository(session)
 
-    async def prepare_new_run(
+    async def prepare_new_run_for_streaming(
         self,
         *,
         thread_id: UUID,
@@ -133,7 +133,7 @@ class ChatRunService:
             turn_id=turn_id,
             context_messages=resolved_context.context_messages,
         )
-        await self._commit_and_close()
+        await self._commit_prepared_state()
 
         return PreparedChatRun(
             thread_id=thread_id,
@@ -150,7 +150,7 @@ class ChatRunService:
             context=resolved_context.chat_context,
         )
 
-    async def prepare_rerun(
+    async def prepare_rerun_for_streaming(
         self,
         *,
         thread_id: UUID,
@@ -202,7 +202,7 @@ class ChatRunService:
             ),
         )
 
-    async def prepare_edit(
+    async def prepare_edit_for_streaming(
         self,
         *,
         thread_id: UUID,
@@ -284,7 +284,6 @@ class ChatRunService:
     ) -> _ReplayPreparation:
         turn_id = _message_turn_id(human_message)
         if turn_id is None:
-            await self.session.close()
             raise ChatTurnReplayUnavailableError()
 
         checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
@@ -293,7 +292,6 @@ class ChatRunService:
             turn_id=turn_id,
         )
         if checkpoint_id is None:
-            await self.session.close()
             raise ChatCheckpointUnavailableError(missing_checkpoint_detail)
 
         human_message_id = UUID(str(human_message.id))
@@ -316,7 +314,7 @@ class ChatRunService:
                 project_id=loaded.project_id,
             ),
         )
-        await self._commit_and_close()
+        await self._commit_prepared_state()
         return _ReplayPreparation(
             human_message_id=human_message_id,
             turn_id=turn_id,
@@ -325,9 +323,8 @@ class ChatRunService:
             resolved_context=resolved_context,
         )
 
-    async def _commit_and_close(self) -> None:
+    async def _commit_prepared_state(self) -> None:
         await self.session.commit()
-        await self.session.close()
 
 
 async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThread:

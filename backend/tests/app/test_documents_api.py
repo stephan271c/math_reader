@@ -525,6 +525,74 @@ async def test_resume_document_statements_enqueues_without_ocr(
         document_ingest_module.enqueue_document_statements = original_enqueue_statements
 
 
+async def test_resume_document_statements_reports_enqueue_failure(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    import app.ingestion.ingest as document_ingest_module
+
+    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
+    original_enqueue = document_ingest_module.enqueue_document_statements
+    document_ingest_module.enqueue_document_ocr = (
+        lambda document_id, extraction_config=None: None
+    )
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        upload = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert upload.status_code == 201
+        document = upload.json()
+
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+            assert artifact is not None
+            stored.status = DocumentStatus.statement_failed
+            artifact.ocr_markdown = "# OCR\n\nStatement text."
+            artifact.ocr_blocks_json = {
+                "pages": [[{"index": 1, "content": "Statement text."}]]
+            }
+            await session.commit()
+
+        def fail_enqueue(
+            document_id,
+            extraction_config=None,
+            force_refresh=False,
+        ) -> None:
+            del document_id, extraction_config, force_refresh
+            raise ConnectionError("Redis is unavailable.")
+
+        document_ingest_module.enqueue_document_statements = fail_enqueue
+
+        response = await client.post(
+            f"/api/v1/documents/{document['id']}/statements/resume",
+            json={
+                "api_key": "resume-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 10000,
+            },
+        )
+
+        assert response.status_code == 503
+        error = response.json()["error"]
+        assert error["code"] == "statement_extraction_enqueue_unavailable"
+        assert error["details"] == {"document_id": document["id"]}
+        async with session_factory() as session:
+            stored = await session.get(Document, UUID(document["id"]))
+            assert stored is not None
+            assert stored.status == DocumentStatus.statement_failed
+    finally:
+        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
+        document_ingest_module.enqueue_document_statements = original_enqueue
+
+
 async def test_resume_document_statements_is_idempotent_when_already_pending(
     client,
     session_factory,
@@ -1179,6 +1247,42 @@ async def test_link_existing_document_into_new_project(
         assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
     finally:
         document_ingest_module.enqueue_document_ocr = original_enqueue
+
+
+async def test_link_existing_documents_service_does_not_commit_caller_session(
+    session_factory,
+) -> None:
+    from app.ingestion.ingest import DocumentIngestService
+
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        document = Document(
+            title="Uncommitted Link",
+            original_filename="uncommitted.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="9" * 64,
+            status=DocumentStatus.uploaded,
+        )
+        session.add_all([project, document])
+        await session.commit()
+        project_id = project.id
+        document_id = document.id
+
+    async with session_factory() as session:
+        await DocumentIngestService(session).link_existing_documents(
+            project_id=project_id,
+            document_ids=[document_id],
+        )
+        await session.rollback()
+
+    async with session_factory() as session:
+        link = await session.get(
+            ProjectDocument,
+            {"project_id": project_id, "document_id": document_id},
+        )
+
+    assert link is None
 
 
 async def test_project_document_listing_includes_processing_progress(

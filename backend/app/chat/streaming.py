@@ -7,17 +7,12 @@ from collections.abc import AsyncIterator
 from fastapi import Request
 
 from app.chat.agent.runtime import get_pdf_chat_agent, pdf_chat_agent_config
-from app.chat.langchain_stream_adapter import (
-    AGENT_RUNTIME_STEP_METADATA_KEY,
-    _content_parts_from_message_stream_part,
-)
 from app.chat.run_service import PreparedChatRun
-from app.chat.stream_mapper import _AssistantStreamState, _StreamEventMapper
+from app.chat.stream_mapper import AssistantStreamState, StreamEventMapper
 from app.chat.stream_persistence import (
-    _PersistedUiParts,
-    _citation_context_from_chat_context,
-    _persist_assistant_message,
-    _stream_message_metadata,
+    citation_context_from_chat_context,
+    persist_assistant_message,
+    stream_message_metadata,
 )
 from app.chat.stream_protocol import (
     ErrorChunk,
@@ -31,12 +26,6 @@ from app.chat.stream_protocol import (
 from app.chat.turn_locks import ThreadTurnLock
 
 __all__ = [
-    "AGENT_RUNTIME_STEP_METADATA_KEY",
-    "_AssistantStreamState",
-    "_PersistedUiParts",
-    "_StreamEventMapper",
-    "_content_parts_from_message_stream_part",
-    "_persist_assistant_message",
     "stream_chat_response",
     "stream_headers",
 ]
@@ -80,10 +69,10 @@ async def _stream_agent_chunks(
 ) -> AsyncIterator[StreamChunk]:
     agent = await get_pdf_chat_agent(request)
     thread_id = prepared.thread_id
-    state = _AssistantStreamState()
-    mapper = _StreamEventMapper(state)
-    citation_context = _citation_context_from_chat_context(prepared.context)
-    message_metadata = _stream_message_metadata(
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
+    citation_context = citation_context_from_chat_context(prepared.context)
+    message_metadata = stream_message_metadata(
         assistant_message_id=state.assistant_message_id,
         citation_context=citation_context,
     )
@@ -113,7 +102,7 @@ async def _stream_agent_chunks(
         for event_chunk in mapper.finish_active_content_parts():
             yield event_chunk
 
-        await _persist_assistant_message(
+        await persist_assistant_message(
             thread_id=thread_id,
             assistant_message_id=state.assistant_message_id,
             turn_id=prepared.turn_id,

@@ -7,8 +7,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.agent.types import PersistedUiPart
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
-from app.chat.stream_mapper import _AssistantStreamState, _StreamEventMapper
-from app.chat.stream_persistence import _PersistedUiParts
+from app.chat.stream_mapper import AssistantStreamState, StreamEventMapper
+from app.chat.stream_persistence import PersistedUiParts
 from app.chat.stream_protocol import encode_ui_sse_chunk
 
 from chat_streaming_helpers import _chunk_types, _ui_chunks
@@ -22,15 +22,15 @@ async def _step_events_from_updates(
     completed_steps: set[str],
     persisted_ui_parts: list[PersistedUiPart],
 ) -> AsyncIterator[str]:
-    state = _AssistantStreamState(
+    state = AssistantStreamState(
         active_steps=active_steps,
         completed_steps=completed_steps,
-        persisted_ui_parts=_PersistedUiParts(
+        persisted_ui_parts=PersistedUiParts(
             parts=persisted_ui_parts,
             tool_part_indexes=active_tool_part_indexes,
         ),
     )
-    mapper = _StreamEventMapper(state)
+    mapper = StreamEventMapper(state)
     for chunk in mapper.events_from_agent_chunk(
         {"type": "updates", "data": stream_data}
     ):
@@ -38,8 +38,8 @@ async def _step_events_from_updates(
 
 
 def _message_events_from_content(content: object) -> list[dict | str]:
-    state = _AssistantStreamState()
-    mapper = _StreamEventMapper(state)
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
     events = mapper.events_from_agent_chunk(
         {
             "type": "messages",
@@ -53,7 +53,7 @@ def _message_events_from_content(content: object) -> list[dict | str]:
 
 
 def test_assistant_stream_state_streams_text_parts_and_emitted_text() -> None:
-    state = _AssistantStreamState()
+    state = AssistantStreamState()
 
     first_events = state.append_text_delta("Hello ")
     second_events = state.append_text_delta("world")
@@ -73,7 +73,7 @@ def test_assistant_stream_state_streams_text_parts_and_emitted_text() -> None:
 
 
 def test_assistant_stream_state_streams_reasoning_without_emitted_text() -> None:
-    state = _AssistantStreamState()
+    state = AssistantStreamState()
 
     first_events = state.append_reasoning_delta("plan ")
     second_events = state.append_reasoning_delta("more")
@@ -111,8 +111,8 @@ def test_stream_event_mapper_maps_text_and_reasoning_message_parts() -> None:
 
 
 def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None:
-    state = _AssistantStreamState()
-    mapper = _StreamEventMapper(state)
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
     chunks = []
 
     for raw_chunk in [
@@ -188,8 +188,8 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
 
 
 def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
-    state = _AssistantStreamState()
-    mapper = _StreamEventMapper(state)
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
     tool_update = {
         "type": "updates",
         "data": {
@@ -216,14 +216,14 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
 
 
 def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> None:
-    state = _AssistantStreamState(
+    state = AssistantStreamState(
         active_steps={
             "call-open": "Listing documents",
             "call-done": "Reading PDF markdown",
         },
         completed_steps={"call-done"},
     )
-    mapper = _StreamEventMapper(state)
+    mapper = StreamEventMapper(state)
 
     events = mapper.finish_uncompleted_tool_steps()
 

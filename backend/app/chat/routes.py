@@ -25,7 +25,7 @@ from app.chat.schemas import (
     ChatThreadRead,
     ChatThreadUpdate,
 )
-from app.chat.streaming import stream_chat_response, stream_headers
+from app.chat.stream_controller import prepare_locked_stream_response
 from app.chat.turn_locks import get_thread_turn_lock_manager
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
@@ -172,19 +172,14 @@ async def stream_chat_run(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
-    try:
-        prepared = await ChatRunService(session, request).prepare_new_run(
+    service = ChatRunService(session, request)
+    return await prepare_locked_stream_response(
+        request=request,
+        thread_id=thread_id,
+        prepare=lambda: service.prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=payload,
-        )
-    except Exception:
-        await asyncio.shield(turn_lock.release())
-        raise
-    return StreamingResponse(
-        stream_chat_response(request=request, prepared=prepared, turn_lock=turn_lock),
-        media_type="text/event-stream",
-        headers=stream_headers(),
+        ),
     )
 
 
@@ -201,20 +196,15 @@ async def rerun_chat_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
-    try:
-        prepared = await ChatRunService(session, request).prepare_rerun(
+    service = ChatRunService(session, request)
+    return await prepare_locked_stream_response(
+        request=request,
+        thread_id=thread_id,
+        prepare=lambda: service.prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_message_id,
             payload=payload,
-        )
-    except Exception:
-        await asyncio.shield(turn_lock.release())
-        raise
-    return StreamingResponse(
-        stream_chat_response(request=request, prepared=prepared, turn_lock=turn_lock),
-        media_type="text/event-stream",
-        headers=stream_headers(),
+        ),
     )
 
 
@@ -231,20 +221,15 @@ async def edit_chat_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
-    try:
-        prepared = await ChatRunService(session, request).prepare_edit(
+    service = ChatRunService(session, request)
+    return await prepare_locked_stream_response(
+        request=request,
+        thread_id=thread_id,
+        prepare=lambda: service.prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_message_id,
             payload=payload,
-        )
-    except Exception:
-        await asyncio.shield(turn_lock.release())
-        raise
-    return StreamingResponse(
-        stream_chat_response(request=request, prepared=prepared, turn_lock=turn_lock),
-        media_type="text/event-stream",
-        headers=stream_headers(),
+        ),
     )
 
 

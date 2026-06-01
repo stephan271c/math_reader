@@ -438,7 +438,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     }
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain the proof",
@@ -501,6 +503,51 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert messages[1].turn_id == prepared.turn_id
 
 
+async def test_prepare_new_run_for_streaming_leaves_session_open(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="Keep session usable"),
+        )
+        assert await session.scalar(text("select 1")) == 1
+
+
+async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+
+    async def fail_context_replacement(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise RuntimeError("forced failure after human message")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "replace_context_messages_for_human",
+        fail_context_replacement,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError, match="forced failure"):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(message="This must roll back"),
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert messages == []
+
+
 async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     session_factory: async_sessionmaker[AsyncSession],
     caplog: pytest.LogCaptureFixture,
@@ -541,7 +588,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         async with session_factory() as session:
             prepared = await ChatRunService(
                 session, _service_request()
-            ).prepare_new_run(
+            ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(
                     message="Explain the proof",
@@ -589,7 +636,9 @@ async def test_prepare_new_run_does_not_load_full_message_list(
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain without full load",
@@ -743,7 +792,9 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain this page",
@@ -800,7 +851,9 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     )
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain this page",
@@ -850,7 +903,9 @@ async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain this page",
@@ -927,7 +982,9 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
         await session.commit()
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain this page",
@@ -994,7 +1051,9 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
         await session.commit()
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Explain this page",
@@ -1042,7 +1101,9 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="forced failure"):
-            await ChatRunService(session, _service_request()).prepare_new_run(
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(
                     message="This title must roll back",
@@ -1077,7 +1138,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run(
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -1091,7 +1152,9 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
             ),
         )
     async with session_factory() as session:
-        same_page = await ChatRunService(session, _service_request()).prepare_new_run(
+        same_page = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Still here",
@@ -1105,7 +1168,9 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
             ),
         )
     async with session_factory() as session:
-        next_page = await ChatRunService(session, _service_request()).prepare_new_run(
+        next_page = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Now explain this",
@@ -1148,7 +1213,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run(
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -1163,7 +1228,9 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     )
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
         )
@@ -1182,7 +1249,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run(
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -1198,7 +1265,9 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
     )
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
         )
@@ -1227,7 +1296,9 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
     assert snapshot["ocr_markdown_sha256"] is not None
 
     async with session_factory() as session:
-        unchanged = await ChatRunService(session, _service_request()).prepare_new_run(
+        unchanged = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Anything else?"),
         )
@@ -1242,7 +1313,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run(
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -1259,7 +1330,9 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     )
 
     async with session_factory() as session:
-        added = await ChatRunService(session, _service_request()).prepare_new_run(
+        added = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What was added?"),
         )
@@ -1273,7 +1346,9 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     await _mark_document_ocr_ready(session_factory, added_id)
 
     async with session_factory() as session:
-        changed = await ChatRunService(session, _service_request()).prepare_new_run(
+        changed = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Is the new paper ready?"),
         )
@@ -1330,7 +1405,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run(
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -1348,7 +1423,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
         first_change = await ChatRunService(
             session,
             _service_request(),
-        ).prepare_new_run(
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Is OCR ready?"),
         )
@@ -1367,7 +1442,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
         second_change = await ChatRunService(
             session,
             _service_request(),
-        ).prepare_new_run(
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Did OCR content change?"),
         )
@@ -1378,7 +1453,9 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     )
 
     async with session_factory() as session:
-        unchanged = await ChatRunService(session, _service_request()).prepare_new_run(
+        unchanged = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Anything else changed?"),
         )
@@ -1411,7 +1488,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run(
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -1447,7 +1524,9 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
         await session.commit()
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
         )
@@ -1497,7 +1576,9 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
     )
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request()).prepare_new_run(
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
         )
@@ -1528,7 +1609,9 @@ async def test_prepare_rerun_rejects_non_latest_assistant_response(
 
     async with session_factory() as session:
         with pytest.raises(InvalidChatRerunError) as exc_info:
-            await ChatRunService(session, _service_request()).prepare_rerun(
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_rerun_for_streaming(
                 thread_id=thread_id,
                 assistant_message_id=message_ids[1],
                 payload=ChatRerunRequest(),
@@ -1555,7 +1638,9 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
 
     async with session_factory() as session:
         with pytest.raises(InvalidChatEditError) as exc_info:
-            await ChatRunService(session, _service_request()).prepare_edit(
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
                 payload=ChatEditRequest(message="wrong role"),
@@ -1565,7 +1650,9 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
 
     async with session_factory() as session:
         with pytest.raises(InvalidChatEditError) as exc_info:
-            await ChatRunService(session, _service_request()).prepare_edit(
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[0],
                 payload=ChatEditRequest(message="old human"),
@@ -1594,7 +1681,7 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
         prepared = await ChatRunService(
             session,
             _service_request(checkpoint_history),
-        ).prepare_rerun(
+        ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
             payload=ChatRerunRequest(),
@@ -1649,7 +1736,7 @@ async def test_prepare_rerun_later_turn_does_not_rebuild_initial_prompt(
         prepared = await ChatRunService(
             session,
             _service_request(_FakeCheckpointHistory()),
-        ).prepare_rerun(
+        ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=second_assistant_id,
             payload=ChatRerunRequest(),
@@ -1714,7 +1801,7 @@ async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
         prepared = await ChatRunService(
             session,
             _service_request(_FakeCheckpointHistory()),
-        ).prepare_rerun(
+        ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
             payload=ChatRerunRequest(),
@@ -1776,7 +1863,7 @@ async def test_prepare_rerun_replays_projected_project_document_context(
         prepared = await ChatRunService(
             session,
             _service_request(_FakeCheckpointHistory()),
-        ).prepare_rerun(
+        ).prepare_rerun_for_streaming(
             thread_id=thread_id,
             assistant_message_id=assistant_id,
             payload=ChatRerunRequest(),
@@ -1815,7 +1902,7 @@ async def test_prepare_rerun_rejects_missing_checkpoint_history(
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
-            ).prepare_rerun(
+            ).prepare_rerun_for_streaming(
                 thread_id=thread_id,
                 assistant_message_id=assistant_id,
                 payload=ChatRerunRequest(),
@@ -1852,7 +1939,7 @@ async def test_prepare_rerun_rejects_legacy_message_without_turn_id(
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
-            ).prepare_rerun(
+            ).prepare_rerun_for_streaming(
                 thread_id=thread_id,
                 assistant_message_id=assistant_id,
                 payload=ChatRerunRequest(),
@@ -1888,7 +1975,7 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
         preserved = await ChatRunService(
             session,
             _service_request(preserved_history),
-        ).prepare_rerun(
+        ).prepare_rerun_for_streaming(
             thread_id=preserved_thread_id,
             assistant_message_id=preserved_assistant_id,
             payload=ChatRerunRequest(),
@@ -1918,7 +2005,7 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
         cleared = await ChatRunService(
             session,
             _service_request(cleared_history),
-        ).prepare_rerun(
+        ).prepare_rerun_for_streaming(
             thread_id=cleared_thread_id,
             assistant_message_id=cleared_assistant_id,
             payload=ChatRerunRequest(selection=None),
@@ -1952,7 +2039,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         prepared = await ChatRunService(
             session,
             _service_request(checkpoint_history),
-        ).prepare_edit(
+        ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
             payload=ChatEditRequest(message="new question"),
@@ -2015,7 +2102,7 @@ async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
         prepared = await ChatRunService(
             session,
             _service_request(_FakeCheckpointHistory()),
-        ).prepare_edit(
+        ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=second_human_id,
             payload=ChatEditRequest(message="new follow-up"),
@@ -2081,7 +2168,7 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
         prepared = await ChatRunService(
             session,
             _service_request(_FakeCheckpointHistory()),
-        ).prepare_edit(
+        ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
             payload=ChatEditRequest(message="new question"),
@@ -2120,7 +2207,7 @@ async def test_prepare_edit_rejects_missing_checkpoint_history(
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
-            ).prepare_edit(
+            ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
                 payload=ChatEditRequest(message="new question"),
@@ -2157,7 +2244,7 @@ async def test_prepare_edit_rejects_legacy_message_without_turn_id(
             await ChatRunService(
                 session,
                 _service_request(checkpoint_history),
-            ).prepare_edit(
+            ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
                 payload=ChatEditRequest(message="updated legacy question"),
@@ -2193,7 +2280,7 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
         preserved = await ChatRunService(
             session,
             _service_request(preserved_history),
-        ).prepare_edit(
+        ).prepare_edit_for_streaming(
             thread_id=preserved_thread_id,
             human_message_id=preserved_human_id,
             payload=ChatEditRequest(message="new question"),
@@ -2233,7 +2320,7 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
         cleared = await ChatRunService(
             session,
             _service_request(cleared_history),
-        ).prepare_edit(
+        ).prepare_edit_for_streaming(
             thread_id=cleared_thread_id,
             human_message_id=cleared_human_id,
             payload=ChatEditRequest(message="new question", selection=None),

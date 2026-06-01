@@ -18,6 +18,7 @@ from app.documents.schemas import (
     DocumentStatementDetailRead,
 )
 from app.documents.serialization import serialize_document
+from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
@@ -62,11 +63,25 @@ async def resume_document_statements(
             ]
         )
 
-    document = await DocumentIngestService(session).resume_statement_extraction(
+    ingest = DocumentIngestService(session)
+    preparation = await ingest.mark_statement_extraction_pending_for_resume(
         document_id,
-        extraction_config=resolved_extraction_config,
-        force_refresh=force_refresh,
     )
+    document = preparation.document
+    if preparation.should_enqueue:
+        await session.commit()
+        try:
+            await ingest.enqueue_statement_extraction_task(
+                document_id,
+                extraction_config=resolved_extraction_config,
+                force_refresh=force_refresh,
+            )
+        except Exception as exc:
+            document = await ingest.record_statement_extraction_enqueue_failure(
+                document_id
+            )
+            await session.commit()
+            raise DocumentStatementExtractionEnqueueError(document_id) from exc
     project_ids = await DocumentsRepository(session).list_project_ids(document.id)
     return serialize_document(document, project_ids)
 

@@ -33,6 +33,13 @@ _TOOL_STEP_TITLES = {
     "invalid_tool": "Tool error",
 }
 
+__all__ = [
+    "PersistedUiParts",
+    "citation_context_from_chat_context",
+    "persist_assistant_message",
+    "stream_message_metadata",
+]
+
 
 @dataclass(frozen=True, slots=True)
 class _ToolOutputResult:
@@ -43,7 +50,7 @@ class _ToolOutputResult:
 
 
 @dataclass(slots=True)
-class _PersistedUiParts:
+class PersistedUiParts:
     parts: list[PersistedUiPart] = field(default_factory=list)
     tool_part_indexes: dict[str, int] = field(default_factory=dict)
 
@@ -239,7 +246,7 @@ def _tool_step_title(tool_name: str) -> str:
     return _TOOL_STEP_TITLES.get(tool_name, f"Using {tool_name.replace('_', ' ')}")
 
 
-async def _persist_assistant_message(
+async def persist_assistant_message(
     *,
     thread_id: UUID,
     assistant_message_id: UUID,
@@ -288,7 +295,7 @@ def _assistant_metadata(
     return metadata or None
 
 
-def _citation_context_from_chat_context(
+def citation_context_from_chat_context(
     context: dict[str, Any],
 ) -> dict[str, str | None] | None:
     document_id = context.get("currentPdfDocumentId")
@@ -297,7 +304,7 @@ def _citation_context_from_chat_context(
     return {"current_pdf_document_id": document_id.strip()}
 
 
-def _stream_message_metadata(
+def stream_message_metadata(
     *,
     assistant_message_id: UUID,
     citation_context: dict[str, str | None] | None,

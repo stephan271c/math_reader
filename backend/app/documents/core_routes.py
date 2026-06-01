@@ -13,6 +13,7 @@ from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_read_document
 from app.documents.schemas import DocumentRead
 from app.documents.serialization import serialize_document, serialize_documents
+from app.ingestion.exceptions import DocumentOcrEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import (
     ExtractionPipelineConfig,
@@ -66,10 +67,18 @@ async def retry_document_ocr(
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
 
-    document = await DocumentIngestService(session).retry_ocr(
-        document_id,
-        extraction_config=resolved_extraction_config,
-    )
+    ingest = DocumentIngestService(session)
+    document = await ingest.mark_ocr_pending_for_retry(document_id)
+    await session.commit()
+    try:
+        await ingest.enqueue_ocr_task(
+            document_id,
+            extraction_config=resolved_extraction_config,
+        )
+    except Exception as exc:
+        document = await ingest.record_ocr_enqueue_failure(document_id)
+        await session.commit()
+        raise DocumentOcrEnqueueError(document_id) from exc
 
     project_ids = await DocumentsRepository(session).list_project_ids(document.id)
     return serialize_document(document, project_ids)

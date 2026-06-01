@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
@@ -21,16 +22,18 @@ from app.documents.exceptions import (
 from app.documents.models import Document
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
-from app.ingestion.exceptions import (
-    DocumentOcrEnqueueError,
-    DocumentStatementExtractionEnqueueError,
-)
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.tasks import enqueue_document_ocr, enqueue_document_statements
 from app.projects.repository import ProjectsRepository
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class StatementExtractionResumePreparation:
+    document: Document
+    should_enqueue: bool
 
 
 class DocumentIngestService:
@@ -42,13 +45,12 @@ class DocumentIngestService:
         self.projects = ProjectsRepository(session)
         self.settings = get_settings()
 
-    async def register_upload(
+    async def create_upload_record(
         self,
         *,
         project_id: UUID,
         upload: UploadFile,
         title: str | None = None,
-        extraction_config: ResolvedExtractionPipelineConfig | None = None,
     ) -> Document:
         payload = await upload.read()
         checksum = hashlib.sha256(payload).hexdigest()
@@ -70,45 +72,24 @@ class DocumentIngestService:
             document_id=document.id, source_pdf=payload
         )
         await self.projects.add_documents(project_id, [document.id])
-        await self.session.commit()
-        if self.settings.ocr_auto_process_on_upload:
-            await self.enqueue_ocr(
-                document.id,
-                extraction_config=extraction_config,
-                raise_on_failure=False,
-            )
         return document
 
-    async def enqueue_ocr(
+    async def enqueue_ocr_task(
         self,
         document_id: UUID,
         *,
         extraction_config: ResolvedExtractionPipelineConfig | None = None,
-        raise_on_failure: bool = True,
-    ) -> bool:
-        try:
-            payload = (
-                extraction_config.model_dump(exclude_none=True)
-                if extraction_config is not None
-                else None
-            )
-            await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
-        except Exception as exc:
-            await self.document_state.mark_ocr_failed(document_id)
-            await self.session.commit()
-            logger.exception(
-                "Document %s was saved, but OCR could not be queued.", document_id
-            )
-            if raise_on_failure:
-                raise DocumentOcrEnqueueError(document_id) from exc
-            return False
-        return True
+    ) -> None:
+        payload = (
+            extraction_config.model_dump(exclude_none=True)
+            if extraction_config is not None
+            else None
+        )
+        await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
 
-    async def retry_ocr(
+    async def mark_ocr_pending_for_retry(
         self,
         document_id: UUID,
-        *,
-        extraction_config: ResolvedExtractionPipelineConfig | None = None,
     ) -> Document:
         document = await self.documents.get_for_pdf_read(document_id)
         if document is None:
@@ -117,17 +98,19 @@ class DocumentIngestService:
             raise DocumentPdfNotFoundError()
 
         document = await self.document_state.mark_ocr_pending(document_id)
-        await self.session.commit()
-        await self.enqueue_ocr(document_id, extraction_config=extraction_config)
         return document
 
-    async def resume_statement_extraction(
+    async def record_ocr_enqueue_failure(self, document_id: UUID) -> Document:
+        document = await self.document_state.mark_ocr_failed(document_id)
+        logger.exception(
+            "Document %s was saved, but OCR could not be queued.", document_id
+        )
+        return document
+
+    async def mark_statement_extraction_pending_for_resume(
         self,
         document_id: UUID,
-        *,
-        extraction_config: ResolvedExtractionPipelineConfig,
-        force_refresh: bool = False,
-    ) -> Document:
+    ) -> StatementExtractionResumePreparation:
         document = await self.documents.get(document_id)
         if document is None:
             raise DocumentNotFoundError()
@@ -139,7 +122,10 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError()
 
         if document.status == DocumentStatus.statements_pending:
-            return document
+            return StatementExtractionResumePreparation(
+                document=document,
+                should_enqueue=False,
+            )
         if document.status != DocumentStatus.statement_failed:
             raise DocumentStatementExtractionNotResumableError(
                 details={
@@ -161,29 +147,43 @@ class DocumentIngestService:
                 document is not None
                 and document.status == DocumentStatus.statements_pending
             ):
-                return document
+                return StatementExtractionResumePreparation(
+                    document=document,
+                    should_enqueue=False,
+                )
             raise DocumentStatementExtractionNotResumableError(
                 details={
                     "document_id": str(document_id),
                     "status": str(document.status) if document is not None else None,
                 }
             )
-        await self.session.commit()
-        try:
-            await asyncio.to_thread(
-                enqueue_document_statements,
-                document_id,
-                extraction_config.model_dump(exclude_none=True),
-                force_refresh,
-            )
-        except Exception as exc:
-            await self.document_state.mark_statement_failed(document_id)
-            await self.session.commit()
-            logger.exception(
-                "Statement extraction for document %s could not be queued.",
-                document_id,
-            )
-            raise DocumentStatementExtractionEnqueueError(document_id) from exc
+        return StatementExtractionResumePreparation(
+            document=document,
+            should_enqueue=True,
+        )
+
+    async def enqueue_statement_extraction_task(
+        self,
+        document_id: UUID,
+        *,
+        extraction_config: ResolvedExtractionPipelineConfig,
+        force_refresh: bool = False,
+    ) -> None:
+        await asyncio.to_thread(
+            enqueue_document_statements,
+            document_id,
+            extraction_config.model_dump(exclude_none=True),
+            force_refresh,
+        )
+
+    async def record_statement_extraction_enqueue_failure(
+        self, document_id: UUID
+    ) -> Document:
+        document = await self.document_state.mark_statement_failed(document_id)
+        logger.exception(
+            "Statement extraction for document %s could not be queued.",
+            document_id,
+        )
         return document
 
     async def link_existing_documents(
@@ -200,5 +200,4 @@ class DocumentIngestService:
             raise DocumentNotFoundError(details={"document_ids": missing})
 
         await self.projects.add_documents(project_id, document_ids)
-        await self.session.commit()
         return documents

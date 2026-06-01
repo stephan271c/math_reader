@@ -216,21 +216,32 @@ async def upload_project_document(
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
-    document = await DocumentIngestService(session).register_upload(
+    extraction_config = _resolve_extraction_config(
+        _extraction_config_from_form(
+            api_key=extraction_api_key,
+            model=extraction_model,
+            provider=extraction_provider,
+            base_url=extraction_base_url,
+            chunk_limit=extraction_chunk_limit,
+            reasoning_effort=extraction_reasoning_effort,
+        )
+    )
+    ingest = DocumentIngestService(session)
+    document = await ingest.create_upload_record(
         project_id=project_id,
         upload=file,
         title=title,
-        extraction_config=_resolve_extraction_config(
-            _extraction_config_from_form(
-                api_key=extraction_api_key,
-                model=extraction_model,
-                provider=extraction_provider,
-                base_url=extraction_base_url,
-                chunk_limit=extraction_chunk_limit,
-                reasoning_effort=extraction_reasoning_effort,
-            )
-        ),
     )
+    await session.commit()
+    if ingest.settings.ocr_auto_process_on_upload:
+        try:
+            await ingest.enqueue_ocr_task(
+                document.id,
+                extraction_config=extraction_config,
+            )
+        except Exception:
+            document = await ingest.record_ocr_enqueue_failure(document.id)
+            await session.commit()
     return await _read_document_response(session, document.id)
 
 
@@ -251,6 +262,7 @@ async def link_existing_documents(
         project_id=project_id,
         document_ids=payload.document_ids,
     )
+    await session.commit()
 
     serialized: list[DocumentRead] = []
     for document in documents:

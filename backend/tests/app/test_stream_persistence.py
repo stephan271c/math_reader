@@ -12,16 +12,16 @@ from app.chat.repository import ChatRepository
 from app.chat.run_service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from app.chat.stream_persistence import (
-    _PersistedUiParts,
     _ToolOutputResult,
     _assistant_metadata,
-    _citation_context_from_chat_context,
-    _persist_assistant_message,
     _persisted_data_part,
     _rag_sources_chunk,
     _statement_search_source_chunk,
-    _stream_message_metadata,
     _tool_output_result,
+    PersistedUiParts,
+    citation_context_from_chat_context,
+    persist_assistant_message,
+    stream_message_metadata,
 )
 
 from chat_streaming_helpers import (
@@ -38,7 +38,7 @@ async def _fail_list_messages(self: ChatRepository, thread_id: UUID) -> list[Any
 
 
 def test_persisted_ui_parts_adds_tool_input_part() -> None:
-    persisted = _PersistedUiParts()
+    persisted = PersistedUiParts()
 
     persisted.add_tool_input(
         tool_call_id="call-list",
@@ -61,7 +61,7 @@ def test_persisted_ui_parts_adds_tool_input_part() -> None:
 
 
 def test_persisted_ui_parts_applies_successful_tool_output() -> None:
-    persisted = _PersistedUiParts()
+    persisted = PersistedUiParts()
     persisted.add_tool_input(
         tool_call_id="call-list",
         tool_name="list_project_documents",
@@ -85,7 +85,7 @@ def test_persisted_ui_parts_applies_successful_tool_output() -> None:
 
 
 def test_persisted_ui_parts_applies_error_tool_output() -> None:
-    persisted = _PersistedUiParts(
+    persisted = PersistedUiParts(
         parts=[
             {"type": "step-start"},
             {
@@ -120,7 +120,7 @@ def test_persisted_ui_parts_applies_error_tool_output() -> None:
 
 
 def test_persisted_ui_parts_stale_tool_index_does_not_mutate_wrong_part() -> None:
-    persisted = _PersistedUiParts(
+    persisted = PersistedUiParts(
         parts=[{"type": "step-start"}],
         tool_part_indexes={"call-list": 99},
     )
@@ -230,22 +230,22 @@ def test_assistant_metadata_includes_ui_parts_citations_and_empty_marker() -> No
 
 
 def test_citation_context_from_chat_context_uses_current_pdf_document_id() -> None:
-    assert _citation_context_from_chat_context(
+    assert citation_context_from_chat_context(
         {"currentPdfDocumentId": "  doc-active  "}
     ) == {"current_pdf_document_id": "doc-active"}
-    assert _citation_context_from_chat_context({"currentPdfDocumentId": "   "}) is None
-    assert _citation_context_from_chat_context({"currentPdfDocumentId": None}) is None
-    assert _citation_context_from_chat_context({}) is None
+    assert citation_context_from_chat_context({"currentPdfDocumentId": "   "}) is None
+    assert citation_context_from_chat_context({"currentPdfDocumentId": None}) is None
+    assert citation_context_from_chat_context({}) is None
 
 
 def test_stream_message_metadata_includes_backend_id_and_optional_citation() -> None:
     assistant_message_id = uuid4()
 
-    assert _stream_message_metadata(
+    assert stream_message_metadata(
         assistant_message_id=assistant_message_id,
         citation_context=None,
     ) == {"backend_message_id": str(assistant_message_id)}
-    assert _stream_message_metadata(
+    assert stream_message_metadata(
         assistant_message_id=assistant_message_id,
         citation_context={"current_pdf_document_id": "doc-active"},
     ) == {
@@ -275,7 +275,9 @@ async def test_rerun_replacement_fails_if_thread_tail_changes(
     ).json()
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request(app)).prepare_rerun(
+        prepared = await ChatRunService(
+            session, _service_request(app)
+        ).prepare_rerun_for_streaming(
             thread_id=UUID(thread["id"]),
             assistant_message_id=UUID(messages[-1]["id"]),
             payload=ChatRerunRequest(),
@@ -290,7 +292,7 @@ async def test_rerun_replacement_fails_if_thread_tail_changes(
 
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
     with pytest.raises(RuntimeError, match="thread messages changed"):
-        await _persist_assistant_message(
+        await persist_assistant_message(
             thread_id=UUID(thread["id"]),
             assistant_message_id=uuid4(),
             turn_id=prepared.turn_id,
@@ -331,7 +333,9 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
     ).json()
 
     async with session_factory() as session:
-        prepared = await ChatRunService(session, _service_request(app)).prepare_edit(
+        prepared = await ChatRunService(
+            session, _service_request(app)
+        ).prepare_edit_for_streaming(
             thread_id=UUID(thread["id"]),
             human_message_id=UUID(messages[0]["id"]),
             payload=ChatEditRequest(message="Edited stale"),
@@ -346,7 +350,7 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
 
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
     with pytest.raises(RuntimeError, match="thread messages changed"):
-        await _persist_assistant_message(
+        await persist_assistant_message(
             thread_id=UUID(thread["id"]),
             assistant_message_id=uuid4(),
             turn_id=prepared.turn_id,

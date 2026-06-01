@@ -289,6 +289,36 @@ async def test_concurrent_edit_on_same_thread_returns_thread_busy(client, app) -
         )
 
 
+async def test_preparation_failure_releases_thread_turn_lock(client, app) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Prepare failure lock"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    invalid = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/messages/{messages[0]['id']}/rerun/stream",
+        json={},
+    )
+    followup = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "After preparation failure"},
+    )
+
+    assert invalid.status_code == 409
+    assert invalid.json()["error"]["code"] == "chat_invalid_rerun_target"
+    assert followup.status_code == 200
+    assert "Answer 2: After preparation failure" in followup.text
+
+
 async def test_chat_threads_are_listed_by_project(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
     created = (

@@ -12,7 +12,7 @@ from app.chat.langchain_stream_adapter import (
     _stream_part,
 )
 from app.chat.stream_persistence import (
-    _PersistedUiParts,
+    PersistedUiParts,
     _persisted_data_part,
     _rag_sources_chunk,
     _statement_search_source_chunk,
@@ -34,9 +34,11 @@ from app.chat.stream_protocol import (
     TextStartChunk,
 )
 
+__all__ = ["AssistantStreamState", "StreamEventMapper"]
+
 
 @dataclass(slots=True)
-class _AssistantStreamState:
+class AssistantStreamState:
     assistant_message_id: UUID = field(default_factory=uuid4)
     emitted_text: str = ""
     text_part_id: str | None = None
@@ -45,7 +47,7 @@ class _AssistantStreamState:
     reasoning_part_count: int = 0
     active_steps: dict[str, str] = field(default_factory=dict)
     completed_steps: set[str] = field(default_factory=set)
-    persisted_ui_parts: _PersistedUiParts = field(default_factory=_PersistedUiParts)
+    persisted_ui_parts: PersistedUiParts = field(default_factory=PersistedUiParts)
 
     def append_text_delta(self, text: str) -> list[StreamChunk]:
         events: list[StreamChunk] = []
@@ -92,8 +94,8 @@ class _AssistantStreamState:
 
 
 @dataclass(slots=True)
-class _StreamEventMapper:
-    state: _AssistantStreamState
+class StreamEventMapper:
+    state: AssistantStreamState
 
     def events_from_agent_chunk(self, chunk: Any) -> list[StreamChunk]:
         stream_type, stream_data = _stream_part(chunk)
