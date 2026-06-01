@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from doc_processing.selection import SelectionResolutionResult
 from doc_processing.selection.resolution import resolve_from_alignment_index
 
 
@@ -17,6 +18,17 @@ class Rect:
 class PageSelection:
     page_index: int
     rects: list[Rect]
+
+
+def _resolver_payload(result: SelectionResolutionResult) -> dict:
+    return {
+        "text": result.text,
+        "source_offsets": {
+            "start": result.source_offsets.start,
+            "end": result.source_offsets.end,
+        },
+        "resolution_method": result.resolution_method,
+    }
 
 
 def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
@@ -47,6 +59,7 @@ def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "For every $n > 0$ the sequence converges."
     assert result["source_offsets"] == {"start": 10, "end": 53}
     assert result["resolution_method"] == "selection_alignment"
@@ -74,5 +87,6 @@ def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "Raw Line"
     assert result["resolution_method"] == "raw_pdf_text"

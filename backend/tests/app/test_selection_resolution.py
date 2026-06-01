@@ -13,6 +13,13 @@ from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
     SelectionResolutionService,
 )
+from doc_processing.selection import (
+    MatchedBlocksByPage,
+    SelectionLineRegion,
+    SelectionOffsets,
+    SelectionResolutionDebugMetrics,
+    SelectionResolutionResult,
+)
 from app.statement_index.repository import StatementIndexRepository
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
@@ -26,6 +33,109 @@ def _selection_payload(result):
     if hasattr(result, "model_dump"):
         return result.model_dump(mode="python")
     return result
+
+
+def _resolver_payload(result: SelectionResolutionResult) -> dict:
+    return {
+        "text": result.text,
+        "raw_pdf_text": result.raw_pdf_text,
+        "sentence_indices": list(result.sentence_indices),
+        "source_offsets": {
+            "start": result.source_offsets.start,
+            "end": result.source_offsets.end,
+        },
+        "matched_page_indices": list(result.matched_page_indices),
+        "line_regions": [
+            {
+                "page_index": region.page_index,
+                "block_index": region.block_index,
+                "line_index": region.line_index,
+                "global_line_index": region.global_line_index,
+                "bbox_2d": list(region.bbox_2d) if region.bbox_2d is not None else None,
+                "text_excerpt": region.text_excerpt,
+                **(
+                    {"match_modes": list(region.match_modes)}
+                    if region.match_modes
+                    else {}
+                ),
+            }
+            for region in result.line_regions
+        ],
+        "matched_blocks_by_page": [
+            {"page_index": item.page_index, "block_indices": list(item.block_indices)}
+            for item in result.matched_blocks_by_page
+        ],
+        "text_match_score": result.text_match_score,
+        "resolution_method": result.resolution_method,
+        "debug_metrics": {
+            "resolution_method": result.debug_metrics.resolution_method,
+            "final_resolution_method": result.debug_metrics.final_resolution_method,
+            "text_match_score": result.debug_metrics.text_match_score,
+            "raw_text_length": result.debug_metrics.raw_text_length,
+            "resolved_text_length": result.debug_metrics.resolved_text_length,
+            "selected_line_count": result.debug_metrics.selected_line_count,
+            "mapped_line_count": result.debug_metrics.mapped_line_count,
+            "raw_line_count": result.debug_metrics.raw_line_count,
+            "selected_page_indices": list(result.debug_metrics.selected_page_indices),
+            "preserved_raw_edges": result.debug_metrics.preserved_raw_edges,
+            "fell_back_to_raw": result.debug_metrics.fell_back_to_raw,
+            "partial_line_expanded": result.debug_metrics.partial_line_expanded,
+            "partial_line_expansion_count": (
+                result.debug_metrics.partial_line_expansion_count
+            ),
+            "has_source_offsets": result.debug_metrics.has_source_offsets,
+            "statement_expanded": result.debug_metrics.statement_expanded,
+        },
+    }
+
+
+def _typed_selection_result(
+    *,
+    text: str,
+    raw_pdf_text: str | None = None,
+    source_offsets: SelectionOffsets | None = None,
+    sentence_indices: tuple[int, ...] = (),
+    matched_page_indices: tuple[int, ...] = (),
+    line_regions: tuple[SelectionLineRegion, ...] = (),
+    matched_blocks_by_page: tuple[MatchedBlocksByPage, ...] = (),
+    text_match_score: float = 1.0,
+    resolution_method: str = "selection_alignment",
+    selected_line_count: int = 1,
+    mapped_line_count: int = 1,
+    raw_line_count: int = 0,
+    selected_page_indices: tuple[int, ...] = (),
+) -> SelectionResolutionResult:
+    offsets = source_offsets or SelectionOffsets(start=None, end=None)
+    raw = raw_pdf_text if raw_pdf_text is not None else text
+    debug_metrics = SelectionResolutionDebugMetrics(
+        resolution_method=resolution_method,
+        final_resolution_method=resolution_method,
+        text_match_score=text_match_score,
+        raw_text_length=len(raw),
+        resolved_text_length=len(text),
+        selected_line_count=selected_line_count,
+        mapped_line_count=mapped_line_count,
+        raw_line_count=raw_line_count,
+        selected_page_indices=selected_page_indices,
+        preserved_raw_edges=False,
+        fell_back_to_raw=resolution_method == "raw_pdf_text",
+        partial_line_expanded=False,
+        partial_line_expansion_count=0,
+        has_source_offsets=offsets.has_valid_span,
+        statement_expanded=False,
+    )
+    return SelectionResolutionResult(
+        text=text,
+        raw_pdf_text=raw,
+        sentence_indices=sentence_indices,
+        source_offsets=offsets,
+        matched_page_indices=matched_page_indices,
+        line_regions=line_regions,
+        matched_blocks_by_page=matched_blocks_by_page,
+        text_match_score=text_match_score,
+        resolution_method=resolution_method,
+        debug_metrics=debug_metrics,
+    )
 
 
 async def _seed_statement_document(
@@ -355,36 +465,15 @@ async def test_selection_resolution_expands_statement_without_proof(
                 id=document_id,
                 artifact=SimpleNamespace(ocr_markdown=statement),
             ),
-            result=ResolvedSelectionDraft.from_resolver_output(
+            result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                result={
-                    "text": statement[:selected_end],
-                    "raw_pdf_text": statement[:selected_end],
-                    "sentence_indices": [0],
-                    "source_offsets": {"start": 0, "end": selected_end},
-                    "matched_page_indices": [0],
-                    "line_regions": [],
-                    "matched_blocks_by_page": [],
-                    "text_match_score": 1.0,
-                    "resolution_method": "selection_alignment",
-                    "debug_metrics": {
-                        "resolution_method": "selection_alignment",
-                        "final_resolution_method": "selection_alignment",
-                        "text_match_score": 1.0,
-                        "raw_text_length": selected_end,
-                        "resolved_text_length": selected_end,
-                        "selected_line_count": 1,
-                        "mapped_line_count": 1,
-                        "raw_line_count": 0,
-                        "selected_page_indices": [0],
-                        "preserved_raw_edges": False,
-                        "fell_back_to_raw": False,
-                        "partial_line_expanded": False,
-                        "partial_line_expansion_count": 0,
-                        "has_source_offsets": True,
-                        "statement_expanded": False,
-                    },
-                },
+                result=_typed_selection_result(
+                    text=statement[:selected_end],
+                    source_offsets=SelectionOffsets(start=0, end=selected_end),
+                    sentence_indices=(0,),
+                    matched_page_indices=(0,),
+                    selected_page_indices=(0,),
+                ),
             ),
             session=session,
         )
@@ -405,40 +494,83 @@ async def test_selection_resolution_raw_fallback_has_no_statement_metadata() -> 
     assert result["resolved_pages"] is None
 
 
-def test_resolved_selection_draft_rejects_malformed_core_output() -> None:
-    with pytest.raises(ValueError, match="text"):
-        ResolvedSelectionDraft.from_resolver_output(
-            document_id=uuid4(),
-            result={
-                "text": 123,
-                "raw_pdf_text": "raw text",
-                "source_offsets": {"start": None, "end": None},
-                "text_match_score": 0.0,
-                "resolution_method": "raw_pdf_text",
-            },
-        )
-
-
-def test_resolved_selection_draft_normalizes_optional_lists() -> None:
-    draft = ResolvedSelectionDraft.from_resolver_output(
+def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
+    draft = ResolvedSelectionDraft.from_resolution_result(
         document_id=uuid4(),
-        result={
-            "text": "raw text",
-            "raw_pdf_text": "raw text",
-            "sentence_indices": "invalid",
-            "source_offsets": {"start": None, "end": None},
-            "matched_page_indices": None,
-            "line_regions": "invalid",
-            "matched_blocks_by_page": None,
-            "text_match_score": 0.0,
-            "resolution_method": "raw_pdf_text",
-        },
+        result=_typed_selection_result(
+            text="mapped text",
+            raw_pdf_text="raw text",
+            source_offsets=SelectionOffsets(start=3, end=14),
+            sentence_indices=(2,),
+            matched_page_indices=(1,),
+            line_regions=(
+                SelectionLineRegion(
+                    page_index=1,
+                    block_index=4,
+                    line_index=5,
+                    global_line_index=9,
+                    bbox_2d=(0.0, 1.0, 2.0, 3.0),
+                    text_excerpt="mapped text",
+                    match_modes=("direct",),
+                ),
+            ),
+            matched_blocks_by_page=(
+                MatchedBlocksByPage(page_index=1, block_indices=(4,)),
+            ),
+            selected_page_indices=(1,),
+        ),
+    )
+    payload = draft.to_payload()
+
+    assert payload["text"] == "mapped text"
+    assert payload["raw_pdf_text"] == "raw text"
+    assert payload["sentence_indices"] == [2]
+    assert payload["source_offsets"] == {"start": 3, "end": 14}
+    assert payload["matched_page_indices"] == [1]
+    assert payload["line_regions"] == [
+        {
+            "page_index": 1,
+            "block_index": 4,
+            "line_index": 5,
+            "global_line_index": 9,
+            "bbox_2d": [0.0, 1.0, 2.0, 3.0],
+            "text_excerpt": "mapped text",
+            "match_modes": ["direct"],
+        }
+    ]
+    assert payload["matched_blocks_by_page"] == [
+        {"page_index": 1, "block_indices": [4]}
+    ]
+
+
+def test_resolve_from_alignment_index_returns_typed_result() -> None:
+    alignment = {
+        "version": SELECTION_ALIGNMENT_VERSION,
+        "lines": [
+            {
+                "global_line_index": 0,
+                "page_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text": "Raw Line",
+                "markdown_fragments": [],
+            },
+        ],
+    }
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            SelectionPageRequest(
+                page_index=0,
+                rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+            )
+        ],
+        raw_text="Raw Line",
     )
 
-    assert draft.sentence_indices == []
-    assert draft.matched_page_indices == []
-    assert draft.line_regions == []
-    assert draft.matched_blocks_by_page == []
+    assert isinstance(result, SelectionResolutionResult)
+    assert not isinstance(result, dict)
+    assert result.text == "Raw Line"
 
 
 def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
@@ -475,6 +607,7 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "For every $n > 0$ the sequence converges."
     assert result["sentence_indices"] == [0]
     assert result["source_offsets"] == {"start": 10, "end": 53}
@@ -540,6 +673,7 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert (
         result["text"]
         == "Unmapped Line 0 This is the clean mapped line. Unmapped Line 2"
@@ -590,6 +724,7 @@ def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "Raw Line 0 Raw Line 1"
     assert result["sentence_indices"] == []
     assert result["source_offsets"] == {"start": None, "end": None}
@@ -640,6 +775,7 @@ def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment(
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == fragment
     assert result["source_offsets"] == {"start": 0, "end": len(fragment)}
     assert result["resolution_method"] == "selection_alignment"
@@ -698,6 +834,7 @@ def test_resolve_from_alignment_index_keeps_multi_line_partial_selection_grouped
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
     assert result["debug_metrics"]["mapped_line_count"] == 2
@@ -740,6 +877,7 @@ def test_resolve_from_alignment_index_skips_partial_expansion_when_unrelated():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "unrelated selected text"
     assert result["resolution_method"] == "raw_pdf_text"
     assert result["debug_metrics"]["partial_line_expanded"] is False
@@ -786,6 +924,7 @@ def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "Alpha term. Another alpha term."
     assert result["debug_metrics"]["partial_line_expanded"] is False
 
@@ -839,6 +978,7 @@ def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "First markdown half second markdown half."
     assert result["sentence_indices"] == [0]
 
@@ -902,9 +1042,11 @@ def test_resolve_from_alignment_index_returns_only_selected_line_fragment():
     )
 
     assert second_line is not None
+    second_line = _resolver_payload(second_line)
     assert second_line["text"] == "Beta $z$ conclusion."
     assert second_line["source_offsets"] == {"start": 14, "end": 35}
     assert both_lines is not None
+    both_lines = _resolver_payload(both_lines)
     assert both_lines["text"] == "Alpha $x + y$ Beta $z$ conclusion."
     assert both_lines["source_offsets"] == {"start": 0, "end": 35}
 
@@ -977,6 +1119,7 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"].startswith(
         "display stable behavior on unseen trays. Thus,"
     )
@@ -1026,6 +1169,7 @@ def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle()
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "Raw prefix. Mapped middle. Raw suffix."
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
     assert result["resolution_method"] == "selection_alignment_mixed"
@@ -1066,6 +1210,7 @@ def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "let glim sho"
     assert result["raw_pdf_text"] == "let glim sho"
     assert result["sentence_indices"] == []
@@ -1113,6 +1258,7 @@ def test_resolve_from_alignment_index_keeps_related_superset_result():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
     assert result["sentence_indices"] == [0]
@@ -1180,6 +1326,7 @@ def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_gro
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
 
@@ -1245,6 +1392,7 @@ def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_spa
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == markdown
     assert "Raw OCR middle line" not in result["text"]
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
@@ -1343,6 +1491,7 @@ def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == f"Raw prefix 0 Raw prefix 1 {markdown} Raw suffix"
     assert "Raw middle" not in result["text"]
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
@@ -1403,6 +1552,7 @@ def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "Raw before Only mapped line. Raw after"
     assert result["resolution_method"] == "selection_alignment_mixed"
 
@@ -1467,6 +1617,7 @@ def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
     )
 
     assert result is not None
+    result = _resolver_payload(result)
     assert result["text"] == "A short raw middle B"
     assert result["source_offsets"] == {"start": 0, "end": 2000}
     assert result["resolution_method"] == "selection_alignment_mixed"

@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import math
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 from pydantic import ConfigDict
 
-SelectionResolutionMethod = Literal[
-    "selection_alignment",
-    "selection_alignment_mixed",
-    "raw_pdf_text",
-    "selection_alignment_statement_expanded",
-    "selection_alignment_mixed_statement_expanded",
-    "raw_pdf_text_statement_expanded",
-]
+from doc_processing.selection import (
+    SELECTION_RESOLUTION_METHODS,
+    SelectionResolutionMethod,
+)
 
 
 class SelectionDebugMetrics(TypedDict, total=False):
@@ -36,14 +32,7 @@ class SelectionDebugMetrics(TypedDict, total=False):
     expanded_statement_indices: NotRequired[list[int]]
 
 
-_ALLOWED_METHODS = {
-    "selection_alignment",
-    "selection_alignment_mixed",
-    "raw_pdf_text",
-    "selection_alignment_statement_expanded",
-    "selection_alignment_mixed_statement_expanded",
-    "raw_pdf_text_statement_expanded",
-}
+_ALLOWED_METHODS = set(SELECTION_RESOLUTION_METHODS)
 _METHOD_FIELDS = {"resolution_method", "final_resolution_method"}
 _FLOAT_FIELDS = {"text_match_score"}
 _INT_FIELDS = {
