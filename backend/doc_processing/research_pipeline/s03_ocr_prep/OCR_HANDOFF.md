@@ -33,7 +33,7 @@ After OCR output is present, run:
 
 ```bash
 source .venv/bin/activate
-uv run python -m doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown ../processed_data/<bucket-or-root>
+uv run python -m doc_processing.markdown.splitting ../processed_data/<bucket-or-root>
 ```
 
 This creates split chunks in:

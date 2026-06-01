@@ -6,7 +6,6 @@ from pathlib import Path
 
 import doc_processing.markdown.parsing as markdown_parsing
 import doc_processing.markdown.splitting as split_md
-import doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown as split_ocr_markdown
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -450,7 +449,7 @@ class SplitMarkdownTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown",
+                    "doc_processing.markdown.splitting",
                     str(input_path),
                     "--limit",
                     "10",
@@ -475,7 +474,7 @@ class SplitMarkdownTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown",
+                "doc_processing.markdown.splitting",
                 "does_not_exist.md",
             ],
             cwd=PROJECT_ROOT,
@@ -492,7 +491,7 @@ class SplitMarkdownTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown",
+                "doc_processing.markdown.splitting",
                 "does_not_exist.md",
             ],
             cwd=PROJECT_ROOT,
@@ -508,7 +507,7 @@ class SplitMarkdownTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown",
+                "doc_processing.markdown.splitting",
                 "--verbose",
                 "does_not_exist.md",
             ],
@@ -569,42 +568,6 @@ class SplitMarkdownTests(unittest.TestCase):
     def test_split_text_protected_block_spans_empty_returns_empty_list(self) -> None:
         """Test that empty input returns [] not ['']."""
         self.assertEqual(split_md._split_text_with_protected_block_spans("", 100), [])
-
-    def test_legacy_split_ocr_markdown_reexports_public_splitting_api(self) -> None:
-        self.assertIs(
-            split_ocr_markdown.parse_markdown_text, split_md.parse_markdown_text
-        )
-        self.assertIs(split_ocr_markdown.main, split_md.main)
-        content = "\n".join(
-            [
-                "Intro paragraph.",
-                "# One",
-                "Body before fence.",
-                "```python",
-                "# not a heading",
-                "print('x')",
-                "```",
-                "## Two",
-                "Body two.",
-                "",
-            ]
-        )
-
-        sections = split_ocr_markdown.parse_markdown_text(content)
-
-        self.assertEqual(
-            [(section.heading, section.level, section.text) for section in sections],
-            [
-                ("", 1, "Intro paragraph."),
-                (
-                    "One",
-                    1,
-                    "Body before fence.\n```python\n# not a heading\nprint('x')\n```",
-                ),
-                ("Two", 2, "Body two."),
-            ],
-        )
-        self.assertNotIn("_FenceTracker", split_ocr_markdown.__all__)
 
 
 if __name__ == "__main__":

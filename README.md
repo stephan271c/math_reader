@@ -93,7 +93,7 @@ After OCR markdown files are produced, split them into <=30k chunks:
 ```bash
 cd backend
 source .venv/bin/activate
-uv run python -m doc_processing.research_pipeline.s03_ocr_prep.split_ocr_markdown ../processed_data/1-100
+uv run python -m doc_processing.markdown.splitting ../processed_data/1-100
 ```
 
 ### 4) LLM Inference
