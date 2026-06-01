@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.chat.models import ChatThread
 from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
 
@@ -70,6 +71,20 @@ class ProjectsRepository:
     async def get(self, project_id: UUID) -> Project | None:
         return await self.session.get(Project, project_id)
 
+    async def list_project_document_ids(self, project_id: UUID) -> list[UUID]:
+        result = await self.session.scalars(
+            select(ProjectDocument.document_id).where(
+                ProjectDocument.project_id == project_id
+            )
+        )
+        return [UUID(str(document_id)) for document_id in result.all()]
+
+    async def list_project_thread_ids(self, project_id: UUID) -> list[UUID]:
+        result = await self.session.scalars(
+            select(ChatThread.id).where(ChatThread.project_id == project_id)
+        )
+        return [UUID(str(thread_id)) for thread_id in result.all()]
+
     async def get_with_documents(self, project_id: UUID) -> Project | None:
         result = await self.session.scalar(
             select(Project)
@@ -88,6 +103,10 @@ class ProjectsRepository:
         await self.session.flush()
         await self.session.refresh(project)
         return project
+
+    async def delete(self, project: Project) -> None:
+        await self.session.delete(project)
+        await self.session.flush()
 
     async def list_documents(self, project_id: UUID) -> list[Document]:
         result = await self.session.scalars(

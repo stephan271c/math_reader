@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
+from app.ingestion.ocr import DocumentOcrService
 import app.ingestion.tasks as ingestion_tasks
 import app.rag.tasks as rag_tasks
 from app.projects.models import Project, ProjectDocument
@@ -682,6 +683,38 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         assert chunk.text == "Old chunk text."
 
 
+async def test_process_document_ocr_task_noops_when_document_was_deleted(
+    session_factory,
+) -> None:
+    await DocumentOcrService(session_factory).process_document(uuid4())
+
+
+async def test_process_document_statements_task_noops_when_document_was_deleted(
+    session_factory,
+    monkeypatch,
+) -> None:
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tasks.enqueue_document_rag",
+        lambda document_id: captured.update({"queued_document_id": document_id}),
+    )
+
+    await process_document_statements(
+        str(uuid4()),
+        {
+            "api_key": "frontend-key",
+            "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+        },
+    )
+
+    assert captured == {}
+
+
 async def test_process_document_rag_task_marks_indexing_pending_before_delegating(
     session_factory, monkeypatch
 ) -> None:
@@ -790,3 +823,24 @@ async def test_process_document_rag_task_marks_failed_on_exception(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.indexing_failed
+
+
+async def test_process_document_rag_task_noops_when_document_was_deleted(
+    session_factory,
+    monkeypatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _UnexpectedService:
+        def __init__(self, session_factory_arg) -> None:
+            pass
+
+        async def run_rag_chunking(self, *, document_id: UUID, config):
+            captured["document_id"] = document_id
+
+    monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
+    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _UnexpectedService)
+
+    await process_document_rag(str(uuid4()))
+
+    assert captured == {}

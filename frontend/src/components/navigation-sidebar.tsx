@@ -38,6 +38,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     projectId,
     setProjectId,
     createProject,
+    deleteProject,
     renameProject,
     projects,
     projectDocuments,
@@ -129,6 +130,14 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     }
   };
 
+  const handleDeleteProject = async (targetProjectId: string) => {
+    const deletingActiveProject = targetProjectId === projectId;
+    await deleteProject(targetProjectId);
+    if (!deletingActiveProject) return;
+    setThreads([]);
+    setThreadsLoading(false);
+  };
+
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
       {mode === "threads" ? (
@@ -160,6 +169,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
             <ProjectSwitcher
               activeProject={activeProject}
               createProject={createProject}
+              deleteProject={handleDeleteProject}
               loading={loading}
               projectId={projectId}
               projects={projects}

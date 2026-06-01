@@ -4,13 +4,21 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import (
+    Document,
+    DocumentAlignmentPage,
+    DocumentArtifact,
+    DocumentChatAnchor,
+    DocumentStatementExtractionPart,
+)
 from app.projects.models import ProjectDocument
+from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 
 
 class DocumentsRepository:
@@ -157,3 +165,70 @@ class DocumentsRepository:
             )
         )
         return list(result.all())
+
+    async def delete_orphaned_documents(
+        self, document_ids: Sequence[UUID]
+    ) -> list[UUID]:
+        unique_document_ids = list(dict.fromkeys(document_ids))
+        if not unique_document_ids:
+            return []
+
+        linked_result = await self.session.scalars(
+            select(ProjectDocument.document_id).where(
+                ProjectDocument.document_id.in_(unique_document_ids)
+            )
+        )
+        linked_document_ids = {UUID(str(document_id)) for document_id in linked_result}
+        orphaned_document_ids = [
+            document_id
+            for document_id in unique_document_ids
+            if document_id not in linked_document_ids
+        ]
+        if not orphaned_document_ids:
+            return []
+
+        await self.session.execute(
+            delete(DocumentStatementLabel).where(
+                DocumentStatementLabel.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(DocumentStatement).where(
+                DocumentStatement.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(DocumentChunk).where(
+                DocumentChunk.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(DocumentAlignmentPage).where(
+                DocumentAlignmentPage.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(DocumentStatementExtractionPart).where(
+                DocumentStatementExtractionPart.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(DocumentChatAnchor).where(
+                DocumentChatAnchor.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(DocumentArtifact).where(
+                DocumentArtifact.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(ProjectDocument).where(
+                ProjectDocument.document_id.in_(orphaned_document_ids)
+            )
+        )
+        await self.session.execute(
+            delete(Document).where(Document.id.in_(orphaned_document_ids))
+        )
+        await self.session.flush()
+        return orphaned_document_ids

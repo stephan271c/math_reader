@@ -11,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.db.sanitization import strip_nul_chars
-from app.document_pipeline.state import DocumentPipelineStateService
+from app.document_pipeline.state import (
+    DocumentPipelineDocumentMissing,
+    DocumentPipelineStateService,
+)
 from app.documents.alignment import AlignmentIndexService
 from app.documents.repository import DocumentsRepository
 from app.ingestion.runtime import OcrRuntimeManager
@@ -39,6 +42,8 @@ class DocumentOcrService:
                 self._run_ocr_with_tempfile, source_pdf
             )
             await self._store_success(document_id, markdown, blocks, source_pdf)
+        except DocumentPipelineDocumentMissing:
+            return
         except Exception:
             await self._mark_failed(document_id)
             raise
@@ -48,7 +53,9 @@ class DocumentOcrService:
             repository = DocumentsRepository(session)
             document = await repository.get_for_pdf_read(document_id)
             if document is None:
-                raise ValueError(f"Document {document_id} was not found.")
+                raise DocumentPipelineDocumentMissing(
+                    f"Document {document_id} was not found."
+                )
             if document.artifact is None or document.artifact.source_pdf is None:
                 raise ValueError(
                     f"Document {document_id} does not have source PDF bytes."
@@ -114,6 +121,6 @@ class DocumentOcrService:
         async with self.session_factory() as session:
             try:
                 await DocumentPipelineStateService(session).mark_ocr_failed(document_id)
-            except ValueError:
+            except DocumentPipelineDocumentMissing:
                 return
             await session.commit()

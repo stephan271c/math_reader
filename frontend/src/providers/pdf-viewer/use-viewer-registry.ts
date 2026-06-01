@@ -39,6 +39,7 @@ interface UseViewerRegistryOptions {
   hydratedProjectRef: RefObject<string | null>;
   idMapRef: RefObject<Map<string, string>>;
   projectId: string;
+  restorePendingDocumentPage: (documentId: string) => boolean;
   scheduleAnnotationAutosave: (documentId: string) => void;
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
@@ -67,6 +68,7 @@ export function useViewerRegistry({
   hydratedProjectRef,
   idMapRef,
   projectId,
+  restorePendingDocumentPage,
   scheduleAnnotationAutosave,
   scrollRef,
   seedDocumentCurrentPage,
@@ -224,13 +226,16 @@ export function useViewerRegistry({
       );
       const unsubscribeLayoutReady = scrollCapability?.onLayoutReady?.(
         (event) => {
-          setDocumentCurrentPage(event.documentId, event.pageNumber);
+          if (!restorePendingDocumentPage(event.documentId)) {
+            setDocumentCurrentPage(event.documentId, event.pageNumber);
+          }
         },
       );
 
       unsubscribeRef.current = [
         docManager.onDocumentOpened((document) => {
           syncFromManager();
+          restorePendingDocumentPage(document.id);
           seedDocumentCurrentPage(document.id);
         }),
         docManager.onDocumentClosed((documentId) => {
@@ -283,6 +288,7 @@ export function useViewerRegistry({
       docManagerRef,
       exportRef,
       registerDocumentError,
+      restorePendingDocumentPage,
       scheduleAnnotationAutosave,
       scrollRef,
       seedDocumentCurrentPage,

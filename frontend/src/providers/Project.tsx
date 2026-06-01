@@ -12,11 +12,13 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { useSearchParams } from "next/navigation";
 import { useQueryState } from "nuqs";
 
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
 import {
   createProject as createProjectRequest,
+  deleteProject as deleteProjectRequest,
   listProjectDocuments,
   listProjects,
   updateProjectName,
@@ -29,6 +31,8 @@ import {
   type PendingSelection,
 } from "@/lib/chat-scope";
 import { isDocumentProcessing } from "@/lib/document-status";
+import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { loadActiveProjectDocuments } from "./project-document-load";
 
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
 
@@ -41,8 +45,10 @@ interface ProjectContextType {
   setSelectedDocumentIds: (documentIds: string[]) => void;
   projects: ProjectRead[];
   projectDocuments: DocumentRead[];
+  projectDocumentsLoaded: boolean;
   loading: boolean;
   createProject: (name: string) => Promise<ProjectRead>;
+  deleteProject: (projectId: string) => Promise<void>;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
 }
@@ -63,11 +69,23 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     defaultValue: "",
   });
   const [, setThreadId] = useQueryState("threadId");
+  const searchParams = useSearchParams();
+  const hasProjectIdQuery = searchParams.has("projectId");
 
   const [projects, setProjects] = useState<ProjectRead[]>([]);
   const [projectDocuments, setProjectDocuments] = useState<DocumentRead[]>([]);
+  const [projectDocumentsLoaded, setProjectDocumentsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const previousProjectId = useRef(projectId);
+  const setWorkspaceActiveProjectId = useWorkspaceStateStore(
+    (state) => state.setActiveProjectId,
+  );
+  const pruneWorkspaceProjects = useWorkspaceStateStore(
+    (state) => state.pruneProjects,
+  );
+  const removeProjectWorkspace = useWorkspaceStateStore(
+    (state) => state.removeProjectWorkspace,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -76,8 +94,32 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       .then((items) => {
         if (cancelled) return;
         setProjects(items);
-        if (!projectId && items.length > 0) {
-          _setProjectId(items[0].id);
+
+        const validProjectIds = items.map((item) => item.id);
+        const validProjectIdSet = new Set(validProjectIds);
+        pruneWorkspaceProjects(validProjectIds);
+
+        if (!items.length) {
+          setWorkspaceActiveProjectId(null);
+          return;
+        }
+
+        if (!projectId) {
+          const persistedProjectId =
+            useWorkspaceStateStore.getState().activeProjectId;
+          const nextProjectId =
+            !hasProjectIdQuery &&
+            persistedProjectId &&
+            validProjectIdSet.has(persistedProjectId)
+              ? persistedProjectId
+              : items[0].id;
+          setWorkspaceActiveProjectId(nextProjectId);
+          _setProjectId(nextProjectId);
+          return;
+        }
+
+        if (validProjectIdSet.has(projectId)) {
+          setWorkspaceActiveProjectId(projectId);
         }
       })
       .catch(console.error)
@@ -90,20 +132,26 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [apiUrl, projectId, _setProjectId]);
+  }, [
+    _setProjectId,
+    apiUrl,
+    hasProjectIdQuery,
+    projectId,
+    pruneWorkspaceProjects,
+    setWorkspaceActiveProjectId,
+  ]);
 
   useEffect(() => {
-    if (!projectId) {
-      setProjectDocuments([]);
-      return;
-    }
     let cancelled = false;
-    listProjectDocuments(apiUrl, projectId)
-      .then((items) => {
-        if (cancelled) return;
-        setProjectDocuments(items);
-      })
-      .catch(console.error);
+    void loadActiveProjectDocuments({
+      apiUrl,
+      isCancelled: () => cancelled,
+      listProjectDocuments,
+      onError: console.error,
+      projectId,
+      setProjectDocuments,
+      setProjectDocumentsLoaded,
+    });
 
     return () => {
       cancelled = true;
@@ -156,9 +204,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const setProjectId = useCallback(
     (nextProjectId: string) => {
+      setWorkspaceActiveProjectId(nextProjectId);
       _setProjectId(nextProjectId);
     },
-    [_setProjectId],
+    [_setProjectId, setWorkspaceActiveProjectId],
   );
 
   const setSelectedDocumentIds = useCallback(
@@ -179,10 +228,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         project,
         ...current.filter((item) => item.id !== project.id),
       ]);
+      setWorkspaceActiveProjectId(project.id);
       _setProjectId(project.id);
       return project;
     },
-    [_setProjectId, apiUrl],
+    [_setProjectId, apiUrl, setWorkspaceActiveProjectId],
   );
 
   const renameProject = useCallback(
@@ -202,6 +252,37 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       return project;
     },
     [apiUrl],
+  );
+
+  const deleteProject = useCallback(
+    async (targetProjectId: string): Promise<void> => {
+      await deleteProjectRequest(apiUrl, targetProjectId);
+      removeProjectWorkspace(targetProjectId);
+      const remainingProjects = projects.filter(
+        (project) => project.id !== targetProjectId,
+      );
+      setProjects(remainingProjects);
+      if (targetProjectId !== projectId) {
+        return;
+      }
+      const nextProjectId = remainingProjects[0]?.id ?? "";
+      setThreadId(null);
+      setDocumentIdsQuery("");
+      setProjectDocuments([]);
+      setProjectDocumentsLoaded(false);
+      setWorkspaceActiveProjectId(nextProjectId || null);
+      _setProjectId(nextProjectId);
+    },
+    [
+      _setProjectId,
+      apiUrl,
+      projectId,
+      projects,
+      removeProjectWorkspace,
+      setDocumentIdsQuery,
+      setThreadId,
+      setWorkspaceActiveProjectId,
+    ],
   );
 
   const refreshProjectDocuments = useCallback(
@@ -225,8 +306,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setSelectedDocumentIds,
       projects,
       projectDocuments,
+      projectDocumentsLoaded,
       loading,
       createProject,
+      deleteProject,
       renameProject,
       refreshProjectDocuments,
     }),
@@ -239,8 +322,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setSelectedDocumentIds,
       projects,
       projectDocuments,
+      projectDocumentsLoaded,
       loading,
       createProject,
+      deleteProject,
       renameProject,
       refreshProjectDocuments,
     ],

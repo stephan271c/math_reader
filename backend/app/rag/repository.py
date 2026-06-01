@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
@@ -81,7 +82,9 @@ class RAGRepository:
     ) -> DocumentArtifact:
         document = await self.session.get(Document, document_id)
         if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
 
         artifact = await DocumentArtifactRepository(
             self.session

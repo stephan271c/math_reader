@@ -28,7 +28,10 @@ export interface PdfViewerContextType {
   onViewerReady: (registry: PluginRegistry) => void;
   refreshDocumentChatAnchors: (documentId: string) => Promise<void>;
   removeChatAnchorsForThread: (threadId: string) => void;
-  openDocument: (document: DocumentRead) => Promise<void>;
+  openDocument: (
+    document: DocumentRead,
+    options?: OpenDocumentOptions,
+  ) => Promise<void>;
   openLocalDocument: (file: File) => Promise<string | null>;
   retryUpload: (viewerDocumentId: string) => void;
   activateDocument: (documentId: string) => void;
@@ -55,6 +58,10 @@ export interface PdfViewerContextType {
     options?: { pageIndices?: number[] },
   ) => Promise<void>;
   clearDocumentHighlights: (documentId?: string) => void;
+}
+
+export interface OpenDocumentOptions {
+  autoActivate?: boolean;
 }
 
 export interface ViewerHighlightAnnotationRef {

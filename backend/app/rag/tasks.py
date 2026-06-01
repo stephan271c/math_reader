@@ -8,7 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.celery_app import celery_app
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.db.session import get_session_factory, task_session_factory_context
-from app.document_pipeline.state import DocumentPipelineStateService
+from app.document_pipeline.state import (
+    DocumentPipelineDocumentMissing,
+    DocumentPipelineStateService,
+)
 from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
 
@@ -32,12 +35,18 @@ async def process_document_rag(
             document_id=document_uuid,
             config=app_rag_chunking_config(settings),
         )
+    except DocumentPipelineDocumentMissing:
+        return
     except Exception:
         async with resolved_session_factory() as session:
-            await DocumentPipelineStateService(session).mark_indexing_failed(
-                document_uuid
-            )
-            await session.commit()
+            try:
+                await DocumentPipelineStateService(session).mark_indexing_failed(
+                    document_uuid
+                )
+            except DocumentPipelineDocumentMissing:
+                return
+            else:
+                await session.commit()
         raise
 
 

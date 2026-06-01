@@ -18,6 +18,10 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 
 
+class DocumentPipelineDocumentMissing(ValueError):
+    """Raised when a queued pipeline task finds its document was deleted."""
+
+
 def statement_extraction_progress(
     *,
     completed: int,
@@ -40,7 +44,9 @@ class DocumentPipelineStateService:
     async def _get_document_or_raise(self, document_id: UUID) -> Document:
         document = await self.session.get(Document, document_id)
         if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
         return document
 
     async def update_status(
@@ -118,7 +124,9 @@ class DocumentPipelineStateService:
     ) -> Document:
         document = await self.session.get(Document, document_id)
         if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
 
         artifact = await DocumentArtifactRepository(
             self.session
@@ -156,7 +164,9 @@ class DocumentPipelineStateService:
             )
         document = await self.session.get(Document, document_id)
         if document is None:
-            raise ValueError(f"Document {document_id} was not found.")
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
 
         artifact = await DocumentArtifactRepository(
             self.session

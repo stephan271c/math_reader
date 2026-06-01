@@ -2,6 +2,7 @@ import {
   createDocumentChatAnchor as createDocumentChatAnchorRequest,
   createProject as createProjectRequest,
   deleteDocumentChatAnchor as deleteDocumentChatAnchorRequest,
+  deleteProject as deleteProjectRequest,
   getDocumentPdf,
   getDocumentStatementDetail as getDocumentStatementDetailRequest,
   listDocumentChatAnchors as listDocumentChatAnchorsRequest,
@@ -136,6 +137,19 @@ export async function updateProjectName(
     updateProjectRequest({
       baseUrl: apiUrl,
       body: { name },
+      path: { project_id: projectId },
+      throwOnError: true,
+    }),
+  );
+}
+
+export async function deleteProject(
+  apiUrl: string,
+  projectId: string,
+): Promise<void> {
+  await withRequestError("Failed to delete project", () =>
+    deleteProjectRequest({
+      baseUrl: apiUrl,
       path: { project_id: projectId },
       throwOnError: true,
     }),

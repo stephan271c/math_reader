@@ -1,53 +1,116 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
+import {
+  filterProjectWorkspaceDocuments,
+  type PersistedProjectWorkspaceState,
+} from "@/lib/workspace-state-store";
+import type { OpenDocumentOptions } from "./types";
 
 interface UseProjectDocumentHydrationOptions {
+  activateDocument: (documentId: string) => void;
+  hasDocumentIdsQuery: boolean;
   hydratedProjectRef: RefObject<string | null>;
   isReady: boolean;
-  openDocument: (document: DocumentRead) => Promise<void>;
+  openDocument: (
+    document: DocumentRead,
+    options?: OpenDocumentOptions,
+  ) => Promise<void>;
+  persistedWorkspace: PersistedProjectWorkspaceState | undefined;
   projectDocuments: DocumentRead[];
+  projectDocumentsLoaded: boolean;
   projectId: string;
+  restoreDocumentPage: (documentId: string, pageNumber: number) => void;
   selectedDocumentIds: string[];
 }
 
 export function useProjectDocumentHydration({
+  activateDocument,
+  hasDocumentIdsQuery,
   hydratedProjectRef,
   isReady,
   openDocument,
+  persistedWorkspace,
   projectDocuments,
+  projectDocumentsLoaded,
   projectId,
+  restoreDocumentPage,
   selectedDocumentIds,
 }: UseProjectDocumentHydrationOptions) {
+  const hydratingProjectRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!isReady || hydratedProjectRef.current === projectId) {
+    if (
+      !isReady ||
+      !projectDocumentsLoaded ||
+      hydratedProjectRef.current === projectId ||
+      hydratingProjectRef.current === projectId
+    ) {
       return;
     }
-    if (!selectedDocumentIds.length) {
+
+    const validWorkspace = filterProjectWorkspaceDocuments(
+      persistedWorkspace,
+      projectDocuments.map((document) => document.id),
+    );
+    const documentIdsToOpen = hasDocumentIdsQuery
+      ? selectedDocumentIds
+      : validWorkspace.openDocumentIds;
+
+    if (!documentIdsToOpen.length) {
       hydratedProjectRef.current = projectId;
       return;
     }
 
-    const bootstrapDocuments = projectDocuments.filter((document) =>
-      selectedDocumentIds.includes(document.id),
+    const documentsById = new Map(
+      projectDocuments.map((document) => [document.id, document]),
     );
+    const bootstrapDocuments = documentIdsToOpen
+      .map((documentId) => documentsById.get(documentId))
+      .filter((document): document is DocumentRead => Boolean(document));
     if (!bootstrapDocuments.length) {
+      hydratedProjectRef.current = projectId;
       return;
     }
 
-    hydratedProjectRef.current = projectId;
+    hydratingProjectRef.current = projectId;
     void (async () => {
-      for (const document of bootstrapDocuments) {
-        // Hydrate URL-selected documents back into viewer tabs on initial load.
-        await openDocument(document);
+      try {
+        for (const document of bootstrapDocuments) {
+          const pageNumber = hasDocumentIdsQuery
+            ? undefined
+            : validWorkspace.pageByDocumentId[document.id];
+          if (pageNumber) {
+            restoreDocumentPage(document.id, pageNumber);
+          }
+          // Hydrate selected documents back into viewer tabs on initial load.
+          await openDocument(
+            document,
+            hasDocumentIdsQuery
+              ? undefined
+              : ({ autoActivate: false } satisfies OpenDocumentOptions),
+          );
+        }
+
+        if (!hasDocumentIdsQuery && validWorkspace.activeDocumentId) {
+          activateDocument(validWorkspace.activeDocumentId);
+        }
+      } finally {
+        hydratedProjectRef.current = projectId;
+        hydratingProjectRef.current = null;
       }
     })();
   }, [
+    activateDocument,
+    hasDocumentIdsQuery,
     hydratedProjectRef,
     isReady,
     openDocument,
+    persistedWorkspace,
     projectDocuments,
+    projectDocumentsLoaded,
     projectId,
+    restoreDocumentPage,
     selectedDocumentIds,
   ]);
 }

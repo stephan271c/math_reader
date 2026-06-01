@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.document_pipeline.state import (
+    DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
     statement_extraction_progress,
 )
@@ -31,7 +32,9 @@ class StatementExtractionService:
             repository = DocumentsRepository(session)
             document = await repository.get(document_id)
             if document is None:
-                raise ValueError(f"Document {document_id} was not found.")
+                raise DocumentPipelineDocumentMissing(
+                    f"Document {document_id} was not found."
+                )
             if document.artifact is None or not document.artifact.ocr_markdown:
                 raise ValueError(
                     f"Document {document_id} does not have OCR markdown available."

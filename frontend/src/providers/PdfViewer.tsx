@@ -12,9 +12,11 @@ import {
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
+import { useSearchParams } from "next/navigation";
 
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { hasOpenViewerDocument } from "@/lib/pdf-viewer-state";
+import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProject, useSelection } from "@/providers/Project";
 import type {
   AnnotationCapability,
@@ -32,6 +34,7 @@ import { useViewerDocumentGeometry } from "./pdf-viewer/use-viewer-document-geom
 import { useViewerDocuments } from "./pdf-viewer/use-viewer-documents";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 import { useViewerReset } from "./pdf-viewer/use-viewer-reset";
+import { useWorkspacePersistence } from "./pdf-viewer/use-workspace-persistence";
 import type { PdfViewerContextType } from "./pdf-viewer/types";
 
 export type { PdfViewportRect } from "./pdf-viewer/types";
@@ -57,11 +60,17 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     apiUrl,
     projectId,
     projectDocuments,
+    projectDocumentsLoaded,
     selectedDocumentIds,
     setSelectedDocumentIds,
     createProject,
     refreshProjectDocuments,
   } = useProject();
+  const searchParams = useSearchParams();
+  const hasDocumentIdsQuery = searchParams.has("documentIds");
+  const persistedWorkspace = useWorkspaceStateStore((state) =>
+    projectId ? state.projects[projectId] : undefined,
+  );
   const extractionSettings = useExtractionSettings();
   const { pendingSelection, setPendingSelection } = useSelection();
 
@@ -69,6 +78,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearDocumentCurrentPage,
     currentPageByDocument,
     resetViewerDocuments,
+    restoreDocumentPage,
+    restorePendingDocumentPage,
     seedDocumentCurrentPage,
     setDocumentCurrentPage,
     setViewerState,
@@ -143,6 +154,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     hydratedProjectRef,
     idMapRef,
     projectId,
+    restorePendingDocumentPage,
     scheduleAnnotationAutosave,
     scrollRef,
     seedDocumentCurrentPage,
@@ -224,12 +236,26 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   });
 
   useProjectDocumentHydration({
+    activateDocument,
+    hasDocumentIdsQuery,
     hydratedProjectRef,
     isReady,
     openDocument,
+    persistedWorkspace,
+    projectDocuments,
+    projectDocumentsLoaded,
+    projectId,
+    restoreDocumentPage,
+    selectedDocumentIds,
+  });
+
+  useWorkspacePersistence({
+    currentPageByDocument,
+    hydratedProjectRef,
     projectDocuments,
     projectId,
-    selectedDocumentIds,
+    resolveDocumentId,
+    viewerState,
   });
 
   useEffect(

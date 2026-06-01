@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.chat.turn_locks import ThreadTurnLock, get_thread_turn_lock_manager
 from app.core.config import get_settings
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repository import DocumentsRepository
@@ -175,6 +177,40 @@ async def update_project(
         await session.rollback()
         raise ProjectNameConflictError() from exc
     return ProjectRead.model_validate(project)
+
+
+@router.delete(
+    "/projects/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteProject",
+)
+async def delete_project(
+    project_id: UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    projects = ProjectsRepository(session)
+    project = await _require_project(projects, project_id)
+    document_ids = await projects.list_project_document_ids(project_id)
+    thread_ids = sorted(
+        await projects.list_project_thread_ids(project_id),
+        key=lambda thread_id: str(thread_id),
+    )
+    acquired_locks: list[ThreadTurnLock] = []
+    lock_manager = get_thread_turn_lock_manager(request)
+
+    try:
+        for thread_id in thread_ids:
+            acquired_locks.append(await lock_manager.acquire(thread_id))
+        await projects.delete(project)
+        await DocumentsRepository(session).delete_orphaned_documents(document_ids)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+    finally:
+        for turn_lock in reversed(acquired_locks):
+            await asyncio.shield(turn_lock.release())
 
 
 @router.get(

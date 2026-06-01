@@ -27,6 +27,7 @@ import {
   taskToPromise,
   type DocumentManagerCapability,
 } from "./embedpdf-capabilities";
+import type { OpenDocumentOptions } from "./types";
 
 interface UseDocumentOpenActionsOptions {
   apiUrl: string;
@@ -83,14 +84,17 @@ export function useDocumentOpenActions({
   viewerOpenDocumentIds,
 }: UseDocumentOpenActionsOptions) {
   const openDocument = useCallback(
-    async (document: DocumentRead) => {
+    async (document: DocumentRead, options: OpenDocumentOptions = {}) => {
+      const autoActivate = options.autoActivate ?? true;
       const docManager = docManagerRef.current;
       if (!docManager) {
         toast.error("PDF viewer is still initializing.");
         return;
       }
       if (docManager.isDocumentOpen(document.id)) {
-        docManager.setActiveDocument(document.id);
+        if (autoActivate) {
+          docManager.setActiveDocument(document.id);
+        }
         syncFromManager();
         return;
       }
@@ -117,7 +121,7 @@ export function useDocumentOpenActions({
             buffer,
             name: document.title,
             documentId: document.id,
-            autoActivate: true,
+            autoActivate,
           }),
         );
         syncFromManager();
