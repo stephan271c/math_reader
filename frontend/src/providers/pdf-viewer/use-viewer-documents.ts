@@ -14,9 +14,15 @@ interface UseViewerDocumentsOptions {
   scrollRef: RefObject<ScrollCapability | null>;
 }
 
+const PAGE_RESTORE_STALE_EVENT_WINDOW_MS = 1000;
+
 export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const viewerDocumentsRef = useRef<ViewerState["documents"]>({});
   const pendingPageRestoreByDocumentRef = useRef<Record<string, number>>({});
+  const ignoreNextPageOneByDocumentRef = useRef<Record<string, number>>({});
+  const ignoreNextPageOneTimeoutByDocumentRef = useRef<Record<string, number>>(
+    {},
+  );
   const [viewerState, setViewerStateBase] =
     useState<ViewerState>(createViewerState());
   const [currentPageByDocument, setCurrentPageByDocument] = useState<
@@ -45,6 +51,36 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
     [],
   );
 
+  const clearPageOneRestoreGuard = useCallback((documentId: string) => {
+    delete ignoreNextPageOneByDocumentRef.current[documentId];
+    const timeoutId = ignoreNextPageOneTimeoutByDocumentRef.current[documentId];
+    if (timeoutId) {
+      window.clearTimeout(timeoutId);
+      delete ignoreNextPageOneTimeoutByDocumentRef.current[documentId];
+    }
+  }, []);
+
+  const guardNextStalePageOneReport = useCallback(
+    (documentId: string, restoredPageNumber: number) => {
+      if (restoredPageNumber <= 1 || typeof window === "undefined") {
+        clearPageOneRestoreGuard(documentId);
+        return;
+      }
+
+      ignoreNextPageOneByDocumentRef.current[documentId] = restoredPageNumber;
+      const currentTimeoutId =
+        ignoreNextPageOneTimeoutByDocumentRef.current[documentId];
+      if (currentTimeoutId) {
+        window.clearTimeout(currentTimeoutId);
+      }
+      ignoreNextPageOneTimeoutByDocumentRef.current[documentId] =
+        window.setTimeout(() => {
+          clearPageOneRestoreGuard(documentId);
+        }, PAGE_RESTORE_STALE_EVENT_WINDOW_MS);
+    },
+    [clearPageOneRestoreGuard],
+  );
+
   const scrollDocumentToPage = useCallback(
     (documentId: string, pageNumber: number): boolean => {
       if (!isValidWorkspacePageNumber(pageNumber)) {
@@ -61,13 +97,14 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
           alignX: 50,
           alignY: 0,
         });
+        guardNextStalePageOneReport(documentId, pageNumber);
         setDocumentCurrentPage(documentId, pageNumber);
         return true;
       } catch {
         return false;
       }
     },
-    [scrollRef, setDocumentCurrentPage],
+    [guardNextStalePageOneReport, scrollRef, setDocumentCurrentPage],
   );
 
   const restorePendingDocumentPage = useCallback(
@@ -79,7 +116,6 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       if (!scrollDocumentToPage(documentId, pageNumber)) {
         return false;
       }
-      delete pendingPageRestoreByDocumentRef.current[documentId];
       return true;
     },
     [scrollDocumentToPage],
@@ -91,6 +127,8 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
         return;
       }
       pendingPageRestoreByDocumentRef.current[documentId] = pageNumber;
+      guardNextStalePageOneReport(documentId, pageNumber);
+      setDocumentCurrentPage(documentId, pageNumber);
 
       const attemptRestore = () => {
         restorePendingDocumentPage(documentId);
@@ -101,12 +139,59 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       }
       window.requestAnimationFrame(attemptRestore);
     },
-    [restorePendingDocumentPage],
+    [
+      guardNextStalePageOneReport,
+      restorePendingDocumentPage,
+      setDocumentCurrentPage,
+    ],
+  );
+
+  const handleDocumentPageChange = useCallback(
+    (documentId: string, pageNumber: number) => {
+      const pendingPageNumber =
+        pendingPageRestoreByDocumentRef.current[documentId];
+      if (isValidWorkspacePageNumber(pendingPageNumber)) {
+        if (pageNumber === pendingPageNumber) {
+          delete pendingPageRestoreByDocumentRef.current[documentId];
+          guardNextStalePageOneReport(documentId, pageNumber);
+          setDocumentCurrentPage(documentId, pageNumber);
+          return;
+        }
+        restorePendingDocumentPage(documentId);
+        return;
+      }
+
+      const ignoredPageOneSource =
+        ignoreNextPageOneByDocumentRef.current[documentId];
+      if (isValidWorkspacePageNumber(ignoredPageOneSource)) {
+        clearPageOneRestoreGuard(documentId);
+        if (pageNumber === 1 && ignoredPageOneSource > 1) {
+          return;
+        }
+      }
+
+      setDocumentCurrentPage(documentId, pageNumber);
+    },
+    [
+      clearPageOneRestoreGuard,
+      guardNextStalePageOneReport,
+      restorePendingDocumentPage,
+      setDocumentCurrentPage,
+    ],
   );
 
   const seedDocumentCurrentPage = useCallback(
     (documentId: string | null | undefined) => {
       if (!documentId) {
+        return;
+      }
+      if (restorePendingDocumentPage(documentId)) {
+        return;
+      }
+      const ignoredPageOneSource =
+        ignoreNextPageOneByDocumentRef.current[documentId];
+      if (isValidWorkspacePageNumber(ignoredPageOneSource)) {
+        setDocumentCurrentPage(documentId, ignoredPageOneSource);
         return;
       }
       const scroll = scrollRef.current;
@@ -120,21 +205,32 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
         // Scroll state may not exist until the drop-in viewer finishes layout.
       }
     },
-    [scrollRef, setDocumentCurrentPage],
+    [restorePendingDocumentPage, scrollRef, setDocumentCurrentPage],
   );
 
-  const clearDocumentCurrentPage = useCallback((documentId: string) => {
-    delete pendingPageRestoreByDocumentRef.current[documentId];
-    setCurrentPageByDocument((current) => {
-      const next = { ...current };
-      delete next[documentId];
-      return next;
-    });
-  }, []);
+  const clearDocumentCurrentPage = useCallback(
+    (documentId: string) => {
+      delete pendingPageRestoreByDocumentRef.current[documentId];
+      clearPageOneRestoreGuard(documentId);
+      setCurrentPageByDocument((current) => {
+        const next = { ...current };
+        delete next[documentId];
+        return next;
+      });
+    },
+    [clearPageOneRestoreGuard],
+  );
 
   const resetViewerDocuments = useCallback(() => {
     viewerDocumentsRef.current = {};
     pendingPageRestoreByDocumentRef.current = {};
+    for (const timeoutId of Object.values(
+      ignoreNextPageOneTimeoutByDocumentRef.current,
+    )) {
+      window.clearTimeout(timeoutId);
+    }
+    ignoreNextPageOneByDocumentRef.current = {};
+    ignoreNextPageOneTimeoutByDocumentRef.current = {};
     setCurrentPageByDocument({});
     setViewerState(createViewerState());
   }, [setViewerState]);
@@ -142,6 +238,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   return {
     clearDocumentCurrentPage,
     currentPageByDocument,
+    handleDocumentPageChange,
     resetViewerDocuments,
     restoreDocumentPage,
     restorePendingDocumentPage,

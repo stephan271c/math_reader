@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { PDFViewer, type PDFViewerConfig } from "@embedpdf/react-pdf-viewer";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
 import { ChatAnchorOverlay } from "@/components/pdf-chat-anchor-overlay";
 import { usePdfViewer } from "@/providers/PdfViewer";
+import { useProject } from "@/providers/Project";
 
 const viewerConfig: PDFViewerConfig = {
   tabBar: "multiple",
@@ -44,13 +45,32 @@ const viewerConfig: PDFViewerConfig = {
 };
 
 export function PdfViewerCenter() {
+  const { projectId } = useProject();
   const {
+    currentPageByDocument,
+    setDocumentCurrentPage,
     viewerKey,
     viewerRef,
     viewerState,
     onViewerReady,
     openLocalDocument,
   } = usePdfViewer();
+
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_E2E !== "1") return;
+
+    const testWindow = window as typeof window & {
+      __mathReaderSetDocumentPage?: (
+        documentId: string,
+        pageNumber: number,
+      ) => void;
+    };
+    testWindow.__mathReaderSetDocumentPage = setDocumentCurrentPage;
+
+    return () => {
+      delete testWindow.__mathReaderSetDocumentPage;
+    };
+  }, [setDocumentCurrentPage]);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -87,6 +107,18 @@ export function PdfViewerCenter() {
           config={viewerConfig}
         />
         <ChatAnchorOverlay />
+
+        {process.env.NEXT_PUBLIC_E2E === "1" && (
+          <output
+            data-testid="workspace-probe"
+            hidden
+            aria-hidden="true"
+            data-project-id={projectId}
+            data-open-document-ids={viewerState.openDocumentIds.join(",")}
+            data-active-document-id={viewerState.activeDocumentId ?? ""}
+            data-current-pages={JSON.stringify(currentPageByDocument)}
+          />
+        )}
 
         {viewerState.openDocumentIds.length === 0 && (
           <div

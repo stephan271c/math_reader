@@ -36,6 +36,7 @@ interface UseViewerRegistryOptions {
   clearPendingSelectionForDocument: (documentId: string) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
+  handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
   hydratedProjectRef: RefObject<string | null>;
   idMapRef: RefObject<Map<string, string>>;
   projectId: string;
@@ -44,7 +45,6 @@ interface UseViewerRegistryOptions {
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
   selectedDocumentIdsLength: number;
-  setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
   setIsReady: Dispatch<SetStateAction<boolean>>;
   setSelectedDocumentIds: (documentIds: string[]) => void;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
@@ -65,6 +65,7 @@ export function useViewerRegistry({
   clearPendingSelectionForDocument,
   docManagerRef,
   exportRef,
+  handleDocumentPageChange,
   hydratedProjectRef,
   idMapRef,
   projectId,
@@ -73,7 +74,6 @@ export function useViewerRegistry({
   scrollRef,
   seedDocumentCurrentPage,
   selectedDocumentIdsLength,
-  setDocumentCurrentPage,
   setIsReady,
   setSelectedDocumentIds,
   setViewerState,
@@ -221,13 +221,13 @@ export function useViewerRegistry({
       );
       const unsubscribePageChange = scrollCapability?.onPageChange?.(
         (event) => {
-          setDocumentCurrentPage(event.documentId, event.pageNumber);
+          handleDocumentPageChange(event.documentId, event.pageNumber);
         },
       );
       const unsubscribeLayoutReady = scrollCapability?.onLayoutReady?.(
         (event) => {
           if (!restorePendingDocumentPage(event.documentId)) {
-            setDocumentCurrentPage(event.documentId, event.pageNumber);
+            handleDocumentPageChange(event.documentId, event.pageNumber);
           }
         },
       );
@@ -235,8 +235,9 @@ export function useViewerRegistry({
       unsubscribeRef.current = [
         docManager.onDocumentOpened((document) => {
           syncFromManager();
-          restorePendingDocumentPage(document.id);
-          seedDocumentCurrentPage(document.id);
+          if (!restorePendingDocumentPage(document.id)) {
+            seedDocumentCurrentPage(document.id);
+          }
         }),
         docManager.onDocumentClosed((documentId) => {
           clearPendingSelectionForDocument(documentId);
@@ -287,12 +288,12 @@ export function useViewerRegistry({
       clearSubscriptions,
       docManagerRef,
       exportRef,
+      handleDocumentPageChange,
       registerDocumentError,
       restorePendingDocumentPage,
       scheduleAnnotationAutosave,
       scrollRef,
       seedDocumentCurrentPage,
-      setDocumentCurrentPage,
       setIsReady,
       setViewerState,
       syncFromManager,

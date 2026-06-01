@@ -78,7 +78,7 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
-    command: `pnpm exec next dev --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
+    command: `NEXT_PUBLIC_E2E=1 pnpm exec next dev --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
     url: APP_ORIGIN,
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000,

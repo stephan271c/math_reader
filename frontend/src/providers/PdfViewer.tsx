@@ -77,6 +77,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const {
     clearDocumentCurrentPage,
     currentPageByDocument,
+    handleDocumentPageChange,
     resetViewerDocuments,
     restoreDocumentPage,
     restorePendingDocumentPage,
@@ -159,7 +160,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     scrollRef,
     seedDocumentCurrentPage,
     selectedDocumentIdsLength: selectedDocumentIds.length,
-    setDocumentCurrentPage,
+    handleDocumentPageChange,
     setIsReady,
     setSelectedDocumentIds,
     setViewerState,
@@ -195,6 +196,22 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     syncResolvedDocumentSelection,
     viewerOpenDocumentIds: viewerState.openDocumentIds,
   });
+
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_E2E !== "1") return;
+
+    const testWindow = window as typeof window & {
+      __mathReaderReportDocumentPage?: (
+        documentId: string,
+        pageNumber: number,
+      ) => void;
+    };
+    testWindow.__mathReaderReportDocumentPage = handleDocumentPageChange;
+
+    return () => {
+      delete testWindow.__mathReaderReportDocumentPage;
+    };
+  }, [handleDocumentPageChange]);
 
   const {
     getPageContentBounds,
