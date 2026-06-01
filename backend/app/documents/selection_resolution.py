@@ -13,7 +13,7 @@ from app.documents.schemas import ResolvedSelectionResponse, SelectionPageReques
 from app.statement_index.context import statement_context, statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
-from doc_processing.selection import (
+from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
     SelectionOffsets,

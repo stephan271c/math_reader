@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from doc_processing.selection import SelectionResolutionResult
-from doc_processing.selection.resolution import resolve_from_alignment_index
+from doc_processing.selection.resolution import (
+    SelectionResolutionResult,
+    resolve_from_alignment_index,
+)
 
 
 @dataclass(frozen=True)

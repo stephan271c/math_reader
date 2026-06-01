@@ -13,16 +13,16 @@ from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
     SelectionResolutionService,
 )
-from doc_processing.selection import (
+from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
     SelectionOffsets,
     SelectionResolutionDebugMetrics,
     SelectionResolutionResult,
+    resolve_from_alignment_index,
 )
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )

@@ -5,7 +5,7 @@ from typing import NotRequired, TypedDict, cast
 
 from pydantic import ConfigDict
 
-from doc_processing.selection import (
+from doc_processing.selection.resolution import (
     SELECTION_RESOLUTION_METHODS,
     SelectionResolutionMethod,
 )
