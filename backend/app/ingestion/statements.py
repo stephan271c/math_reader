@@ -10,7 +10,7 @@ from app.document_pipeline.state import (
 )
 from app.documents.repository import DocumentsRepository
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
-from app.statement_index.sanitization import sanitize_resolved_statements_for_app
+from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 
@@ -73,12 +73,13 @@ class StatementExtractionService:
         )
         async with self.session_factory() as session:
             result = dict(result)
-            await DocumentPipelineStateService(session).store_statement_success(
-                document_id=document_id,
-                resolved_statements_json=result["resolved_statements"],
-            )
-            result["resolved_statements"] = sanitize_resolved_statements_for_app(
+            app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
                 result["resolved_statements"]
             )
+            await DocumentPipelineStateService(session).store_statement_success(
+                document_id=document_id,
+                app_resolved_statements=app_resolved_statements,
+            )
+            result["resolved_statements"] = app_resolved_statements.as_dict()
             await session.commit()
             return result

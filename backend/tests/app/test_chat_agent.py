@@ -77,6 +77,7 @@ from app.rag.embeddings import embed_query
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):
@@ -2064,83 +2065,89 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         repository = StatementIndexRepository(session)
         await repository.replace_for_document(
             document_id=UUID(current_document["id"]),
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "4.4",
-                        "statement": "Lemma 4.4. A preparatory bound.",
-                    },
-                    {
-                        "index": 1,
-                        "type": "Theorem",
-                        "author_label": "4.5",
-                        "statement": "Theorem 4.5. Main current result.",
-                        "proof": "Proof uses the preparatory bound.",
-                        "markdown_start_offset": 5,
-                        "markdown_end_offset": 35,
-                        "markdown_start_line": 2,
-                        "markdown_end_line": 4,
-                        "page_indices": [2],
-                        "pdf_regions": [
-                            {
-                                "page_index": 2,
-                                "bbox_2d": [1, 2, 3, 4],
-                            }
-                        ],
-                        "line_regions": [{"page_index": 2, "global_line_index": 9}],
-                        "proof_markdown_start_offset": 36,
-                        "proof_markdown_end_offset": 72,
-                        "proof_markdown_start_line": 5,
-                        "proof_markdown_end_line": 7,
-                        "proof_pdf_regions": [
-                            {
-                                "page_index": 3,
-                                "bbox_2d": [5, 6, 7, 8],
-                            }
-                        ],
-                        "proof_line_regions": [
-                            {"page_index": 3, "global_line_index": 12}
-                        ],
-                        "equations": ["4.5"],
-                        "references": [0],
-                    },
-                    {
-                        "index": 2,
-                        "type": "Corollary",
-                        "author_label": "4.6",
-                        "statement": "Corollary 4.6. Uses Theorem 4.5.",
-                        "references": [1],
-                    },
-                ]
-            },
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "4.4",
+                            "statement": "Lemma 4.4. A preparatory bound.",
+                        },
+                        {
+                            "index": 1,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "statement": "Theorem 4.5. Main current result.",
+                            "proof": "Proof uses the preparatory bound.",
+                            "markdown_start_offset": 5,
+                            "markdown_end_offset": 35,
+                            "markdown_start_line": 2,
+                            "markdown_end_line": 4,
+                            "page_indices": [2],
+                            "pdf_regions": [
+                                {
+                                    "page_index": 2,
+                                    "bbox_2d": [1, 2, 3, 4],
+                                }
+                            ],
+                            "line_regions": [{"page_index": 2, "global_line_index": 9}],
+                            "proof_markdown_start_offset": 36,
+                            "proof_markdown_end_offset": 72,
+                            "proof_markdown_start_line": 5,
+                            "proof_markdown_end_line": 7,
+                            "proof_pdf_regions": [
+                                {
+                                    "page_index": 3,
+                                    "bbox_2d": [5, 6, 7, 8],
+                                }
+                            ],
+                            "proof_line_regions": [
+                                {"page_index": 3, "global_line_index": 12}
+                            ],
+                            "equations": ["4.5"],
+                            "references": [0],
+                        },
+                        {
+                            "index": 2,
+                            "type": "Corollary",
+                            "author_label": "4.6",
+                            "statement": "Corollary 4.6. Uses Theorem 4.5.",
+                            "references": [1],
+                        },
+                    ]
+                }
+            ),
         )
         await repository.replace_for_document(
             document_id=UUID(other_document["id"]),
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "4.5",
-                        "statement": "Theorem 4.5. Other project document result.",
-                    }
-                ]
-            },
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "statement": "Theorem 4.5. Other project document result.",
+                        }
+                    ]
+                }
+            ),
         )
         await repository.replace_for_document(
             document_id=UUID(external_document["id"]),
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "4.5",
-                        "statement": "Theorem 4.5. External result.",
-                    }
-                ]
-            },
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "statement": "Theorem 4.5. External result.",
+                        }
+                    ]
+                }
+            ),
         )
         await session.commit()
 

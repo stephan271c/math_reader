@@ -9,6 +9,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 from app.chat.enums import ChatMessageRole
 from app.documents.enums import DocumentStatus
 from app.projects.models import Project
@@ -68,16 +69,18 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         await session.flush()
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "The\x00orem",
-                        "author_label": "1\x00",
-                        "statement": "A\x00 theorem",
-                    }
-                ]
-            },
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "The\x00orem",
+                            "author_label": "1\x00",
+                            "statement": "A\x00 theorem",
+                        }
+                    ]
+                }
+            ),
         )
         await session.commit()
 

@@ -9,6 +9,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag import reindex
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 
 
 def test_reindex_parser_requires_target(capsys) -> None:
@@ -106,16 +107,18 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
         await session.flush()
         await StatementIndexRepository(session).replace_for_document(
             document_id=indexable_id,
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": "Current row.",
-                    }
-                ]
-            },
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "Current row.",
+                        }
+                    ]
+                }
+            ),
         )
         await session.commit()
 

@@ -24,7 +24,11 @@ from app.statement_index.builder import (
 )
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.names import require_statement_display_name_from_parts
-from app.statement_index.sanitization import sanitize_resolved_statements_for_app
+from app.statement_index.sanitization import (
+    AppResolvedStatements,
+    ordered_unique_ints,
+    strict_int_or_none,
+)
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementCatalogRecord,
@@ -43,30 +47,15 @@ def _canonical_json_sha256(payload: Any) -> str | None:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _strict_int_or_none(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def _list_of_ints(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
-    return [item for item in value if _strict_int_or_none(item) is not None]
+    return [item for item in value if strict_int_or_none(item) is not None]
 
 
 def _dedupe_names(values: list[str]) -> list[str]:
     output: list[str] = []
     seen: set[str] = set()
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        output.append(value)
-    return output
-
-
-def _dedupe_ints(values: list[int]) -> list[int]:
-    output: list[int] = []
-    seen: set[int] = set()
     for value in values:
         if value in seen:
             continue
@@ -110,8 +99,8 @@ def _aliases_from_parts(
 def _stored_pointer_indices(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
-    return _dedupe_ints(
-        [item for item in value if _strict_int_or_none(item) is not None]
+    return ordered_unique_ints(
+        [item for item in value if strict_int_or_none(item) is not None]
     )
 
 
@@ -210,12 +199,15 @@ class StatementIndexRepository:
         self,
         *,
         document_id: UUID,
-        resolved_statements_json: dict[str, Any],
+        app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str | None = None,
     ) -> list[DocumentStatement]:
-        resolved_statements_json = sanitize_resolved_statements_for_app(
-            resolved_statements_json
-        )
+        if not isinstance(app_resolved_statements, AppResolvedStatements):
+            raise TypeError(
+                "replace_for_document requires AppResolvedStatements; "
+                "sanitize raw pipeline output at the ingestion boundary."
+            )
+        app_resolved_statements_json = app_resolved_statements.as_dict()
 
         await self.session.execute(
             delete(DocumentStatementLabel).where(
@@ -235,10 +227,10 @@ class StatementIndexRepository:
             if artifact is not None and isinstance(artifact.ocr_markdown, str):
                 ocr_markdown = artifact.ocr_markdown
 
-        source_hash = _canonical_json_sha256(resolved_statements_json)
+        source_hash = _canonical_json_sha256(app_resolved_statements_json)
         drafts = build_statement_row_drafts(
             StatementIndexInput(
-                resolved_statements_json=resolved_statements_json,
+                app_resolved_statements_json=app_resolved_statements_json,
                 ocr_markdown=ocr_markdown,
                 source_payload_hash=source_hash,
             )

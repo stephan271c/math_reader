@@ -11,6 +11,7 @@ from app.ingestion.ocr import DocumentOcrService
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 
 
 class _FakeRuntimeManager:
@@ -122,7 +123,9 @@ async def test_document_ocr_service_clears_stale_statement_index(
         )
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                payload
+            ),
         )
         await session.commit()
 

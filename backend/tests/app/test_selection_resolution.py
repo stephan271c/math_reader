@@ -21,6 +21,7 @@ from doc_processing.selection import (
     SelectionResolutionResult,
 )
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
@@ -166,7 +167,9 @@ async def _seed_statement_document(
         )
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=resolved_payload,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                resolved_payload
+            ),
             ocr_markdown=markdown,
         )
         await session.commit()

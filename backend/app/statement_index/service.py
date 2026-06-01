@@ -18,6 +18,7 @@ from app.statement_index.repository import (
     serialize_statement_index_record,
     serialize_statement_index_records,
 )
+from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementCatalogRecord,
@@ -41,12 +42,12 @@ class StatementIndexService:
         self,
         *,
         document_id: UUID,
-        resolved_statements_json: dict[str, Any],
+        app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str | None = None,
     ) -> None:
         await self.repository.replace_for_document(
             document_id=document_id,
-            resolved_statements_json=resolved_statements_json,
+            app_resolved_statements=app_resolved_statements,
             ocr_markdown=ocr_markdown,
         )
 

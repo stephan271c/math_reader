@@ -15,7 +15,7 @@ def _statement_input(
     source_payload_hash: str | None = "payload-hash",
 ) -> StatementIndexInput:
     return StatementIndexInput(
-        resolved_statements_json=resolved_statements_json,
+        app_resolved_statements_json=resolved_statements_json,
         ocr_markdown=ocr_markdown,
         source_payload_hash=source_payload_hash,
     )

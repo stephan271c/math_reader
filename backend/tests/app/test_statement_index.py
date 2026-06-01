@@ -7,12 +7,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.statement_index.context import statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import sanitize_resolved_statements_for_app
+from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
@@ -133,7 +134,11 @@ def _resolved_payload() -> dict:
     }
 
 
-def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
+def _app_resolved(payload: dict[str, Any]) -> AppResolvedStatements:
+    return AppResolvedStatements.from_pipeline_payload(payload)
+
+
+def test_app_resolved_statements_from_pipeline_payload_strips_audit_fields() -> None:
     payload = {
         "statements": [
             {
@@ -162,7 +167,7 @@ def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
         },
     }
 
-    sanitized = sanitize_resolved_statements_for_app(payload)
+    sanitized = _app_resolved(payload).as_dict()
     statement = sanitized["statements"][0]
     assert statement["statement"] == "A statement."
     assert statement["references"] == [2]
@@ -173,6 +178,38 @@ def test_sanitize_resolved_statements_for_app_strips_audit_fields() -> None:
     assert "programmatic_references" not in statement
     assert "reference_audit" not in statement
     assert sanitized["summary"] == {"statements_total": 1, "note": "keep me"}
+
+
+def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
+    with pytest.raises(ValueError, match="must be a dictionary"):
+        AppResolvedStatements.from_pipeline_payload([])
+
+
+def test_app_resolved_statements_requires_factory() -> None:
+    with pytest.raises(TypeError, match="from_pipeline_payload"):
+        AppResolvedStatements(_payload={})
+
+
+async def test_statement_state_storage_requires_app_resolved_statements(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        with pytest.raises(TypeError, match="AppResolvedStatements"):
+            await DocumentPipelineStateService(session).store_statement_success(
+                document_id=uuid4(),
+                app_resolved_statements={"statements": []},  # type: ignore[arg-type]
+            )
+
+
+async def test_statement_index_replacement_requires_app_resolved_statements(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        with pytest.raises(TypeError, match="AppResolvedStatements"):
+            await StatementIndexRepository(session).replace_for_document(
+                document_id=uuid4(),
+                app_resolved_statements={"statements": []},  # type: ignore[arg-type]
+            )
 
 
 def test_statement_context_name_requires_app_visible_statement_metadata() -> None:
@@ -244,7 +281,7 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=_app_resolved(payload),
         )
         await session.commit()
 
@@ -289,7 +326,7 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         repository = StatementIndexRepository(session)
         await repository.replace_for_document(
             document_id=document_id,
-            resolved_statements_json=_resolved_payload(),
+            app_resolved_statements=_app_resolved(_resolved_payload()),
         )
         await session.commit()
 
@@ -426,14 +463,14 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
         repository = StatementIndexRepository(session)
         await repository.replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=_app_resolved(payload),
         )
         first_export = await StatementIndexService(session).get_resolved_payload(
             document_id=document_id
         )
         await repository.replace_for_document(
             document_id=document_id,
-            resolved_statements_json=first_export,
+            app_resolved_statements=_app_resolved(first_export),
         )
         second_export = await StatementIndexService(session).get_resolved_payload(
             document_id=document_id
@@ -461,11 +498,11 @@ async def test_statement_index_replacement_is_idempotent_and_dedupes_label_resul
         payload = _resolved_payload()
         await repository.replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=_app_resolved(payload),
         )
         await repository.replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=_app_resolved(payload),
         )
         await session.commit()
 
@@ -544,91 +581,97 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
         repository = StatementIndexRepository(session)
         await repository.replace_for_document(
             document_id=first_document_id,
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1. Compactness estimate.",
-                        "proof": "Proof of compactness.",
-                        "markdown_start_offset": 0,
-                        "markdown_end_offset": 21,
-                        "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                        "line_regions": [{"page_index": 0, "line_index": 1}],
-                        "references": [],
-                    },
-                    {
-                        "index": 1,
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "system_number": "II",
-                        "statement": "Theorem 2. Spectral gap follows.",
-                        "proof": "Proof uses compactness from Lemma 1.",
-                        "proof_markdown_start_offset": 22,
-                        "proof_markdown_end_offset": 48,
-                        "proof_pdf_regions": [
-                            {"page_index": 1, "bbox_2d": [2, 3, 4, 5]}
-                        ],
-                        "proof_line_regions": [
-                            {"page_index": 1, "global_line_index": 3}
-                        ],
-                        "equations": ["2.1"],
-                        "references": [0],
-                    },
-                    {
-                        "index": 2,
-                        "type": "Corollary",
-                        "author_label": "3",
-                        "statement": "Corollary 3. Uses Theorem 2.",
-                        "references": [1],
-                    },
-                    {
-                        "index": 3,
-                        "type": "Proposition",
-                        "author_label": "4",
-                        "statement": "Proposition 4. Long type typo target.",
-                    },
-                    {
-                        "index": 4,
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "statement": "Theorem 1. Parent theorem.",
-                    },
-                    {
-                        "index": 5,
-                        "type": "Theorem",
-                        "author_label": "1(i)",
-                        "statement": "Theorem 1(i). Subitem theorem.",
-                    },
-                ]
-            },
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "1",
+                            "statement": "Lemma 1. Compactness estimate.",
+                            "proof": "Proof of compactness.",
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": 21,
+                            "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                            "line_regions": [{"page_index": 0, "line_index": 1}],
+                            "references": [],
+                        },
+                        {
+                            "index": 1,
+                            "type": "Theorem",
+                            "author_label": "2",
+                            "system_number": "II",
+                            "statement": "Theorem 2. Spectral gap follows.",
+                            "proof": "Proof uses compactness from Lemma 1.",
+                            "proof_markdown_start_offset": 22,
+                            "proof_markdown_end_offset": 48,
+                            "proof_pdf_regions": [
+                                {"page_index": 1, "bbox_2d": [2, 3, 4, 5]}
+                            ],
+                            "proof_line_regions": [
+                                {"page_index": 1, "global_line_index": 3}
+                            ],
+                            "equations": ["2.1"],
+                            "references": [0],
+                        },
+                        {
+                            "index": 2,
+                            "type": "Corollary",
+                            "author_label": "3",
+                            "statement": "Corollary 3. Uses Theorem 2.",
+                            "references": [1],
+                        },
+                        {
+                            "index": 3,
+                            "type": "Proposition",
+                            "author_label": "4",
+                            "statement": "Proposition 4. Long type typo target.",
+                        },
+                        {
+                            "index": 4,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "Theorem 1. Parent theorem.",
+                        },
+                        {
+                            "index": 5,
+                            "type": "Theorem",
+                            "author_label": "1(i)",
+                            "statement": "Theorem 1(i). Subitem theorem.",
+                        },
+                    ]
+                }
+            ),
         )
         await repository.replace_for_document(
             document_id=second_document_id,
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "statement": "Theorem 2. Duplicate project result.",
-                    }
-                ]
-            },
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "2",
+                            "statement": "Theorem 2. Duplicate project result.",
+                        }
+                    ]
+                }
+            ),
         )
         await repository.replace_for_document(
             document_id=other_document_id,
-            resolved_statements_json={
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "statement": "Theorem 2. Other project spectral result.",
-                    }
-                ]
-            },
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "2",
+                            "statement": "Theorem 2. Other project spectral result.",
+                        }
+                    ]
+                }
+            ),
         )
         await session.commit()
 
@@ -797,7 +840,7 @@ async def test_statement_search_returns_blank_and_malformed_queries_as_none(
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=_resolved_payload(),
+            app_resolved_statements=_app_resolved(_resolved_payload()),
         )
         await session.commit()
 
@@ -844,7 +887,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=_app_resolved(payload),
         )
         await session.commit()
 
@@ -877,13 +920,13 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         ],
         "summary": {"note": "bad\x00char", "programmatic_reference_total": 1},
     }
-    sanitized_payload = sanitize_resolved_statements_for_app(payload)
+    app_resolved_statements = _app_resolved(payload)
     expected_hash = "05f5e1b63da38c2373a946a341338424aedf7b3623b5b0a562ae28843ed1b61b"
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=payload,
+            app_resolved_statements=app_resolved_statements,
         )
         await session.commit()
 
@@ -903,7 +946,7 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=sanitized_payload,
+            app_resolved_statements=_app_resolved(app_resolved_statements.as_dict()),
         )
         await session.commit()
 
@@ -925,7 +968,7 @@ async def test_statement_index_rows_are_deleted_with_document(session_factory) -
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=_resolved_payload(),
+            app_resolved_statements=_app_resolved(_resolved_payload()),
         )
         document = await session.get(Document, document_id)
         assert document is not None

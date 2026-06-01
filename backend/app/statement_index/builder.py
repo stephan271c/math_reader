@@ -14,6 +14,7 @@ from app.region_geometry import (
     page_indices_from_app_regions,
 )
 from app.statement_index.names import statement_display_name_from_parts
+from app.statement_index.sanitization import ordered_unique_ints, strict_int_or_none
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
@@ -22,7 +23,7 @@ from doc_processing.latex_utils.references.normalization import (
 
 @dataclass(slots=True, frozen=True)
 class StatementIndexInput:
-    resolved_statements_json: dict[str, Any]
+    app_resolved_statements_json: dict[str, Any]
     ocr_markdown: str | None
     source_payload_hash: str | None
 
@@ -69,7 +70,7 @@ class StatementLabelDraft:
 def build_statement_row_drafts(
     statement_input: StatementIndexInput,
 ) -> list[StatementRowDraft]:
-    raw_statements = statement_input.resolved_statements_json.get("statements")
+    raw_statements = statement_input.app_resolved_statements_json.get("statements")
     if not isinstance(raw_statements, list):
         return []
 
@@ -145,7 +146,7 @@ def link_statement_graph(
         for target_index in _stored_pointer_indices(source.references):
             if target_index not in known_indices:
                 continue
-            used_by_by_index[target_index] = _dedupe_ints(
+            used_by_by_index[target_index] = ordered_unique_ints(
                 [*used_by_by_index.get(target_index, []), source.statement_index]
             )
 
@@ -265,10 +266,6 @@ def _int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) else None
 
 
-def _strict_int_or_none(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
@@ -325,17 +322,17 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
         return []
     indices: list[int] = []
     for reference in raw_references:
-        direct_index = _strict_int_or_none(reference)
+        direct_index = strict_int_or_none(reference)
         if direct_index is not None:
             indices.append(direct_index)
-    return _dedupe_ints(indices)
+    return ordered_unique_ints(indices)
 
 
 def _stored_pointer_indices(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
-    return _dedupe_ints(
-        [item for item in value if _strict_int_or_none(item) is not None]
+    return ordered_unique_ints(
+        [item for item in value if strict_int_or_none(item) is not None]
     )
 
 
@@ -345,14 +342,3 @@ def _known_pointer_indices(value: Any, known_indices: set[int]) -> list[int]:
         for pointer_index in _stored_pointer_indices(value)
         if pointer_index in known_indices
     ]
-
-
-def _dedupe_ints(values: list[int]) -> list[int]:
-    output: list[int] = []
-    seen: set[int] = set()
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        output.append(value)
-    return output

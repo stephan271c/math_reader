@@ -22,6 +22,7 @@ from app.rag.indexing import RAGIndexingService
 from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -61,7 +62,9 @@ async def _seed_document(
         if resolved_statements is not None and index_resolved_statements:
             await StatementIndexRepository(session).replace_for_document(
                 document_id=document_id,
-                resolved_statements_json=resolved_statements,
+                app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                    resolved_statements
+                ),
             )
         await session.commit()
 

@@ -15,7 +15,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import sanitize_resolved_statements_for_app
+from app.statement_index.sanitization import AppResolvedStatements
 
 
 async def update_document_status(
@@ -167,23 +167,24 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        resolved_statements_json: dict[str, Any],
+        app_resolved_statements: AppResolvedStatements,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
+        if not isinstance(app_resolved_statements, AppResolvedStatements):
+            raise TypeError(
+                "store_statement_success requires AppResolvedStatements; "
+                "sanitize raw pipeline output at the ingestion boundary."
+            )
         document = await self.session.get(Document, document_id)
         if document is None:
             raise ValueError(f"Document {document_id} was not found.")
-
-        sanitized_resolved_statements_json = sanitize_resolved_statements_for_app(
-            resolved_statements_json
-        )
 
         artifact = await DocumentArtifactRepository(
             self.session
         ).get_or_create_artifact(document_id)
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
-            resolved_statements_json=sanitized_resolved_statements_json,
+            app_resolved_statements=app_resolved_statements,
             ocr_markdown=artifact.ocr_markdown,
         )
         document.status = status
@@ -196,12 +197,12 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        resolved_statements_json: dict[str, Any],
+        app_resolved_statements: AppResolvedStatements,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
         return await self.store_statement_success(
             document_id=document_id,
-            resolved_statements_json=resolved_statements_json,
+            app_resolved_statements=app_resolved_statements,
             status=status,
         )
 
