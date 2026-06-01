@@ -16,18 +16,18 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from doc_processing.layout.fragment_alignment import build_page_fragment_spans
+from doc_processing.layout.fragment_interpolation import line_region_from_candidate
+from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
 from doc_processing.layout.geometry import _bbox_index_with_pdf_page_bboxes
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     LineSpanCandidate,
 )
-from doc_processing.layout.fragment_alignment import (
-    line_region_from_candidate,
-    line_span_candidates_for_window,
+from doc_processing.layout.line_candidate_selection import (
     select_monotonic_line_candidates,
 )
+from doc_processing.layout.line_span_candidates import line_span_candidates_for_window
 from doc_processing.layout.pdf_line_index import (
     iter_pdf_line_index_pages,
     normalize_geometry_match_text,

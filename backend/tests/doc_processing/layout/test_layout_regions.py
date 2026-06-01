@@ -3,10 +3,10 @@ from __future__ import annotations
 import pymupdf
 import pytest
 
-from doc_processing.layout.fragment_alignment import (
-    build_document_fragment_spans,
+from doc_processing.layout.fragment_interpolation import line_region_from_candidate
+from doc_processing.layout.fragment_span_builder import build_document_fragment_spans
+from doc_processing.layout.line_span_candidates import (
     gapped_edge_line_span_candidates,
-    line_region_from_candidate,
     line_span_candidates_for_window,
 )
 from doc_processing.layout.layout_region_types import (

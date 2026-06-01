@@ -6,7 +6,7 @@ from typing import Any
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .candidate_lines import candidate_line_groups
-from .fragment_alignment import (
+from .fragment_span_builder import (
     _build_document_fragment_spans as _build_document_fragment_spans_impl,
 )
 from .geometry import _bbox_index_with_pdf_page_bboxes

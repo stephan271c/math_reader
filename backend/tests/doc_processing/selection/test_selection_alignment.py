@@ -9,7 +9,7 @@ import pymupdf
 import pytest
 
 from doc_processing.layout import pdf_line_index as pdf_line_index_module
-from doc_processing.layout.fragment_alignment import (
+from doc_processing.layout.line_span_candidates import (
     line_span_candidates_for_window,
 )
 from doc_processing.layout.layout_region_types import (
