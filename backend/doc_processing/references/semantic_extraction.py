@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from doc_processing.latex_utils.references.mentions import (
+    TEXTUAL_LABEL_TOKEN,
+    extract_references_from_text,
+)
+from doc_processing.latex_utils.references.normalization import (
+    normalize_reference_label_canonical as normalize_reference_label,
+    normalize_type,
+)
+from doc_processing.latex_utils.references.parsing import (
+    BRACKET_GROUP_RE,
+    extract_citation_token,
+    parse_citation_groups,
+)
+from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.latex_utils.references.semantics import (
+    enrich_reference_classification,
+    merge_citation_items,
+    parse_citation_statement_details,
+)
+from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
+from doc_processing.references.comparable_entries import (
+    _annotate_programmatic_reference_identity,
+    _ref_programmatic_identities,
+)
+
+TYPE_TRAILING_SEGMENT_RE = re.compile(
+    rf"(?P<segment>(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}(?:{ABSOLUTE_TYPE_GROUP}))\s*$",
+    re.IGNORECASE,
+)
+PRE_BRACKET_TYPED_LOCATOR_RE = re.compile(
+    rf"(?P<segment>"
+    rf"(?:[A-Za-z][A-Za-z0-9'’\-]+\s+){{0,6}}"
+    rf"(?:{ABSOLUTE_TYPE_GROUP})"
+    r"\.?"
+    r"(?:\s+(?:no\.?|number))?"
+    r"\s*[:#]?\s*"
+    r"[\(\[]?\s*"
+    rf"{TEXTUAL_LABEL_TOKEN}"
+    r"\s*[\)\]]?"
+    r"(?:\s+(?:in|of|from))?"
+    r")\s*$",
+    re.IGNORECASE,
+)
+LEADING_SEMANTIC_CONTEXT_RE = re.compile(
+    r"^(?:by|see|cf\.?|compare|from|in|via)\s+", re.IGNORECASE
+)
+PROGRAMMATIC_REFERENCE_POLICY = ReferencePolicy(
+    profile="gold", textual_absolute_mode="guarded"
+)
+
+
+def _semantic_prefix_window(
+    text: str, bracket_start: int, *, max_window: int = 120
+) -> str:
+    return text[max(0, bracket_start - max_window) : bracket_start]
+
+
+def _citation_item_looks_local(token: str) -> bool:
+    stripped = token.strip()
+    if not stripped:
+        return False
+    if stripped.isdigit():
+        return True
+    if any(char.isdigit() for char in stripped):
+        return True
+    if any(char.isupper() for char in stripped):
+        return True
+    return "-" in stripped or ":" in stripped
+
+
+def _semantic_citation_items_are_valid(citation_items: list[str]) -> bool:
+    return bool(citation_items) and all(
+        _citation_item_looks_local(item) for item in citation_items
+    )
+
+
+def _build_semantic_candidate_raw(text: str, match: re.Match[str]) -> str | None:
+    bracket_text = match.group(0).strip()
+    if not bracket_text:
+        return None
+
+    bracket_groups = parse_citation_groups(bracket_text)
+    prefix = _semantic_prefix_window(text, match.start()).rstrip()
+
+    if bracket_groups and bracket_groups[0].get("locator_text"):
+        type_matches = list(TYPE_TRAILING_SEGMENT_RE.finditer(prefix))
+        type_match = type_matches[-1] if type_matches else None
+        if type_match is not None:
+            segment = LEADING_SEMANTIC_CONTEXT_RE.sub(
+                "", type_match.group("segment")
+            ).strip(" ,;:.")
+            if segment:
+                return f"{segment} {bracket_text}".strip()
+        return bracket_text
+
+    typed_locator_matches = list(PRE_BRACKET_TYPED_LOCATOR_RE.finditer(prefix))
+    typed_locator_match = typed_locator_matches[-1] if typed_locator_matches else None
+    if typed_locator_match is None:
+        return None
+
+    segment = LEADING_SEMANTIC_CONTEXT_RE.sub(
+        "", typed_locator_match.group("segment")
+    ).strip(" ,;:.")
+    if not segment:
+        return None
+    return f"{segment} {bracket_text}".strip()
+
+
+def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, Any]]:
+    if not isinstance(text, str) or not text.strip():
+        return []
+
+    refs: list[dict[str, Any]] = []
+    seen: set[tuple[str, str | None]] = set()
+    for match in BRACKET_GROUP_RE.finditer(text):
+        raw = _build_semantic_candidate_raw(text, match)
+        if not isinstance(raw, str) or not raw:
+            continue
+
+        citation_groups = parse_citation_groups(raw)
+        citation_token = extract_citation_token(raw, None)
+        details = parse_citation_statement_details(raw, citation_token, citation_groups)
+        citation_items = merge_citation_items([], citation_groups, raw, citation_token)
+        if (
+            "citation_statement_type" not in details
+            or "citation_statement_number" not in details
+            or not _semantic_citation_items_are_valid(citation_items)
+        ):
+            continue
+
+        dedupe_key = (raw, citation_token)
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        refs.append(
+            {
+                "raw": raw,
+                "kind": "semantic",
+                "citation": citation_token,
+                "target": None,
+            }
+        )
+
+    return refs
+
+
+def _statement_self_identity(statement: dict[str, Any]) -> tuple[str | None, set[str]]:
+    own_type = normalize_type(statement.get("type"))
+    own_labels = {
+        normalize_reference_label(statement.get("author_label")),
+        normalize_reference_label(statement.get("system_number")),
+    }
+    own_labels.discard(None)
+    return own_type, {label for label in own_labels if label}
+
+
+def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
+    labels: set[str] = set()
+    equations = statement.get("equations")
+    if not isinstance(equations, list):
+        return labels
+    for item in equations:
+        normalized = normalize_reference_label(item)
+        if normalized:
+            labels.add(normalized)
+    return labels
+
+
+def _extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str, Any]]:
+    own_type, own_labels = _statement_self_identity(statement)
+    own_equations = _statement_self_equations(statement)
+
+    refs: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str | None, str]] = set()
+    for source_field in ("statement", "proof"):
+        text = statement.get(source_field)
+        if not isinstance(text, str) or not text.strip():
+            continue
+
+        extracted_refs = extract_references_from_text(
+            text, reference_policy=PROGRAMMATIC_REFERENCE_POLICY
+        )
+        extracted_refs.extend(_extract_semantic_locator_references_from_text(text))
+
+        for raw_ref in extracted_refs:
+            if not isinstance(raw_ref, dict):
+                continue
+
+            ref_copy = dict(raw_ref)
+            ref_copy["source_field"] = source_field
+            enrich_reference_classification(ref_copy)
+            _annotate_programmatic_reference_identity(ref_copy)
+            identities = _ref_programmatic_identities(ref_copy)
+
+            filtered_identities: list[dict[str, Any]] = []
+            for identity in identities:
+                category = identity.get("category")
+                if (
+                    category == "statement"
+                    and not ref_copy.get("citation_items")
+                    and identity.get("statement_type") == own_type
+                    and identity.get("locator") in own_labels
+                ):
+                    continue
+                if category == "equation" and identity.get("locator") in own_equations:
+                    continue
+                filtered_identities.append(identity)
+
+            if identities and not filtered_identities:
+                continue
+
+            if filtered_identities:
+                ref_copy["comparison_identities"] = filtered_identities
+
+            dedupe_key = (
+                str(ref_copy.get("kind") or ""),
+                str(ref_copy.get("raw") or ""),
+                ref_copy.get("citation")
+                if isinstance(ref_copy.get("citation"), str)
+                else None,
+                source_field,
+            )
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            refs.append(ref_copy)
+
+    return refs
