@@ -15,6 +15,13 @@ import sys
 from pathlib import Path
 from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
+from doc_processing.markdown.planning import (
+    ATX_HEADING_RE as _ATX_HEADING_RE,
+    THEMATIC_BREAK_RE,
+    parse_atx_heading,
+    plan_block_chunk_spans,
+    setext_heading_level,
+)
 from doc_processing.markdown.parsing import (
     FenceTracker,
     iter_source_lines,
@@ -54,18 +61,12 @@ PROTECTED_BLOCK_MAX_MULTIPLIER: int = 3
 PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 20
 
 _keyword_pattern = "|".join(re.escape(k) for k in PROTECTED_BLOCK_KEYWORDS)
-_ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
-SETEXT_H1_RE = re.compile(r"^=+\s*$")
-SETEXT_H2_RE = re.compile(r"^-+\s*$")
 PROTECTED_BLOCK_KEYWORD_RE = re.compile(
     rf"^\s*(?:[-*+]\s+)?(?:>\s*)*(?:\*\*|__)?(?:\d+(?:\.\d+)*\.?\s+)?(?P<keyword>{_keyword_pattern})\b",
     re.IGNORECASE,
 )
 PROOF_END_RE = re.compile(
     r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)\s*$", re.IGNORECASE
-)
-THEMATIC_BREAK_RE = re.compile(
-    r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$"
 )
 
 logger = logging.getLogger(__name__)
@@ -138,8 +139,7 @@ def _ends_proof(paragraph: str) -> bool:
 
 
 def _parse_atx_heading(line: str) -> Optional[Tuple[int, str]]:
-    match = _ATX_HEADING_RE.match(line)
-    return (len(match.group(1)), match.group(2).strip()) if match else None
+    return parse_atx_heading(line)
 
 
 def parse_markdown_text(text: str) -> List[Section]:
@@ -209,11 +209,7 @@ def parse_markdown_text(text: str) -> List[Section]:
         # Check for setext headings
         if index + 1 < len(lines) and line.strip():
             next_line = lines[index + 1].text
-            setext_level = (
-                1
-                if SETEXT_H1_RE.match(next_line)
-                else (2 if SETEXT_H2_RE.match(next_line) else 0)
-            )
+            setext_level = setext_heading_level(next_line) or 0
             if setext_level:
                 flush_section(line_start)
                 current_level = setext_level
@@ -408,23 +404,6 @@ def _split_text_with_protected_block_spans(
         return []
 
     blocks = _build_logical_block_spans(text, limit)
-    chunks: list[_TextSpan] = []
-    current_start: int | None = None
-    current_end = 0
-
-    def flush_current() -> None:
-        nonlocal current_start, current_end
-        if current_start is not None and current_end > current_start:
-            chunks.append(
-                _TextSpan(
-                    text[current_start:current_end],
-                    base_offset + current_start,
-                    base_offset + current_end,
-                )
-            )
-        current_start = None
-        current_end = 0
-
     for block in blocks:
         block_len = block.end - block.start
         if block_len > limit:
@@ -434,30 +413,19 @@ def _split_text_with_protected_block_spans(
                 block_len,
                 limit,
             )
-            flush_current()
-            chunks.append(
-                _TextSpan(
-                    text[block.start : block.end],
-                    base_offset + block.start,
-                    base_offset + block.end,
-                    block.is_protected,
-                )
+
+    block_by_range = {(block.start, block.end): block for block in blocks}
+    chunks: list[_TextSpan] = []
+    for span in plan_block_chunk_spans(blocks, max_chars=limit):
+        block = block_by_range.get((span.start, span.end))
+        chunks.append(
+            _TextSpan(
+                text[span.start : span.end],
+                base_offset + span.start,
+                base_offset + span.end,
+                bool(block and block.is_protected and span.oversized),
             )
-            continue
-
-        if current_start is None:
-            current_start = block.start
-            current_end = block.end
-            continue
-
-        if block.end - current_start <= limit:
-            current_end = block.end
-        else:
-            flush_current()
-            current_start = block.start
-            current_end = block.end
-
-    flush_current()
+        )
     return chunks
 
 
