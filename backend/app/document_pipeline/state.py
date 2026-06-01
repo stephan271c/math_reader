@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
 from app.documents.artifact_repository import (
@@ -16,16 +16,6 @@ from app.documents.models import Document
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-
-
-async def update_document_status(
-    session_factory: async_sessionmaker[AsyncSession],
-    document_id: UUID,
-    status: DocumentStatus,
-) -> None:
-    async with session_factory() as session:
-        await DocumentPipelineStateService(session).update_status(document_id, status)
-        await session.commit()
 
 
 def statement_extraction_progress(
@@ -118,17 +108,6 @@ class DocumentPipelineStateService:
         await self.session.refresh(document)
         return document
 
-    async def update_processing_progress(
-        self,
-        *,
-        document_id: UUID,
-        progress: dict[str, Any] | None,
-    ) -> Document:
-        return await self.update_statement_progress(
-            document_id=document_id,
-            progress=progress,
-        )
-
     async def store_ocr_success(
         self,
         *,
@@ -192,19 +171,3 @@ class DocumentPipelineStateService:
         await self.session.flush()
         await self.session.refresh(document)
         return document
-
-    async def store_statement_extraction_success(
-        self,
-        *,
-        document_id: UUID,
-        app_resolved_statements: AppResolvedStatements,
-        status: DocumentStatus = DocumentStatus.chunks_pending,
-    ) -> Document:
-        return await self.store_statement_success(
-            document_id=document_id,
-            app_resolved_statements=app_resolved_statements,
-            status=status,
-        )
-
-
-DocumentProcessingStateService = DocumentPipelineStateService

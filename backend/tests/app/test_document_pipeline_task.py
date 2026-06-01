@@ -515,7 +515,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             self, *, document_id: UUID, config, extraction_payloads=None
         ):
             async with self.session_factory() as session:
-                await DocumentPipelineStateService(session).update_processing_progress(
+                await DocumentPipelineStateService(session).update_statement_progress(
                     document_id=document_id,
                     progress={
                         "phase": "statement_extraction",
