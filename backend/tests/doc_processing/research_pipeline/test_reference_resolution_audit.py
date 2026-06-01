@@ -1,7 +1,7 @@
 import unittest
 
-from doc_processing.references.audit import (
-    ReferenceFuzzyConfig,
+from doc_processing.references.audit_config import ReferenceFuzzyConfig
+from doc_processing.references.locator_matching import (
     _consume_exact_matches,
     _locator_similarity,
     _ordered_fuzzy_match,

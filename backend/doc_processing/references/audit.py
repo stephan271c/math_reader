@@ -2,56 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from doc_processing.references.audit_config import (
-    REF_MATCH_AMBIG_MIN_COMPOSITE,
-    REF_MATCH_AMBIG_MIN_EDIT,
-    REF_MATCH_EDIT_WEIGHT,
-    REF_MATCH_HIGH_MIN_COMPOSITE,
-    REF_MATCH_HIGH_MIN_EDIT,
-    REF_MATCH_MARGIN_MIN,
-    REF_MATCH_PARTIAL_WEIGHT,
-    REF_MATCH_PREFIX_WEIGHT,
-    ReferenceFuzzyConfig,
-    ReferenceFuzzyWeights,
-)
+from doc_processing.references.audit_config import ReferenceFuzzyConfig
 from doc_processing.references.comparable_entries import (
-    _annotate_programmatic_reference_identity,
-    _comparison_entry,
     _expand_comparable_entries,
     _mismatch_record,
-    _ref_programmatic_identities,
-    _structured_comparable_identities,
 )
 from doc_processing.references.locator_matching import (
-    _ambiguity_record,
-    _annotate_edge_confidence,
-    _build_locator_edge,
-    _compatible_partition_key,
     _consume_exact_matches,
-    _is_wrong_type_candidate,
-    _locator_segments,
-    _locator_similarity,
     _ordered_fuzzy_match,
-    _ordered_fuzzy_partition_match,
     _pair_same_locator_wrong_type,
-    _pair_statement_mismatches,
-    _run_ordered_match_dp,
-    _single_segment_numeric_typo,
-    _trailing_numeric_delta,
 )
 from doc_processing.references.semantic_extraction import (
-    LEADING_SEMANTIC_CONTEXT_RE,
-    PRE_BRACKET_TYPED_LOCATOR_RE,
-    PROGRAMMATIC_REFERENCE_POLICY,
-    TYPE_TRAILING_SEGMENT_RE,
-    _build_semantic_candidate_raw,
-    _citation_item_looks_local,
     _extract_programmatic_references,
-    _extract_semantic_locator_references_from_text,
-    _semantic_citation_items_are_valid,
-    _semantic_prefix_window,
-    _statement_self_equations,
-    _statement_self_identity,
 )
 
 
@@ -121,49 +83,4 @@ def audit_references_for_statement(
     return programmatic_refs, audit
 
 
-__all__ = [
-    "LEADING_SEMANTIC_CONTEXT_RE",
-    "PRE_BRACKET_TYPED_LOCATOR_RE",
-    "PROGRAMMATIC_REFERENCE_POLICY",
-    "REF_MATCH_AMBIG_MIN_COMPOSITE",
-    "REF_MATCH_AMBIG_MIN_EDIT",
-    "REF_MATCH_EDIT_WEIGHT",
-    "REF_MATCH_HIGH_MIN_COMPOSITE",
-    "REF_MATCH_HIGH_MIN_EDIT",
-    "REF_MATCH_MARGIN_MIN",
-    "REF_MATCH_PARTIAL_WEIGHT",
-    "REF_MATCH_PREFIX_WEIGHT",
-    "ReferenceFuzzyConfig",
-    "ReferenceFuzzyWeights",
-    "TYPE_TRAILING_SEGMENT_RE",
-    "_ambiguity_record",
-    "_annotate_edge_confidence",
-    "_annotate_programmatic_reference_identity",
-    "_build_locator_edge",
-    "_build_semantic_candidate_raw",
-    "_citation_item_looks_local",
-    "_compatible_partition_key",
-    "_comparison_entry",
-    "_consume_exact_matches",
-    "_expand_comparable_entries",
-    "_extract_programmatic_references",
-    "_extract_semantic_locator_references_from_text",
-    "_is_wrong_type_candidate",
-    "_locator_segments",
-    "_locator_similarity",
-    "_mismatch_record",
-    "_ordered_fuzzy_match",
-    "_ordered_fuzzy_partition_match",
-    "_pair_same_locator_wrong_type",
-    "_pair_statement_mismatches",
-    "_ref_programmatic_identities",
-    "_run_ordered_match_dp",
-    "_semantic_citation_items_are_valid",
-    "_semantic_prefix_window",
-    "_single_segment_numeric_typo",
-    "_statement_self_equations",
-    "_statement_self_identity",
-    "_structured_comparable_identities",
-    "_trailing_numeric_delta",
-    "audit_references_for_statement",
-]
+__all__ = ["audit_references_for_statement"]
