@@ -240,9 +240,31 @@ class OcrDockerRuntime:
         )
 
     def _container_needs_recreate(self, container_info: dict[str, Any]) -> bool:
+        if not self._container_uses_current_image(container_info):
+            return True
         if not self.settings.ocr_docker_gpus:
             return False
         return not self._has_gpu_device_request(container_info)
+
+    def _container_uses_current_image(self, container_info: dict[str, Any]) -> bool:
+        result = subprocess.run(
+            [
+                "docker",
+                "image",
+                "inspect",
+                self.settings.ocr_image_name,
+                "--format",
+                "{{.Id}}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return True
+        current_image_id = result.stdout.strip()
+        container_image_id = str(container_info.get("Image") or "").strip()
+        return bool(current_image_id) and container_image_id == current_image_id
 
     def _remove_container(self, container_name: str) -> None:
         self._run_command(

@@ -254,12 +254,14 @@ def test_ocr_runtime_docker_recreates_existing_container_without_gpu(
         if command[:2] == ["docker", "version"]:
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
-            return subprocess.CompletedProcess(command, 0, stdout="[]", stderr="")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="current-image-id", stderr=""
+            )
         if command[:3] == ["docker", "container", "inspect"]:
             return subprocess.CompletedProcess(
                 command,
                 0,
-                stdout='[{"State": {"Running": false}, "HostConfig": {"DeviceRequests": null}}]',
+                stdout='[{"Image": "current-image-id", "State": {"Running": false}, "HostConfig": {"DeviceRequests": null}}]',
                 stderr="",
             )
         if command[:3] == ["docker", "rm", "-f"]:
@@ -295,7 +297,7 @@ def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> No
             return subprocess.CompletedProcess(
                 command,
                 0,
-                stdout='[{"State": {"Running": false}, "HostConfig": {"DeviceRequests": [{"Capabilities": [["gpu"]]}]}}]',
+                stdout='[{"Image": "[]", "State": {"Running": false}, "HostConfig": {"DeviceRequests": [{"Capabilities": [["gpu"]]}]}}]',
                 stderr="",
             )
         if command[:2] == ["docker", "start"]:
@@ -308,6 +310,41 @@ def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> No
     docker_runtime.ensure_running()
 
     assert any(command[:2] == ["docker", "start"] for command in commands)
+
+
+def test_ocr_runtime_docker_recreates_container_from_stale_image(monkeypatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command, capture_output=True, text=True, check=False):
+        commands.append(command)
+        if command[:2] == ["docker", "version"]:
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        if command[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(
+                command, 0, stdout="current-image-id", stderr=""
+            )
+        if command[:3] == ["docker", "container", "inspect"]:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout='[{"Image": "old-image-id", "State": {"Running": false}, "HostConfig": {"DeviceRequests": [{"Capabilities": [["gpu"]]}]}}]',
+                stderr="",
+            )
+        if command[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(command, 0, stdout="removed", stderr="")
+        if command[:2] == ["docker", "run"]:
+            return subprocess.CompletedProcess(
+                command, 0, stdout="container-id", stderr=""
+            )
+        raise AssertionError(f"Unexpected command: {command}")
+
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+
+    docker_runtime = OcrDockerRuntime(_settings())
+    docker_runtime.ensure_running()
+
+    assert any(command[:3] == ["docker", "rm", "-f"] for command in commands)
+    assert any(command[:2] == ["docker", "run"] for command in commands)
 
 
 def test_ocr_runtime_docker_port_bindings() -> None:
