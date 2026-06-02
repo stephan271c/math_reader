@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 import re
 from uuid import UUID
 
@@ -23,9 +24,37 @@ _MENTION_RE = re.compile(
     r"(?=(?<![A-Za-z0-9_])"
     r"([A-Za-z]{2,24})\.?"
     r"\s+"
-    r"([A-Za-z0-9]+(?:[.\-:][A-Za-z0-9]+)*(?:\([A-Za-z0-9]+\))*))",
+    r"([A-Za-z0-9]+(?:[.\-:][A-Za-z0-9]+)*))",
     re.IGNORECASE,
 )
+_TERMINATING_BOUNDARY_CHARS = frozenset(".,;?!)]}")
+_POSSESSIVE_APOSTROPHES = frozenset("'’")
+_ROMAN_NUMERAL_RE = re.compile(
+    r"M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class _MentionName:
+    raw_type: str
+    raw_label: str
+    fallback_base_label: str | None = None
+
+
+@dataclass(frozen=True)
+class _ParenthesizedSuffix:
+    raw_text: str
+    content: str
+    end_index: int
+
+
+@dataclass(frozen=True)
+class _InvalidMentionSuffix:
+    pass
+
+
+_INVALID_MENTION_SUFFIX = _InvalidMentionSuffix()
 
 
 async def resolve_mentioned_statement_context(
@@ -66,9 +95,13 @@ def _matched_records_in_text(
     matches: list[DocumentStatementIndexRecord] = []
     seen_statement_indices: set[int] = set()
     for match in _MENTION_RE.finditer(text):
+        mention_name = _mention_name_from_match(text, match)
+        if mention_name is None:
+            continue
         named_query = _parse_mentioned_statement_name(
-            raw_type=match.group(1),
-            raw_label=match.group(2),
+            raw_type=mention_name.raw_type,
+            raw_label=mention_name.raw_label,
+            fallback_base_label=mention_name.fallback_base_label,
         )
         if named_query is None:
             continue
@@ -85,30 +118,145 @@ def _matched_records_in_text(
     return matches
 
 
+def _mention_name_from_match(
+    text: str,
+    match: re.Match[str],
+) -> _MentionName | None:
+    raw_type = match.group(1)
+    base_label = match.group(2)
+    end_index = match.end(2)
+    raw_label = base_label
+    fallback_base_label = None
+
+    parenthesized_suffix = _parenthesized_suffix_after_label(text, end_index)
+    if parenthesized_suffix is _INVALID_MENTION_SUFFIX:
+        return None
+    if parenthesized_suffix is not None:
+        raw_label += parenthesized_suffix.raw_text
+        end_index = parenthesized_suffix.end_index
+        if _is_allowed_subpart(parenthesized_suffix.content):
+            fallback_base_label = base_label
+
+    possessive_end_index = _possessive_suffix_end_index(text, end_index)
+    if possessive_end_index is _INVALID_MENTION_SUFFIX:
+        return None
+    if possessive_end_index is not None:
+        end_index = possessive_end_index
+
+    if not _accepted_label_boundary(text, end_index):
+        return None
+
+    return _MentionName(
+        raw_type=raw_type,
+        raw_label=raw_label,
+        fallback_base_label=fallback_base_label,
+    )
+
+
+def _parenthesized_suffix_after_label(
+    text: str,
+    index: int,
+) -> _ParenthesizedSuffix | _InvalidMentionSuffix | None:
+    if index >= len(text):
+        return None
+
+    cursor = index
+    if text[cursor].isspace():
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor >= len(text) or text[cursor] != "(":
+            return None
+    elif text[cursor] != "(":
+        return None
+
+    content_start = cursor + 1
+    content_end = content_start
+    while content_end < len(text) and text[content_end].isalnum():
+        content_end += 1
+    if (
+        content_end == content_start
+        or content_end >= len(text)
+        or text[content_end] != ")"
+    ):
+        return _INVALID_MENTION_SUFFIX
+
+    return _ParenthesizedSuffix(
+        raw_text=text[index : content_end + 1],
+        content=text[content_start:content_end],
+        end_index=content_end + 1,
+    )
+
+
+def _possessive_suffix_end_index(
+    text: str,
+    index: int,
+) -> int | _InvalidMentionSuffix | None:
+    if index >= len(text) or text[index] not in _POSSESSIVE_APOSTROPHES:
+        return None
+    suffix_end_index = index + 2
+    if (
+        index + 1 >= len(text)
+        or text[index + 1].lower() != "s"
+        or not _accepted_label_boundary(text, suffix_end_index)
+    ):
+        return _INVALID_MENTION_SUFFIX
+    return suffix_end_index
+
+
+def _accepted_label_boundary(text: str, index: int) -> bool:
+    if index >= len(text):
+        return True
+    character = text[index]
+    return character.isspace() or character in _TERMINATING_BOUNDARY_CHARS
+
+
+def _is_allowed_subpart(content: str) -> bool:
+    if content.isdigit():
+        return True
+    if len(content) == 1 and content.isalpha():
+        return True
+    return bool(_ROMAN_NUMERAL_RE.fullmatch(content))
+
+
 def _parse_mentioned_statement_name(
     *,
     raw_type: str,
     raw_label: str,
-) -> tuple[str, tuple[str, ...]] | None:
+    fallback_base_label: str | None = None,
+) -> tuple[str, tuple[tuple[str, ...], ...]] | None:
     normalized_type = _normalize_statement_type_with_typos(raw_type)
-    normalized_labels = _normalize_statement_label_candidates(raw_label)
-    if normalized_type is None or not normalized_labels:
+    if normalized_type is None:
         return None
-    return normalized_type, normalized_labels
+
+    normalized_label_groups = []
+    seen_label_groups: set[tuple[str, ...]] = set()
+    for label in (raw_label, fallback_base_label):
+        if label is None:
+            continue
+        normalized_labels = _normalize_statement_label_candidates(label)
+        if not normalized_labels or normalized_labels in seen_label_groups:
+            continue
+        seen_label_groups.add(normalized_labels)
+        normalized_label_groups.append(normalized_labels)
+
+    if not normalized_label_groups:
+        return None
+    return normalized_type, tuple(normalized_label_groups)
 
 
 def _first_exact_label_match(
     records: Sequence[DocumentStatementIndexRecord],
-    named_query: tuple[str, tuple[str, ...]],
+    named_query: tuple[str, tuple[tuple[str, ...], ...]],
 ) -> DocumentStatementIndexRecord | None:
-    normalized_type, normalized_labels = named_query
-    for record in records:
-        for label in record.statement.labels:
-            if (
-                label.get("type") == normalized_type
-                and label.get("label") in normalized_labels
-            ):
-                return record
+    normalized_type, normalized_label_groups = named_query
+    for normalized_labels in normalized_label_groups:
+        for record in records:
+            for label in record.statement.labels:
+                if (
+                    label.get("type") == normalized_type
+                    and label.get("label") in normalized_labels
+                ):
+                    return record
     return None
 
 

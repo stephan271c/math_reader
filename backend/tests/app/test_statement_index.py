@@ -139,6 +139,21 @@ def _app_resolved(payload: dict[str, Any]) -> AppResolvedStatements:
     return AppResolvedStatements.from_pipeline_payload(payload)
 
 
+async def _seed_statement_index(
+    session_factory,
+    *,
+    document_id,
+    statements: list[dict[str, Any]],
+) -> None:
+    await _seed_document(session_factory, document_id=document_id)
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved({"statements": statements}),
+        )
+        await session.commit()
+
+
 def test_app_resolved_statements_from_pipeline_payload_strips_audit_fields() -> None:
     payload = {
         "statements": [
@@ -640,6 +655,194 @@ async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_
 
     assert [mention["statement_index"] for mention in mentions] == [1, 0]
     assert bare_number == ()
+
+
+async def test_mentioned_statement_resolver_rejects_attached_label_suffixes(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "4.5",
+                "statement": "Lemma 4.5.",
+            }
+        ],
+    )
+
+    rejected_texts = [
+        "Lemma 4.5_extra",
+        "Lemma 4.5abc",
+        "Lemma 4.5(foo)",
+        "Lemma 4.5 (foo)",
+        "Lemma 4.5(civil)",
+        "Lemma 4.5(dim)",
+        "Lemma 4.5(foo)bar",
+        "Lemma 4.5'sabc",
+        "Lemma 4.5_foo",
+        "Lemma 4.5-foo",
+        "Lemma 4.5:2",
+        "xLemma 4.5",
+        "Does 4.5 appear here?",
+    ]
+
+    async with session_factory() as session:
+        for text in rejected_texts:
+            mentions = await resolve_mentioned_statement_context(
+                session=session,
+                document_id=document_id,
+                text=text,
+            )
+            assert mentions == (), text
+
+
+async def test_mentioned_statement_resolver_accepts_possessives_and_boundaries(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "4.5",
+                "statement": "Lemma 4.5.",
+            },
+            {
+                "index": 1,
+                "type": "Proposition",
+                "author_label": "3-A:2",
+                "statement": "Proposition 3-A:2.",
+            },
+        ],
+    )
+
+    accepted_texts = [
+        "Lemma 4.5.",
+        "Lemma 4.5,",
+        "Lemma 4.5's assertion",
+        "Lemma 4.5\u2019s proof",
+        "lemma 4.5'S proof",
+    ]
+
+    async with session_factory() as session:
+        for text in accepted_texts:
+            mentions = await resolve_mentioned_statement_context(
+                session=session,
+                document_id=document_id,
+                text=text,
+            )
+            assert [mention["statement_index"] for mention in mentions] == [0], text
+
+        punctuation_label = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Use Proposition 3-A:2.",
+        )
+
+    assert [mention["statement_index"] for mention in punctuation_label] == [1]
+
+
+async def test_mentioned_statement_resolver_accepts_simple_subpart_references(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "4.5",
+                "statement": "Lemma 4.5.",
+            },
+            {
+                "index": 1,
+                "type": "Theorem",
+                "author_label": "2.1",
+                "statement": "Theorem 2.1.",
+            },
+        ],
+    )
+
+    lemma_texts = [
+        "Lemma 4.5(i)",
+        "Lemma 4.5 (i)",
+        "Lemma 4.5(a)",
+        "Lemma 4.5(1)",
+        "LEMMA 4.5(A)",
+    ]
+
+    async with session_factory() as session:
+        for text in lemma_texts:
+            mentions = await resolve_mentioned_statement_context(
+                session=session,
+                document_id=document_id,
+                text=text,
+            )
+            assert [mention["statement_index"] for mention in mentions] == [0], text
+
+        theorem_mentions = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Use Theorem 2.1(a).",
+        )
+
+    assert [mention["statement_index"] for mention in theorem_mentions] == [1]
+
+
+async def test_mentioned_statement_resolver_prefers_exact_parenthesized_labels(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "4.5",
+                "statement": "Lemma 4.5.",
+            },
+            {
+                "index": 1,
+                "type": "Lemma",
+                "author_label": "4.5(i)",
+                "statement": "Lemma 4.5(i).",
+            },
+            {
+                "index": 2,
+                "type": "Lemma",
+                "author_label": "4.5(foo)",
+                "statement": "Lemma 4.5(foo).",
+            },
+        ],
+    )
+
+    async with session_factory() as session:
+        subpart_mentions = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Use Lemma 4.5(i).",
+        )
+        arbitrary_parenthesized_mentions = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Use Lemma 4.5(foo).",
+        )
+
+    assert [mention["statement_index"] for mention in subpart_mentions] == [1]
+    assert [
+        mention["statement_index"] for mention in arbitrary_parenthesized_mentions
+    ] == [2]
 
 
 async def test_statement_search_exact_lookup_normalization_typos_and_links(
