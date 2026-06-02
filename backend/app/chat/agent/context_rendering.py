@@ -98,11 +98,13 @@ def render_project_documents_context(
 def render_initial_reading_position_context(
     *,
     current_pdf_name: str | None,
-    page: CurrentPdfPageContext | None,
+    current_pdf_document_id: str | None = None,
+    page: CurrentPdfPageContext | None = None,
 ) -> str | None:
-    return _render_page_context(
+    return _render_current_pdf_context(
         tag="initial_reading_position",
         current_pdf_name=current_pdf_name,
+        current_pdf_document_id=current_pdf_document_id,
         page=page,
         label="Initial visible page",
     )
@@ -111,11 +113,13 @@ def render_initial_reading_position_context(
 def render_reading_position_context(
     *,
     current_pdf_name: str | None,
-    page: CurrentPdfPageContext | None,
+    current_pdf_document_id: str | None = None,
+    page: CurrentPdfPageContext | None = None,
 ) -> str | None:
-    return _render_page_context(
+    return _render_current_pdf_context(
         tag="reading_position",
         current_pdf_name=current_pdf_name,
+        current_pdf_document_id=current_pdf_document_id,
         page=page,
         label="Current visible page",
     )
@@ -149,15 +153,29 @@ def render_project_document_changed_context(item: ProjectDocumentContextItem) ->
     )
 
 
-def _render_page_context(
+def _render_current_pdf_context(
     *,
     tag: str,
     current_pdf_name: str | None,
+    current_pdf_document_id: str | None,
     page: CurrentPdfPageContext | None,
     label: str,
 ) -> str | None:
-    if page is None:
+    document_id = page["document_id"] if page is not None else current_pdf_document_id
+    if page is None and not document_id:
         return None
+    if page is None:
+        lines = [
+            f"<{tag}>",
+            f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
+            f"Document id: {document_id}",
+            (
+                "Use retrieve_project_context(scope='current_pdf') or read_file "
+                "to inspect this PDF before answering document-specific questions."
+            ),
+        ]
+        lines.append(f"</{tag}>")
+        return "\n".join(lines)
 
     line_window = _line_window_text(page)
     lines = [

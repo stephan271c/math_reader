@@ -11,6 +11,7 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.statement_index.context import statement_context
+from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -520,6 +521,125 @@ async def test_statement_index_replacement_is_idempotent_and_dedupes_label_resul
             label="1",
         )
         assert [item.statement_index for item in by_label] == [0]
+
+
+async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.1",
+                            "statement": "Theorem 4.1.",
+                        },
+                        {
+                            "index": 1,
+                            "type": "Proposition",
+                            "author_label": "4.3",
+                            "statement": "Proposition 4.3.",
+                        },
+                        {
+                            "index": 2,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                            "proof": "Proof of Lemma 4.5.",
+                            "markdown_start_line": 120,
+                            "markdown_end_line": 128,
+                            "proof_markdown_start_line": 129,
+                            "proof_markdown_end_line": 160,
+                            "references": [0, 1],
+                            "used_by": [3, 99],
+                        },
+                        {
+                            "index": 3,
+                            "type": "Theorem",
+                            "author_label": "4.7",
+                            "statement": "Theorem 4.7.",
+                            "references": [2],
+                        },
+                    ]
+                }
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        mentions = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="How does Lemma 4.5 depend on previous results?",
+        )
+
+    assert mentions == (
+        {
+            "document_id": str(document_id),
+            "document_title": "Doc",
+            "statement_index": 2,
+            "name": "Lemma 4.5",
+            "reference_names": ["Theorem 4.1", "Proposition 4.3"],
+            "used_by_names": ["Theorem 4.7"],
+            "markdown_start_line": 120,
+            "markdown_end_line": 128,
+            "proof_markdown_start_line": 129,
+            "proof_markdown_end_line": 160,
+        },
+    )
+
+
+async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_and_dedupes(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                        },
+                        {
+                            "index": 1,
+                            "type": "Theorem",
+                            "author_label": "4.7",
+                            "statement": "Theorem 4.7.",
+                        },
+                    ]
+                }
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        mentions = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Does teorem 4.7 use LEMMA 4.5? Lemma 4.5 appears twice.",
+        )
+        bare_number = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Does 4.5 appear here?",
+        )
+
+    assert [mention["statement_index"] for mention in mentions] == [1, 0]
+    assert bare_number == ()
 
 
 async def test_statement_search_exact_lookup_normalization_typos_and_links(

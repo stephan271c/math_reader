@@ -72,6 +72,19 @@ class ProjectDocumentContextEvent(TypedDict):
     snapshot: ProjectDocumentSnapshotContext
 
 
+class MentionedStatementContext(TypedDict):
+    document_id: str
+    document_title: str
+    statement_index: int
+    name: str
+    reference_names: list[str]
+    used_by_names: list[str]
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    proof_markdown_start_line: int | None
+    proof_markdown_end_line: int | None
+
+
 class ProjectDocumentsContext(TypedDict):
     total_count: int
     rendered_count: int
@@ -93,6 +106,7 @@ class PdfChatContextBaseline(TypedDict, total=False):
     projectDocuments: ProjectDocumentsContext
     projectDocumentSnapshots: list[ProjectDocumentSnapshotContext]
     initialCurrentPdfName: str | None
+    initialCurrentPdfDocumentId: str | None
     initialCurrentPdfPage: CurrentPdfPageContext | None
 
 
@@ -308,3 +322,4 @@ class ChatMessageMetadata(TypedDict, total=False):
     current_pdf_page: CurrentPdfPageContext | None
     project_document: ProjectDocumentContextItem
     project_document_snapshot: ProjectDocumentSnapshotContext
+    mentioned_statements: list[MentionedStatementContext]

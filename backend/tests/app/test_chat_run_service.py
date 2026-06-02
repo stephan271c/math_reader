@@ -35,6 +35,8 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
@@ -827,6 +829,145 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     assert [message.role for message in messages] == [ChatMessageRole.human]
 
 
+async def test_prepare_new_run_injects_mentioned_statement_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.1",
+                            "statement": "Theorem 4.1.",
+                        },
+                        {
+                            "index": 1,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                            "proof": "Proof body should not be injected.",
+                            "markdown_start_line": 120,
+                            "markdown_end_line": 128,
+                            "proof_markdown_start_line": 129,
+                            "proof_markdown_end_line": 160,
+                            "references": [0],
+                        },
+                    ]
+                }
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="How does Lemma 4.5 depend on previous results?",
+                currentPdfName="OCR document",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    assert len(prepared.agent_input["messages"]) == 2
+    context_message = prepared.agent_input["messages"][0]
+    assert isinstance(context_message, SystemMessage)
+    assert '<mentioned_statements document_id="' in context_message.content
+    assert "Statements explicitly mentioned by the user:" in context_message.content
+    assert "- Lemma 4.5" in context_message.content
+    assert "markdown_lines: 120-128" in context_message.content
+    assert "proof_markdown_lines: 129-160" in context_message.content
+    assert "references: Theorem 4.1" in context_message.content
+    assert "Proof body should not be injected" not in context_message.content
+
+    async with session_factory() as session:
+        messages = await ChatRepository(
+            session
+        ).list_generated_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=prepared.human_message_id,
+        )
+
+    assert [message.context_event for message in messages] == ["mentioned_statements"]
+    assert messages[0].metadata_json["mentioned_statements"][0]["name"] == "Lemma 4.5"
+
+
+async def test_prepare_new_run_injects_mentions_for_document_added_after_baseline(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, first_document_id = await _seed_project_with_ocr_document(
+        session_factory
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Start on the first document.",
+                currentPdfName="OCR document",
+                currentPdfDocumentId=str(first_document_id),
+            ),
+        )
+
+    second_document_id = await _seed_project_document(
+        session_factory,
+        project_id,
+        title="Post-baseline document",
+    )
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=second_document_id,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                            "markdown_start_line": 20,
+                            "markdown_end_line": 21,
+                        },
+                    ]
+                }
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Can you locate Lemma 4.5?",
+                currentPdfName="Post-baseline document",
+                currentPdfDocumentId=str(second_document_id),
+            ),
+        )
+
+    context_contents = [
+        message.content
+        for message in prepared.agent_input["messages"]
+        if isinstance(message, SystemMessage)
+    ]
+    mentioned_context = next(
+        content for content in context_contents if "<mentioned_statements" in content
+    )
+    assert f'document_id="{second_document_id}"' in mentioned_context
+    assert "- Lemma 4.5" in mentioned_context
+    assert "markdown_lines: 20-21" in mentioned_context
+
+
 async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -1204,6 +1345,400 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
     ]
     assert len(reading_events) == 1
     assert reading_events[0].metadata_json["current_pdf_page"]["page_number"] == 2
+
+
+async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        second = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="Still on the same PDF"),
+        )
+
+    assert first.context["currentPdfDocumentId"] == str(document_id)
+    assert second.context["currentPdfName"] == "paper.pdf"
+    assert second.context["currentPdfDocumentId"] == str(document_id)
+    assert second.context["currentPdfPage"] == first.context["currentPdfPage"]
+    assert len(second.agent_input["messages"]) == 1
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["current_pdf_state"] == {
+        "name": "paper.pdf",
+        "document_id": str(document_id),
+        "page": first.context["currentPdfPage"],
+    }
+    assert [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "reading_position"
+    ] == []
+
+
+async def test_prepare_new_run_document_only_delta_updates_state_and_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    second_document_id = await _seed_project_document(
+        session_factory,
+        project_id,
+        title="Second.pdf",
+        with_ocr=False,
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Now this document",
+                currentPdfName="Second.pdf",
+                currentPdfDocumentId=str(second_document_id),
+                currentPdfPage=None,
+            ),
+        )
+
+    assert prepared.context["currentPdfName"] == "Second.pdf"
+    assert prepared.context["currentPdfDocumentId"] == str(second_document_id)
+    assert prepared.context["currentPdfPage"] is None
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "<reading_position>" in prepared.agent_input["messages"][0].content
+    assert "Current open PDF: Second.pdf" in prepared.agent_input["messages"][0].content
+    assert str(second_document_id) in prepared.agent_input["messages"][0].content
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    reading_events = [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "reading_position"
+    ]
+    assert len(reading_events) == 1
+    assert reading_events[0].metadata_json["reading_position"] == {
+        "current_pdf_name": "Second.pdf",
+        "document_id": str(second_document_id),
+    }
+    assert reading_events[0].metadata_json["current_pdf_page"] is None
+
+
+async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        cleared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="No PDF",
+                currentPdfName=None,
+                currentPdfDocumentId=None,
+                currentPdfPage=None,
+            ),
+        )
+
+    assert cleared.context["currentPdfName"] is None
+    assert cleared.context["currentPdfDocumentId"] is None
+    assert cleared.context["currentPdfPage"] is None
+    assert len(cleared.agent_input["messages"]) == 1
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["current_pdf_state"] == {
+        "name": None,
+        "document_id": None,
+        "page": None,
+    }
+
+
+async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        prepared_first = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+    async with session_factory() as session:
+        assistant = await ChatRepository(session).create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Answer",
+            turn_id=prepared_first.turn_id,
+        )
+        assistant_id = UUID(str(assistant.id))
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.context["currentPdfName"] == "paper.pdf"
+    assert prepared.context["currentPdfDocumentId"] == str(document_id)
+    assert prepared.context["currentPdfPage"] is None
+
+
+async def test_prepare_rerun_preserves_original_mentioned_statement_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, first_document_id = await _seed_project_with_ocr_document(
+        session_factory
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    second_document_id = await _seed_project_document(
+        session_factory,
+        project_id,
+        title="Later document",
+    )
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        for document_id, line in (
+            (first_document_id, 10),
+            (second_document_id, 50),
+        ):
+            await repository.replace_for_document(
+                document_id=document_id,
+                app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                    {
+                        "statements": [
+                            {
+                                "index": 0,
+                                "type": "Lemma",
+                                "author_label": "4.5",
+                                "statement": "Lemma 4.5.",
+                                "markdown_start_line": line,
+                                "markdown_end_line": line + 1,
+                            },
+                        ]
+                    }
+                ),
+            )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared_first = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain Lemma 4.5.",
+                currentPdfName="OCR document",
+                currentPdfDocumentId=str(first_document_id),
+            ),
+        )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assistant = await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Answer",
+            turn_id=prepared_first.turn_id,
+        )
+        assistant_id = UUID(str(assistant.id))
+        thread = await repository.get_thread(thread_id)
+        assert thread is not None
+        metadata = (
+            thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
+        )
+        thread.metadata_json = {
+            **metadata,
+            "current_pdf_state": {
+                "name": "Later document",
+                "document_id": str(second_document_id),
+                "page": None,
+            },
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.replacement_plan is not None
+    mention_drafts = [
+        draft
+        for draft in prepared.replacement_plan.context_messages
+        if draft.event == "mentioned_statements"
+    ]
+    assert len(mention_drafts) == 1
+    assert f'document_id="{first_document_id}"' in mention_drafts[0].content
+    assert f'document_id="{second_document_id}"' not in mention_drafts[0].content
+    assert "markdown_lines: 10-11" in mention_drafts[0].content
+    assert "markdown_lines: 50-51" not in mention_drafts[0].content
+    assert mention_drafts[0].metadata_json["mentioned_statements"][0][
+        "document_id"
+    ] == str(first_document_id)
+
+
+async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, first_document_id = await _seed_project_with_ocr_document(
+        session_factory
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    second_document_id = await _seed_project_document(
+        session_factory,
+        project_id,
+        title="Later current document",
+    )
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=second_document_id,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                            "markdown_start_line": 50,
+                            "markdown_end_line": 51,
+                        },
+                    ]
+                }
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared_first = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain Lemma 4.5.",
+                currentPdfName="OCR document",
+                currentPdfDocumentId=str(first_document_id),
+            ),
+        )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assistant = await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Answer",
+            turn_id=prepared_first.turn_id,
+        )
+        assistant_id = UUID(str(assistant.id))
+        thread = await repository.get_thread(thread_id)
+        assert thread is not None
+        metadata = (
+            thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
+        )
+        thread.metadata_json = {
+            **metadata,
+            "current_pdf_state": {
+                "name": "Later current document",
+                "document_id": str(second_document_id),
+                "page": None,
+            },
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert all(
+        draft.event != "mentioned_statements"
+        for draft in prepared.replacement_plan.context_messages
+    )
+    assert all(
+        '<mentioned_statements document_id="' not in message.content
+        for message in prepared.agent_input["messages"]
+        if isinstance(message, SystemMessage)
+    )
 
 
 async def test_prepare_new_run_adds_sparse_project_document_added_context(

@@ -25,6 +25,9 @@ PDF_CHAT_SYSTEM_PROMPT = (
     "print document UUIDs or statement indexes in final prose.\n"
     "Use `read_file` when you need a specific 1-indexed OCR markdown line window. "
     "It defaults to the current open PDF when one is available.\n"
+    "When `<mentioned_statements>` is present, treat it as lightweight metadata "
+    "about statements explicitly named by the user. Use `statement_search` or "
+    "`read_file` if you need the statement body, proof body, or surrounding OCR markdown.\n"
     "Use `list_project_documents` when you need to understand which documents are available.\n"
     "When the user asks about the current visible page, use the reading context "
     "line window as the first read_file target. Page number is UI context only; "
@@ -39,6 +42,7 @@ def build_pdf_chat_system_prompt(context: PdfChatContext | None) -> str:
         baseline = {
             "projectDocuments": context.get("projectDocuments"),
             "initialCurrentPdfName": context.get("currentPdfName"),
+            "initialCurrentPdfDocumentId": context.get("currentPdfDocumentId"),
             "initialCurrentPdfPage": context.get("currentPdfPage"),
         }
     if baseline is not None:
@@ -49,6 +53,7 @@ def build_pdf_chat_system_prompt(context: PdfChatContext | None) -> str:
             lines.extend(["", project_documents])
         initial_position = render_initial_reading_position_context(
             current_pdf_name=baseline.get("initialCurrentPdfName"),
+            current_pdf_document_id=baseline.get("initialCurrentPdfDocumentId"),
             page=baseline.get("initialCurrentPdfPage"),
         )
         if initial_position:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, TypeGuard, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from app.chat.agent.page_context import (
 )
 from app.chat.agent.types import (
     CurrentPdfPageContext,
+    MentionedStatementContext,
     PdfChatContext,
     PdfChatContextBaseline,
     ProjectDocumentsContext,
@@ -34,6 +35,7 @@ from app.chat.agent.project_document_context import (
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+from app.statement_index.mentions import resolve_mentioned_statement_context
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 
@@ -59,10 +61,10 @@ class CachedProjectDocumentLoader:
 
 
 class NewContextRepository(Protocol):
-    async def get_latest_reading_position_context_page(
+    async def get_latest_reading_position_context(
         self,
         thread_id: UUID,
-    ) -> CurrentPdfPageContext | None: ...
+    ) -> CurrentPdfContext | None: ...
 
     async def list_prior_generated_document_context_messages(
         self,
@@ -162,6 +164,123 @@ def selection_with_trusted_document_title(
     return cast(SelectionInput, enriched)
 
 
+async def mentioned_statements_for_current_pdf(
+    *,
+    session: AsyncSession,
+    current_pdf: CurrentPdfContext,
+    document_loader: ProjectDocumentLoader,
+    human_content: str,
+) -> tuple[MentionedStatementContext, ...]:
+    document_id = await _current_project_document_id(
+        current_pdf,
+        document_loader=document_loader,
+    )
+    if document_id is None:
+        return ()
+    return await resolve_mentioned_statement_context(
+        session=session,
+        document_id=document_id,
+        text=human_content,
+    )
+
+
+def mentioned_statements_from_turn(
+    messages: Sequence[ChatMessage],
+    human_message_id: UUID,
+) -> tuple[MentionedStatementContext, ...]:
+    for message in messages:
+        record = GeneratedContextRecord.from_message(message)
+        if (
+            record is None
+            or record.human_message_id != human_message_id
+            or record.event != "mentioned_statements"
+        ):
+            continue
+        statements = _coerce_mentioned_statements(
+            record.payload.get("mentioned_statements")
+        )
+        if statements:
+            return statements
+    return ()
+
+
+def _coerce_mentioned_statements(
+    value: object,
+) -> tuple[MentionedStatementContext, ...]:
+    if not isinstance(value, list):
+        return ()
+    statements: list[MentionedStatementContext] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        statement = _coerce_mentioned_statement(item)
+        if statement is not None:
+            statements.append(statement)
+    return tuple(statements)
+
+
+def _coerce_mentioned_statement(
+    value: dict[str, object],
+) -> MentionedStatementContext | None:
+    document_id = value.get("document_id")
+    document_title = value.get("document_title")
+    statement_index = value.get("statement_index")
+    name = value.get("name")
+    if (
+        not isinstance(document_id, str)
+        or not isinstance(document_title, str)
+        or not _is_strict_int(statement_index)
+        or not isinstance(name, str)
+    ):
+        return None
+    return {
+        "document_id": document_id,
+        "document_title": document_title,
+        "statement_index": statement_index,
+        "name": name,
+        "reference_names": _coerce_string_list(value.get("reference_names")),
+        "used_by_names": _coerce_string_list(value.get("used_by_names")),
+        "markdown_start_line": _optional_int(value.get("markdown_start_line")),
+        "markdown_end_line": _optional_int(value.get("markdown_end_line")),
+        "proof_markdown_start_line": _optional_int(
+            value.get("proof_markdown_start_line")
+        ),
+        "proof_markdown_end_line": _optional_int(value.get("proof_markdown_end_line")),
+    }
+
+
+def _coerce_string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _optional_int(value: object) -> int | None:
+    return value if _is_strict_int(value) else None
+
+
+def _is_strict_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+async def _current_project_document_id(
+    current_pdf: CurrentPdfContext,
+    *,
+    document_loader: ProjectDocumentLoader,
+) -> UUID | None:
+    raw_document_id = current_pdf.document_id
+    if not raw_document_id:
+        return None
+    try:
+        document_id = UUID(raw_document_id)
+    except (TypeError, ValueError):
+        return None
+    documents = await document_loader.list()
+    if not any(document.id == str(document_id) for document in documents):
+        return None
+    return document_id
+
+
 async def resolve_new_turn_context(
     *,
     session: AsyncSession,
@@ -174,14 +293,14 @@ async def resolve_new_turn_context(
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
     thread_id = UUID(str(thread.id))
-    base_current_pdf = current_pdf_from_payload(payload)
-    current_page = await current_page_from_payload(
+    current_pdf = await effective_current_pdf_for_payload(
         session=session,
         project_id=project_id,
+        thread=thread,
         payload=payload,
         document_loader=document_loader,
     )
-    current_pdf = current_pdf_with_page(base_current_pdf, current_page)
+    current_page = current_pdf.page
     baseline = await ensure_context_baseline(
         thread=thread,
         current_pdf=current_pdf,
@@ -208,19 +327,26 @@ async def resolve_new_turn_context(
         human_message_id=human_message_id,
         document_loader=document_loader,
     )
+    mentioned_statements = await mentioned_statements_for_current_pdf(
+        session=session,
+        current_pdf=current_pdf,
+        document_loader=document_loader,
+        human_content=payload.message,
+    )
     context_messages = build_turn_generated_context(
         human_message_id=human_message_id,
         selection=selection,
         current_pdf=current_pdf,
         include_reading_position=should_add_new_reading_position(
-            page=current_page,
+            current_pdf=current_pdf,
             baseline=baseline,
-            latest_reading_position=await repository.get_latest_reading_position_context_page(
+            latest_reading_position=await repository.get_latest_reading_position_context(
                 thread_id
             ),
         ),
         project_documents_added=added_documents,
         project_documents_changed=changed_documents,
+        mentioned_statements=mentioned_statements,
     )
     return ResolvedTurnContext(
         selection=selection,
@@ -249,6 +375,7 @@ async def resolve_replay_turn_context(
     project_id: UUID,
     payload: ChatRerunRequest | ChatEditRequest,
     human_message_id: UUID,
+    human_content: str,
     selection: SelectionInput | None,
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
@@ -258,20 +385,18 @@ async def resolve_replay_turn_context(
             human_message_id=human_message_id,
         )
     )
-    base_current_pdf = current_pdf_for_turn(
-        payload=payload,
-        messages=existing_context_messages,
-        human_message_id=human_message_id,
-    )
-    current_page = await current_page_for_turn(
+    current_pdf = await effective_current_pdf_for_payload(
         session=session,
         project_id=project_id,
+        thread=thread,
         payload=payload,
-        messages=existing_context_messages,
-        human_message_id=human_message_id,
         document_loader=document_loader,
+        fallback=current_pdf_from_existing_context(
+            existing_context_messages,
+            human_message_id,
+        ),
     )
-    current_pdf = current_pdf_with_page(base_current_pdf, current_page)
+    current_page = current_pdf.page
     baseline = await ensure_context_baseline(
         thread=thread,
         current_pdf=current_pdf,
@@ -280,12 +405,24 @@ async def resolve_replay_turn_context(
     )
     selection = selection_with_trusted_document_title(selection, baseline)
     project_documents = baseline.get("projectDocuments")
+    if isinstance(payload, ChatEditRequest):
+        mentioned_statements = await mentioned_statements_for_current_pdf(
+            session=session,
+            current_pdf=current_pdf,
+            document_loader=document_loader,
+            human_content=payload.message,
+        )
+    else:
+        mentioned_statements = mentioned_statements_from_turn(
+            existing_context_messages,
+            human_message_id,
+        )
     context_messages = build_turn_generated_context(
         human_message_id=human_message_id,
         selection=selection,
         current_pdf=current_pdf,
         include_reading_position=should_preserve_or_add_replay_reading_position(
-            page=current_page,
+            current_pdf=current_pdf,
             baseline=baseline,
         ),
         project_documents_added=project_documents_from_turn(
@@ -298,6 +435,7 @@ async def resolve_replay_turn_context(
             human_message_id,
             event="project_document_changed",
         ),
+        mentioned_statements=mentioned_statements,
     )
     return ResolvedTurnContext(
         selection=selection,
@@ -340,11 +478,126 @@ async def ensure_context_baseline(
             cast(dict[str, Any], document.as_metadata()) for document in documents
         ],
         "initialCurrentPdfName": current_pdf.name,
+        "initialCurrentPdfDocumentId": current_pdf.document_id,
         "initialCurrentPdfPage": current_page,
     }
     thread.metadata_json = {**metadata, "context_baseline": baseline}
     await document_loader.session.flush()
     return baseline
+
+
+def current_pdf_state_from_thread(thread: ChatThread) -> CurrentPdfContext | None:
+    metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
+    state = metadata.get("current_pdf_state")
+    if not isinstance(state, dict):
+        return None
+    name = state.get("name")
+    document_id = state.get("document_id")
+    page = _coerce_current_pdf_page(state.get("page"))
+    return CurrentPdfContext(
+        name=name if isinstance(name, str) else None,
+        document_id=document_id if isinstance(document_id, str) else None,
+        page=page,
+    )
+
+
+async def effective_current_pdf_for_payload(
+    *,
+    session: AsyncSession,
+    project_id: UUID,
+    thread: ChatThread,
+    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+    document_loader: ProjectDocumentLoader,
+    fallback: CurrentPdfContext | None = None,
+) -> CurrentPdfContext:
+    previous = current_pdf_state_from_thread(thread) or fallback or CurrentPdfContext()
+    current_page = previous.page
+    fields = payload.model_fields_set
+
+    if "currentPdfPage" in fields:
+        current_page = await current_page_from_payload(
+            session=session,
+            project_id=project_id,
+            payload=payload,
+            document_loader=document_loader,
+        )
+
+    name = previous.name
+    if "currentPdfName" in fields:
+        name = payload.currentPdfName
+
+    document_id = previous.document_id
+    if "currentPdfDocumentId" in fields:
+        document_id = payload.currentPdfDocumentId
+
+    if current_page is not None:
+        if not document_id:
+            document_id = current_page["document_id"]
+        elif current_page.get("document_id") != document_id:
+            current_page = None
+    elif "currentPdfDocumentId" in fields and document_id is None:
+        current_page = None
+
+    if (
+        "currentPdfDocumentId" in fields
+        and document_id is not None
+        and current_page is not None
+        and current_page.get("document_id") != document_id
+    ):
+        current_page = None
+
+    effective = CurrentPdfContext(name=name, document_id=document_id, page=current_page)
+    persist_current_pdf_state_if_changed(thread=thread, current_pdf=effective)
+    return effective
+
+
+def persist_current_pdf_state_if_changed(
+    *,
+    thread: ChatThread,
+    current_pdf: CurrentPdfContext,
+) -> None:
+    metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
+    state = current_pdf_state_to_metadata(current_pdf)
+    if metadata.get("current_pdf_state") == state:
+        return
+    thread.metadata_json = {**metadata, "current_pdf_state": state}
+
+
+def current_pdf_state_to_metadata(
+    current_pdf: CurrentPdfContext,
+) -> dict[str, Any]:
+    return {
+        "name": current_pdf.name,
+        "document_id": current_pdf.document_id,
+        "page": dict(current_pdf.page) if current_pdf.page is not None else None,
+    }
+
+
+def _coerce_current_pdf_page(value: object) -> CurrentPdfPageContext | None:
+    if not isinstance(value, dict):
+        return None
+    document_id = value.get("document_id")
+    page_index = value.get("page_index")
+    page_number = value.get("page_number")
+    if (
+        not isinstance(document_id, str)
+        or not isinstance(page_index, int)
+        or not isinstance(page_number, int)
+    ):
+        return None
+    page: CurrentPdfPageContext = {
+        "document_id": document_id,
+        "page_index": page_index,
+        "page_number": page_number,
+    }
+    for key in (
+        "markdown_start_line",
+        "markdown_end_line",
+        "mapping_method",
+        "confidence",
+    ):
+        page[key] = value.get(key)
+    return page
 
 
 async def current_page_from_payload(
@@ -367,92 +620,65 @@ async def current_page_from_payload(
         raise ChatCurrentPageInvalidError(details={"reason": str(exc)}) from exc
 
 
-async def current_page_for_turn(
-    *,
-    session: AsyncSession,
-    project_id: UUID,
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-    messages: Sequence[ChatMessage],
-    human_message_id: UUID,
-    document_loader: ProjectDocumentLoader,
-) -> CurrentPdfPageContext | None:
-    if "currentPdfPage" in payload.model_fields_set:
-        return await current_page_from_payload(
-            session=session,
-            project_id=project_id,
-            payload=payload,
-            document_loader=document_loader,
-        )
-    return current_page_from_existing_context(messages, human_message_id)
-
-
-def current_pdf_with_page(
-    current_pdf: CurrentPdfContext,
-    current_page: CurrentPdfPageContext | None,
-) -> CurrentPdfContext:
-    return CurrentPdfContext(
-        name=current_pdf.name,
-        document_id=current_pdf.document_id
-        or (current_page["document_id"] if current_page else None),
-        page=current_page,
-    )
-
-
 def should_add_new_reading_position(
     *,
-    page: CurrentPdfPageContext | None,
+    current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
-    latest_reading_position: CurrentPdfPageContext | None,
+    latest_reading_position: CurrentPdfContext | None,
 ) -> bool:
-    if page is None:
+    current_key = current_pdf_context_key(current_pdf)
+    if current_key == empty_current_pdf_context_key():
         return False
-    page_key = current_page_context_key(page)
-    if page_key == current_page_context_key(baseline.get("initialCurrentPdfPage")):
+    if current_key == baseline_current_pdf_context_key(baseline):
         return False
-    return page_key != current_page_context_key(latest_reading_position)
+    return current_key != current_pdf_context_key(latest_reading_position)
 
 
 def should_preserve_or_add_replay_reading_position(
     *,
-    page: CurrentPdfPageContext | None,
+    current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
 ) -> bool:
-    if page is None:
+    current_key = current_pdf_context_key(current_pdf)
+    if current_key == empty_current_pdf_context_key():
         return False
-    return current_page_context_key(page) != current_page_context_key(
-        baseline.get("initialCurrentPdfPage")
-    )
+    return current_key != baseline_current_pdf_context_key(baseline)
 
 
-def current_pdf_for_turn(
-    *,
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-    messages: Sequence[ChatMessage],
-    human_message_id: UUID,
-) -> CurrentPdfContext:
-    if payload_sets_current_pdf(payload):
-        return current_pdf_from_payload(payload)
-    current_pdf = current_pdf_from_existing_context(messages, human_message_id)
-    if current_pdf is not None:
-        return current_pdf
-    return current_pdf_from_payload(payload)
+CurrentPdfContextKey = tuple[
+    str | None,
+    str | None,
+    tuple[str | None, int | None, int | None, int | None, str | None],
+]
 
 
-def current_pdf_from_payload(
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-) -> CurrentPdfContext:
-    return CurrentPdfContext(
-        name=payload.currentPdfName,
-        document_id=payload.currentPdfDocumentId,
-    )
+def empty_current_pdf_context_key() -> CurrentPdfContextKey:
+    return (None, None, current_page_context_key(None))
 
 
-def payload_sets_current_pdf(
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
-) -> bool:
+def baseline_current_pdf_context_key(
+    baseline: PdfChatContextBaseline,
+) -> CurrentPdfContextKey:
+    initial_page = baseline.get("initialCurrentPdfPage")
+    document_id = baseline.get("initialCurrentPdfDocumentId")
+    if document_id is None and initial_page is not None:
+        document_id = initial_page.get("document_id")
     return (
-        "currentPdfName" in payload.model_fields_set
-        or "currentPdfDocumentId" in payload.model_fields_set
+        baseline.get("initialCurrentPdfName"),
+        document_id,
+        current_page_context_key(initial_page),
+    )
+
+
+def current_pdf_context_key(
+    current_pdf: CurrentPdfContext | None,
+) -> CurrentPdfContextKey:
+    if current_pdf is None:
+        return empty_current_pdf_context_key()
+    return (
+        current_pdf.name,
+        current_pdf.document_id,
+        current_page_context_key(current_pdf.page),
     )
 
 
@@ -471,18 +697,4 @@ def current_pdf_from_existing_context(
                 document_id=current_pdf.document_id,
                 page=current_pdf.page,
             )
-    return None
-
-
-def current_page_from_existing_context(
-    messages: Sequence[ChatMessage],
-    human_message_id: UUID,
-) -> CurrentPdfPageContext | None:
-    for message in messages:
-        record = GeneratedContextRecord.from_message(message)
-        if record is None or record.human_message_id != human_message_id:
-            continue
-        page = record.current_pdf_page()
-        if page is not None:
-            return page
     return None

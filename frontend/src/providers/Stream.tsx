@@ -22,6 +22,10 @@ import {
 } from "@/lib/chat-api";
 import { createDocumentChatAnchor as createDocumentChatAnchorForApi } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
+import {
+  buildChatRunContextWithPdfDelta,
+  type ChatPdfContextSnapshot,
+} from "@/lib/chat-pdf-context-delta";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import {
   contentToString,
@@ -92,6 +96,9 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const [error, setError] = useState<Error | null>(null);
   const abortController = useRef<AbortController | null>(null);
   const skipInitialFetchForThreadId = useRef<string | null>(null);
+  const lastSentPdfContextByThread = useRef<
+    Map<string, ChatPdfContextSnapshot>
+  >(new Map());
 
   useEffect(() => {
     if (!threadId) {
@@ -121,6 +128,10 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     abortController.current = null;
     setIsLoading(false);
   }, []);
+
+  useEffect(() => {
+    lastSentPdfContextByThread.current.clear();
+  }, [projectId]);
 
   const processStreamResponse = useCallback(
     async (activeThreadId: string, source: ChatUiMessageStream) => {
@@ -218,13 +229,21 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           setThreadId(thread.id);
         }
 
+        const pdfDelta = buildChatRunContextWithPdfDelta(
+          context,
+          lastSentPdfContextByThread.current.get(activeThreadId),
+        );
         const source = await streamChatRun(
           apiUrl,
           activeThreadId,
           userText,
-          context,
+          pdfDelta.context,
           humanMessage.id,
           signal,
+        );
+        lastSentPdfContextByThread.current.set(
+          activeThreadId,
+          pdfDelta.nextSnapshot,
         );
         if (context.selection && humanMessage.id) {
           createDocumentChatAnchorForApi(
@@ -275,12 +294,20 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       );
       runStreamingRequest(
         async (signal) => {
+          const pdfDelta = buildChatRunContextWithPdfDelta(
+            context,
+            lastSentPdfContextByThread.current.get(threadId),
+          );
           const source = await rerunChatMessage(
             apiUrl,
             threadId,
             assistantMessageId,
-            context,
+            pdfDelta.context,
             signal,
+          );
+          lastSentPdfContextByThread.current.set(
+            threadId,
+            pdfDelta.nextSnapshot,
           );
           return { source, threadId };
         },
@@ -305,13 +332,21 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       );
       runStreamingRequest(
         async (signal) => {
+          const pdfDelta = buildChatRunContextWithPdfDelta(
+            context,
+            lastSentPdfContextByThread.current.get(threadId),
+          );
           const source = await editChatMessage(
             apiUrl,
             threadId,
             humanMessageId,
             trimmedMessage,
-            context,
+            pdfDelta.context,
             signal,
+          );
+          lastSentPdfContextByThread.current.set(
+            threadId,
+            pdfDelta.nextSnapshot,
           );
           return { source, threadId };
         },

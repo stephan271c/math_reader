@@ -23,6 +23,7 @@ ContextEvent = Literal[
     "reading_position",
     "project_document_added",
     "project_document_changed",
+    "mentioned_statements",
 ]
 
 _CONTEXT_IDENTITY_KEYS = frozenset(

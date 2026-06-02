@@ -143,9 +143,9 @@ export interface ChatRunContext {
   [key: string]: unknown;
   project_id: string;
   selection: PendingSelection | null;
-  currentPdfName: string | null;
-  currentPdfDocumentId: string | null;
-  currentPdfPage: CurrentPdfPageContext | null;
+  currentPdfName?: string | null;
+  currentPdfDocumentId?: string | null;
+  currentPdfPage?: CurrentPdfPageContext | null;
   agentModel: string | null;
   agentApiKey: string | null;
   agentProvider: LiteLLMChatProvider | null;

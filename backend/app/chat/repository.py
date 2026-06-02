@@ -16,6 +16,7 @@ from app.chat.models import (
 from app.chat.enums import ChatMessageRole
 from app.chat.agent.generated_context import (
     CONTEXT_EVENT_ORDER,
+    CurrentPdfContext,
     GeneratedContextMessageDraft,
     sort_chat_messages_with_context,
 )
@@ -225,15 +226,26 @@ class ChatRepository:
         self,
         thread_id: UUID,
     ) -> CurrentPdfPageContext | None:
+        current_pdf = await self.get_latest_reading_position_context(thread_id)
+        return current_pdf.page if current_pdf is not None else None
+
+    async def get_latest_reading_position_context(
+        self,
+        thread_id: UUID,
+    ) -> CurrentPdfContext | None:
         result = await self.session.scalars(
             _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_event == "reading_position")
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         )
         for message in result.all():
-            page = _generated_context_record(message).current_pdf_page()
-            if page is not None:
-                return page
+            current_pdf = _generated_context_record(message).current_pdf()
+            if current_pdf is not None:
+                return CurrentPdfContext(
+                    name=current_pdf.name,
+                    document_id=current_pdf.document_id,
+                    page=current_pdf.page,
+                )
         return None
 
     async def list_prior_generated_document_context_messages(

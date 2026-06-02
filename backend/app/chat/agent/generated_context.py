@@ -16,6 +16,7 @@ from app.chat.agent.context_rendering import (
 from app.chat.agent.types import (
     ChatMessageMetadata,
     CurrentPdfPageContext,
+    MentionedStatementContext,
     ProjectDocumentContextEvent,
     SelectionInput,
     SelectionPageInput,
@@ -33,9 +34,11 @@ CONTEXT_EVENT_ORDER: dict[str, int] = {
     "project_document_added": 0,
     "project_document_changed": 1,
     "reading_position": 2,
-    "active_selection": 3,
+    "mentioned_statements": 3,
+    "active_selection": 4,
 }
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
+MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,7 @@ def build_turn_generated_context(
     include_reading_position: bool = False,
     project_documents_added: Sequence[ProjectDocumentContextEvent] = (),
     project_documents_changed: Sequence[ProjectDocumentContextEvent] = (),
+    mentioned_statements: Sequence[MentionedStatementContext] = (),
 ) -> tuple[GeneratedContextMessageDraft, ...]:
     drafts: list[GeneratedContextMessageDraft] = []
     for event_payload in project_documents_added:
@@ -118,6 +122,18 @@ def build_turn_generated_context(
                 ),
             )
         )
+    if mentioned_statements:
+        statements = list(mentioned_statements)
+        drafts.append(
+            GeneratedContextMessageDraft(
+                event="mentioned_statements",
+                content=render_mentioned_statements_context(statements),
+                metadata_json=_generated_context_metadata(
+                    extra={"mentioned_statements": statements},
+                ),
+            )
+        )
+    drafts.sort(key=lambda draft: CONTEXT_EVENT_ORDER.get(draft.event, 100))
     return tuple(drafts)
 
 
@@ -164,6 +180,64 @@ def render_active_selection_context(selection: SelectionInput) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def render_mentioned_statements_context(
+    statements: Sequence[MentionedStatementContext],
+) -> str:
+    first = statements[0]
+    lines = [
+        (
+            f'<mentioned_statements document_id="{escape(first["document_id"], quote=True)}" '
+            f'document_title="{_render_mention_document_title(first["document_title"])}">'
+        ),
+        "Statements explicitly mentioned by the user:",
+    ]
+    for statement in statements:
+        lines.append(f"- {escape(statement['name'], quote=True)}")
+        line_range = _format_line_range(
+            statement.get("markdown_start_line"),
+            statement.get("markdown_end_line"),
+        )
+        if line_range is not None:
+            lines.append(f"  markdown_lines: {line_range}")
+        proof_line_range = _format_line_range(
+            statement.get("proof_markdown_start_line"),
+            statement.get("proof_markdown_end_line"),
+        )
+        if proof_line_range is not None:
+            lines.append(f"  proof_markdown_lines: {proof_line_range}")
+        references = _list_of_renderable_statement_links(
+            statement.get("reference_names")
+        )
+        if references:
+            lines.append(
+                f"  references: {escape(_format_statement_links(references), quote=True)}"
+            )
+        used_by = _list_of_renderable_statement_links(statement.get("used_by_names"))
+        if used_by:
+            lines.append(
+                f"  used_by: {escape(_format_statement_links(used_by), quote=True)}"
+            )
+    lines.append("</mentioned_statements>")
+    return "\n".join(lines)
+
+
+def _render_mention_document_title(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    title = " ".join(value.split())
+    return escape(title[:MAX_MENTION_DOCUMENT_TITLE_CHARS], quote=True)
+
+
+def _format_line_range(start: object, end: object) -> str | None:
+    if isinstance(start, int) and isinstance(end, int):
+        return f"{start}-{end}"
+    if isinstance(start, int):
+        return str(start)
+    if isinstance(end, int):
+        return str(end)
+    return None
 
 
 def _render_selection_document_title(value: object) -> str | None:
@@ -227,6 +301,7 @@ def render_reading_position_context(
 ) -> str | None:
     return render_page_reading_position_context(
         current_pdf_name=current_pdf.name,
+        current_pdf_document_id=current_pdf.document_id,
         page=current_pdf.page,
     )
 
@@ -376,6 +451,7 @@ __all__ = [
     "generated_context_human_message_id",
     "is_generated_context_message",
     "render_active_selection_context",
+    "render_mentioned_statements_context",
     "render_reading_position_context",
     "sort_chat_messages_with_context",
 ]

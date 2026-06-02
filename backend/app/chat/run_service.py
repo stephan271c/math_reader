@@ -308,6 +308,9 @@ class ChatRunService:
             project_id=loaded.project_id,
             payload=payload,
             human_message_id=human_message_id,
+            human_content=payload.message
+            if isinstance(payload, ChatEditRequest)
+            else human_message.content,
             selection=selection,
             document_loader=CachedProjectDocumentLoader(
                 session=self.session,
