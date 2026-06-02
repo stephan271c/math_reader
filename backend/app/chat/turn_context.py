@@ -174,14 +174,14 @@ async def resolve_new_turn_context(
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
     thread_id = UUID(str(thread.id))
-    current_pdf = current_pdf_from_payload(payload)
+    base_current_pdf = current_pdf_from_payload(payload)
     current_page = await current_page_from_payload(
         session=session,
         project_id=project_id,
         payload=payload,
         document_loader=document_loader,
     )
-    current_pdf = current_pdf_with_page(current_pdf, current_page)
+    current_pdf = current_pdf_with_page(base_current_pdf, current_page)
     baseline = await ensure_context_baseline(
         thread=thread,
         current_pdf=current_pdf,
@@ -258,7 +258,7 @@ async def resolve_replay_turn_context(
             human_message_id=human_message_id,
         )
     )
-    current_pdf = current_pdf_for_turn(
+    base_current_pdf = current_pdf_for_turn(
         payload=payload,
         messages=existing_context_messages,
         human_message_id=human_message_id,
@@ -271,7 +271,7 @@ async def resolve_replay_turn_context(
         human_message_id=human_message_id,
         document_loader=document_loader,
     )
-    current_pdf = current_pdf_with_page(current_pdf, current_page)
+    current_pdf = current_pdf_with_page(base_current_pdf, current_page)
     baseline = await ensure_context_baseline(
         thread=thread,
         current_pdf=current_pdf,
