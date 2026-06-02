@@ -1,5 +1,15 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+import type { DocumentRead, ProjectRead } from "../src/lib/backend-api";
+import type {
+  ChatMessageRead,
+  ChatThreadRead,
+  DocumentChatAnchorRead,
+  DocumentStatementCatalogItem,
+  DocumentStatementDetailRead,
+  ExtractionPipelineConfig,
+} from "../src/lib/api-client/types.gen";
+
 const API_ORIGIN = "http://localhost:8000";
 
 const corsHeaders = {
@@ -8,34 +18,11 @@ const corsHeaders = {
   "access-control-allow-origin": "*",
 };
 
-type ProjectFixture = {
-  id: string;
-  name: string;
-};
-
-type DocumentFixture = {
-  checksum_sha256: string;
-  content_type: string;
-  created_at: string;
-  file_size: number;
-  id: string;
-  original_filename: string;
-  processing_progress: null;
-  project_ids: string[];
-  status:
-    | "failed"
-    | "indexed"
-    | "ocr_ready"
-    | "statement_failed"
-    | "statements_ready";
-  title: string;
-  updated_at: string;
-};
-
 type RequestLog = {
   editBodies: unknown[];
   retryOcrDocumentIds: string[];
   rerunBodies: unknown[];
+  resumeBodies: ExtractionPipelineConfig[];
   resumeRequests: string[];
   streamBodies: unknown[];
   uploadedFiles: string[];
@@ -63,14 +50,45 @@ declare global {
 }
 
 const now = "2026-05-31T12:00:00.000Z";
+const SETTINGS_STORAGE_KEY = "lg:chat:settings";
+
+const PROJECT_ALPHA_ID = "11111111-1111-4111-8111-111111111111";
+const PROJECT_BETA_ID = "11111111-1111-4111-8111-111111111112";
+const PROJECT_CREATED_ID = "11111111-1111-4111-8111-111111111113";
+
+const DOC_INDEXED_ID = "22222222-2222-4222-8222-222222222221";
+const DOC_SECOND_ID = "22222222-2222-4222-8222-222222222222";
+const DOC_FAILED_ID = "22222222-2222-4222-8222-222222222223";
+const DOC_STATEMENT_FAILED_ID = "22222222-2222-4222-8222-222222222224";
+const DOC_UPLOADED_ID = "22222222-2222-4222-8222-222222222225";
+
+const THREAD_FIRST_ID = "33333333-3333-4333-8333-333333333331";
+const THREAD_SECOND_ID = "33333333-3333-4333-8333-333333333332";
+const THREAD_CREATED_ID = "33333333-3333-4333-8333-333333333333";
+
+const MESSAGE_HUMAN_ID = "44444444-4444-4444-8444-444444444441";
+const MESSAGE_ASSISTANT_ID = "44444444-4444-4444-8444-444444444442";
+const MESSAGE_STREAMED_ID = "44444444-4444-4444-8444-444444444444";
+
+const ANCHOR_THEOREM_ID = "55555555-5555-4555-8555-555555555551";
+
+const EXTRACTION_SETTINGS = {
+  extractionApiKey: "frontend-extraction-key",
+  extractionBaseUrl: "https://example.test/v1",
+  extractionChunkLimit: 30000,
+  extractionModel: "openai/test-extraction",
+  extractionProvider: "openai",
+  extractionReasoningEffort: "",
+};
+
 const samplePdfBase64 =
   "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA3NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDcyIDcyMCBUZCAoU2FtcGxlIFBERiB0ZXh0IGZvciBwZW5kaW5nIHNlbGVjdGlvbikgVGogRVQKZW5kc3RyZWFtCmVuZG9iago1IDAgb2JqCjw8IC9UeXBlIC9Gb250IC9TdWJ0eXBlIC9UeXBlMSAvQmFzZUZvbnQgL0hlbHZldGljYSA+PgplbmRvYmoKeHJlZgowIDYKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMjQxIDAwMDAwIG4gCjAwMDAwMDAzNjUgMDAwMDAgbiAKdHJhaWxlcgo8PCAvUm9vdCAxIDAgUiAvU2l6ZSA2ID4+CnN0YXJ0eHJlZgo0MzUKJSVFT0YK";
 
 function documentFixture(
   id: string,
   title: string,
-  status: DocumentFixture["status"],
-): DocumentFixture {
+  status: DocumentRead["status"],
+): DocumentRead {
   return {
     checksum_sha256: `${id}-sha256`,
     content_type: "application/pdf",
@@ -79,30 +97,35 @@ function documentFixture(
     id,
     original_filename: `${title}.pdf`,
     processing_progress: null,
-    project_ids: ["project-1"],
+    project_ids: [PROJECT_ALPHA_ID],
     status,
     title,
     updated_at: now,
   };
 }
 
-function threadFixture(id: string, title: string, preview: string) {
+function threadFixture(
+  id: string,
+  title: string,
+  preview: string,
+  projectId = PROJECT_ALPHA_ID,
+): ChatThreadRead {
   return {
     created_at: now,
     id,
     preview,
-    project_id: "project-1",
+    project_id: projectId,
     title,
     updated_at: now,
   };
 }
 
-function chatAnchorFixture(documentId: string) {
+function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
   return {
     created_at: now,
     document_id: documentId,
-    id: "anchor-1",
-    message_id: "assistant-anchor",
+    id: ANCHOR_THEOREM_ID,
+    message_id: MESSAGE_ASSISTANT_ID,
     pages: [
       {
         page_index: 0,
@@ -112,7 +135,7 @@ function chatAnchorFixture(documentId: string) {
     selected_text: "Anchor theorem text",
     sentence_indices: null,
     source_offsets: null,
-    thread_id: "thread-anchor",
+    thread_id: THREAD_FIRST_ID,
     updated_at: now,
   };
 }
@@ -144,6 +167,35 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
   });
 }
 
+function errorResponse(
+  code: string,
+  message: string,
+  details: Record<string, unknown> = {},
+) {
+  return {
+    error: {
+      code,
+      details,
+      message,
+      request_id: "playwright-mock-request",
+    },
+  };
+}
+
+function hasResolvableExtractionConfig(
+  body: ExtractionPipelineConfig | null | undefined,
+): body is ExtractionPipelineConfig {
+  return Boolean(
+    body &&
+    typeof body.api_key === "string" &&
+    body.api_key.trim() &&
+    typeof body.model === "string" &&
+    body.model.trim() &&
+    typeof body.base_url === "string" &&
+    body.base_url.trim(),
+  );
+}
+
 async function fulfillNoContent(route: Route) {
   await route.fulfill({
     body: "",
@@ -155,8 +207,36 @@ async function fulfillNoContent(route: Route) {
 async function fulfillUiStream(route: Route, text: string) {
   await route.fulfill({
     body: [
-      'data: {"type":"start","messageId":"assistant-streamed","messageMetadata":{"citation_context":{"current_pdf_document_id":"doc-indexed"}}}\n\n',
-      'data: {"type":"data-rag-sources","id":"call-rag","data":{"toolCallId":"call-rag","sources":[{"sourceId":"doc-indexed:chunk:chunk_001","documentId":"doc-indexed","documentTitle":"Indexed Paper","chunkId":"chunk_001","citationId":"doc-indexed:chunk:chunk_001","title":"Indexed Paper chunk 1","pageIndices":[0],"markdownStartLine":1,"markdownEndLine":3,"line_regions":[{"page_index":0,"bbox_2d":[1,2,3,4]}],"pdf_regions":[],"snippet":"A cited passage."}]}}\n\n',
+      `data: ${JSON.stringify({
+        messageId: MESSAGE_STREAMED_ID,
+        messageMetadata: {
+          citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
+        },
+        type: "start",
+      })}\n\n`,
+      `data: ${JSON.stringify({
+        data: {
+          sources: [
+            {
+              chunkId: "chunk_001",
+              citationId: `${DOC_INDEXED_ID}:chunk:chunk_001`,
+              documentId: DOC_INDEXED_ID,
+              documentTitle: "Indexed Paper",
+              line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
+              markdownEndLine: 3,
+              markdownStartLine: 1,
+              pageIndices: [0],
+              pdf_regions: [],
+              snippet: "A cited passage.",
+              sourceId: `${DOC_INDEXED_ID}:chunk:chunk_001`,
+              title: "Indexed Paper chunk 1",
+            },
+          ],
+          toolCallId: "call-rag",
+        },
+        id: "call-rag",
+        type: "data-rag-sources",
+      })}\n\n`,
       'data: {"type":"text-start","id":"text-1"}\n\n',
       `data: ${JSON.stringify({ type: "text-delta", id: "text-1", delta: text })}\n\n`,
       'data: {"type":"text-end","id":"text-1"}\n\n',
@@ -173,31 +253,44 @@ async function fulfillUiStream(route: Route, text: string) {
 }
 
 async function setupMockApi(page: Page): Promise<RequestLog> {
-  const projects: ProjectFixture[] = [
-    { id: "project-1", name: "Alpha Project" },
-    { id: "project-2", name: "Beta Project" },
+  const projects: ProjectRead[] = [
+    { id: PROJECT_ALPHA_ID, name: "Alpha Project" },
+    { id: PROJECT_BETA_ID, name: "Beta Project" },
   ];
-  const documentsByProject: Record<string, DocumentFixture[]> = {
-    "project-1": [
-      documentFixture("doc-indexed", "Indexed Paper", "indexed"),
-      documentFixture("doc-second", "Second Indexed Paper", "indexed"),
-      documentFixture("doc-failed", "Failed OCR", "failed"),
+  const documentsByProject: Partial<Record<string, DocumentRead[]>> = {
+    [PROJECT_ALPHA_ID]: [
+      documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed"),
+      documentFixture(DOC_SECOND_ID, "Second Indexed Paper", "indexed"),
+      documentFixture(DOC_FAILED_ID, "Failed OCR", "failed"),
       documentFixture(
-        "doc-statement-failed",
+        DOC_STATEMENT_FAILED_ID,
         "Statement Failed",
         "statement_failed",
       ),
     ],
-    "project-2": [],
+    [PROJECT_BETA_ID]: [],
   };
-  const threads = [
-    threadFixture("thread-1", "First thread", "First thread preview"),
-    threadFixture("thread-2", "Second thread", "Second thread preview"),
-  ];
+  const knownDocumentIds = new Set(
+    Object.values(documentsByProject).flatMap((projectDocuments) =>
+      (projectDocuments ?? []).map((document) => document.id),
+    ),
+  );
+  const threadsByProject: Partial<Record<string, ChatThreadRead[]>> = {
+    [PROJECT_ALPHA_ID]: [
+      threadFixture(THREAD_FIRST_ID, "First thread", "First thread preview"),
+      threadFixture(THREAD_SECOND_ID, "Second thread", "Second thread preview"),
+    ],
+    [PROJECT_BETA_ID]: [],
+  };
+  const findThread = (threadId: string) =>
+    Object.values(threadsByProject)
+      .flatMap((projectThreads) => projectThreads ?? [])
+      .find((thread) => thread.id === threadId);
   const log: RequestLog = {
     editBodies: [],
     retryOcrDocumentIds: [],
     rerunBodies: [],
+    resumeBodies: [],
     resumeRequests: [],
     streamBodies: [],
     uploadedFiles: [],
@@ -221,9 +314,10 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
 
     if (path === "/api/v1/projects" && method === "POST") {
       const body = request.postDataJSON() as { name: string };
-      const project = { id: "project-created", name: body.name };
+      const project = { id: PROJECT_CREATED_ID, name: body.name };
       projects.unshift(project);
       documentsByProject[project.id] = [];
+      threadsByProject[project.id] = [];
       await fulfillJson(route, project, 201);
       return;
     }
@@ -233,7 +327,11 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       const body = request.postDataJSON() as { name: string };
       const project = projects.find((item) => item.id === projectMatch[1]);
       if (!project) {
-        await fulfillJson(route, { detail: "Not found" }, 404);
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
         return;
       }
       project.name = body.name;
@@ -245,7 +343,16 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/projects\/([^/]+)\/documents$/,
     );
     if (documentsMatch && method === "GET") {
-      await fulfillJson(route, documentsByProject[documentsMatch[1]] ?? []);
+      const documents = documentsByProject[documentsMatch[1]];
+      if (!documents) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
+      }
+      await fulfillJson(route, documents);
       return;
     }
 
@@ -253,17 +360,24 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/projects\/([^/]+)\/documents\/upload$/,
     );
     if (uploadMatch && method === "POST") {
+      const projectDocuments = documentsByProject[uploadMatch[1]];
+      if (!projectDocuments) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
+      }
       const multipart = (await request.postDataBuffer()) ?? Buffer.from("");
       const text = multipart.toString("utf8");
       const titleMatch = text.match(/name="title"\r?\n\r?\n([^\r\n]+)/);
       const fileNameMatch = text.match(/filename="([^"]+)"/);
       const title = titleMatch?.[1] ?? fileNameMatch?.[1] ?? "Uploaded PDF";
       log.uploadedFiles.push(fileNameMatch?.[1] ?? title);
-      const document = documentFixture("doc-uploaded", title, "indexed");
-      documentsByProject[uploadMatch[1]] = [
-        document,
-        ...(documentsByProject[uploadMatch[1]] ?? []),
-      ];
+      const document = documentFixture(DOC_UPLOADED_ID, title, "indexed");
+      knownDocumentIds.add(document.id);
+      documentsByProject[uploadMatch[1]] = [document, ...projectDocuments];
       await fulfillJson(route, document, 201);
       return;
     }
@@ -272,13 +386,37 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/projects\/([^/]+)\/chat\/threads$/,
     );
     if (threadsMatch && method === "GET") {
-      await fulfillJson(route, threads);
+      const projectThreads = threadsByProject[threadsMatch[1]];
+      if (!projectThreads) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
+      }
+      await fulfillJson(route, projectThreads);
       return;
     }
     if (threadsMatch && method === "POST") {
+      const projectId = threadsMatch[1];
+      const projectThreads = threadsByProject[projectId];
+      if (!projectThreads) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
+      }
       const body = request.postDataJSON() as { title: string };
-      const thread = threadFixture("thread-created", body.title, body.title);
-      threads.unshift(thread);
+      const thread = threadFixture(
+        THREAD_CREATED_ID,
+        body.title,
+        body.title,
+        projectId,
+      );
+      projectThreads.unshift(thread);
       await fulfillJson(route, thread, 201);
       return;
     }
@@ -287,12 +425,29 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/projects\/([^/]+)\/chat\/threads\/([^/]+)$/,
     );
     if (deleteThreadMatch && method === "DELETE") {
-      const index = threads.findIndex(
-        (thread) => thread.id === deleteThreadMatch[2],
-      );
-      if (index >= 0) {
-        threads.splice(index, 1);
+      const projectId = deleteThreadMatch[1];
+      const projectThreads = threadsByProject[projectId];
+      if (!projectThreads) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
       }
+      const index = projectThreads.findIndex(
+        (thread) =>
+          thread.id === deleteThreadMatch[2] && thread.project_id === projectId,
+      );
+      if (index < 0) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return;
+      }
+      projectThreads.splice(index, 1);
       await fulfillNoContent(route);
       return;
     }
@@ -301,31 +456,38 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/chat\/threads\/([^/]+)\/messages$/,
     );
     if (messagesMatch && method === "GET") {
-      await fulfillJson(route, [
+      if (!findThread(messagesMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return;
+      }
+      const messages: ChatMessageRead[] = [
         {
           content: "What does Lemma 1 say?",
           created_at: now,
-          id: "human-1",
+          id: MESSAGE_HUMAN_ID,
           metadata_json: null,
           role: "human",
           thread_id: messagesMatch[1],
           updated_at: now,
         },
         {
-          content:
-            "Existing answer cites [source:doc-indexed:statement:0] with sources.",
+          content: `Existing answer cites [source:${DOC_INDEXED_ID}:statement:0] with sources.`,
           created_at: now,
-          id: "assistant-1",
+          id: MESSAGE_ASSISTANT_ID,
           metadata_json: {
-            citation_context: { current_pdf_document_id: "doc-indexed" },
+            citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
             ui_parts: [
               {
                 data: {
                   sources: [
                     {
                       chunkId: "chunk_001",
-                      citationId: "doc-indexed:chunk:chunk_001",
-                      documentId: "doc-indexed",
+                      citationId: `${DOC_INDEXED_ID}:chunk:chunk_001`,
+                      documentId: DOC_INDEXED_ID,
                       documentTitle: "Indexed Paper",
                       line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
                       markdownEndLine: 3,
@@ -333,7 +495,7 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
                       pageIndices: [0],
                       pdf_regions: [],
                       snippet: "A cited passage.",
-                      sourceId: "doc-indexed:chunk:chunk_001",
+                      sourceId: `${DOC_INDEXED_ID}:chunk:chunk_001`,
                       title: "Indexed Paper chunk 1",
                     },
                   ],
@@ -348,7 +510,8 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
           thread_id: messagesMatch[1],
           updated_at: now,
         },
-      ]);
+      ];
+      await fulfillJson(route, messages);
       return;
     }
 
@@ -356,6 +519,14 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/chat\/threads\/([^/]+)\/runs\/stream$/,
     );
     if (runStreamMatch && method === "POST") {
+      if (!findThread(runStreamMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return;
+      }
       const body = request.postDataJSON();
       log.streamBodies.push(body);
       const message = (body as { message?: string }).message ?? "";
@@ -375,6 +546,24 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/rerun\/stream$/,
     );
     if (rerunMatch && method === "POST") {
+      if (!findThread(rerunMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return;
+      }
+      if (
+        ![MESSAGE_ASSISTANT_ID, MESSAGE_STREAMED_ID].includes(rerunMatch[2])
+      ) {
+        await fulfillJson(
+          route,
+          errorResponse("message_not_found", "Message not found."),
+          404,
+        );
+        return;
+      }
       log.rerunBodies.push(request.postDataJSON());
       await fulfillUiStream(route, "Regenerated answer");
       return;
@@ -384,6 +573,22 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/edit\/stream$/,
     );
     if (editMatch && method === "POST") {
+      if (!findThread(editMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return;
+      }
+      if (editMatch[2] !== MESSAGE_HUMAN_ID) {
+        await fulfillJson(
+          route,
+          errorResponse("message_not_found", "Message not found."),
+          404,
+        );
+        return;
+      }
       log.editBodies.push(request.postDataJSON());
       await fulfillUiStream(route, "Edited answer");
       return;
@@ -393,6 +598,14 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/documents\/([^/]+)\/ocr\/retry$/,
     );
     if (retryMatch && method === "POST") {
+      if (!knownDocumentIds.has(retryMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
       log.retryOcrDocumentIds.push(retryMatch[1]);
       await fulfillJson(
         route,
@@ -403,6 +616,14 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
 
     const pdfMatch = path.match(/^\/api\/v1\/documents\/([^/]+)\/pdf$/);
     if (pdfMatch && method === "GET") {
+      if (!knownDocumentIds.has(pdfMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
       await route.fulfill({
         body: Buffer.from(samplePdfBase64, "base64"),
         headers: {
@@ -418,9 +639,17 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/documents\/([^/]+)\/chat-anchors$/,
     );
     if (chatAnchorsMatch && method === "GET") {
+      if (!knownDocumentIds.has(chatAnchorsMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
       await fulfillJson(
         route,
-        chatAnchorsMatch[1] === "doc-indexed"
+        chatAnchorsMatch[1] === DOC_INDEXED_ID
           ? [chatAnchorFixture(chatAnchorsMatch[1])]
           : [],
       );
@@ -431,9 +660,42 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/documents\/([^/]+)\/statements\/resume$/,
     );
     if (resumeMatch && method === "POST") {
+      if (!knownDocumentIds.has(resumeMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
+      const body = request.postData()
+        ? (request.postDataJSON() as ExtractionPipelineConfig | null)
+        : null;
+      if (!hasResolvableExtractionConfig(body)) {
+        await fulfillJson(
+          route,
+          errorResponse(
+            "request_validation_failed",
+            "Request validation failed.",
+            {
+              issues: [
+                {
+                  message:
+                    "Statement extraction requires LLM extraction settings.",
+                  path: ["body"],
+                  type: "value_error",
+                },
+              ],
+            },
+          ),
+          422,
+        );
+        return;
+      }
       log.resumeRequests.push(
         `${resumeMatch[1]}?${url.searchParams.toString()}`,
       );
+      log.resumeBodies.push(body);
       await fulfillJson(
         route,
         documentFixture(resumeMatch[1], "Statement Failed", "statements_ready"),
@@ -445,7 +707,15 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/documents\/([^/]+)\/statement-catalog$/,
     );
     if (catalogMatch && method === "GET") {
-      await fulfillJson(route, [
+      if (!knownDocumentIds.has(catalogMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
+      const catalog: DocumentStatementCatalogItem[] = [
         {
           aliases: [],
           author_label: null,
@@ -456,7 +726,8 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
           statement_type: null,
           system_number: null,
         },
-      ]);
+      ];
+      await fulfillJson(route, catalog);
       return;
     }
 
@@ -464,7 +735,15 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/documents\/([^/]+)\/statements\/([^/]+)$/,
     );
     if (statementDetailMatch && method === "GET") {
-      await fulfillJson(route, {
+      if (!knownDocumentIds.has(statementDetailMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
+      const statement: DocumentStatementDetailRead = {
         aliases: [],
         author_label: null,
         document_id: statementDetailMatch[1],
@@ -482,7 +761,8 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
         statement_type: "lemma",
         system_number: null,
         used_by: [],
-      });
+      };
+      await fulfillJson(route, statement);
       return;
     }
 
@@ -510,6 +790,15 @@ async function installClipboardProbe(page: Page) {
   });
 }
 
+async function seedExtractionSettings(page: Page) {
+  await page.addInitScript(
+    ({ key, state }) => {
+      window.localStorage.setItem(key, JSON.stringify({ state, version: 3 }));
+    },
+    { key: SETTINGS_STORAGE_KEY, state: EXTRACTION_SETTINGS },
+  );
+}
+
 async function clickEmbedPdfShadowButton(page: Page, ariaLabel: string) {
   const clicked = await page.evaluate((label) => {
     const button = Array.from(document.querySelectorAll<HTMLElement>("*"))
@@ -533,6 +822,7 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   page,
 }) => {
   const log = await setupMockApi(page);
+  await seedExtractionSettings(page);
 
   await page.goto("/");
 
@@ -540,7 +830,7 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await expect(page.getByText("First thread preview")).toBeVisible();
 
   await page.getByText("First thread preview").click();
-  await expect(page).toHaveURL(/threadId=thread-1/);
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
 
   await page
@@ -552,7 +842,7 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
     page.getByRole("button", { name: "Delete thread First thread preview" }),
   ).toBeHidden();
   await expect(page.getByRole("dialog")).toBeHidden();
-  await expect(page).not.toHaveURL(/threadId=thread-1/);
+  await expect(page).not.toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
   await page.getByRole("button", { name: "Projects" }).click();
   await expect(
@@ -599,11 +889,11 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await page.keyboard.press("Escape");
   await expect(page.getByPlaceholder("Project name")).toBeHidden();
 
-  await page.getByLabel("Switch project").selectOption("project-2");
+  await page.getByLabel("Switch project").selectOption(PROJECT_BETA_ID);
   await expect(
     page.getByText("No documents are linked to this project yet."),
   ).toBeVisible();
-  await page.getByLabel("Switch project").selectOption("project-1");
+  await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
   await expect(page.getByText("Failed OCR")).toBeVisible();
 
   const indexedCard = page
@@ -657,12 +947,30 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await page.getByRole("button", { name: "Resume extraction" }).click();
   await page.getByRole("button", { name: "Restart extraction" }).click();
 
-  await expect.poll(() => log.retryOcrDocumentIds).toEqual(["doc-failed"]);
+  await expect.poll(() => log.retryOcrDocumentIds).toEqual([DOC_FAILED_ID]);
   await expect
     .poll(() => log.resumeRequests)
     .toEqual([
-      "doc-statement-failed?",
-      "doc-statement-failed?force_refresh=true",
+      `${DOC_STATEMENT_FAILED_ID}?`,
+      `${DOC_STATEMENT_FAILED_ID}?force_refresh=true`,
+    ]);
+  await expect
+    .poll(() => log.resumeBodies)
+    .toEqual([
+      {
+        api_key: EXTRACTION_SETTINGS.extractionApiKey,
+        base_url: EXTRACTION_SETTINGS.extractionBaseUrl,
+        chunk_limit: EXTRACTION_SETTINGS.extractionChunkLimit,
+        model: EXTRACTION_SETTINGS.extractionModel,
+        provider: EXTRACTION_SETTINGS.extractionProvider,
+      },
+      {
+        api_key: EXTRACTION_SETTINGS.extractionApiKey,
+        base_url: EXTRACTION_SETTINGS.extractionBaseUrl,
+        chunk_limit: EXTRACTION_SETTINGS.extractionChunkLimit,
+        model: EXTRACTION_SETTINGS.extractionModel,
+        provider: EXTRACTION_SETTINGS.extractionProvider,
+      },
     ]);
 });
 
@@ -671,7 +979,7 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
 }) => {
   const log = await setupMockApi(page);
 
-  await page.goto("/?threadId=thread-1");
+  await page.goto(`/?threadId=${THREAD_FIRST_ID}`);
 
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
   await expect(page.getByText("Existing answer cites")).toBeVisible();
@@ -696,17 +1004,18 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
   await statementCitationButton.click();
   await expect(statementCitationButton).toHaveClass(/bg-amber-500/);
   await page.waitForFunction(
-    () =>
-      window.__mathReaderLastHighlight?.documentId === "doc-indexed" &&
+    (documentId) =>
+      window.__mathReaderLastHighlight?.documentId === documentId &&
       window.__mathReaderLastHighlight.refCount > 0,
+    DOC_INDEXED_ID,
   );
 
   await page.waitForFunction(
     () => typeof window.__mathReaderSetPendingSelection === "function",
   );
-  await page.evaluate(() => {
+  await page.evaluate((documentId) => {
     window.__mathReaderSetPendingSelection?.({
-      document_id: "doc-indexed",
+      document_id: documentId,
       document_title: "Indexed Paper",
       pages: [
         {
@@ -716,7 +1025,7 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
       ],
       text: "Selected theorem text",
     });
-  });
+  }, DOC_INDEXED_ID);
   await expect(page.getByText("Pending selection")).toBeVisible();
   await expect(page.getByText("Selected theorem text")).toBeVisible();
   await page.getByRole("button", { name: "Clear" }).click();
@@ -840,7 +1149,7 @@ test("pdf chat anchors render, track viewport changes, and select their thread",
   expect(afterResize).not.toBeNull();
 
   await anchor.click();
-  await expect(page).toHaveURL(/threadId=thread-anchor/);
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
   await clickEmbedPdfShadowButton(page, "Zoom Menu");
   await clickEmbedPdfShadowButton(page, "Zoom In");

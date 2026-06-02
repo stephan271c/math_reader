@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+import type { DocumentRead, ProjectRead } from "../src/lib/backend-api";
+
 const API_ORIGIN = "http://localhost:8000";
 const WORKSPACE_STORAGE_KEY = "math-reader:workspace-state";
 
@@ -7,30 +9,6 @@ const corsHeaders = {
   "access-control-allow-headers": "content-type",
   "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
   "access-control-allow-origin": "*",
-};
-
-type ProjectFixture = {
-  id: string;
-  name: string;
-};
-
-type DocumentFixture = {
-  checksum_sha256: string;
-  content_type: string;
-  created_at: string;
-  file_size: number;
-  id: string;
-  original_filename: string;
-  processing_progress: null;
-  project_ids: string[];
-  status:
-    | "failed"
-    | "indexed"
-    | "ocr_ready"
-    | "statement_failed"
-    | "statements_ready";
-  title: string;
-  updated_at: string;
 };
 
 type RequestLog = {
@@ -71,16 +49,26 @@ declare global {
 
 const now = "2026-06-01T12:00:00.000Z";
 
-const projects: ProjectFixture[] = [
-  { id: "project-b", name: "Beta Newest Project" },
-  { id: "project-a", name: "Alpha Persisted Project" },
+const PROJECT_ALPHA_ID = "11111111-1111-4111-8111-111111111111";
+const PROJECT_BETA_ID = "11111111-1111-4111-8111-111111111112";
+const PROJECT_MISSING_ID = "11111111-1111-4111-8111-111111111199";
+
+const DOC_ALPHA_FIRST_ID = "22222222-2222-4222-8222-222222222221";
+const DOC_ALPHA_SECOND_ID = "22222222-2222-4222-8222-222222222222";
+const DOC_BETA_ONLY_ID = "22222222-2222-4222-8222-222222222223";
+const DOC_MISSING_ID = "22222222-2222-4222-8222-222222222299";
+const LOCAL_ONLY_DOCUMENT_ID = "local-temp-id";
+
+const projects: ProjectRead[] = [
+  { id: PROJECT_BETA_ID, name: "Beta Newest Project" },
+  { id: PROJECT_ALPHA_ID, name: "Alpha Persisted Project" },
 ];
 
 function documentFixture(
   id: string,
   title: string,
   projectId: string,
-): DocumentFixture {
+): DocumentRead {
   return {
     checksum_sha256: `${id}-sha256`,
     content_type: "application/pdf",
@@ -96,24 +84,34 @@ function documentFixture(
   };
 }
 
-function documentsByProject() {
+function documentsByProject(): Partial<Record<string, DocumentRead[]>> {
   return {
-    "project-a": [
-      documentFixture("doc-a-1", "Alpha First Paper", "project-a"),
-      documentFixture("doc-a-2", "Alpha Second Paper", "project-a"),
+    [PROJECT_ALPHA_ID]: [
+      documentFixture(
+        DOC_ALPHA_FIRST_ID,
+        "Alpha First Paper",
+        PROJECT_ALPHA_ID,
+      ),
+      documentFixture(
+        DOC_ALPHA_SECOND_ID,
+        "Alpha Second Paper",
+        PROJECT_ALPHA_ID,
+      ),
     ],
-    "project-b": [documentFixture("doc-b-1", "Beta Only Paper", "project-b")],
+    [PROJECT_BETA_ID]: [
+      documentFixture(DOC_BETA_ONLY_ID, "Beta Only Paper", PROJECT_BETA_ID),
+    ],
   };
 }
 
 function persistedProjectAWorkspace(): WorkspaceState {
   return {
-    activeProjectId: "project-a",
+    activeProjectId: PROJECT_ALPHA_ID,
     projects: {
-      "project-a": {
-        openDocumentIds: ["doc-a-1", "doc-a-2"],
-        activeDocumentId: "doc-a-2",
-        pageByDocumentId: { "doc-a-1": 2 },
+      [PROJECT_ALPHA_ID]: {
+        openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+        activeDocumentId: DOC_ALPHA_SECOND_ID,
+        pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
         updatedAt: now,
       },
     },
@@ -163,6 +161,17 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
   });
 }
 
+function errorResponse(code: string, message: string) {
+  return {
+    error: {
+      code,
+      details: {},
+      message,
+      request_id: "playwright-mock-request",
+    },
+  };
+}
+
 async function fulfillNoContent(route: Route) {
   await route.fulfill({
     body: "",
@@ -174,9 +183,9 @@ async function fulfillNoContent(route: Route) {
 async function setupMockApi(page: Page): Promise<RequestLog> {
   const documents = documentsByProject();
   const validDocumentIds = new Set(
-    Object.values(documents)
-      .flat()
-      .map((document) => document.id),
+    Object.values(documents).flatMap((projectDocuments) =>
+      (projectDocuments ?? []).map((document) => document.id),
+    ),
   );
   const pdfBuffer = createTwoPagePdfBuffer();
   const log: RequestLog = {
@@ -203,10 +212,16 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/projects\/([^/]+)\/documents$/,
     );
     if (documentsMatch && method === "GET") {
-      await fulfillJson(
-        route,
-        documents[documentsMatch[1] as keyof typeof documents] ?? [],
-      );
+      const projectDocuments = documents[documentsMatch[1]];
+      if (!projectDocuments) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
+      }
+      await fulfillJson(route, projectDocuments);
       return;
     }
 
@@ -214,6 +229,14 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/projects\/([^/]+)\/chat\/threads$/,
     );
     if (threadsMatch && method === "GET") {
+      if (!documents[threadsMatch[1]]) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return;
+      }
       await fulfillJson(route, []);
       return;
     }
@@ -223,7 +246,11 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       const documentId = pdfMatch[1];
       log.documentPdfRequests.push(documentId);
       if (!validDocumentIds.has(documentId)) {
-        await fulfillJson(route, { detail: "Not found" }, 404);
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
         return;
       }
       await route.fulfill({
@@ -241,11 +268,19 @@ async function setupMockApi(page: Page): Promise<RequestLog> {
       /^\/api\/v1\/documents\/([^/]+)\/chat-anchors$/,
     );
     if (chatAnchorsMatch && method === "GET") {
+      if (!validDocumentIds.has(chatAnchorsMatch[1])) {
+        await fulfillJson(
+          route,
+          errorResponse("document_not_found", "Document not found."),
+          404,
+        );
+        return;
+      }
       await fulfillJson(route, []);
       return;
     }
 
-    await fulfillJson(route, { detail: `Unhandled ${method} ${path}` }, 404);
+    await fulfillJson(route, { detail: `Unhandled ${method} ${path}` }, 500);
   });
 
   return log;
@@ -362,10 +397,10 @@ async function expectRestoredProjectAWorkspace(page: Page) {
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
-      projectId: "project-a",
-      openDocumentIds: ["doc-a-1", "doc-a-2"],
-      activeDocumentId: "doc-a-2",
-      currentPages: { "doc-a-1": 2 },
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      currentPages: { [DOC_ALPHA_FIRST_ID]: 2 },
     });
 }
 
@@ -393,12 +428,14 @@ test("root load restores persisted workspace instead of the first API project", 
   await expectRestoredProjectAWorkspace(page);
   await expect
     .poll(() =>
-      readWorkspaceState(page).then((state) => state?.projects["project-a"]),
+      readWorkspaceState(page).then(
+        (state) => state?.projects[PROJECT_ALPHA_ID],
+      ),
     )
     .toMatchObject({
-      openDocumentIds: ["doc-a-1", "doc-a-2"],
-      activeDocumentId: "doc-a-2",
-      pageByDocumentId: { "doc-a-1": 2 },
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
     });
 });
 
@@ -413,7 +450,7 @@ test("user-created workspace snapshot persists and restores on root navigation",
   await expect(
     page.getByRole("button", { name: "Rename project Beta Newest Project" }),
   ).toBeVisible();
-  await page.getByLabel("Switch project").selectOption("project-a");
+  await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
   await expect(
     page.getByRole("button", {
       name: "Rename project Alpha Persisted Project",
@@ -422,17 +459,17 @@ test("user-created workspace snapshot persists and restores on root navigation",
 
   await openDocumentFromProjects(page, "Alpha First Paper");
   await openDocumentFromProjects(page, "Alpha Second Paper");
-  await setDocumentPage(page, "doc-a-1", 2);
+  await setDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
 
   await expect
     .poll(() => readWorkspaceState(page), { timeout: 20000 })
     .toMatchObject({
-      activeProjectId: "project-a",
+      activeProjectId: PROJECT_ALPHA_ID,
       projects: {
-        "project-a": {
-          openDocumentIds: ["doc-a-1", "doc-a-2"],
-          activeDocumentId: "doc-a-2",
-          pageByDocumentId: { "doc-a-1": 2 },
+        [PROJECT_ALPHA_ID]: {
+          openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+          activeDocumentId: DOC_ALPHA_SECOND_ID,
+          pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
         },
       },
     });
@@ -442,19 +479,19 @@ test("user-created workspace snapshot persists and restores on root navigation",
   await expectRestoredProjectAWorkspace(page);
 
   await page.waitForTimeout(1100);
-  await reportDocumentPage(page, "doc-a-1", 1);
+  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 1);
   await expect
     .poll(() => readProbeState(page), { timeout: 10000 })
     .toMatchObject({
-      currentPages: { "doc-a-1": 1 },
+      currentPages: { [DOC_ALPHA_FIRST_ID]: 1 },
     });
   await expect
     .poll(() =>
       readWorkspaceState(page).then(
-        (state) => state?.projects["project-a"]?.pageByDocumentId,
+        (state) => state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId,
       ),
     )
-    .toMatchObject({ "doc-a-1": 1 });
+    .toMatchObject({ [DOC_ALPHA_FIRST_ID]: 1 });
 });
 
 test("explicit URL project and document query parameters override persistence", async ({
@@ -463,7 +500,7 @@ test("explicit URL project and document query parameters override persistence", 
   await setupMockApi(page);
   await seedWorkspaceState(page, persistedProjectAWorkspace());
 
-  await page.goto("/?projectId=project-b");
+  await page.goto(`/?projectId=${PROJECT_BETA_ID}`);
   await openProjectsView(page);
 
   await expect(
@@ -471,19 +508,21 @@ test("explicit URL project and document query parameters override persistence", 
   ).toBeVisible();
   await expect
     .poll(() => readProbeState(page))
-    .toMatchObject({ projectId: "project-b", openDocumentIds: [] });
+    .toMatchObject({ projectId: PROJECT_BETA_ID, openDocumentIds: [] });
 
   await writeWorkspaceState(page, persistedProjectAWorkspace());
   await page.goto(
-    `/?projectId=project-b&documentIds=${encodeURIComponent("doc-b-1")}`,
+    `/?projectId=${PROJECT_BETA_ID}&documentIds=${encodeURIComponent(
+      DOC_BETA_ONLY_ID,
+    )}`,
   );
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
-      projectId: "project-b",
-      openDocumentIds: ["doc-b-1"],
-      activeDocumentId: "doc-b-1",
+      projectId: PROJECT_BETA_ID,
+      openDocumentIds: [DOC_BETA_ONLY_ID],
+      activeDocumentId: DOC_BETA_ONLY_ID,
     });
 });
 
@@ -492,20 +531,24 @@ test("stale persisted project and document IDs are ignored without error toasts"
 }) => {
   await setupMockApi(page);
   await seedWorkspaceState(page, {
-    activeProjectId: "missing-project",
+    activeProjectId: PROJECT_MISSING_ID,
     projects: {
-      "missing-project": {
-        openDocumentIds: ["missing-doc"],
-        activeDocumentId: "missing-doc",
-        pageByDocumentId: { "missing-doc": 3 },
+      [PROJECT_MISSING_ID]: {
+        openDocumentIds: [DOC_MISSING_ID],
+        activeDocumentId: DOC_MISSING_ID,
+        pageByDocumentId: { [DOC_MISSING_ID]: 3 },
         updatedAt: now,
       },
-      "project-a": {
-        openDocumentIds: ["doc-a-1", "missing-doc", "doc-a-2"],
-        activeDocumentId: "missing-doc",
+      [PROJECT_ALPHA_ID]: {
+        openDocumentIds: [
+          DOC_ALPHA_FIRST_ID,
+          DOC_MISSING_ID,
+          DOC_ALPHA_SECOND_ID,
+        ],
+        activeDocumentId: DOC_MISSING_ID,
         pageByDocumentId: {
-          "doc-a-1": 2,
-          "missing-doc": 5,
+          [DOC_ALPHA_FIRST_ID]: 2,
+          [DOC_MISSING_ID]: 5,
         },
         updatedAt: now,
       },
@@ -520,46 +563,48 @@ test("stale persisted project and document IDs are ignored without error toasts"
   ).toBeVisible();
   await expect
     .poll(() => readProbeState(page))
-    .toMatchObject({ projectId: "project-b", openDocumentIds: [] });
+    .toMatchObject({ projectId: PROJECT_BETA_ID, openDocumentIds: [] });
   await expect(
     page.getByText(/Failed to open PDF|Failed to load PDF|Could not/),
   ).toHaveCount(0);
   await expect
     .poll(() => readWorkspaceState(page))
     .toMatchObject({
-      activeProjectId: "project-b",
+      activeProjectId: PROJECT_BETA_ID,
     });
   await expect
     .poll(() =>
       readWorkspaceState(page).then((state) =>
-        Boolean(state?.projects["missing-project"]),
+        Boolean(state?.projects[PROJECT_MISSING_ID]),
       ),
     )
     .toBe(false);
 
-  await page.getByLabel("Switch project").selectOption("project-a");
+  await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
-      projectId: "project-a",
-      openDocumentIds: ["doc-a-1", "doc-a-2"],
-      activeDocumentId: "doc-a-1",
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
   await expect
     .poll(() =>
-      readWorkspaceState(page).then((state) => state?.projects["project-a"]),
+      readWorkspaceState(page).then(
+        (state) => state?.projects[PROJECT_ALPHA_ID],
+      ),
     )
     .toMatchObject({
-      openDocumentIds: ["doc-a-1", "doc-a-2"],
-      activeDocumentId: "doc-a-1",
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
   await expect
     .poll(() =>
       readWorkspaceState(page).then((state) =>
-        Object.keys(state?.projects["project-a"]?.pageByDocumentId ?? {}),
+        Object.keys(state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId ?? {}),
       ),
     )
-    .not.toContain("missing-doc");
+    .not.toContain(DOC_MISSING_ID);
 });
 
 test("local-only and invalid document IDs are not restored or fetched as PDFs", async ({
@@ -567,14 +612,14 @@ test("local-only and invalid document IDs are not restored or fetched as PDFs", 
 }) => {
   const log = await setupMockApi(page);
   await seedWorkspaceState(page, {
-    activeProjectId: "project-a",
+    activeProjectId: PROJECT_ALPHA_ID,
     projects: {
-      "project-a": {
-        openDocumentIds: ["local-temp-id", "doc-a-1"],
-        activeDocumentId: "local-temp-id",
+      [PROJECT_ALPHA_ID]: {
+        openDocumentIds: [LOCAL_ONLY_DOCUMENT_ID, DOC_ALPHA_FIRST_ID],
+        activeDocumentId: LOCAL_ONLY_DOCUMENT_ID,
         pageByDocumentId: {
-          "local-temp-id": 9,
-          "doc-a-1": 2,
+          [LOCAL_ONLY_DOCUMENT_ID]: 9,
+          [DOC_ALPHA_FIRST_ID]: 2,
         },
         updatedAt: now,
       },
@@ -587,24 +632,26 @@ test("local-only and invalid document IDs are not restored or fetched as PDFs", 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
-      projectId: "project-a",
-      openDocumentIds: ["doc-a-1"],
-      activeDocumentId: "doc-a-1",
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID],
+      activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
   await expect
     .poll(() =>
-      readWorkspaceState(page).then((state) => state?.projects["project-a"]),
+      readWorkspaceState(page).then(
+        (state) => state?.projects[PROJECT_ALPHA_ID],
+      ),
     )
     .toMatchObject({
-      openDocumentIds: ["doc-a-1"],
-      activeDocumentId: "doc-a-1",
+      openDocumentIds: [DOC_ALPHA_FIRST_ID],
+      activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
   await expect
     .poll(() =>
       readWorkspaceState(page).then((state) =>
-        Object.keys(state?.projects["project-a"]?.pageByDocumentId ?? {}),
+        Object.keys(state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId ?? {}),
       ),
     )
-    .not.toContain("local-temp-id");
-  expect(log.documentPdfRequests).not.toContain("local-temp-id");
+    .not.toContain(LOCAL_ONLY_DOCUMENT_ID);
+  expect(log.documentPdfRequests).not.toContain(LOCAL_ONLY_DOCUMENT_ID);
 });
