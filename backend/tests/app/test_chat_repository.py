@@ -77,7 +77,7 @@ async def test_update_message_clears_generated_context_columns(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=uuid4(),
-            context_messages=[
+            generated_context_drafts=[
                 GeneratedContextMessageDraft(
                     event="active_selection",
                     content="<active_selection>selected text</active_selection>",
@@ -121,7 +121,7 @@ async def test_replace_context_messages_for_human_persists_generated_context_col
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=uuid4(),
-            context_messages=[
+            generated_context_drafts=[
                 GeneratedContextMessageDraft(
                     event="active_selection",
                     content="<active_selection>selected text</active_selection>",
@@ -252,7 +252,7 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=uuid4(),
-            context_messages=[
+            generated_context_drafts=[
                 GeneratedContextMessageDraft(
                     event="active_selection",
                     content="new context",

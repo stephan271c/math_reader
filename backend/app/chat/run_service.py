@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import Request
-from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
@@ -17,14 +14,11 @@ from app.chat.exceptions import (
     InvalidChatRerunError,
     ThreadNotFoundError,
 )
-from app.chat.agent.generated_context import (
-    GeneratedContextMessageDraft,
-    build_turn_agent_messages,
-)
-from app.chat.agent.prompt import build_pdf_chat_system_prompt
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
+from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.types import (
     PdfChatContext,
+    PdfTurnAgentInput,
     SelectionInput,
 )
 from app.chat.message_metadata import (
@@ -53,7 +47,7 @@ class PreparedChatRun:
     thread_id: UUID
     human_message_id: UUID
     turn_id: UUID
-    agent_input: dict[str, Any]
+    agent_input: PdfTurnAgentInput
     title_text: str
     context: PdfChatContext
     checkpoint_id: str | None = None
@@ -131,7 +125,7 @@ class ChatRunService:
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,
-            context_messages=resolved_context.context_messages,
+            generated_context_drafts=resolved_context.generated_context_drafts,
         )
         await self._commit_prepared_state()
 
@@ -139,11 +133,11 @@ class ChatRunService:
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,
-            agent_input=_build_agent_input(
+            agent_input=build_pdf_turn_agent_input(
                 human_message_id=human_message_id,
                 human_content=payload.message,
-                generated_context=resolved_context.context_messages,
-                context=resolved_context.chat_context,
+                generated_context_drafts=resolved_context.generated_context_drafts,
+                chat_context=resolved_context.chat_context,
                 is_initial_turn=is_initial_turn,
             ),
             title_text=payload.message,
@@ -183,11 +177,11 @@ class ChatRunService:
             thread_id=thread_id,
             human_message_id=replay.human_message_id,
             turn_id=replay.turn_id,
-            agent_input=_build_agent_input(
+            agent_input=build_pdf_turn_agent_input(
                 human_message_id=replay.human_message_id,
                 human_content=human_message.content,
-                generated_context=replay.resolved_context.context_messages,
-                context=replay.resolved_context.chat_context,
+                generated_context_drafts=replay.resolved_context.generated_context_drafts,
+                chat_context=replay.resolved_context.chat_context,
                 is_initial_turn=replay.is_initial_turn,
             ),
             title_text=human_message.content,
@@ -198,7 +192,7 @@ class ChatRunService:
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=(assistant_id,),
-                context_messages=replay.resolved_context.context_messages,
+                generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
         )
 
@@ -235,11 +229,11 @@ class ChatRunService:
             selection=_metadata_selection(next_metadata),
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
         )
-        agent_input = _build_agent_input(
+        agent_input = build_pdf_turn_agent_input(
             human_message_id=replay.human_message_id,
             human_content=payload.message,
-            generated_context=replay.resolved_context.context_messages,
-            context=replay.resolved_context.chat_context,
+            generated_context_drafts=replay.resolved_context.generated_context_drafts,
+            chat_context=replay.resolved_context.chat_context,
             is_initial_turn=replay.is_initial_turn,
         )
 
@@ -268,7 +262,7 @@ class ChatRunService:
                     metadata_json=next_metadata,
                     turn_id=replay.turn_id,
                 ),
-                context_messages=replay.resolved_context.context_messages,
+                generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
         )
 
@@ -342,35 +336,6 @@ async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedTh
     if thread is None:
         raise ThreadNotFoundError()
     return _LoadedThread(thread=thread, project_id=UUID(str(thread.project_id)))
-
-
-def _build_agent_input(
-    *,
-    human_message_id: UUID,
-    human_content: str,
-    generated_context: Sequence[GeneratedContextMessageDraft],
-    context: PdfChatContext,
-    is_initial_turn: bool,
-) -> dict[str, Any]:
-    # Not backward compatible with checkpoints created when the base prompt was
-    # injected by middleware instead of persisted in initial turn state.
-    if not is_initial_turn:
-        return {
-            "messages": build_turn_agent_messages(
-                human_message_id=human_message_id,
-                human_content=human_content,
-                generated_context=generated_context,
-            )
-        }
-
-    chunks = [build_pdf_chat_system_prompt(context)]
-    chunks.extend(draft.content for draft in generated_context)
-    return {
-        "messages": [
-            SystemMessage(content="\n\n".join(chunks)),
-            HumanMessage(content=human_content, id=str(human_message_id)),
-        ]
-    }
 
 
 def _require_latest_assistant_message(

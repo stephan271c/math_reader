@@ -14,6 +14,7 @@ from langchain_core.messages import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime import pdf_chat_agent_config
+from app.chat.agent.types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
@@ -42,7 +43,7 @@ class _BlockingAgent:
 
     async def astream(
         self,
-        agent_input: dict,
+        agent_input: PdfTurnAgentInput,
         *,
         config: dict,
         context: dict,
@@ -450,7 +451,7 @@ async def test_active_selection_payload_reaches_agent_context(client, app) -> No
 
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -524,7 +525,7 @@ async def test_system_message_stream_chunk_is_rejected_without_leaking_content(
     class SystemMessageAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -667,7 +668,7 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
     class FailingAfterToolStartAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -730,7 +731,7 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
     class ChunkedAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -789,7 +790,7 @@ async def test_chat_stream_persists_citation_context_for_current_pdf(
     class ChunkedAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -845,7 +846,7 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(
     class ReasoningAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -899,7 +900,7 @@ async def test_chat_restarts_reasoning_after_tool_step_finish(client, app) -> No
     class ReasoningToolAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -1013,7 +1014,7 @@ async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
     class UnknownBlockAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -1065,7 +1066,7 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     class ToolAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,
@@ -1149,7 +1150,7 @@ async def test_chat_streams_tool_error_and_persists_error_state(client, app) -> 
     class ToolAgent:
         async def astream(
             self,
-            agent_input: dict,
+            agent_input: PdfTurnAgentInput,
             *,
             config: dict,
             context: dict,

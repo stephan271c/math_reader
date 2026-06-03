@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, Required, TypedDict
 
+from langchain_core.messages import BaseMessage
+
 from app.chat.agent.model_document_status import ModelDocumentStatus
 from app.selection_debug_metrics import SelectionDebugMetrics
 
@@ -123,6 +125,10 @@ class PdfChatContext(TypedDict):
     agentProvider: NotRequired[str | None]
     agentBaseUrl: str | None
     agentReasoningEffort: NotRequired[str | None]
+
+
+class PdfTurnAgentInput(TypedDict):
+    messages: list[BaseMessage]
 
 
 class ProjectDocumentToolResult(TypedDict):

@@ -344,7 +344,7 @@ class ChatRepository:
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-        context_messages: Sequence[GeneratedContextMessageDraft],
+        generated_context_drafts: Sequence[GeneratedContextMessageDraft],
     ) -> None:
         result = await self.session.execute(
             _generated_context_messages_delete(thread_id)
@@ -352,18 +352,18 @@ class ChatRepository:
             .execution_options(synchronize_session=False)
         )
         deleted_count = result.rowcount or 0
-        for context_message in context_messages:
+        for draft in generated_context_drafts:
             self.session.add(
                 _new_generated_context_message(
                     thread_id=thread_id,
                     human_message_id=human_message_id,
-                    content=context_message.content,
-                    event=context_message.event,
-                    metadata_json=context_message.metadata_json,
+                    content=draft.content,
+                    event=draft.event,
+                    metadata_json=draft.metadata_json,
                     turn_id=turn_id,
                 )
             )
-        if deleted_count or context_messages:
+        if deleted_count or generated_context_drafts:
             await self._touch_thread(thread_id)
         await self.session.flush()
 

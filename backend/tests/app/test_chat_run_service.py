@@ -687,7 +687,7 @@ async def test_replace_context_messages_for_human_batches_context_creation(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=old_turn_id,
-            context_messages=(
+            generated_context_drafts=(
                 GeneratedContextMessageDraft(
                     event="active_selection",
                     content="old context",
@@ -718,7 +718,7 @@ async def test_replace_context_messages_for_human_batches_context_creation(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=new_turn_id,
-            context_messages=drafts,
+            generated_context_drafts=drafts,
         )
         await session.commit()
 
@@ -776,7 +776,7 @@ async def test_generated_context_rows_cascade_when_human_message_is_deleted(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=turn_id,
-            context_messages=drafts,
+            generated_context_drafts=drafts,
         )
         await session.delete(human)
         await session.commit()
@@ -1638,7 +1638,7 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
     assert prepared.replacement_plan is not None
     mention_drafts = [
         draft
-        for draft in prepared.replacement_plan.context_messages
+        for draft in prepared.replacement_plan.generated_context_drafts
         if draft.event == "mentioned_statements"
     ]
     assert len(mention_drafts) == 1
@@ -1732,7 +1732,7 @@ async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
     assert prepared.replacement_plan is not None
     assert all(
         draft.event != "mentioned_statements"
-        for draft in prepared.replacement_plan.context_messages
+        for draft in prepared.replacement_plan.generated_context_drafts
     )
     assert all(
         '<mentioned_statements document_id="' not in message.content
@@ -2236,7 +2236,7 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
     assert prepared.replacement_plan.turn_id == prepared.turn_id
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
     assert prepared.replacement_plan.update_human_message is None
-    assert prepared.replacement_plan.context_messages == ()
+    assert prepared.replacement_plan.generated_context_drafts == ()
     assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
 
     async with session_factory() as session:
@@ -2345,8 +2345,11 @@ async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfPage"] == page_context
     assert prepared.replacement_plan is not None
-    assert len(prepared.replacement_plan.context_messages) == 1
-    assert prepared.replacement_plan.context_messages[0].event == "reading_position"
+    assert len(prepared.replacement_plan.generated_context_drafts) == 1
+    assert (
+        prepared.replacement_plan.generated_context_drafts[0].event
+        == "reading_position"
+    )
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "Current visible page: 5" in prepared.agent_input["messages"][0].content
 
@@ -2405,9 +2408,10 @@ async def test_prepare_rerun_replays_projected_project_document_context(
         )
 
     assert prepared.replacement_plan is not None
-    assert len(prepared.replacement_plan.context_messages) == 1
+    assert len(prepared.replacement_plan.generated_context_drafts) == 1
     assert (
-        prepared.replacement_plan.context_messages[0].event == "project_document_added"
+        prepared.replacement_plan.generated_context_drafts[0].event
+        == "project_document_added"
     )
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<project_document_added>" in prepared.agent_input["messages"][0].content
@@ -2518,8 +2522,11 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
 
     assert preserved.context["selection"] == selection
     assert preserved.replacement_plan is not None
-    assert len(preserved.replacement_plan.context_messages) == 1
-    assert preserved.replacement_plan.context_messages[0].event == "active_selection"
+    assert len(preserved.replacement_plan.generated_context_drafts) == 1
+    assert (
+        preserved.replacement_plan.generated_context_drafts[0].event
+        == "active_selection"
+    )
     assert len(preserved.agent_input["messages"]) == 2
     assert isinstance(preserved.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" in preserved.agent_input["messages"][0].content
@@ -2548,7 +2555,7 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
 
     assert cleared.context["selection"] is None
     assert cleared.replacement_plan is not None
-    assert cleared.replacement_plan.context_messages == ()
+    assert cleared.replacement_plan.generated_context_drafts == ()
     assert len(cleared.agent_input["messages"]) == 2
     assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
     assert isinstance(cleared.agent_input["messages"][1], HumanMessage)
@@ -2717,8 +2724,11 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
         assistant_id,
     )
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
-    assert len(prepared.replacement_plan.context_messages) == 1
-    assert prepared.replacement_plan.context_messages[0].event == "reading_position"
+    assert len(prepared.replacement_plan.generated_context_drafts) == 1
+    assert (
+        prepared.replacement_plan.generated_context_drafts[0].event
+        == "reading_position"
+    )
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "Current visible page: 3" in prepared.agent_input["messages"][0].content
 
@@ -2827,8 +2837,11 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert preserved.replacement_plan.update_human_message.metadata_json == {
         "selection": selection
     }
-    assert len(preserved.replacement_plan.context_messages) == 1
-    assert preserved.replacement_plan.context_messages[0].event == "active_selection"
+    assert len(preserved.replacement_plan.generated_context_drafts) == 1
+    assert (
+        preserved.replacement_plan.generated_context_drafts[0].event
+        == "active_selection"
+    )
     assert isinstance(preserved.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" in preserved.agent_input["messages"][0].content
     async with session_factory() as session:
@@ -2865,7 +2878,7 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert cleared.replacement_plan is not None
     assert cleared.replacement_plan.update_human_message is not None
     assert cleared.replacement_plan.update_human_message.metadata_json is None
-    assert cleared.replacement_plan.context_messages == ()
+    assert cleared.replacement_plan.generated_context_drafts == ()
     assert len(cleared.agent_input["messages"]) == 2
     assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
     assert isinstance(cleared.agent_input["messages"][1], HumanMessage)

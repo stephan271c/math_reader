@@ -90,7 +90,7 @@ class ResolvedTurnContext:
     current_page: CurrentPdfPageContext | None
     baseline: PdfChatContextBaseline
     project_documents: ProjectDocumentsContext | None
-    context_messages: tuple[GeneratedContextMessageDraft, ...]
+    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...]
     chat_context: PdfChatContext
 
 
@@ -333,7 +333,7 @@ async def resolve_new_turn_context(
         document_loader=document_loader,
         human_content=payload.message,
     )
-    context_messages = build_turn_generated_context(
+    generated_context_drafts = build_turn_generated_context(
         human_message_id=human_message_id,
         selection=selection,
         current_pdf=current_pdf,
@@ -354,7 +354,7 @@ async def resolve_new_turn_context(
         current_page=current_page,
         baseline=baseline,
         project_documents=project_documents,
-        context_messages=context_messages,
+        generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
             selection=selection,
@@ -379,7 +379,7 @@ async def resolve_replay_turn_context(
     selection: SelectionInput | None,
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
-    existing_context_messages = (
+    persisted_context_messages = (
         await repository.list_generated_context_messages_for_human(
             thread_id=UUID(str(thread.id)),
             human_message_id=human_message_id,
@@ -392,7 +392,7 @@ async def resolve_replay_turn_context(
         payload=payload,
         document_loader=document_loader,
         fallback=current_pdf_from_existing_context(
-            existing_context_messages,
+            persisted_context_messages,
             human_message_id,
         ),
     )
@@ -414,10 +414,10 @@ async def resolve_replay_turn_context(
         )
     else:
         mentioned_statements = mentioned_statements_from_turn(
-            existing_context_messages,
+            persisted_context_messages,
             human_message_id,
         )
-    context_messages = build_turn_generated_context(
+    generated_context_drafts = build_turn_generated_context(
         human_message_id=human_message_id,
         selection=selection,
         current_pdf=current_pdf,
@@ -426,12 +426,12 @@ async def resolve_replay_turn_context(
             baseline=baseline,
         ),
         project_documents_added=project_documents_from_turn(
-            existing_context_messages,
+            persisted_context_messages,
             human_message_id,
             event="project_document_added",
         ),
         project_documents_changed=project_documents_from_turn(
-            existing_context_messages,
+            persisted_context_messages,
             human_message_id,
             event="project_document_changed",
         ),
@@ -443,7 +443,7 @@ async def resolve_replay_turn_context(
         current_page=current_page,
         baseline=baseline,
         project_documents=project_documents,
-        context_messages=context_messages,
+        generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
             selection=selection,

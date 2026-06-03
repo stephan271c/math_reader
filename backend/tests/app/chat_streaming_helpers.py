@@ -11,6 +11,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
+from app.chat.agent.types import PdfTurnAgentInput
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 
@@ -75,7 +76,7 @@ async def _create_chat_thread(
 class _FailingAgent:
     async def astream(
         self,
-        agent_input: dict,
+        agent_input: PdfTurnAgentInput,
         *,
         config: dict,
         context: dict,
@@ -90,7 +91,7 @@ class _FailingAgent:
 class _EmptyAgent:
     async def astream(
         self,
-        agent_input: dict,
+        agent_input: PdfTurnAgentInput,
         *,
         config: dict,
         context: dict,

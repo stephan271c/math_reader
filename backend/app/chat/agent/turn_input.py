@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from uuid import UUID
+
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+
+from app.chat.agent.generated_context import GeneratedContextMessageDraft
+from app.chat.agent.prompt import build_pdf_chat_system_prompt
+from app.chat.agent.types import PdfChatContext, PdfTurnAgentInput
+
+
+def build_pdf_turn_agent_input(
+    *,
+    human_message_id: UUID,
+    human_content: str,
+    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+    chat_context: PdfChatContext,
+    is_initial_turn: bool,
+) -> PdfTurnAgentInput:
+    agent_messages = (
+        _build_initial_turn_agent_messages(
+            human_message_id=human_message_id,
+            human_content=human_content,
+            generated_context_drafts=generated_context_drafts,
+            chat_context=chat_context,
+        )
+        if is_initial_turn
+        else build_current_turn_agent_messages_from_drafts(
+            human_message_id=human_message_id,
+            human_content=human_content,
+            generated_context_drafts=generated_context_drafts,
+        )
+    )
+    return {"messages": agent_messages}
+
+
+def build_current_turn_agent_messages_from_drafts(
+    *,
+    human_message_id: UUID,
+    human_content: str,
+    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+) -> list[BaseMessage]:
+    agent_messages: list[BaseMessage] = [
+        SystemMessage(content=draft.content) for draft in generated_context_drafts
+    ]
+    agent_messages.append(HumanMessage(content=human_content, id=str(human_message_id)))
+    return agent_messages
+
+
+def _build_initial_turn_agent_messages(
+    *,
+    human_message_id: UUID,
+    human_content: str,
+    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+    chat_context: PdfChatContext,
+) -> list[BaseMessage]:
+    # Preserve the existing initial checkpoint shape: one SystemMessage contains
+    # the base PDF prompt plus the generated context for the first human turn.
+    # This remains incompatible with older checkpoints whose base prompt was
+    # injected by middleware instead of included in initial turn state.
+    system_prompt_chunks = [build_pdf_chat_system_prompt(chat_context)]
+    system_prompt_chunks.extend(draft.content for draft in generated_context_drafts)
+    return [
+        SystemMessage(content="\n\n".join(system_prompt_chunks)),
+        HumanMessage(content=human_content, id=str(human_message_id)),
+    ]
+
+
+__all__ = [
+    "build_current_turn_agent_messages_from_drafts",
+    "build_pdf_turn_agent_input",
+]

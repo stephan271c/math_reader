@@ -23,13 +23,13 @@ from app.chat.agent.tool_call_safety import (
     build_tool_call_safety_tools,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
-from app.chat.agent.types import PdfChatContext
+from app.chat.agent.types import PdfChatContext, PdfTurnAgentInput
 
 
 class PdfChatAgent(Protocol):
     def astream(
         self,
-        input: Any,
+        input: PdfTurnAgentInput,
         *,
         config: RunnableConfig | None = None,
         context: PdfChatContext | None = None,
@@ -39,7 +39,7 @@ class PdfChatAgent(Protocol):
 
     async def ainvoke(
         self,
-        input: Any,
+        input: PdfTurnAgentInput,
         *,
         config: RunnableConfig | None = None,
         context: PdfChatContext | None = None,

@@ -9,7 +9,13 @@ from uuid import UUID, uuid4
 import pytest
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.runnables import Runnable
 from langchain.tools import tool
 from langchain_litellm import ChatLiteLLM
@@ -27,9 +33,9 @@ from app.chat.agent.chat_model import (
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.generated_context import (
     CurrentPdfContext,
-    build_turn_agent_messages,
+    GeneratedContextMessageDraft,
     build_turn_generated_context,
-    chat_messages_to_langchain_messages,
+    persisted_chat_messages_to_langchain_messages,
     render_active_selection_context,
 )
 from app.chat.agent.context_rendering import (
@@ -43,6 +49,10 @@ from app.chat.agent.page_context import (
 )
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.prompt import build_pdf_chat_system_prompt
+from app.chat.agent.turn_input import (
+    build_current_turn_agent_messages_from_drafts,
+    build_pdf_turn_agent_input,
+)
 from app.chat.agent.tool.read_file import (
     MAX_READ_FILE_LINE_CHARS,
     MAX_READ_FILE_TOTAL_CHARS,
@@ -299,10 +309,10 @@ def test_generated_context_messages_precede_human_message() -> None:
         ),
         include_reading_position=True,
     )
-    messages = build_turn_agent_messages(
+    messages = build_current_turn_agent_messages_from_drafts(
         human_message_id=human_message_id,
         human_content="Explain this",
-        generated_context=drafts,
+        generated_context_drafts=drafts,
     )
 
     assert [draft.event for draft in drafts] == ["reading_position", "active_selection"]
@@ -320,6 +330,33 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "Selected theorem text" in str(messages[1].content)
     assert isinstance(messages[2], HumanMessage)
     assert messages[2].content == "Explain this"
+
+
+def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -> None:
+    human_message_id = uuid4()
+    generated_context_drafts = (
+        GeneratedContextMessageDraft(
+            event="active_selection",
+            content="<active_selection>\nSelected theorem text\n</active_selection>",
+            metadata_json={"selection": {"text": "Selected theorem text"}},
+        ),
+    )
+
+    agent_input = build_pdf_turn_agent_input(
+        human_message_id=human_message_id,
+        human_content="Explain this",
+        generated_context_drafts=generated_context_drafts,
+        chat_context=_pdf_chat_context(project_id=str(uuid4())),
+        is_initial_turn=True,
+    )
+
+    messages = agent_input["messages"]
+    assert all(isinstance(message, BaseMessage) for message in messages)
+    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
+    assert "You are an expert assistant" in str(messages[0].content)
+    assert "<active_selection>" in str(messages[0].content)
+    assert messages[1].content == "Explain this"
+    assert messages[1].id == str(human_message_id)
 
 
 def test_active_selection_context_normalizes_and_escapes_document_title() -> None:
@@ -494,7 +531,7 @@ def test_metadata_only_context_does_not_reconstruct_before_human_message() -> No
         content="Answer",
     )
 
-    messages = chat_messages_to_langchain_messages(
+    messages = persisted_chat_messages_to_langchain_messages(
         [human_message, ai_message, context_message]
     )
 
@@ -532,7 +569,9 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
         content="Typed text",
     )
 
-    messages = chat_messages_to_langchain_messages([human_message, context_message])
+    messages = persisted_chat_messages_to_langchain_messages(
+        [human_message, context_message]
+    )
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == "<active_selection>\nText\n</active_selection>"

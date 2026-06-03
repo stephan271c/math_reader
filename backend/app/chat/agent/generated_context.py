@@ -137,19 +137,6 @@ def build_turn_generated_context(
     return tuple(drafts)
 
 
-def build_turn_agent_messages(
-    *,
-    human_message_id: UUID,
-    human_content: str,
-    generated_context: Sequence[GeneratedContextMessageDraft],
-) -> list[BaseMessage]:
-    messages: list[BaseMessage] = [
-        SystemMessage(content=draft.content) for draft in generated_context
-    ]
-    messages.append(HumanMessage(content=human_content, id=str(human_message_id)))
-    return messages
-
-
 def render_active_selection_context(selection: SelectionInput) -> str:
     lines = [
         "<active_selection>",
@@ -333,7 +320,7 @@ def sort_chat_messages_with_context(
     return ordered
 
 
-def chat_messages_to_langchain_messages(
+def persisted_chat_messages_to_langchain_messages(
     messages: Sequence["ChatMessage"],
 ) -> list[BaseMessage]:
     # Multiple SystemMessages preserve generated context placement for turns
@@ -441,15 +428,14 @@ def _clean_optional_text(value: str | None) -> str | None:
 __all__ = [
     "CurrentPdfContext",
     "GeneratedContextMessageDraft",
-    "build_turn_agent_messages",
     "build_turn_generated_context",
-    "chat_messages_to_langchain_messages",
     "context_event",
     "current_pdf_from_context_message",
     "current_pdf_page_from_context_message",
     "draft_from_context_message",
     "generated_context_human_message_id",
     "is_generated_context_message",
+    "persisted_chat_messages_to_langchain_messages",
     "render_active_selection_context",
     "render_mentioned_statements_context",
     "render_reading_position_context",

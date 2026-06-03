@@ -24,7 +24,7 @@ class ChatReplacementPlan:
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...] = ()
     update_human_message: ChatMessageUpdatePlan | None = None
-    context_messages: tuple[GeneratedContextMessageDraft, ...] = ()
+    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
 
 
 async def apply_replacement_plan(
@@ -48,7 +48,7 @@ async def apply_replacement_plan(
         thread_id=thread_id,
         human_message_id=replacement_plan.human_message_id,
         turn_id=replacement_plan.turn_id,
-        context_messages=replacement_plan.context_messages,
+        generated_context_drafts=replacement_plan.generated_context_drafts,
     )
 
     if replacement_plan.update_human_message is not None:
