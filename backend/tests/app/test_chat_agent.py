@@ -60,12 +60,12 @@ from app.chat.agent.tool.read_file import (
     read_file_impl,
 )
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
-from app.chat.agent.runtime import pdf_chat_agent_config
 from app.chat.agent.runtime_config import (
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
     PDF_CHAT_CHECKPOINT_NS,
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+    pdf_chat_agent_config,
 )
 from app.chat.agent.scope import extract_scope
 from app.chat.agent.tool.registration import build_pdf_chat_tools

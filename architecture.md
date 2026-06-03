@@ -240,7 +240,7 @@ This package powers scoped document chat.
   - `read_file`
 - `tool_call_safety.py`: middleware/tools that repair or reject invalid tool calls and stop repeated tool-call loops.
 - `checkpoint_history.py` and `checkpointer.py`: PostgreSQL-backed checkpoint access with memory fallback for SQLite/test mode.
-- `scope.py`, `types.py`, `runtime_config.py`, and `webapp.py`: context types, config helpers, scope helpers, and FastAPI bridge code.
+- `scope.py`, `types.py`, and `runtime_config.py`: context types, config helpers, and scope helpers.
 
 Every chat run receives a `PdfChatContext` containing:
 - `project_id`
@@ -370,8 +370,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │       ├── scope.py                       # scope dataclass/helpers
 │   │   │       ├── tool_call_safety.py            # tool-call repair/repetition safety
 │   │   │       ├── tools.py                       # scoped project/RAG/read tools
-│   │   │       ├── types.py                       # PdfChatContext and result types
-│   │   │       └── webapp.py                      # FastAPI bridge helpers
+│   │   │       └── types.py                       # PdfChatContext and result types
 │   │   ├── documents/
 │   │   │   ├── alignment.py                       # page-sharded selection alignment cache
 │   │   │   ├── enums.py                           # document status enum

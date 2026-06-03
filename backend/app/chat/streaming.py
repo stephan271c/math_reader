@@ -6,7 +6,8 @@ from collections.abc import AsyncIterator
 
 from fastapi import Request
 
-from app.chat.agent.runtime import get_pdf_chat_agent, pdf_chat_agent_config
+from app.chat.agent.runtime import get_pdf_chat_agent
+from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.run_service import PreparedChatRun
 from app.chat.stream_mapper import AssistantStreamState, StreamEventMapper
 from app.chat.stream_persistence import (

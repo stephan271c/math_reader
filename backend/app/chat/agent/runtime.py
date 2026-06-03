@@ -8,7 +8,6 @@ from fastapi import FastAPI, Request
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import generate_checkpointer
 from app.chat.agent.pdf_chat import PdfChatAgent, create_pdf_chat_agent
-from app.chat.agent.runtime_config import PDF_CHAT_CHECKPOINT_NS, pdf_chat_agent_config
 
 
 async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
@@ -58,10 +57,8 @@ async def get_pdf_chat_checkpoint_history(request: Request) -> PdfChatCheckpoint
 
 
 __all__ = [
-    "PDF_CHAT_CHECKPOINT_NS",
     "close_pdf_chat_agent",
     "get_pdf_chat_checkpoint_history",
     "get_pdf_chat_agent",
-    "pdf_chat_agent_config",
     "start_pdf_chat_agent",
 ]

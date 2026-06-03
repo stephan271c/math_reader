@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import inspect
 from pathlib import Path
 
@@ -69,6 +70,20 @@ def test_domain_package_roots_do_not_reexport_symbols() -> None:
         module = importlib.import_module(module_name)
         leaked_names = exported_names & vars(module).keys()
         assert leaked_names == set()
+
+
+def test_chat_agent_compatibility_shims_are_absent() -> None:
+    tool_package = importlib.import_module("app.chat.agent.tool")
+
+    assert "__all__" not in vars(tool_package)
+    assert "build_pdf_chat_tools" not in vars(tool_package)
+
+    runtime_module = importlib.import_module("app.chat.agent.runtime")
+    assert "PDF_CHAT_CHECKPOINT_NS" not in vars(runtime_module)
+    assert "pdf_chat_agent_config" not in vars(runtime_module)
+
+    deleted_webapp_module = ".".join(("app", "chat", "agent", "webapp"))
+    assert importlib.util.find_spec(deleted_webapp_module) is None
 
 
 def test_key_services_are_importable_from_concrete_modules() -> None:
