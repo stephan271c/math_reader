@@ -1825,8 +1825,10 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
         and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 1
-    assert changed_events[0].metadata_json["project_document"]["id"] == str(document_id)
-    snapshot = changed_events[0].metadata_json["project_document_snapshot"]
+    assert changed_events[0].metadata_json["project_documents"][0]["id"] == str(
+        document_id
+    )
+    snapshot = changed_events[0].metadata_json["project_document_snapshots"][0]
     assert snapshot["id"] == str(document_id)
     assert snapshot["ocr_markdown_sha256"] is not None
 
@@ -1912,21 +1914,21 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
         and message.context_event == "project_document_changed"
     ]
     assert len(added_events) == 1
-    assert added_events[0].metadata_json["project_document_snapshot"]["id"] == str(
+    assert added_events[0].metadata_json["project_document_snapshots"][0]["id"] == str(
         added_id
     )
     assert (
-        added_events[0].metadata_json["project_document_snapshot"][
+        added_events[0].metadata_json["project_document_snapshots"][0][
             "ocr_markdown_sha256"
         ]
         is None
     )
     assert len(changed_events) == 1
-    assert changed_events[0].metadata_json["project_document_snapshot"]["id"] == str(
-        added_id
-    )
+    assert changed_events[0].metadata_json["project_document_snapshots"][0][
+        "id"
+    ] == str(added_id)
     assert (
-        changed_events[0].metadata_json["project_document_snapshot"][
+        changed_events[0].metadata_json["project_document_snapshots"][0][
             "ocr_markdown_sha256"
         ]
         is not None
@@ -2004,8 +2006,8 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
         and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 2
-    first_snapshot = changed_events[0].metadata_json["project_document_snapshot"]
-    second_snapshot = changed_events[1].metadata_json["project_document_snapshot"]
+    first_snapshot = changed_events[0].metadata_json["project_document_snapshots"][0]
+    second_snapshot = changed_events[1].metadata_json["project_document_snapshots"][0]
     assert first_snapshot["id"] == str(document_id)
     assert second_snapshot["id"] == str(document_id)
     assert first_snapshot["status"] == second_snapshot["status"] == "ocr_ready"
@@ -2121,10 +2123,24 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
     assert len(prepared.agent_input["messages"]) == 2
     context_message = prepared.agent_input["messages"][0]
     assert isinstance(context_message, SystemMessage)
-    assert context_message.content.count("<project_document_added>") == 2
+    assert context_message.content.count("<project_document_added>") == 1
     contents = context_message.content
     assert str(document_id) in contents
     assert str(added_id) in contents
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    added_events = [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "project_document_added"
+    ]
+    assert len(added_events) == 1
+    assert {
+        snapshot["id"]
+        for snapshot in added_events[0].metadata_json["project_document_snapshots"]
+    } == {str(document_id), str(added_id)}
 
 
 async def test_prepare_rerun_rejects_non_latest_assistant_response(
@@ -2420,6 +2436,90 @@ async def test_prepare_rerun_replays_projected_project_document_context(
         'status="ocr_markdown_no_rag_chunks"'
         in prepared.agent_input["messages"][0].content
     )
+
+
+async def test_prepare_rerun_replays_aggregated_project_document_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id, assistant_id = await _seed_messages(
+        session_factory,
+        thread_id,
+        [
+            (ChatMessageRole.human, "question with document context"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+    )
+    document_ids = [str(uuid4()), str(uuid4())]
+
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<project_document_added>docs</project_document_added>",
+                metadata_json={
+                    "project_documents": [
+                        {
+                            "id": document_ids[0],
+                            "title": "First.pdf",
+                            "status": "uploaded",
+                        },
+                        {
+                            "id": document_ids[1],
+                            "title": "Second.pdf",
+                            "status": "uploaded",
+                        },
+                    ],
+                    "project_document_snapshots": [
+                        {
+                            "id": document_ids[0],
+                            "title": "First.pdf",
+                            "status": "uploaded",
+                            "checksum_sha256": None,
+                            "source_pdf_sha256": None,
+                            "ocr_markdown_sha256": "first-ocr",
+                            "ocr_blocks_sha256": "first-blocks",
+                        },
+                        {
+                            "id": document_ids[1],
+                            "title": "Second.pdf",
+                            "status": "uploaded",
+                            "checksum_sha256": None,
+                            "source_pdf_sha256": None,
+                            "ocr_markdown_sha256": "second-ocr",
+                            "ocr_blocks_sha256": "second-blocks",
+                        },
+                    ],
+                },
+                is_generated_context=True,
+                context_event="project_document_added",
+                context_human_message_id=human_id,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert len(prepared.replacement_plan.generated_context_drafts) == 1
+    draft = prepared.replacement_plan.generated_context_drafts[0]
+    assert draft.event == "project_document_added"
+    assert [
+        item["id"] for item in draft.metadata_json["project_documents"]
+    ] == document_ids
+    context_message = prepared.agent_input["messages"][0]
+    assert isinstance(context_message, SystemMessage)
+    assert context_message.content.count("<project_document_added>") == 1
+    assert all(document_id in context_message.content for document_id in document_ids)
 
 
 async def test_prepare_rerun_rejects_missing_checkpoint_history(

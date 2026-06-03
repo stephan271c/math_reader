@@ -43,4 +43,6 @@ class ChatMessageMetadata(TypedDict, total=False):
     current_pdf_page: CurrentPdfPageContext | None
     project_document: ProjectDocumentContextItem
     project_document_snapshot: ProjectDocumentSnapshotContext
+    project_documents: list[ProjectDocumentContextItem]
+    project_document_snapshots: list[ProjectDocumentSnapshotContext]
     mentioned_statements: list[MentionedStatementContext]

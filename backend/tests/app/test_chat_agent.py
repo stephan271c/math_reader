@@ -323,18 +323,98 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert [draft.event for draft in drafts] == ["reading_position", "active_selection"]
     assert isinstance(messages[0], SystemMessage)
     assert "<reading_position>" in str(messages[0].content)
-    assert isinstance(messages[1], SystemMessage)
-    assert "<active_selection>" in str(messages[1].content)
-    assert "Document title: Active Paper.pdf" in str(messages[1].content)
-    assert "Theorem 2" in str(messages[1].content)
-    assert "(index 2)" not in str(messages[1].content)
-    assert "references: Lemma 1" in str(messages[1].content)
-    assert "used_by: Corollary 3" in str(messages[1].content)
-    assert "references: 1" not in str(messages[1].content)
-    assert "used_by: 3" not in str(messages[1].content)
-    assert "Selected theorem text" in str(messages[1].content)
-    assert isinstance(messages[2], HumanMessage)
-    assert messages[2].content == "Explain this"
+    assert "<active_selection>" in str(messages[0].content)
+    assert "Document title: Active Paper.pdf" in str(messages[0].content)
+    assert "Theorem 2" in str(messages[0].content)
+    assert "(index 2)" not in str(messages[0].content)
+    assert "references: Lemma 1" in str(messages[0].content)
+    assert "used_by: Corollary 3" in str(messages[0].content)
+    assert "references: 1" not in str(messages[0].content)
+    assert "used_by: 3" not in str(messages[0].content)
+    assert "Selected theorem text" in str(messages[0].content)
+    assert isinstance(messages[1], HumanMessage)
+    assert messages[1].content == "Explain this"
+
+
+def test_current_turn_agent_input_omits_empty_generated_context_message() -> None:
+    human_message_id = uuid4()
+
+    messages = build_current_turn_agent_messages_from_drafts(
+        human_message_id=human_message_id,
+        human_content="Explain this",
+        generated_context_drafts=(),
+    )
+
+    assert [type(message) for message in messages] == [HumanMessage]
+    assert messages[0].content == "Explain this"
+
+
+def test_project_document_generated_context_aggregates_by_event_type() -> None:
+    human_message_id = uuid4()
+    added_ids = [str(uuid4()), str(uuid4())]
+    changed_ids = [str(uuid4()), str(uuid4())]
+
+    drafts = build_turn_generated_context(
+        human_message_id=human_message_id,
+        selection=None,
+        current_pdf=CurrentPdfContext(),
+        project_documents_added=tuple(
+            {
+                "item": {
+                    "id": document_id,
+                    "title": f"Added {index}.pdf",
+                    "status": "uploaded",
+                    "is_current": False,
+                },
+                "snapshot": {
+                    "id": document_id,
+                    "title": f"Added {index}.pdf",
+                    "status": "uploaded",
+                    "checksum_sha256": None,
+                    "source_pdf_sha256": None,
+                    "ocr_markdown_sha256": None,
+                    "ocr_blocks_sha256": None,
+                },
+            }
+            for index, document_id in enumerate(added_ids, start=1)
+        ),
+        project_documents_changed=tuple(
+            {
+                "item": {
+                    "id": document_id,
+                    "title": f"Changed {index}.pdf",
+                    "status": "uploaded",
+                    "is_current": False,
+                },
+                "snapshot": {
+                    "id": document_id,
+                    "title": f"Changed {index}.pdf",
+                    "status": "uploaded",
+                    "checksum_sha256": None,
+                    "source_pdf_sha256": None,
+                    "ocr_markdown_sha256": "ocr",
+                    "ocr_blocks_sha256": None,
+                },
+            }
+            for index, document_id in enumerate(changed_ids, start=1)
+        ),
+    )
+
+    assert [draft.event for draft in drafts] == [
+        "project_document_added",
+        "project_document_changed",
+    ]
+    assert drafts[0].content.count("<project_document_added>") == 1
+    assert all(document_id in drafts[0].content for document_id in added_ids)
+    assert drafts[1].content.count("<project_document_changed>") == 1
+    assert all(document_id in drafts[1].content for document_id in changed_ids)
+    assert [
+        item["id"] for item in drafts[0].metadata_json["project_documents"]
+    ] == added_ids
+    assert [
+        snapshot["id"]
+        for snapshot in drafts[1].metadata_json["project_document_snapshots"]
+    ] == changed_ids
 
 
 def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -> None:
@@ -580,6 +660,57 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == "<active_selection>\nText\n</active_selection>"
+    assert messages[1].content == "Typed text"
+
+
+def test_projected_generated_context_reconstructs_as_one_system_message() -> None:
+    thread_id = uuid4()
+    human_message_id = uuid4()
+    reading_position = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content="<reading_position>\nPage 2\n</reading_position>",
+        metadata_json={
+            "reading_position": {
+                "current_pdf_name": "paper.pdf",
+                "document_id": "doc-1",
+            }
+        },
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=human_message_id,
+    )
+    active_selection = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content="<active_selection>\nText\n</active_selection>",
+        metadata_json={
+            "selection": {
+                "document_id": "doc-1",
+                "pages": [{"page_index": 0, "rects": []}],
+                "text": "Text",
+            }
+        },
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=human_message_id,
+    )
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        content="Typed text",
+    )
+
+    messages = persisted_chat_messages_to_langchain_messages(
+        [human_message, active_selection, reading_position]
+    )
+
+    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
+    assert "<reading_position>" in messages[0].content
+    assert "<active_selection>" in messages[0].content
     assert messages[1].content == "Typed text"
 
 

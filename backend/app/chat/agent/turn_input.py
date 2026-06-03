@@ -42,11 +42,19 @@ def build_current_turn_agent_messages_from_drafts(
     human_content: str,
     generated_context_drafts: Sequence[GeneratedContextMessageDraft],
 ) -> list[BaseMessage]:
-    agent_messages: list[BaseMessage] = [
-        SystemMessage(content=draft.content) for draft in generated_context_drafts
-    ]
+    agent_messages: list[BaseMessage] = []
+    generated_context = join_generated_context_drafts(generated_context_drafts)
+    if generated_context is not None:
+        agent_messages.append(SystemMessage(content=generated_context))
     agent_messages.append(HumanMessage(content=human_content, id=str(human_message_id)))
     return agent_messages
+
+
+def join_generated_context_drafts(
+    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+) -> str | None:
+    content = "\n\n".join(draft.content for draft in generated_context_drafts)
+    return content or None
 
 
 def _build_initial_turn_agent_messages(
@@ -61,7 +69,9 @@ def _build_initial_turn_agent_messages(
     # This remains incompatible with older checkpoints whose base prompt was
     # injected by middleware instead of included in initial turn state.
     system_prompt_chunks = [build_pdf_chat_system_prompt(chat_context)]
-    system_prompt_chunks.extend(draft.content for draft in generated_context_drafts)
+    generated_context = join_generated_context_drafts(generated_context_drafts)
+    if generated_context is not None:
+        system_prompt_chunks.append(generated_context)
     return [
         SystemMessage(content="\n\n".join(system_prompt_chunks)),
         HumanMessage(content=human_content, id=str(human_message_id)),
@@ -71,4 +81,5 @@ def _build_initial_turn_agent_messages(
 __all__ = [
     "build_current_turn_agent_messages_from_drafts",
     "build_pdf_turn_agent_input",
+    "join_generated_context_drafts",
 ]

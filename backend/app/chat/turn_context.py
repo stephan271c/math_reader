@@ -18,7 +18,11 @@ from app.chat.generated_context import (
     GeneratedContextMessageDraft,
     build_turn_generated_context,
 )
-from app.chat.generated_context_records import GeneratedContextRecord
+from app.chat.generated_context_records import (
+    GeneratedContextRecord,
+    current_pdf_record_from_context_message,
+    generated_context_human_message_id,
+)
 from app.chat.project_document_context import (
     build_project_documents_context,
     project_document_snapshot_context,
@@ -335,7 +339,6 @@ async def resolve_new_turn_context(
         human_content=payload.message,
     )
     generated_context_drafts = build_turn_generated_context(
-        human_message_id=human_message_id,
         selection=selection,
         current_pdf=current_pdf,
         include_reading_position=should_add_new_reading_position(
@@ -419,7 +422,6 @@ async def resolve_replay_turn_context(
             human_message_id,
         )
     generated_context_drafts = build_turn_generated_context(
-        human_message_id=human_message_id,
         selection=selection,
         current_pdf=current_pdf,
         include_reading_position=should_preserve_or_add_replay_reading_position(
@@ -687,11 +689,11 @@ def current_pdf_from_existing_context(
     messages: Sequence[ChatMessage],
     human_message_id: UUID,
 ) -> CurrentPdfContext | None:
+    human_message_id_text = str(human_message_id)
     for message in messages:
-        record = GeneratedContextRecord.from_message(message)
-        if record is None or record.human_message_id != human_message_id:
+        if generated_context_human_message_id(message) != human_message_id_text:
             continue
-        current_pdf = record.current_pdf()
+        current_pdf = current_pdf_record_from_context_message(message)
         if current_pdf is not None:
             return CurrentPdfContext(
                 name=current_pdf.name,

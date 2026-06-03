@@ -152,9 +152,7 @@ def project_documents_from_turn(
             continue
         if record.human_message_id != human_message_id:
             continue
-        event_payload = record.project_document_event()
-        if event_payload is not None:
-            events.append(event_payload)
+        events.extend(record.project_document_events())
     return tuple(events)
 
 
@@ -189,8 +187,7 @@ def _latest_project_document_snapshots(
             continue
         if record.human_message_id == exclude_human_id:
             continue
-        snapshot = record.project_document_snapshot()
-        if snapshot is not None:
+        for snapshot in record.project_document_snapshots():
             snapshots[snapshot["id"]] = snapshot
     return snapshots
 

@@ -19,9 +19,11 @@ from app.chat.generated_context import (
     GeneratedContextMessageDraft,
 )
 from app.chat.context_types import CurrentPdfPageContext
-from app.chat.generated_context_records import GeneratedContextRecord
+from app.chat.generated_context_records import (
+    current_pdf_record_from_context_message,
+    generated_context_record_sort_key,
+)
 from app.chat.persisted_generated_context import (
-    persisted_generated_context_sort_key,
     sort_persisted_chat_messages_with_generated_context,
 )
 
@@ -241,7 +243,7 @@ class ChatRepository:
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         )
         for message in result.all():
-            current_pdf = _generated_context_record(message).current_pdf()
+            current_pdf = current_pdf_record_from_context_message(message)
             if current_pdf is not None:
                 return CurrentPdfContext(
                     name=current_pdf.name,
@@ -378,14 +380,7 @@ class ChatRepository:
 
 
 def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
-    return persisted_generated_context_sort_key(message)
-
-
-def _generated_context_record(message: ChatMessage) -> GeneratedContextRecord:
-    record = GeneratedContextRecord.from_message(message)
-    if record is None:
-        raise ValueError("Expected a generated context message.")
-    return record
+    return generated_context_record_sort_key(message)
 
 
 def _visible_message_filters(thread_id: UUID) -> tuple[object, object]:

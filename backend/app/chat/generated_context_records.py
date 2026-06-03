@@ -27,6 +27,14 @@ ContextEvent = Literal[
     "mentioned_statements",
 ]
 
+CONTEXT_EVENT_ORDER: dict[str, int] = {
+    "project_document_added": 0,
+    "project_document_changed": 1,
+    "reading_position": 2,
+    "mentioned_statements": 3,
+    "active_selection": 4,
+}
+
 _CONTEXT_IDENTITY_KEYS = frozenset(
     ("generated_context", "context_event", "human_message_id")
 )
@@ -128,27 +136,107 @@ class GeneratedContextRecord:
         return result
 
     def project_document_event(self) -> ProjectDocumentContextEvent | None:
+        events = self.project_document_events()
+        return events[0] if events else None
+
+    def project_document_events(self) -> tuple[ProjectDocumentContextEvent, ...]:
         if self.event not in {
             "project_document_added",
             "project_document_changed",
         }:
-            return None
+            return ()
+
+        raw_items = self.payload.get("project_documents")
+        if isinstance(raw_items, list):
+            raw_snapshots = self.payload.get("project_document_snapshots")
+            if not isinstance(raw_snapshots, list):
+                return ()
+            events: list[ProjectDocumentContextEvent] = []
+            for raw_item, raw_snapshot in zip(raw_items, raw_snapshots, strict=False):
+                snapshot = coerce_project_document_snapshot_metadata(raw_snapshot)
+                item = _coerce_project_document_context_item(
+                    raw_item,
+                    snapshot=snapshot,
+                )
+                if item is None or snapshot is None:
+                    continue
+                events.append(
+                    {
+                        "item": cast(ProjectDocumentContextItem, item),
+                        "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
+                    }
+                )
+            return tuple(events)
+
         snapshot = self.project_document_snapshot()
         item = _coerce_project_document_context_item(
             self.payload.get("project_document"),
             snapshot=snapshot,
         )
         if item is None or snapshot is None:
-            return None
-        return {
-            "item": cast(ProjectDocumentContextItem, item),
-            "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
-        }
+            return ()
+        return (
+            {
+                "item": cast(ProjectDocumentContextItem, item),
+                "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
+            },
+        )
 
     def project_document_snapshot(self) -> dict[str, Any] | None:
+        snapshots = self.project_document_snapshots()
+        return snapshots[0] if snapshots else None
+
+    def project_document_snapshots(self) -> tuple[dict[str, Any], ...]:
+        raw_snapshots = self.payload.get("project_document_snapshots")
+        if isinstance(raw_snapshots, list):
+            snapshots = [
+                snapshot
+                for raw_snapshot in raw_snapshots
+                if (snapshot := coerce_project_document_snapshot_metadata(raw_snapshot))
+                is not None
+            ]
+            return tuple(snapshots)
+
+        snapshot = self._legacy_project_document_snapshot()
+        return (snapshot,) if snapshot is not None else ()
+
+    def _legacy_project_document_snapshot(self) -> dict[str, Any] | None:
         return coerce_project_document_snapshot_metadata(
             self.payload.get("project_document_snapshot")
         )
+
+
+def generated_context_human_message_id(message: "ChatMessage") -> str | None:
+    record = GeneratedContextRecord.from_message(message)
+    return record.human_message_id_str() if record is not None else None
+
+
+def is_generated_context_message(message: "ChatMessage") -> bool:
+    return GeneratedContextRecord.from_message(message) is not None
+
+
+def context_event(message: "ChatMessage") -> str | None:
+    record = GeneratedContextRecord.from_message(message)
+    return record.event if record is not None else None
+
+
+def current_pdf_record_from_context_message(
+    message: "ChatMessage",
+) -> CurrentPdfRecordContext | None:
+    record = GeneratedContextRecord.from_message(message)
+    return record.current_pdf() if record is not None else None
+
+
+def current_pdf_page_from_context_message(
+    message: "ChatMessage",
+) -> CurrentPdfPageContext | None:
+    record = GeneratedContextRecord.from_message(message)
+    return record.current_pdf_page() if record is not None else None
+
+
+def generated_context_record_sort_key(message: "ChatMessage") -> tuple[int, str]:
+    event = context_event(message)
+    return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
 
 
 def _message_metadata(message: "ChatMessage") -> dict[str, Any]:

@@ -86,30 +86,42 @@ def render_reading_position_context(
 
 
 def render_project_document_added_context(item: ProjectDocumentContextItem) -> str:
-    return "\n".join(
-        [
-            "<project_document_added>",
-            (
-                f'title="{_xml_attr(item["title"])}" '
-                f'document_id="{_xml_attr(item["id"])}" '
-                f'status="{_xml_attr(_model_status_for_context_item(item))}"'
-            ),
-            "</project_document_added>",
-        ]
-    )
+    return render_project_documents_added_context([item])
+
+
+def render_project_documents_added_context(
+    items: Sequence[ProjectDocumentContextItem],
+) -> str:
+    lines = [
+        "<project_document_added>",
+        "Documents added since this chat context baseline:",
+    ]
+    lines.extend(_render_project_document_event_item(item) for item in items)
+    lines.append("</project_document_added>")
+    return "\n".join(lines)
 
 
 def render_project_document_changed_context(item: ProjectDocumentContextItem) -> str:
-    return "\n".join(
-        [
-            "<project_document_changed>",
-            (
-                f'title="{_xml_attr(item["title"])}" '
-                f'document_id="{_xml_attr(item["id"])}" '
-                f'status="{_xml_attr(_model_status_for_context_item(item))}"'
-            ),
-            "</project_document_changed>",
-        ]
+    return render_project_documents_changed_context([item])
+
+
+def render_project_documents_changed_context(
+    items: Sequence[ProjectDocumentContextItem],
+) -> str:
+    lines = [
+        "<project_document_changed>",
+        "Documents changed since this chat context baseline:",
+    ]
+    lines.extend(_render_project_document_event_item(item) for item in items)
+    lines.append("</project_document_changed>")
+    return "\n".join(lines)
+
+
+def _render_project_document_event_item(item: ProjectDocumentContextItem) -> str:
+    return (
+        f'- title="{_xml_attr(item["title"])}" '
+        f'document_id="{_xml_attr(item["id"])}" '
+        f'status="{_xml_attr(_model_status_for_context_item(item))}"'
     )
 
 
