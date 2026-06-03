@@ -12,7 +12,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ThreadNotFoundError
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
-from app.chat.run_service import (
+from app.chat.runs.service import (
     ChatRunService,
     require_thread,
 )
@@ -25,8 +25,8 @@ from app.chat.schemas import (
     ChatThreadRead,
     ChatThreadUpdate,
 )
-from app.chat.stream_controller import prepare_locked_stream_response
-from app.chat.turn_locks import get_thread_turn_lock_manager
+from app.chat.streaming.controller import prepare_locked_stream_response
+from app.chat.runs.turn_locks import get_thread_turn_lock_manager
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 

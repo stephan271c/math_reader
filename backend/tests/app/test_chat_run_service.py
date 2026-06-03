@@ -11,10 +11,10 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.chat.run_service as chat_run_service_module
-import app.chat.turn_context as chat_turn_context_module
-from app.chat.generated_context import (
-    CurrentPdfContext,
+import app.chat.runs.service as chat_run_service_module
+import app.chat.runs.turn_context as chat_turn_context_module
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated import (
     GeneratedContextMessageDraft,
     build_turn_generated_context,
 )
@@ -27,7 +27,7 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.run_service import ChatRunService
+from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
@@ -702,7 +702,6 @@ async def test_replace_context_messages_for_human_batches_context_creation(
         raise AssertionError("context replacement should not call create_message")
 
     drafts = build_turn_generated_context(
-        human_message_id=human_id,
         selection=selection,
         current_pdf=CurrentPdfContext(
             name="paper.pdf",
@@ -753,7 +752,6 @@ async def test_generated_context_rows_cascade_when_human_message_is_deleted(
     human_id = uuid4()
     turn_id = uuid4()
     drafts = build_turn_generated_context(
-        human_message_id=human_id,
         selection={
             "document_id": str(uuid4()),
             "text": "selected text",

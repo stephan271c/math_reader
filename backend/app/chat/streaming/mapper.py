@@ -6,12 +6,12 @@ from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.chat.langchain_stream_adapter import (
+from app.chat.streaming.langchain_adapter import (
     _content_parts_from_message_stream_part,
     _messages_from_update,
     _stream_part,
 )
-from app.chat.stream_persistence import (
+from app.chat.streaming.persistence import (
     PersistedUiParts,
     _persisted_data_part,
     _rag_sources_chunk,
@@ -22,7 +22,7 @@ from app.chat.stream_persistence import (
     _tool_output_result,
     _tool_step_title,
 )
-from app.chat.stream_protocol import (
+from app.chat.streaming.protocol import (
     FinishStepChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,

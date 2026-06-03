@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from app.chat.context_types import CurrentPdfPageContext
-from app.chat.project_document_context_types import (
+from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentSnapshotContext,
 )
-from app.chat.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInput
 from app.statement_index.types import MentionedStatementContext
 
 

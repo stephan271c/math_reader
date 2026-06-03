@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from app.chat.context_types import PdfChatContext
-from app.chat.context_rendering import (
+from app.chat.context.types import PdfChatContext
+from app.chat.context.rendering import (
     render_initial_reading_position_context,
     render_project_documents_context,
 )

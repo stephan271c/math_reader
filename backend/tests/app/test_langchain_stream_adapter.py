@@ -9,7 +9,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from app.chat.langchain_stream_adapter import (
+from app.chat.streaming.langchain_adapter import (
     AGENT_RUNTIME_STEP_METADATA_KEY,
     _content_parts_from_message_stream_part,
     _messages_from_update,

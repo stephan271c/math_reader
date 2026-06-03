@@ -12,7 +12,7 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
-from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 
 def _ui_chunks(body: str) -> list[dict | str]:

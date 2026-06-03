@@ -5,11 +5,11 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from app.chat.message_metadata_types import PersistedUiPart
-from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
-from app.chat.stream_mapper import AssistantStreamState, StreamEventMapper
-from app.chat.stream_persistence import PersistedUiParts
-from app.chat.stream_protocol import encode_ui_sse_chunk
+from app.chat.context.message_metadata_types import PersistedUiPart
+from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
+from app.chat.streaming.persistence import PersistedUiParts
+from app.chat.streaming.protocol import encode_ui_sse_chunk
 
 from chat_streaming_helpers import _chunk_types, _ui_chunks
 

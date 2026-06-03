@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from app.chat.stream_protocol import (
+from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataSourcesChunk,
     PublicCitationSource,

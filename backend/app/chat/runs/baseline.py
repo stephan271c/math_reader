@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from typing import cast
+
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.project_documents import (
+    build_project_documents_context,
+    project_document_snapshot_context,
+)
+from app.chat.context.selection_types import SelectionInput
+from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
+from app.chat.models import ChatThread
+from app.chat.runs.document_loader import ProjectDocumentLoader
+
+MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
+
+
+async def ensure_context_baseline(
+    *,
+    thread: ChatThread,
+    current_pdf: CurrentPdfContext,
+    current_page: CurrentPdfPageContext | None,
+    document_loader: ProjectDocumentLoader,
+) -> PdfChatContextBaseline:
+    metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
+    existing = metadata.get("context_baseline")
+    if isinstance(existing, dict):
+        return cast(PdfChatContextBaseline, existing)
+
+    documents = await document_loader.list()
+    baseline: PdfChatContextBaseline = {
+        "projectDocuments": build_project_documents_context(
+            documents=documents,
+            current_document_id=current_pdf.document_id,
+        ),
+        "projectDocumentSnapshots": [
+            project_document_snapshot_context(document) for document in documents
+        ],
+        "initialCurrentPdfName": current_pdf.name,
+        "initialCurrentPdfDocumentId": current_pdf.document_id,
+        "initialCurrentPdfPage": current_page,
+    }
+    thread.metadata_json = {**metadata, "context_baseline": baseline}
+    await document_loader.session.flush()
+    return baseline
+
+
+def selection_with_trusted_document_title(
+    selection: SelectionInput | None,
+    baseline: PdfChatContextBaseline,
+) -> SelectionInput | None:
+    if selection is None:
+        return None
+    document_title = _trusted_selection_document_title(
+        selection,
+        baseline,
+    ) or _normalize_selection_document_title(selection.get("document_title"))
+    enriched = dict(selection)
+    if document_title is None:
+        enriched.pop("document_title", None)
+    else:
+        enriched["document_title"] = document_title
+    return cast(SelectionInput, enriched)
+
+
+def _normalize_selection_document_title(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    title = " ".join(value.split())
+    if not title:
+        return None
+    return title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS]
+
+
+def _trusted_selection_document_title(
+    selection: SelectionInput,
+    baseline: PdfChatContextBaseline,
+) -> str | None:
+    snapshots = baseline.get("projectDocumentSnapshots")
+    if not isinstance(snapshots, list):
+        return None
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            continue
+        if snapshot.get("id") == selection["document_id"]:
+            return _normalize_selection_document_title(snapshot.get("title"))
+    return None

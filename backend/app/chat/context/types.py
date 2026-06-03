@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import NotRequired, TypedDict
 
-from app.chat.project_document_context_types import (
+from app.chat.context.project_document_context_types import (
     ProjectDocumentSnapshotContext,
     ProjectDocumentsContext,
 )
-from app.chat.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInput
 
 
 class CurrentPdfPageContext(TypedDict):

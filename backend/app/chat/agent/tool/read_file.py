@@ -7,7 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.scope import ChatScope
 from app.chat.agent.tool.types import ReadFileResult
-from app.chat.read_file_limits import DEFAULT_READ_FILE_LIMIT, MAX_READ_FILE_LIMIT
+from app.chat.context.read_file_limits import (
+    DEFAULT_READ_FILE_LIMIT,
+    MAX_READ_FILE_LIMIT,
+)
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 

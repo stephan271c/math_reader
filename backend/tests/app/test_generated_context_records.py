@@ -3,8 +3,8 @@ from __future__ import annotations
 from uuid import uuid4
 
 from app.chat.enums import ChatMessageRole
-from app.chat.generated_context import draft_from_persisted_context_message
-from app.chat.generated_context_records import (
+from app.chat.context.generated import draft_from_persisted_context_message
+from app.chat.context.generated_records import (
     GeneratedContextRecord,
     context_event,
     current_pdf_page_from_context_message,

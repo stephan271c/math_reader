@@ -17,10 +17,10 @@ from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError
-from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.turn_locks import ThreadTurnLockManager
+from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.documents.models import DocumentChatAnchor
 
 from chat_streaming_helpers import (

@@ -32,21 +32,21 @@ from app.chat.agent.chat_model import (
     create_chat_model,
 )
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.generated_context import (
-    CurrentPdfContext,
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated import (
     GeneratedContextMessageDraft,
     build_turn_generated_context,
 )
-from app.chat.context_rendering import (
+from app.chat.context.rendering import (
     render_active_selection_context,
     render_project_documents_context,
 )
-from app.chat.persisted_generated_context import (
+from app.chat.context.persisted_generated import (
     persisted_chat_messages_to_langchain_messages,
 )
-from app.chat.project_document_context import build_project_documents_context
-from app.chat.context_types import PdfChatContext
-from app.chat.model_document_status import model_document_status
+from app.chat.context.project_documents import build_project_documents_context
+from app.chat.context.types import PdfChatContext
+from app.chat.context.model_document_status import model_document_status
 from app.chat.agent.page_context import (
     markdown_line_number_for_char_offset,
     page_markdown_window_from_alignment,
@@ -80,7 +80,7 @@ from app.chat.agent.tool.scope import (
     resolve_statement_search_document_id,
 )
 from app.chat.agent.tool.statement_search import statement_search_impl
-from app.chat.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInput
 from app.chat.agent.zai_chat_model import ZaiChatModel, messages_to_zai_payload
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -297,7 +297,6 @@ def test_generated_context_messages_precede_human_message() -> None:
     }
 
     drafts = build_turn_generated_context(
-        human_message_id=human_message_id,
         selection=selection,
         current_pdf=CurrentPdfContext(
             name="Active Paper.pdf",
@@ -350,12 +349,10 @@ def test_current_turn_agent_input_omits_empty_generated_context_message() -> Non
 
 
 def test_project_document_generated_context_aggregates_by_event_type() -> None:
-    human_message_id = uuid4()
     added_ids = [str(uuid4()), str(uuid4())]
     changed_ids = [str(uuid4()), str(uuid4())]
 
     drafts = build_turn_generated_context(
-        human_message_id=human_message_id,
         selection=None,
         current_pdf=CurrentPdfContext(),
         project_documents_added=tuple(
@@ -465,10 +462,7 @@ def test_active_selection_context_normalizes_and_escapes_document_title() -> Non
 
 
 def test_generated_context_omits_reading_position_when_not_changed() -> None:
-    human_message_id = uuid4()
-
     drafts = build_turn_generated_context(
-        human_message_id=human_message_id,
         selection=None,
         current_pdf=CurrentPdfContext(
             name="Active Paper.pdf",

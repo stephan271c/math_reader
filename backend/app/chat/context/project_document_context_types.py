@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypedDict
 
-from app.chat.model_document_status import ModelDocumentStatus
+from app.chat.context.model_document_status import ModelDocumentStatus
 
 
 @dataclass(slots=True)

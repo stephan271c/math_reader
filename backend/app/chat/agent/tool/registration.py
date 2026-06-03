@@ -7,7 +7,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.read_file_limits import DEFAULT_READ_FILE_LIMIT
+from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
 from app.chat.agent.tool.read_file import read_file_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.scope import (
@@ -24,7 +24,7 @@ from app.chat.agent.tool.types import (
     ReadFileResult,
     RetrievalSourceArtifact,
 )
-from app.chat.context_types import PdfChatContext
+from app.chat.context.types import PdfChatContext
 from app.db.session import get_session_factory
 from app.statement_index.types import StatementSearchSourceArtifact
 

@@ -4,16 +4,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from app.chat.context_types import CurrentPdfPageContext
-from app.chat.message_metadata_types import ChatMessageMetadata
-from app.chat.model_document_status import model_document_status
-from app.chat.project_document_context_types import (
+from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.model_document_status import model_document_status
+from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
     ProjectDocumentSnapshotContext,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInput
 from app.projects.repository import coerce_project_document_snapshot_metadata
 
 if TYPE_CHECKING:

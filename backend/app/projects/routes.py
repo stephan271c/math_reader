@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.chat.turn_locks import ThreadTurnLock, get_thread_turn_lock_manager
+from app.chat.runs.turn_locks import ThreadTurnLock, get_thread_turn_lock_manager
 from app.core.config import get_settings
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repository import DocumentsRepository

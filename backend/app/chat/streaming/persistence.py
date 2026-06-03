@@ -7,16 +7,16 @@ from uuid import UUID
 
 from langchain_core.messages import ToolMessage
 
-from app.chat.message_metadata_types import (
+from app.chat.context.message_metadata_types import (
     ChatMessageMetadata,
     PersistedToolPart,
     PersistedUiPart,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.langchain_stream_adapter import _content_to_text
-from app.chat.replacement import ChatReplacementPlan, apply_replacement_plan
+from app.chat.streaming.langchain_adapter import _content_to_text
+from app.chat.runs.replacement import ChatReplacementPlan, apply_replacement_plan
 from app.chat.repository import ChatRepository
-from app.chat.stream_protocol import (
+from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataStatementSearchSourceChunk,
     ToolInputAvailableChunk,

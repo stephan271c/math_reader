@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from app.chat.enums import ChatMessageRole
-from app.chat.generated_context_records import (
+from app.chat.context.generated_records import (
     GeneratedContextRecord,
     generated_context_record_sort_key,
     is_generated_context_message,

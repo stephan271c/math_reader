@@ -4,13 +4,13 @@ import logging
 from typing import Any, cast
 from uuid import UUID
 
-from app.chat.message_metadata_types import ChatMessageMetadata
+from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.models import ChatMessage
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
-from app.chat.selection_types import SelectionInput
+from app.chat.context.selection_types import SelectionInput
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
-logger = logging.getLogger("app.chat.run_service")
+logger = logging.getLogger("app.chat.runs.service")
 
 
 def message_metadata_from_selection(

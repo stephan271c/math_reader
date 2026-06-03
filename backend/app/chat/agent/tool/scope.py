@@ -6,9 +6,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.scope import ChatScope
-from app.chat.context_types import PdfChatContext
-from app.chat.model_document_status import model_document_status
-from app.chat.project_document_context_types import DocumentSummary
+from app.chat.context.types import PdfChatContext
+from app.chat.context.model_document_status import model_document_status
+from app.chat.context.project_document_context_types import DocumentSummary
 from app.documents.models import Document
 from app.projects.repository import ProjectsRepository
 

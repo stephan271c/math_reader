@@ -14,16 +14,16 @@ from app.chat.models import (
     ChatThread,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.generated_context import (
-    CurrentPdfContext,
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated import (
     GeneratedContextMessageDraft,
 )
-from app.chat.context_types import CurrentPdfPageContext
-from app.chat.generated_context_records import (
+from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.generated_records import (
     current_pdf_record_from_context_message,
     generated_context_record_sort_key,
 )
-from app.chat.persisted_generated_context import (
+from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
 )
 

@@ -4,33 +4,26 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from app.chat.context_types import CurrentPdfPageContext
-from app.chat.context_rendering import (
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.rendering import (
     render_active_selection_context,
     render_mentioned_statements_context,
     render_project_documents_added_context,
     render_project_documents_changed_context,
     render_reading_position_context as render_page_reading_position_context,
 )
-from app.chat.generated_context_records import (
+from app.chat.context.generated_records import (
     CONTEXT_EVENT_ORDER,
     ContextEvent,
     GeneratedContextRecord,
 )
-from app.chat.message_metadata_types import ChatMessageMetadata
-from app.chat.project_document_context_types import ProjectDocumentContextEvent
-from app.chat.selection_types import SelectionInput
+from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
+from app.chat.context.selection_types import SelectionInput
 from app.statement_index.types import MentionedStatementContext
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
-
-
-@dataclass(frozen=True, slots=True)
-class CurrentPdfContext:
-    name: str | None = None
-    document_id: str | None = None
-    page: CurrentPdfPageContext | None = None
 
 
 @dataclass(frozen=True, slots=True)

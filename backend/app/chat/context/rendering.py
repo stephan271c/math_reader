@@ -4,14 +4,14 @@ from collections.abc import Sequence
 from html import escape
 from typing import Any, cast
 
-from app.chat.context_types import CurrentPdfPageContext
-from app.chat.model_document_status import model_document_status
-from app.chat.project_document_context_types import (
+from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.model_document_status import model_document_status
+from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
-from app.chat.read_file_limits import MAX_READ_FILE_LIMIT
-from app.chat.selection_types import SelectionInput, SelectionPageInput
+from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
+from app.chat.context.selection_types import SelectionInput, SelectionPageInput
 from app.statement_index.types import MentionedStatementContext
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255

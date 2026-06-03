@@ -7,9 +7,9 @@ from uuid import UUID
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
-from app.chat.run_service import PreparedChatRun
-from app.chat.streaming import stream_chat_response, stream_headers
-from app.chat.turn_locks import get_thread_turn_lock_manager
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming.response import stream_chat_response, stream_headers
+from app.chat.runs.turn_locks import get_thread_turn_lock_manager
 
 
 async def prepare_locked_stream_response(

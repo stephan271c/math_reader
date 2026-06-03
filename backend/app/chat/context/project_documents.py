@@ -6,10 +6,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.context_types import PdfChatContextBaseline
-from app.chat.generated_context_records import GeneratedContextRecord
-from app.chat.model_document_status import model_document_status
-from app.chat.project_document_context_types import (
+from app.chat.context.types import PdfChatContextBaseline
+from app.chat.context.generated_records import GeneratedContextRecord
+from app.chat.context.model_document_status import model_document_status
+from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
     ProjectDocumentSnapshotContext,
@@ -26,7 +26,7 @@ MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
 
 
-class ProjectDocumentLoader(Protocol):
+class _ProjectDocumentLoader(Protocol):
     session: AsyncSession
 
     async def list(self) -> list[ProjectDocumentSnapshot]: ...
@@ -37,7 +37,7 @@ def build_project_documents_context(
     documents: list[ProjectDocumentSnapshot],
     current_document_id: str | None,
 ) -> ProjectDocumentsContext:
-    from app.chat.context_rendering import render_project_documents_context
+    from app.chat.context.rendering import render_project_documents_context
 
     items = [
         build_project_document_context_item(
@@ -97,7 +97,7 @@ async def project_documents_added(
     baseline: PdfChatContextBaseline,
     messages: Sequence[ChatMessage],
     human_message_id: UUID,
-    document_loader: ProjectDocumentLoader,
+    document_loader: _ProjectDocumentLoader,
 ) -> tuple[ProjectDocumentContextEvent, ...]:
     known_snapshots = _latest_project_document_snapshots(
         baseline=baseline,
@@ -118,7 +118,7 @@ async def project_documents_changed(
     baseline: PdfChatContextBaseline,
     messages: Sequence[ChatMessage],
     human_message_id: UUID,
-    document_loader: ProjectDocumentLoader,
+    document_loader: _ProjectDocumentLoader,
 ) -> tuple[ProjectDocumentContextEvent, ...]:
     known_snapshots = _latest_project_document_snapshots(
         baseline=baseline,

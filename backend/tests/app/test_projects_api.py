@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
-from app.chat.turn_locks import ThreadTurnLockManager
+from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,

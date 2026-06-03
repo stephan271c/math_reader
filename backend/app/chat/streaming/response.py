@@ -8,14 +8,14 @@ from fastapi import Request
 
 from app.chat.agent.runtime import get_pdf_chat_agent
 from app.chat.agent.runtime_config import pdf_chat_agent_config
-from app.chat.run_service import PreparedChatRun
-from app.chat.stream_mapper import AssistantStreamState, StreamEventMapper
-from app.chat.stream_persistence import (
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
+from app.chat.streaming.persistence import (
     citation_context_from_chat_context,
     persist_assistant_message,
     stream_message_metadata,
 )
-from app.chat.stream_protocol import (
+from app.chat.streaming.protocol import (
     ErrorChunk,
     FinishChunk,
     MessageMetadataChunk,
@@ -24,7 +24,7 @@ from app.chat.stream_protocol import (
     encode_ui_done,
     encode_ui_sse_chunk,
 )
-from app.chat.turn_locks import ThreadTurnLock
+from app.chat.runs.turn_locks import ThreadTurnLock
 
 __all__ = [
     "stream_chat_response",

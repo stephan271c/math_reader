@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 
-from app.chat.model_document_status import ModelDocumentStatus
+from app.chat.context.model_document_status import ModelDocumentStatus
 from app.region_geometry import AppLineRegion, AppPdfRegion
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,

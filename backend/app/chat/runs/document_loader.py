@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+
+
+class ProjectDocumentLoader(Protocol):
+    session: AsyncSession
+
+    async def list(self) -> list[ProjectDocumentSnapshot]: ...
+
+
+@dataclass(slots=True)
+class CachedProjectDocumentLoader:
+    session: AsyncSession
+    project_id: UUID
+    _documents: list[ProjectDocumentSnapshot] | None = None
+
+    async def list(self) -> list[ProjectDocumentSnapshot]:
+        if self._documents is None:
+            self._documents = await ProjectsRepository(
+                self.session
+            ).list_document_snapshots(self.project_id)
+        return self._documents

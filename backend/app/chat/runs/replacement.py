@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.chat.generated_context import GeneratedContextMessageDraft
-from app.chat.message_metadata_types import ChatMessageMetadata
+from app.chat.context.generated import GeneratedContextMessageDraft
+from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 
