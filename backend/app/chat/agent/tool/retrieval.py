@@ -10,10 +10,9 @@ from app.chat.agent.tool.artifacts import (
     retrieval_model_result,
     retrieval_source_artifact,
 )
-from app.chat.agent.types import (
+from app.chat.agent.tool.types import (
     RetrievalModelResult,
     RetrievalSourceArtifact,
-    StatementContextResult,
 )
 from app.documents.models import Document
 from app.projects.repository import ProjectsRepository
@@ -21,6 +20,7 @@ from app.rag.retrieval import RetrievalResult, RetrievalService
 from app.statement_index.context import statement_context
 from app.statement_index.schemas import StatementCatalogRecord
 from app.statement_index.service import StatementIndexService
+from app.statement_index.types import StatementContextResult
 
 
 async def retrieve_project_context_impl(

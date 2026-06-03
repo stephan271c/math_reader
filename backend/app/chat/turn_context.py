@@ -7,35 +7,36 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.chat.context_types import (
+    CurrentPdfPageContext,
+    PdfChatContext,
+    PdfChatContextBaseline,
+)
 from app.chat.exceptions import ChatCurrentPageInvalidError
-from app.chat.agent.context_rendering import build_project_documents_context
-from app.chat.agent.generated_context import (
+from app.chat.generated_context import (
     CurrentPdfContext,
     GeneratedContextMessageDraft,
     build_turn_generated_context,
 )
 from app.chat.generated_context_records import GeneratedContextRecord
-from app.chat.agent.page_context import (
-    current_page_context_key,
-    resolve_current_page_context,
-)
-from app.chat.agent.types import (
-    CurrentPdfPageContext,
-    MentionedStatementContext,
-    PdfChatContext,
-    PdfChatContextBaseline,
-    ProjectDocumentsContext,
-    SelectionInput,
-)
-from app.chat.agent.project_document_context import (
+from app.chat.project_document_context import (
+    build_project_documents_context,
+    project_document_snapshot_context,
     project_documents_added,
     project_documents_changed,
     project_documents_from_turn,
 )
+from app.chat.agent.page_context import (
+    current_page_context_key,
+    resolve_current_page_context,
+)
 from app.chat.models import ChatMessage, ChatThread
+from app.chat.project_document_context_types import ProjectDocumentsContext
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.selection_types import SelectionInput
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 from app.statement_index.mentions import resolve_mentioned_statement_context
+from app.statement_index.types import MentionedStatementContext
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 
@@ -475,7 +476,7 @@ async def ensure_context_baseline(
             current_document_id=current_pdf.document_id,
         ),
         "projectDocumentSnapshots": [
-            cast(dict[str, Any], document.as_metadata()) for document in documents
+            project_document_snapshot_context(document) for document in documents
         ],
         "initialCurrentPdfName": current_pdf.name,
         "initialCurrentPdfDocumentId": current_pdf.document_id,

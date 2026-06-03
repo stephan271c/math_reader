@@ -6,12 +6,11 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.scope import ChatScope
-from app.chat.agent.types import ReadFileResult
+from app.chat.agent.tool.types import ReadFileResult
+from app.chat.read_file_limits import DEFAULT_READ_FILE_LIMIT, MAX_READ_FILE_LIMIT
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 
-DEFAULT_READ_FILE_LIMIT = 200
-MAX_READ_FILE_LIMIT = 2000
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
 

@@ -6,8 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.chat.agent.types import SelectionInput
 from app.chat.enums import ChatMessageRole
+from app.chat.selection_types import SelectionInput
 from app.core.schemas import ORMModel
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 

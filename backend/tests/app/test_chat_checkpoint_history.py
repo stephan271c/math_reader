@@ -13,7 +13,7 @@ from app.chat.agent.runtime_config import (
     CHAT_TURN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.agent.types import PdfChatContext
+from app.chat.context_types import PdfChatContext
 
 
 def _chat_context() -> PdfChatContext:

@@ -5,9 +5,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.model_document_status import model_document_status
 from app.chat.agent.scope import ChatScope
-from app.chat.agent.types import DocumentSummary, PdfChatContext
+from app.chat.context_types import PdfChatContext
+from app.chat.model_document_status import model_document_status
+from app.chat.project_document_context_types import DocumentSummary
 from app.documents.models import Document
 from app.projects.repository import ProjectsRepository
 
@@ -57,7 +58,7 @@ async def list_project_documents_impl(
     ]
 
 
-def _resolve_retrieval_document_id(
+def resolve_retrieval_document_id(
     context: PdfChatContext | None,
     scope: RetrievalScope | None,
     document_id: str | None,
@@ -70,7 +71,7 @@ def _resolve_retrieval_document_id(
     )
 
 
-def _resolve_statement_search_document_id(
+def resolve_statement_search_document_id(
     context: PdfChatContext | None,
     document_id: str | None,
 ) -> str:
@@ -117,7 +118,7 @@ def _resolve_scoped_document_id(
     raise ValueError(f"{tool_name} scope must be project, current_pdf, or document.")
 
 
-def _resolve_read_file_document_id(
+def resolve_read_file_document_id(
     context: PdfChatContext | None,
     document_id: str | None,
 ) -> str:

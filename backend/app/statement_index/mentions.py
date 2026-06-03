@@ -7,7 +7,6 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.agent.types import MentionedStatementContext
 from app.statement_index.context import statement_display_name
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
@@ -18,6 +17,7 @@ from app.statement_index.service import (
     _normalize_statement_label_candidates,
     _normalize_statement_type_with_typos,
 )
+from app.statement_index.types import MentionedStatementContext
 
 MAX_MENTIONED_STATEMENTS = 5
 _MENTION_RE = re.compile(

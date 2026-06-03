@@ -7,7 +7,7 @@ from uuid import UUID
 
 from langchain_core.messages import ToolMessage
 
-from app.chat.agent.types import (
+from app.chat.message_metadata_types import (
     ChatMessageMetadata,
     PersistedToolPart,
     PersistedUiPart,

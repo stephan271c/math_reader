@@ -14,14 +14,16 @@ from app.chat.models import (
     ChatThread,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.agent.generated_context import (
-    CONTEXT_EVENT_ORDER,
+from app.chat.generated_context import (
     CurrentPdfContext,
     GeneratedContextMessageDraft,
-    sort_chat_messages_with_context,
 )
-from app.chat.agent.types import CurrentPdfPageContext
+from app.chat.context_types import CurrentPdfPageContext
 from app.chat.generated_context_records import GeneratedContextRecord
+from app.chat.persisted_generated_context import (
+    persisted_generated_context_sort_key,
+    sort_persisted_chat_messages_with_generated_context,
+)
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # Chat ordering is intentionally timestamp-based for this local single-user app.
@@ -88,7 +90,7 @@ class ChatRepository:
             .where(ChatMessage.thread_id == thread_id)
             .order_by(ChatMessage.created_at.asc())
         )
-        return sort_chat_messages_with_context(list(result.all()))
+        return sort_persisted_chat_messages_with_generated_context(list(result.all()))
 
     async def get_message(
         self, thread_id: UUID, message_id: UUID
@@ -376,8 +378,7 @@ class ChatRepository:
 
 
 def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
-    event = _generated_context_record(message).event
-    return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
+    return persisted_generated_context_sort_key(message)
 
 
 def _generated_context_record(message: ChatMessage) -> GeneratedContextRecord:

@@ -12,7 +12,7 @@ from langchain_litellm import ChatLiteLLM
 from litellm import LITELLM_CHAT_PROVIDERS
 
 from app.chat.agent.zai_chat_model import ZaiChatModel
-from app.chat.agent.types import PdfChatContext
+from app.chat.context_types import PdfChatContext
 from app.core.config import Settings, get_settings
 
 

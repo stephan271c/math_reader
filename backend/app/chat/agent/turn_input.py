@@ -5,9 +5,10 @@ from uuid import UUID
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from app.chat.agent.generated_context import GeneratedContextMessageDraft
+from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.prompt import build_pdf_chat_system_prompt
-from app.chat.agent.types import PdfChatContext, PdfTurnAgentInput
+from app.chat.context_types import PdfChatContext
+from app.chat.generated_context import GeneratedContextMessageDraft
 
 
 def build_pdf_turn_agent_input(

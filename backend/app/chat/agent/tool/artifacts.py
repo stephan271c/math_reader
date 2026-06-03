@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.chat.agent.types import (
+from app.chat.agent.tool.types import (
     RetrievalArtifactSource,
     RetrievalModelResult,
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
-    StatementContextResult,
 )
 from app.rag.retrieval import RetrievalResult
+from app.statement_index.types import StatementContextResult
 
 RETRIEVAL_SNIPPET_MAX_CHARS = 320
 

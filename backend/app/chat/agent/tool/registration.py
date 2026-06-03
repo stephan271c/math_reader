@@ -7,25 +7,26 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.tool.read_file import DEFAULT_READ_FILE_LIMIT, read_file_impl
+from app.chat.read_file_limits import DEFAULT_READ_FILE_LIMIT
+from app.chat.agent.tool.read_file import read_file_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.scope import (
     RetrievalScope,
-    _resolve_read_file_document_id,
-    _resolve_retrieval_document_id,
-    _resolve_statement_search_document_id,
     context_to_scope,
     list_project_documents_impl,
+    resolve_read_file_document_id,
+    resolve_retrieval_document_id,
+    resolve_statement_search_document_id,
 )
 from app.chat.agent.tool.statement_search import statement_search_impl
-from app.chat.agent.types import (
-    PdfChatContext,
+from app.chat.agent.tool.types import (
     ProjectDocumentToolResult,
     ReadFileResult,
     RetrievalSourceArtifact,
-    StatementSearchSourceArtifact,
 )
+from app.chat.context_types import PdfChatContext
 from app.db.session import get_session_factory
+from app.statement_index.types import StatementSearchSourceArtifact
 
 
 def build_pdf_chat_tools(
@@ -70,7 +71,7 @@ def build_pdf_chat_tools(
         markdown, prose, or explanations in the query.
         """
         context = runtime.context
-        resolved_document_id = _resolve_retrieval_document_id(
+        resolved_document_id = resolve_retrieval_document_id(
             context, scope, document_id
         )
         chat_scope = context_to_scope(context)
@@ -99,7 +100,7 @@ def build_pdf_chat_tools(
         null when no matching statement name exists.
         """
         context = runtime.context
-        resolved_document_id = _resolve_statement_search_document_id(
+        resolved_document_id = resolve_statement_search_document_id(
             context, document_id
         )
         chat_scope = context_to_scope(context)
@@ -124,7 +125,7 @@ def build_pdf_chat_tools(
     ) -> ReadFileResult:
         """Read OCR markdown lines for a project PDF using 1-indexed pagination."""
         context = runtime.context
-        resolved_document_id = _resolve_read_file_document_id(context, document_id)
+        resolved_document_id = resolve_read_file_document_id(context, document_id)
         chat_scope = context_to_scope(context)
         return await read_file_impl(
             session_factory=session_factory_provider(),

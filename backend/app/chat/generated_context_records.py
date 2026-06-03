@@ -4,16 +4,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from app.chat.agent.model_document_status import model_document_status
-from app.chat.agent.types import (
-    ChatMessageMetadata,
-    CurrentPdfPageContext,
+from app.chat.context_types import CurrentPdfPageContext
+from app.chat.message_metadata_types import ChatMessageMetadata
+from app.chat.model_document_status import model_document_status
+from app.chat.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
     ProjectDocumentSnapshotContext,
-    SelectionInput,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.selection_types import SelectionInput
+from app.projects.repository import coerce_project_document_snapshot_metadata
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
@@ -145,7 +146,7 @@ class GeneratedContextRecord:
         }
 
     def project_document_snapshot(self) -> dict[str, Any] | None:
-        return _coerce_project_document_snapshot(
+        return coerce_project_document_snapshot_metadata(
             self.payload.get("project_document_snapshot")
         )
 
@@ -173,26 +174,6 @@ def _parse_uuid(value: object) -> UUID | None:
         return UUID(str(value))
     except (TypeError, ValueError):
         return None
-
-
-def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
-    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
-        return None
-    snapshot: dict[str, Any] = {"id": value["id"]}
-    for key in ("title", "status"):
-        candidate = value.get(key)
-        if isinstance(candidate, str):
-            snapshot[key] = candidate
-    for key in (
-        "checksum_sha256",
-        "source_pdf_sha256",
-        "ocr_markdown_sha256",
-        "ocr_blocks_sha256",
-    ):
-        candidate = value.get(key)
-        if isinstance(candidate, str) or candidate is None:
-            snapshot[key] = candidate
-    return snapshot
 
 
 def _coerce_project_document_context_item(

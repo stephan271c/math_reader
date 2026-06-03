@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+from typing import Any, Literal, NotRequired, TypedDict
+
+from app.chat.context_types import CurrentPdfPageContext
+from app.chat.project_document_context_types import (
+    ProjectDocumentContextItem,
+    ProjectDocumentSnapshotContext,
+)
+from app.chat.selection_types import SelectionInput
+from app.statement_index.types import MentionedStatementContext
+
+
+class PersistedStepStartPart(TypedDict):
+    type: Literal["step-start"]
+
+
+class PersistedToolPart(TypedDict):
+    type: str
+    toolCallId: str
+    state: Literal["input-available", "output-available", "output-error"]
+    input: dict[str, Any]
+    title: str
+    output: NotRequired[Any]
+    errorText: NotRequired[str]
+
+
+class PersistedDataPart(TypedDict):
+    type: str
+    id: NotRequired[str]
+    data: Any
+
+
+type PersistedUiPart = PersistedStepStartPart | PersistedToolPart | PersistedDataPart
+
+
+class ChatMessageMetadata(TypedDict, total=False):
+    selection: SelectionInput | None
+    ui_parts: list[PersistedUiPart]
+    empty_response: bool
+    citation_context: dict[str, str | None]
+    reading_position: dict[str, Any]
+    current_pdf_page: CurrentPdfPageContext | None
+    project_document: ProjectDocumentContextItem
+    project_document_snapshot: ProjectDocumentSnapshotContext
+    mentioned_statements: list[MentionedStatementContext]

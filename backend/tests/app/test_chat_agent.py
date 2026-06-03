@@ -32,18 +32,21 @@ from app.chat.agent.chat_model import (
     create_chat_model,
 )
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.generated_context import (
+from app.chat.generated_context import (
     CurrentPdfContext,
     GeneratedContextMessageDraft,
     build_turn_generated_context,
-    persisted_chat_messages_to_langchain_messages,
-    render_active_selection_context,
 )
-from app.chat.agent.context_rendering import (
-    build_project_documents_context,
+from app.chat.context_rendering import (
+    render_active_selection_context,
     render_project_documents_context,
 )
-from app.chat.agent.model_document_status import model_document_status
+from app.chat.persisted_generated_context import (
+    persisted_chat_messages_to_langchain_messages,
+)
+from app.chat.project_document_context import build_project_documents_context
+from app.chat.context_types import PdfChatContext
+from app.chat.model_document_status import model_document_status
 from app.chat.agent.page_context import (
     markdown_line_number_for_char_offset,
     page_markdown_window_from_alignment,
@@ -67,16 +70,17 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.agent.scope import extract_scope
+from app.chat.agent.scope import ChatScope
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.tool.scope import (
-    _resolve_read_file_document_id,
-    _resolve_retrieval_document_id,
-    _resolve_statement_search_document_id,
+    context_to_scope,
     list_project_documents_impl,
+    resolve_read_file_document_id,
+    resolve_retrieval_document_id,
+    resolve_statement_search_document_id,
 )
 from app.chat.agent.tool.statement_search import statement_search_impl
-from app.chat.agent.types import PdfChatContext, SelectionInput
+from app.chat.selection_types import SelectionInput
 from app.chat.agent.zai_chat_model import ZaiChatModel, messages_to_zai_payload
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -118,6 +122,10 @@ def _pdf_chat_context(
         "agentProvider": agent_provider,
         "agentBaseUrl": agent_base_url,
     }
+
+
+def _chat_scope(project_id: str) -> ChatScope:
+    return ChatScope(project_id=UUID(project_id))
 
 
 async def _seed_ready_document(
@@ -179,13 +187,9 @@ async def _seed_ready_document(
         await session.commit()
 
 
-def test_extract_scope_reads_project_id() -> None:
-    scope = extract_scope(
-        {
-            "configurable": {
-                "project_id": "9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-            }
-        }
+def test_context_to_scope_reads_project_id() -> None:
+    scope = context_to_scope(
+        _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
     )
 
     assert str(scope.project_id) == "9db6430f-139d-4c7d-a5ea-1659c16fe3d4"
@@ -866,16 +870,16 @@ def test_resolve_retrieval_document_id_handles_project_and_document_scope() -> N
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
     )
 
-    assert _resolve_retrieval_document_id(context, None, None) is None
+    assert resolve_retrieval_document_id(context, None, None) is None
     assert (
-        _resolve_retrieval_document_id(
+        resolve_retrieval_document_id(
             context, None, " e0a5a4a8-6f71-48c8-b91d-33ac8d004733 "
         )
         == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
     )
-    assert _resolve_retrieval_document_id(context, "project", None) is None
+    assert resolve_retrieval_document_id(context, "project", None) is None
     assert (
-        _resolve_retrieval_document_id(
+        resolve_retrieval_document_id(
             context, "document", "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
         )
         == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
@@ -889,7 +893,7 @@ def test_resolve_retrieval_document_id_handles_current_pdf_scope() -> None:
     )
 
     assert (
-        _resolve_retrieval_document_id(context, "current_pdf", None)
+        resolve_retrieval_document_id(context, "current_pdf", None)
         == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
     )
 
@@ -901,11 +905,11 @@ def test_resolve_statement_search_document_id_defaults_to_current_pdf() -> None:
     )
 
     assert (
-        _resolve_statement_search_document_id(context, None)
+        resolve_statement_search_document_id(context, None)
         == "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
     )
     assert (
-        _resolve_statement_search_document_id(
+        resolve_statement_search_document_id(
             context,
             " f425c6d4-84a6-4fd8-a8e0-a3bb08d1e1a0 ",
         )
@@ -940,14 +944,14 @@ def test_resolve_retrieval_document_id_rejects_invalid_scope_combinations(
     )
 
     with pytest.raises(ValueError, match=message):
-        _resolve_retrieval_document_id(context, scope, document_id)  # type: ignore[arg-type]
+        resolve_retrieval_document_id(context, scope, document_id)  # type: ignore[arg-type]
 
 
 def test_resolve_statement_search_document_id_requires_document_without_current_pdf() -> (
     None
 ):
     with pytest.raises(ValueError, match="Provide document_id explicitly"):
-        _resolve_statement_search_document_id(
+        resolve_statement_search_document_id(
             _pdf_chat_context(
                 project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             ),
@@ -957,7 +961,7 @@ def test_resolve_statement_search_document_id_requires_document_without_current_
 
 def test_read_file_requires_document_id_without_current_pdf() -> None:
     with pytest.raises(ValueError, match="Provide document_id explicitly"):
-        _resolve_read_file_document_id(
+        resolve_read_file_document_id(
             _pdf_chat_context(
                 project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             ),
@@ -1733,13 +1737,7 @@ async def test_list_project_documents_returns_project_documents(
 
     documents = await list_project_documents_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
     )
     documents_by_id = {document.id: document for document in documents}
 
@@ -1902,13 +1900,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         )
         await session.commit()
 
-    scope = extract_scope(
-        {
-            "configurable": {
-                "project_id": project["id"],
-            }
-        }
-    )
+    scope = _chat_scope(project["id"])
 
     project_results, project_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
@@ -2080,7 +2072,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
 
     results, artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
-        scope=extract_scope({"configurable": {"project_id": project["id"]}}),
+        scope=_chat_scope(project["id"]),
         query="lemma",
         limit=1,
     )
@@ -2214,12 +2206,12 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         )
         await session.commit()
 
-    scope = extract_scope({"configurable": {"project_id": project["id"]}})
+    scope = _chat_scope(project["id"])
     context = _pdf_chat_context(
         project_id=project["id"],
         current_pdf_document_id=current_document["id"],
     )
-    current_document_id = _resolve_statement_search_document_id(context, None)
+    current_document_id = resolve_statement_search_document_id(context, None)
     current_results = await statement_search_impl(
         session_factory=session_factory,
         scope=scope,
@@ -2329,13 +2321,7 @@ async def test_read_file_reads_default_window(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=document["id"],
     )
 
@@ -2379,13 +2365,7 @@ async def test_read_file_allows_project_document(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=second_document["id"],
     )
 
@@ -2417,13 +2397,7 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=document["id"],
         offset=3,
         limit=1,
@@ -2462,13 +2436,7 @@ async def test_read_file_reports_line_limit_truncation(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=document["id"],
         limit=2,
     )
@@ -2502,13 +2470,7 @@ async def test_read_file_reports_total_char_truncation(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=document["id"],
         limit=30,
     )
@@ -2544,13 +2506,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=document["id"],
         limit=2,
     )
@@ -2585,13 +2541,7 @@ async def test_read_file_clamps_limit(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=extract_scope(
-            {
-                "configurable": {
-                    "project_id": project["id"],
-                }
-            }
-        ),
+        scope=_chat_scope(project["id"]),
         document_id=document["id"],
         limit=9999,
     )
@@ -2625,13 +2575,7 @@ async def test_read_file_rejects_unlinked_document(
     with pytest.raises(ValueError, match="not linked to the configured project"):
         await read_file_impl(
             session_factory=session_factory,
-            scope=extract_scope(
-                {
-                    "configurable": {
-                        "project_id": second_project["id"],
-                    }
-                }
-            ),
+            scope=_chat_scope(second_project["id"]),
             document_id=document["id"],
         )
 
@@ -2652,13 +2596,7 @@ async def test_read_file_rejects_document_without_ocr(
     with pytest.raises(ValueError, match="OCR markdown"):
         await read_file_impl(
             session_factory=session_factory,
-            scope=extract_scope(
-                {
-                    "configurable": {
-                        "project_id": project["id"],
-                    }
-                }
-            ),
+            scope=_chat_scope(project["id"]),
             document_id=document["id"],
         )
 
@@ -2682,13 +2620,7 @@ async def test_read_file_rejects_offset_beyond_document(
     with pytest.raises(ValueError, match="2 lines total"):
         await read_file_impl(
             session_factory=session_factory,
-            scope=extract_scope(
-                {
-                    "configurable": {
-                        "project_id": project["id"],
-                    }
-                }
-            ),
+            scope=_chat_scope(project["id"]),
             document_id=document["id"],
             offset=3,
         )

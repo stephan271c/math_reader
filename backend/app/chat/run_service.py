@@ -16,11 +16,8 @@ from app.chat.exceptions import (
 )
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
-from app.chat.agent.types import (
-    PdfChatContext,
-    PdfTurnAgentInput,
-    SelectionInput,
-)
+from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.context_types import PdfChatContext
 from app.chat.message_metadata import (
     edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
@@ -34,6 +31,7 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.replacement import ChatMessageUpdatePlan, ChatReplacementPlan
 from app.chat.repository import ChatRepository
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.selection_types import SelectionInput
 from app.chat.turn_context import (
     CachedProjectDocumentLoader,
     ResolvedTurnContext,

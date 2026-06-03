@@ -1,0 +1,9 @@
+from __future__ import annotations
+
+from typing import TypedDict
+
+from langchain_core.messages import BaseMessage
+
+
+class PdfTurnAgentInput(TypedDict):
+    messages: list[BaseMessage]

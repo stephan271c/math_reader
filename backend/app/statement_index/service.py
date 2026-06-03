@@ -7,7 +7,6 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.agent.types import StatementSearchResult, StatementSearchSourceArtifact
 from app.statement_index.context import (
     statement_search_model_result,
     statement_search_result,
@@ -24,6 +23,10 @@ from app.statement_index.schemas import (
     StatementCatalogRecord,
     StatementIndexRecord,
     StatementSearchRecord,
+)
+from app.statement_index.types import (
+    StatementSearchResult,
+    StatementSearchSourceArtifact,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,

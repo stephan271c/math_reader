@@ -14,7 +14,7 @@ from langchain_core.messages import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime_config import pdf_chat_agent_config
-from app.chat.agent.types import PdfTurnAgentInput
+from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY

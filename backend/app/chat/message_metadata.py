@@ -4,9 +4,10 @@ import logging
 from typing import Any, cast
 from uuid import UUID
 
-from app.chat.agent.types import ChatMessageMetadata, SelectionInput
+from app.chat.message_metadata_types import ChatMessageMetadata
 from app.chat.models import ChatMessage
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
+from app.chat.selection_types import SelectionInput
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
 logger = logging.getLogger("app.chat.run_service")

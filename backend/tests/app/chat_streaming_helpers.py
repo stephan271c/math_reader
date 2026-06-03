@@ -11,7 +11,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
-from app.chat.agent.types import PdfTurnAgentInput
+from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 

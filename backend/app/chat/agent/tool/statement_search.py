@@ -5,9 +5,12 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.scope import ChatScope
-from app.chat.agent.types import StatementSearchResult, StatementSearchSourceArtifact
 from app.projects.repository import ProjectsRepository
 from app.statement_index.service import StatementIndexService
+from app.statement_index.types import (
+    StatementSearchResult,
+    StatementSearchSourceArtifact,
+)
 
 
 async def statement_search_impl(

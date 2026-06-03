@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -23,6 +24,35 @@ OCR_READY_STATUSES = {
     "statement_failed",
 }
 
+PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS = ("title", "status")
+PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS = (
+    "checksum_sha256",
+    "source_pdf_sha256",
+    "ocr_markdown_sha256",
+    "ocr_blocks_sha256",
+)
+PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS = (
+    *PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS,
+    *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS,
+)
+
+
+def coerce_project_document_snapshot_metadata(
+    value: object,
+) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+        return None
+    snapshot: dict[str, Any] = {"id": value["id"]}
+    for key in PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS:
+        candidate = value.get(key)
+        if isinstance(candidate, str):
+            snapshot[key] = candidate
+    for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS:
+        candidate = value.get(key)
+        if isinstance(candidate, str) or candidate is None:
+            snapshot[key] = candidate
+    return snapshot
+
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentSnapshot:
@@ -36,15 +66,12 @@ class ProjectDocumentSnapshot:
     ocr_blocks_sha256: str | None
 
     def as_metadata(self) -> dict[str, str | None]:
-        return {
-            "id": self.id,
-            "title": self.title,
-            "status": self.status,
-            "checksum_sha256": self.checksum_sha256,
-            "source_pdf_sha256": self.source_pdf_sha256,
-            "ocr_markdown_sha256": self.ocr_markdown_sha256,
-            "ocr_blocks_sha256": self.ocr_blocks_sha256,
-        }
+        metadata: dict[str, str | None] = {"id": self.id}
+        for key in PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS:
+            metadata[key] = getattr(self, key)
+        for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS:
+            metadata[key] = getattr(self, key)
+        return metadata
 
 
 class ProjectsRepository:

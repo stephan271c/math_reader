@@ -24,7 +24,8 @@ from app.chat.agent.tool_call_safety import (
     build_tool_call_safety_tools,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
-from app.chat.agent.types import PdfChatContext, PdfTurnAgentInput
+from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.context_types import PdfChatContext
 
 
 class PdfChatAgent(Protocol):

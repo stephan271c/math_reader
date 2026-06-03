@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.chat.agent.types import (
-    LineRegion,
-    PdfRegion,
+from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.statement_index.names import require_statement_display_name_from_parts
+from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
+from app.statement_index.types import (
     StatementContextResult,
     StatementMarkdownLocation,
     StatementRelationshipResult,
@@ -12,8 +13,6 @@ from app.chat.agent.types import (
     StatementSearchSourceArtifact,
     StatementSearchSourceTarget,
 )
-from app.statement_index.names import require_statement_display_name_from_parts
-from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
 
 SNIPPET_MAX_CHARS = 320
 
@@ -41,13 +40,13 @@ def _statement_page_indices(statement: StatementIndexRecord) -> list[int]:
     return statement.proof_page_indices
 
 
-def _statement_pdf_regions(statement: StatementIndexRecord) -> list[PdfRegion]:
+def _statement_pdf_regions(statement: StatementIndexRecord) -> list[AppPdfRegion]:
     if statement.pdf_regions:
         return statement.pdf_regions
     return statement.proof_pdf_regions
 
 
-def _statement_line_regions(statement: StatementIndexRecord) -> list[LineRegion]:
+def _statement_line_regions(statement: StatementIndexRecord) -> list[AppLineRegion]:
     if statement.line_regions:
         return statement.line_regions
     return statement.proof_line_regions
@@ -205,8 +204,8 @@ def _highlight_target(
     kind: str,
     label: str,
     page_indices: list[int],
-    line_regions: list[LineRegion],
-    pdf_regions: list[PdfRegion],
+    line_regions: list[AppLineRegion],
+    pdf_regions: list[AppPdfRegion],
 ) -> StatementSearchSourceTarget | None:
     if not page_indices and not line_regions and not pdf_regions:
         return None

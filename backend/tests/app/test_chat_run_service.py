@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.run_service as chat_run_service_module
 import app.chat.turn_context as chat_turn_context_module
-from app.chat.agent.generated_context import (
+from app.chat.generated_context import (
     CurrentPdfContext,
     GeneratedContextMessageDraft,
     build_turn_generated_context,

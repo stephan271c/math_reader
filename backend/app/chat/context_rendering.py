@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from html import escape
+from typing import Any, cast
+
+from app.chat.context_types import CurrentPdfPageContext
+from app.chat.model_document_status import model_document_status
+from app.chat.project_document_context_types import (
+    ProjectDocumentContextItem,
+    ProjectDocumentsContext,
+)
+from app.chat.read_file_limits import MAX_READ_FILE_LIMIT
+from app.chat.selection_types import SelectionInput, SelectionPageInput
+from app.statement_index.types import MentionedStatementContext
+
+MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
+MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
+
+
+def render_project_documents_context(
+    context: ProjectDocumentsContext | None,
+) -> str | None:
+    if context is None:
+        return None
+
+    lines = [
+        (
+            f'<project_documents count="{context["total_count"]}" '
+            f'rendered="{context["rendered_count"]}" '
+            f'truncated="{_xml_bool(context["truncated"])}">'
+        ),
+        (
+            "Each entry is a project PDF available to the tools. Use document_id "
+            "with retrieve_project_context(scope='document') or "
+            "read_file(document_id=...)."
+        ),
+    ]
+    for index, item in enumerate(context["items"], start=1):
+        attrs = [
+            f'title="{_xml_attr(item["title"])}"',
+            f'document_id="{_xml_attr(item["id"])}"',
+            f'status="{_xml_attr(_model_status_for_context_item(item))}"',
+        ]
+        if item["is_current"]:
+            attrs.append('current="true"')
+        lines.append(f"{index}. {' '.join(attrs)}")
+    if context["truncated"]:
+        omitted = max(context["total_count"] - context["rendered_count"], 0)
+        lines.append(
+            f"... {omitted} more documents omitted. Use list_project_documents "
+            "for the complete list."
+        )
+    lines.append("</project_documents>")
+    return "\n".join(lines)
+
+
+def render_initial_reading_position_context(
+    *,
+    current_pdf_name: str | None,
+    current_pdf_document_id: str | None = None,
+    page: CurrentPdfPageContext | None = None,
+) -> str | None:
+    return _render_current_pdf_context(
+        tag="initial_reading_position",
+        current_pdf_name=current_pdf_name,
+        current_pdf_document_id=current_pdf_document_id,
+        page=page,
+        label="Initial visible page",
+    )
+
+
+def render_reading_position_context(
+    *,
+    current_pdf_name: str | None,
+    current_pdf_document_id: str | None = None,
+    page: CurrentPdfPageContext | None = None,
+) -> str | None:
+    return _render_current_pdf_context(
+        tag="reading_position",
+        current_pdf_name=current_pdf_name,
+        current_pdf_document_id=current_pdf_document_id,
+        page=page,
+        label="Current visible page",
+    )
+
+
+def render_project_document_added_context(item: ProjectDocumentContextItem) -> str:
+    return "\n".join(
+        [
+            "<project_document_added>",
+            (
+                f'title="{_xml_attr(item["title"])}" '
+                f'document_id="{_xml_attr(item["id"])}" '
+                f'status="{_xml_attr(_model_status_for_context_item(item))}"'
+            ),
+            "</project_document_added>",
+        ]
+    )
+
+
+def render_project_document_changed_context(item: ProjectDocumentContextItem) -> str:
+    return "\n".join(
+        [
+            "<project_document_changed>",
+            (
+                f'title="{_xml_attr(item["title"])}" '
+                f'document_id="{_xml_attr(item["id"])}" '
+                f'status="{_xml_attr(_model_status_for_context_item(item))}"'
+            ),
+            "</project_document_changed>",
+        ]
+    )
+
+
+def render_active_selection_context(selection: SelectionInput) -> str:
+    lines = [
+        "<active_selection>",
+        f"Document id: {selection['document_id']}",
+    ]
+    document_title = _render_selection_document_title(selection.get("document_title"))
+    if document_title is not None:
+        lines.append(f"Document title: {document_title}")
+    lines.append(f"Pages: {_format_selection_pages(selection['pages'])}")
+    expansion = selection.get("selection_expansion")
+    if isinstance(expansion, dict):
+        expanded_names = _list_of_renderable_statement_links(
+            expansion.get("expanded_statement_names")
+        )
+        if expanded_names:
+            lines.append("Expanded statements: " + ", ".join(expanded_names))
+    statements = selection.get("statements")
+    if isinstance(statements, list) and statements:
+        lines.append("Statements:")
+        for statement in statements:
+            if isinstance(statement, dict):
+                lines.extend(_render_selection_statement(statement))
+    lines.extend(
+        [
+            "Text:",
+            _indent_context_block(selection["text"]),
+            "</active_selection>",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_mentioned_statements_context(
+    statements: Sequence[MentionedStatementContext],
+) -> str:
+    first = statements[0]
+    lines = [
+        (
+            f'<mentioned_statements document_id="{escape(first["document_id"], quote=True)}" '
+            f'document_title="{_render_mention_document_title(first["document_title"])}">'
+        ),
+        "Statements explicitly mentioned by the user:",
+    ]
+    for statement in statements:
+        lines.append(f"- {escape(statement['name'], quote=True)}")
+        line_range = _format_line_range(
+            statement.get("markdown_start_line"),
+            statement.get("markdown_end_line"),
+        )
+        if line_range is not None:
+            lines.append(f"  markdown_lines: {line_range}")
+        proof_line_range = _format_line_range(
+            statement.get("proof_markdown_start_line"),
+            statement.get("proof_markdown_end_line"),
+        )
+        if proof_line_range is not None:
+            lines.append(f"  proof_markdown_lines: {proof_line_range}")
+        references = _list_of_renderable_statement_links(
+            statement.get("reference_names")
+        )
+        if references:
+            lines.append(
+                f"  references: {escape(_format_statement_links(references), quote=True)}"
+            )
+        used_by = _list_of_renderable_statement_links(statement.get("used_by_names"))
+        if used_by:
+            lines.append(
+                f"  used_by: {escape(_format_statement_links(used_by), quote=True)}"
+            )
+    lines.append("</mentioned_statements>")
+    return "\n".join(lines)
+
+
+def _render_current_pdf_context(
+    *,
+    tag: str,
+    current_pdf_name: str | None,
+    current_pdf_document_id: str | None,
+    page: CurrentPdfPageContext | None,
+    label: str,
+) -> str | None:
+    document_id = page["document_id"] if page is not None else current_pdf_document_id
+    if page is None and not document_id:
+        return None
+    if page is None:
+        lines = [
+            f"<{tag}>",
+            f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
+            f"Document id: {document_id}",
+            (
+                "Use retrieve_project_context(scope='current_pdf') or read_file "
+                "to inspect this PDF before answering document-specific questions."
+            ),
+        ]
+        lines.append(f"</{tag}>")
+        return "\n".join(lines)
+
+    line_window = _line_window_text(page)
+    lines = [
+        f"<{tag}>",
+        f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
+        f"{label}: {page['page_number']}",
+        f"Document id: {page['document_id']}",
+        f"OCR markdown line window for this page: {line_window}",
+    ]
+    start_line = page.get("markdown_start_line")
+    end_line = page.get("markdown_end_line")
+    if isinstance(start_line, int) and isinstance(end_line, int):
+        limit = min(max(end_line - start_line + 1, 1), MAX_READ_FILE_LIMIT)
+        lines.append(
+            f'Use read_file(document_id="{page["document_id"]}", '
+            f"offset={start_line}, limit={limit}) to inspect the page text "
+            "before answering page-specific questions."
+        )
+    else:
+        lines.append(
+            "Use retrieve_project_context(scope='current_pdf') or read_file with "
+            "a nearby known offset if needed."
+        )
+    lines.append(f"</{tag}>")
+    return "\n".join(lines)
+
+
+def _line_window_text(page: CurrentPdfPageContext) -> str:
+    start_line = page.get("markdown_start_line")
+    end_line = page.get("markdown_end_line")
+    if isinstance(start_line, int) and isinstance(end_line, int):
+        confidence = page.get("confidence") or "unknown"
+        return f"{start_line}-{end_line} ({confidence})"
+    return "unavailable"
+
+
+def _xml_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _xml_attr(value: str) -> str:
+    return escape(value, quote=True)
+
+
+def _clean_text(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _model_status_for_context_item(item: ProjectDocumentContextItem) -> str:
+    raw_item = cast(dict[str, Any], item)
+    raw_status = raw_item.get("status")
+    return model_document_status(
+        raw_status if isinstance(raw_status, str) else None,
+    )
+
+
+def _render_mention_document_title(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    title = " ".join(value.split())
+    return escape(title[:MAX_MENTION_DOCUMENT_TITLE_CHARS], quote=True)
+
+
+def _format_line_range(start: object, end: object) -> str | None:
+    if isinstance(start, int) and isinstance(end, int):
+        return f"{start}-{end}"
+    if isinstance(start, int):
+        return str(start)
+    if isinstance(end, int):
+        return str(end)
+    return None
+
+
+def _render_selection_document_title(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    title = " ".join(value.split())
+    if not title:
+        return None
+    return escape(title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS], quote=True)
+
+
+def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
+    name = statement.get("name")
+    label = str(name) if isinstance(name, str) and name else None
+    coverage = statement.get("coverage")
+    matched_parts = statement.get("matched_parts")
+    attrs = [f"- {label}" if label else "-"]
+    if isinstance(coverage, (int, float)):
+        attrs.append(f"coverage {coverage:.2f}")
+    if isinstance(matched_parts, list) and matched_parts:
+        attrs.append("matched " + ", ".join(str(part) for part in matched_parts))
+
+    lines = [" ".join(attrs)]
+    references = _list_of_renderable_statement_links(
+        statement.get("reference_names")
+    ) or _list_of_renderable_statement_links(statement.get("references"))
+    used_by = _list_of_renderable_statement_links(
+        statement.get("used_by_names")
+    ) or _list_of_renderable_statement_links(statement.get("used_by"))
+    if references:
+        lines.append(f"  references: {_format_statement_links(references)}")
+    if used_by:
+        lines.append(f"  used_by: {_format_statement_links(used_by)}")
+    return lines
+
+
+def _list_of_renderable_statement_links(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    rendered: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            rendered.append(item.strip())
+            continue
+        if isinstance(item, dict):
+            name = item.get("name")
+            if isinstance(name, str) and name.strip():
+                rendered.append(name.strip())
+    return rendered
+
+
+def _format_statement_links(values: list[str]) -> str:
+    rendered = values[:8]
+    if len(values) > len(rendered):
+        rendered.append(f"... {len(values) - len(rendered)} more")
+    return "; ".join(rendered)
+
+
+def _format_selection_pages(pages: list[SelectionPageInput]) -> str:
+    page_numbers = sorted({page["page_index"] + 1 for page in pages})
+    if not page_numbers:
+        return "none"
+    if len(page_numbers) == 1:
+        return str(page_numbers[0])
+    return ", ".join(str(page_number) for page_number in page_numbers)
+
+
+def _indent_context_block(text: str) -> str:
+    return "\n".join(f"  {line}" if line else "  " for line in text.splitlines())

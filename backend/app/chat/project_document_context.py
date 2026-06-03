@@ -6,21 +6,90 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.agent.context_rendering import build_project_document_context_item
-from app.chat.agent.types import (
-    PdfChatContextBaseline,
-    ProjectDocumentContextEvent,
-    ProjectDocumentSnapshotContext,
-)
+from app.chat.context_types import PdfChatContextBaseline
 from app.chat.generated_context_records import GeneratedContextRecord
+from app.chat.model_document_status import model_document_status
+from app.chat.project_document_context_types import (
+    ProjectDocumentContextEvent,
+    ProjectDocumentContextItem,
+    ProjectDocumentSnapshotContext,
+    ProjectDocumentsContext,
+)
 from app.chat.models import ChatMessage
-from app.projects.repository import ProjectDocumentSnapshot
+from app.projects.repository import (
+    PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS,
+    ProjectDocumentSnapshot,
+    coerce_project_document_snapshot_metadata,
+)
+
+MAX_PROJECT_DOCUMENT_ENTRIES = 500
+MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
 
 
 class ProjectDocumentLoader(Protocol):
     session: AsyncSession
 
     async def list(self) -> list[ProjectDocumentSnapshot]: ...
+
+
+def build_project_documents_context(
+    *,
+    documents: list[ProjectDocumentSnapshot],
+    current_document_id: str | None,
+) -> ProjectDocumentsContext:
+    from app.chat.context_rendering import render_project_documents_context
+
+    items = [
+        build_project_document_context_item(
+            document, current_document_id=current_document_id
+        )
+        for document in _ordered_documents(
+            documents,
+            current_document_id=current_document_id,
+        )
+    ]
+
+    rendered_items: list[ProjectDocumentContextItem] = []
+    truncated = len(items) > MAX_PROJECT_DOCUMENT_ENTRIES
+    for item in items[:MAX_PROJECT_DOCUMENT_ENTRIES]:
+        candidate = {
+            "total_count": len(items),
+            "rendered_count": len(rendered_items) + 1,
+            "truncated": truncated or len(rendered_items) + 1 < len(items),
+            "items": [*rendered_items, item],
+        }
+        rendered = render_project_documents_context(candidate)
+        if (
+            rendered is not None
+            and len(rendered) > MAX_PROJECT_DOCUMENT_CONTEXT_CHARS
+            and rendered_items
+        ):
+            truncated = True
+            break
+        rendered_items.append(item)
+
+    return {
+        "total_count": len(items),
+        "rendered_count": len(rendered_items),
+        "truncated": truncated or len(rendered_items) < len(items),
+        "items": rendered_items,
+    }
+
+
+def build_project_document_context_item(
+    document: ProjectDocumentSnapshot,
+    *,
+    current_document_id: str | None,
+) -> ProjectDocumentContextItem:
+    return {
+        "id": document.id,
+        "title": document.title,
+        "status": model_document_status(
+            document.status,
+            has_ocr_markdown=bool(document.ocr_markdown_sha256),
+        ),
+        "is_current": bool(current_document_id and document.id == current_document_id),
+    }
 
 
 async def project_documents_added(
@@ -89,6 +158,21 @@ def project_documents_from_turn(
     return tuple(events)
 
 
+def project_document_snapshot_context(
+    document: ProjectDocumentSnapshot,
+) -> ProjectDocumentSnapshotContext:
+    return cast(ProjectDocumentSnapshotContext, document.as_metadata())
+
+
+def coerce_project_document_snapshot_context(
+    value: object,
+) -> ProjectDocumentSnapshotContext | None:
+    snapshot = coerce_project_document_snapshot_metadata(value)
+    return (
+        cast(ProjectDocumentSnapshotContext, snapshot) if snapshot is not None else None
+    )
+
+
 def _latest_project_document_snapshots(
     *,
     baseline: PdfChatContextBaseline,
@@ -119,7 +203,7 @@ def _project_document_context_event(
             document,
             current_document_id=None,
         ),
-        "snapshot": cast(ProjectDocumentSnapshotContext, document.as_metadata()),
+        "snapshot": project_document_snapshot_context(document),
     }
 
 
@@ -130,30 +214,10 @@ def _baseline_project_document_snapshots(
     raw_snapshots = baseline.get("projectDocumentSnapshots")
     if isinstance(raw_snapshots, list):
         for raw_snapshot in raw_snapshots:
-            snapshot = _coerce_project_document_snapshot(raw_snapshot)
+            snapshot = coerce_project_document_snapshot_metadata(raw_snapshot)
             if snapshot is not None:
                 snapshots[snapshot["id"]] = snapshot
     return snapshots
-
-
-def _coerce_project_document_snapshot(value: object) -> dict[str, Any] | None:
-    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
-        return None
-    snapshot: dict[str, Any] = {"id": value["id"]}
-    for key in ("title", "status"):
-        candidate = value.get(key)
-        if isinstance(candidate, str):
-            snapshot[key] = candidate
-    for key in (
-        "checksum_sha256",
-        "source_pdf_sha256",
-        "ocr_markdown_sha256",
-        "ocr_blocks_sha256",
-    ):
-        candidate = value.get(key)
-        if isinstance(candidate, str) or candidate is None:
-            snapshot[key] = candidate
-    return snapshot
 
 
 def _project_document_snapshot_changed(
@@ -161,14 +225,23 @@ def _project_document_snapshot_changed(
     current_snapshot: ProjectDocumentSnapshot,
 ) -> bool:
     current = current_snapshot.as_metadata()
-    for key in (
-        "title",
-        "status",
-        "checksum_sha256",
-        "source_pdf_sha256",
-        "ocr_markdown_sha256",
-        "ocr_blocks_sha256",
-    ):
+    for key in PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS:
         if key in baseline_snapshot and baseline_snapshot[key] != current[key]:
             return True
     return False
+
+
+def _ordered_documents(
+    documents: list[ProjectDocumentSnapshot],
+    *,
+    current_document_id: str | None,
+) -> list[ProjectDocumentSnapshot]:
+    # Keep repository order within priority groups so existing project ordering
+    # remains stable while making the initial current/OCR-ready docs prominent.
+    return sorted(
+        documents,
+        key=lambda document: (
+            0 if current_document_id and document.id == current_document_id else 1,
+            0 if document.has_ocr else 1,
+        ),
+    )

@@ -5,7 +5,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from app.chat.agent.types import PersistedUiPart
+from app.chat.message_metadata_types import PersistedUiPart
 from app.chat.langchain_stream_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.stream_mapper import AssistantStreamState, StreamEventMapper
 from app.chat.stream_persistence import PersistedUiParts
