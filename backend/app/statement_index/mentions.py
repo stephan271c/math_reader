@@ -128,7 +128,9 @@ def _mention_name_from_match(
     raw_label = base_label
     fallback_base_label = None
 
-    parenthesized_suffix = _parenthesized_suffix_after_label(text, end_index)
+    # Mention auto-detection intentionally accepts at most one parenthesized
+    # suffix; a second group is rejected later by the label boundary check.
+    parenthesized_suffix = _single_parenthesized_suffix_after_label(text, end_index)
     if parenthesized_suffix is _INVALID_MENTION_SUFFIX:
         return None
     if parenthesized_suffix is not None:
@@ -153,7 +155,7 @@ def _mention_name_from_match(
     )
 
 
-def _parenthesized_suffix_after_label(
+def _single_parenthesized_suffix_after_label(
     text: str,
     index: int,
 ) -> _ParenthesizedSuffix | _InvalidMentionSuffix | None:

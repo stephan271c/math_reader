@@ -774,6 +774,8 @@ async def test_mentioned_statement_resolver_accepts_simple_subpart_references(
 
     lemma_texts = [
         "Lemma 4.5(i)",
+        "Lemma 4.5(i)'s proof",
+        "Lemma 4.5(i)\u2019s proof",
         "Lemma 4.5 (i)",
         "Lemma 4.5(a)",
         "Lemma 4.5(1)",
@@ -838,11 +840,58 @@ async def test_mentioned_statement_resolver_prefers_exact_parenthesized_labels(
             document_id=document_id,
             text="Use Lemma 4.5(foo).",
         )
+        possessive_subpart_mentions = await resolve_mentioned_statement_context(
+            session=session,
+            document_id=document_id,
+            text="Use Lemma 4.5(i)'s proof.",
+        )
 
     assert [mention["statement_index"] for mention in subpart_mentions] == [1]
     assert [
         mention["statement_index"] for mention in arbitrary_parenthesized_mentions
     ] == [2]
+    assert [mention["statement_index"] for mention in possessive_subpart_mentions] == [
+        1
+    ]
+
+
+async def test_mentioned_statement_resolver_rejects_nested_parenthesized_suffixes(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "4.5",
+                "statement": "Lemma 4.5.",
+            },
+            {
+                "index": 1,
+                "type": "Lemma",
+                "author_label": "4.5(i)(a)",
+                "statement": "Lemma 4.5(i)(a).",
+            },
+        ],
+    )
+
+    rejected_texts = [
+        "Use Lemma 4.5(i)(a).",
+        "Use Lemma 4.5(i)(a)'s proof.",
+        "Use Lemma 4.5 (i)(a).",
+    ]
+
+    async with session_factory() as session:
+        for text in rejected_texts:
+            mentions = await resolve_mentioned_statement_context(
+                session=session,
+                document_id=document_id,
+                text=text,
+            )
+            assert mentions == (), text
 
 
 async def test_statement_search_exact_lookup_normalization_typos_and_links(
