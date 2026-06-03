@@ -17,6 +17,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
 from langchain.tools import tool
 from langchain_litellm import ChatLiteLLM
 from litellm.utils import get_optional_params
@@ -741,25 +742,48 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
     )
 
 
-def test_registered_tool_names_includes_middleware_tool_shapes() -> None:
+def test_registered_tool_names_includes_base_tool_middleware_tools() -> None:
     @tool
     def regular_tool() -> str:
         """Return a regular tool result."""
         return "ok"
 
-    class DictToolMiddleware(AgentMiddleware):
-        tools = [
-            {"name": "flat_dict_tool"},
-            {"function": {"name": "openai_dict_tool"}},
-            {"function": {}},
-        ]
+    @tool
+    def middleware_tool() -> str:
+        """Return a middleware tool result."""
+        return "ok"
+
+    class BaseToolMiddleware(AgentMiddleware):
+        tools = [middleware_tool]
 
     names = pdf_chat_module._registered_tool_names(
         tools=[regular_tool],
-        middleware=[DictToolMiddleware()],
+        middleware=[BaseToolMiddleware()],
     )
 
-    assert names == {"regular_tool", "flat_dict_tool", "openai_dict_tool"}
+    assert names == {"regular_tool", "middleware_tool"}
+
+
+def test_registered_tool_names_rejects_dict_app_tools() -> None:
+    with pytest.raises(TypeError, match="PDF chat tools must be BaseTool instances"):
+        pdf_chat_module._registered_tool_names(
+            tools=[{"name": "flat_dict_tool"}],
+            middleware=[],
+        )
+
+
+def test_registered_tool_names_rejects_dict_middleware_tools() -> None:
+    class DictToolMiddleware(AgentMiddleware):
+        tools = [{"name": "flat_dict_tool"}]
+
+    with pytest.raises(
+        TypeError,
+        match="PDF chat middleware tools must be BaseTool instances",
+    ):
+        pdf_chat_module._registered_tool_names(
+            tools=[],
+            middleware=[DictToolMiddleware()],
+        )
 
 
 def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
@@ -2815,11 +2839,9 @@ async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
     class RecordingToolChatModel(ScriptedToolChatModel):
         def bind_tools(self, tools, *, tool_choice=None, **kwargs) -> Runnable:
             del tool_choice, kwargs
-            bound_tool_names.update(
-                name
-                for tool_like in tools
-                if (name := pdf_chat_module._tool_name(tool_like)) is not None
-            )
+            for tool_like in tools:
+                assert isinstance(tool_like, BaseTool)
+                bound_tool_names.add(tool_like.name)
             return self
 
     agent = create_pdf_chat_agent(

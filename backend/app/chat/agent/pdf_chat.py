@@ -12,6 +12,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -119,39 +120,27 @@ def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel 
 
 def _registered_tool_names(
     *,
-    tools: Sequence[Any],
+    tools: Sequence[BaseTool],
     middleware: Sequence[AgentMiddleware],
 ) -> set[str]:
-    names: set[str] = set()
-    for tool_like in tools:
-        if name := _tool_name(tool_like):
-            names.add(name)
+    names = {
+        _require_base_tool(tool_like, source="PDF chat tools").name
+        for tool_like in tools
+    }
     for item in middleware:
         for tool_like in getattr(item, "tools", ()) or ():
-            if name := _tool_name(tool_like):
-                names.add(name)
+            tool = _require_base_tool(
+                tool_like,
+                source="PDF chat middleware tools",
+            )
+            names.add(tool.name)
     return names
 
 
-def _tool_name(tool_like: Any) -> str | None:
-    name = getattr(tool_like, "name", None)
-    if isinstance(name, str) and name:
-        return name
-
-    if not isinstance(tool_like, dict):
-        return None
-
-    name = tool_like.get("name")
-    if isinstance(name, str) and name:
-        return name
-
-    function = tool_like.get("function")
-    if isinstance(function, dict):
-        name = function.get("name")
-        if isinstance(name, str) and name:
-            return name
-
-    return None
+def _require_base_tool(tool_like: object, *, source: str) -> BaseTool:
+    if not isinstance(tool_like, BaseTool):
+        raise TypeError(f"{source} must be BaseTool instances.")
+    return tool_like
 
 
 __all__ = [

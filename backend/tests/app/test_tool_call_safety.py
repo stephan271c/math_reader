@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import BaseTool
 
 import app.chat.agent.tool_call_safety as safety_module
 from app.chat.agent.tool_call_safety import (
@@ -95,6 +96,7 @@ def test_invalid_tool_returns_corrective_message() -> None:
         }
     )[0]
 
+    assert isinstance(invalid_tool, BaseTool)
     result = invalid_tool.invoke({"tool": "bad_tool", "error": "nope"})
 
     assert "bad_tool" in result

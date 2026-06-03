@@ -18,6 +18,7 @@ from langchain.agents.middleware import (
 )
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import BaseTool
 from langgraph.config import get_config
 from langgraph.runtime import Runtime
 from langgraph.types import Overwrite
@@ -35,7 +36,7 @@ REPEATED_TOOL_CALL_STOP_MESSAGE = (
 )
 
 
-def build_tool_call_safety_tools(*, available_tool_names: set[str]) -> list[Any]:
+def build_tool_call_safety_tools(*, available_tool_names: set[str]) -> list[BaseTool]:
     available_tools = tuple(sorted(available_tool_names - SAFETY_TOOL_NAMES))
 
     @tool
@@ -389,22 +390,23 @@ def _coerce_tool_call(call: Any) -> dict[str, Any]:
     return coerced
 
 
-def _visible_model_tools(tools: list[Any]) -> list[Any]:
+def _visible_model_tools(
+    tools: list[BaseTool | dict[str, Any]],
+) -> list[BaseTool | dict[str, Any]]:
+    # LangChain's ModelRequest may contain provider-native dict tools. This app
+    # registers only BaseTool instances; dict handling stays at this boundary.
     return [
         tool_like
         for tool_like in tools
-        if _tool_name(tool_like) not in SAFETY_TOOL_NAMES
+        if _model_tool_name(tool_like) not in SAFETY_TOOL_NAMES
     ]
 
 
-def _tool_name(tool_like: Any) -> str | None:
-    name = getattr(tool_like, "name", None)
-    if isinstance(name, str) and name:
-        return name
+def _model_tool_name(tool_like: BaseTool | dict[str, Any]) -> str | None:
+    if isinstance(tool_like, BaseTool):
+        return tool_like.name
 
-    if not isinstance(tool_like, dict):
-        return None
-
+    # Provider-native dict schemas are possible only on ModelRequest.tools.
     name = tool_like.get("name")
     if isinstance(name, str) and name:
         return name

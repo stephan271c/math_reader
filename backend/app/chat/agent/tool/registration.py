@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
-from typing import Any
 
 from langchain.tools import ToolRuntime, tool
+from langchain_core.tools import BaseTool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.read_file import DEFAULT_READ_FILE_LIMIT, read_file_impl
@@ -33,7 +33,7 @@ def build_pdf_chat_tools(
     session_factory_provider: Callable[
         [], async_sessionmaker[AsyncSession]
     ] = get_session_factory,
-) -> list[Any]:
+) -> list[BaseTool]:
     @tool
     async def list_project_documents(
         runtime: ToolRuntime[PdfChatContext],
