@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import pytest
 
 from app.chat.context.project_document_context_types import (
@@ -9,6 +11,21 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentSnapshotContext,
     project_document_context_event_from_metadata,
     project_document_snapshot_context_from_metadata,
+)
+
+
+_ITEM_REQUIRED_KEYS = ("id", "title", "status", "is_current")
+_SNAPSHOT_DIGEST_KEYS = (
+    "checksum_sha256",
+    "source_pdf_sha256",
+    "ocr_markdown_sha256",
+    "ocr_blocks_sha256",
+)
+_SNAPSHOT_REQUIRED_KEYS = (
+    "id",
+    "title",
+    "status",
+    *_SNAPSHOT_DIGEST_KEYS,
 )
 
 
@@ -30,6 +47,14 @@ def _valid_snapshot() -> ProjectDocumentSnapshotContext:
         "source_pdf_sha256": None,
         "ocr_markdown_sha256": None,
         "ocr_blocks_sha256": None,
+    }
+
+
+def _without_key(value: Mapping[str, object], key: str) -> dict[str, object]:
+    return {
+        item_key: item_value
+        for item_key, item_value in value.items()
+        if item_key != key
     }
 
 
@@ -56,20 +81,17 @@ def test_project_document_context_event_to_metadata_returns_fresh_leaf_dicts() -
 
 @pytest.mark.parametrize(
     "missing_key",
-    [
-        "checksum_sha256",
-        "source_pdf_sha256",
-        "ocr_markdown_sha256",
-        "ocr_blocks_sha256",
-    ],
+    _SNAPSHOT_DIGEST_KEYS,
 )
 def test_project_document_snapshot_context_from_metadata_rejects_missing_digest_keys(
     missing_key: str,
 ) -> None:
-    snapshot = dict(_valid_snapshot())
-    del snapshot[missing_key]
-
-    assert project_document_snapshot_context_from_metadata(snapshot) is None
+    assert (
+        project_document_snapshot_context_from_metadata(
+            _without_key(_valid_snapshot(), missing_key)
+        )
+        is None
+    )
 
 
 def test_project_document_snapshot_context_from_metadata_accepts_none_digests() -> None:
@@ -87,12 +109,44 @@ def test_project_document_context_event_from_metadata_accepts_full_canonical_eve
     ) == ProjectDocumentContextEvent(item=_valid_item(), snapshot=_valid_snapshot())
 
 
+@pytest.mark.parametrize("missing_key", _ITEM_REQUIRED_KEYS)
+def test_project_document_context_event_from_metadata_rejects_missing_item_keys(
+    missing_key: str,
+) -> None:
+    assert (
+        project_document_context_event_from_metadata(
+            {
+                "item": _without_key(_valid_item(), missing_key),
+                "snapshot": _valid_snapshot(),
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("missing_key", _SNAPSHOT_REQUIRED_KEYS)
+def test_project_document_context_event_from_metadata_rejects_missing_snapshot_keys(
+    missing_key: str,
+) -> None:
+    assert (
+        project_document_context_event_from_metadata(
+            {
+                "item": _valid_item(),
+                "snapshot": _without_key(_valid_snapshot(), missing_key),
+            }
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize(
     "metadata",
     [
         {},
         {"item": _valid_item()},
         {"snapshot": _valid_snapshot()},
+        {"item": "bad", "snapshot": _valid_snapshot()},
+        {"item": _valid_item(), "snapshot": "bad"},
         {"item": {**_valid_item(), "id": 7}, "snapshot": _valid_snapshot()},
         {"item": {**_valid_item(), "title": False}, "snapshot": _valid_snapshot()},
         {"item": {**_valid_item(), "status": None}, "snapshot": _valid_snapshot()},
@@ -105,17 +159,8 @@ def test_project_document_context_event_from_metadata_accepts_full_canonical_eve
         {"item": _valid_item(), "snapshot": {**_valid_snapshot(), "status": None}},
         {
             "item": _valid_item(),
-            "snapshot": {
-                key: value
-                for key, value in _valid_snapshot().items()
-                if key != "checksum_sha256"
-            },
-        },
-        {
-            "item": _valid_item(),
             "snapshot": {**_valid_snapshot(), "ocr_blocks_sha256": 123},
         },
-        {"item": _valid_item(), "snapshot": "bad"},
     ],
 )
 def test_project_document_context_event_from_metadata_rejects_malformed(
