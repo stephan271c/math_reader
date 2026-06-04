@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, Required, TypedDict
 
 from project_paths import PROMPTS_ROOT
 
@@ -11,6 +12,69 @@ _DEFAULT_CHUNK_LIMIT = 30_000
 _DEFAULT_CONCURRENCY = 3
 _DEFAULT_DELAY_SECONDS = 15.0
 _DEFAULT_DELAY_AFTER_REQUEST = 5.0
+
+ReferenceKind = Literal["absolute", "relative", "semantic"]
+
+
+class ExtractedReferencePayload(TypedDict):
+    raw: str
+    kind: ReferenceKind
+    citation: str | None
+    target: str | None
+
+
+class ExtractedStatementPayload(TypedDict):
+    type: str
+    author_label: str | None
+    system_number: str | None
+    inferred: bool
+    statement: str
+    proof: str | None
+    equations: list[str]
+    references: list[ExtractedReferencePayload]
+
+
+class SourceOffsetPayload(TypedDict):
+    start: int | None
+    end: int | None
+
+
+class FlattenedStatementPayload(TypedDict, total=False):
+    type: str
+    author_label: str | None
+    system_number: str | None
+    inferred: bool
+    statement: str
+    proof: str | None
+    equations: list[str]
+    references: list[ExtractedReferencePayload]
+    index: Required[int]
+    part_file: Required[str]
+    part_statement_index: Required[int]
+
+
+class EnrichedStatementPayload(FlattenedStatementPayload, total=False):
+    source_chunk: str | None
+    source_offsets: SourceOffsetPayload
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    pdf_regions: list[dict[str, object]]
+    line_regions: list[dict[str, object]]
+    proof_source_offsets: SourceOffsetPayload | None
+    proof_markdown_start_offset: int | None
+    proof_markdown_end_offset: int | None
+    proof_pdf_regions: list[dict[str, object]]
+    proof_line_regions: list[dict[str, object]]
+
+
+class NormalizedExtractionPayload(TypedDict):
+    source_file: str
+    model: str
+    usage: dict[str, object]
+    finish_reason: str | None
+    reasoning: list[object]
+    raw_response_chars: int
+    response: list[ExtractedStatementPayload]
 
 
 @dataclass(slots=True)

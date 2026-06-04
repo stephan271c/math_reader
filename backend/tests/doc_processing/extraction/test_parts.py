@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from doc_processing.extraction.parts import flatten_statement_payloads
+from doc_processing.extraction.parts import (
+    attach_part_metadata,
+    flatten_statement_payloads,
+)
 
 
 def test_flatten_statement_payloads_assigns_indices_and_part_metadata() -> None:
@@ -82,3 +85,39 @@ def test_flatten_statement_payloads_skips_payloads_with_missing_or_non_list_resp
             "part_statement_index": 0,
         }
     ]
+
+
+def test_attach_part_metadata_preserves_extracted_statement_payload() -> None:
+    statement = {
+        "type": "Theorem",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "statement": "Theorem 1. Every compact group is bounded.",
+        "proof": None,
+        "equations": ["1.1"],
+        "references": [
+            {
+                "raw": "Lemma 1",
+                "kind": "absolute",
+                "citation": None,
+                "target": "1",
+            }
+        ],
+    }
+
+    flattened = attach_part_metadata(
+        statement,
+        global_index=4,
+        part_file="part_003.json",
+        part_statement_index=2,
+    )
+
+    assert {
+        key: value
+        for key, value in flattened.items()
+        if key not in {"index", "part_file", "part_statement_index"}
+    } == statement
+    assert flattened["index"] == 4
+    assert flattened["part_file"] == "part_003.json"
+    assert flattened["part_statement_index"] == 2

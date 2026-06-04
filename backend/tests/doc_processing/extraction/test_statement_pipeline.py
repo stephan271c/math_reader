@@ -15,8 +15,12 @@ from doc_processing.extraction.extraction_runner import (
     _run_llm_extraction,
     build_extraction_run_key,
 )
+from doc_processing.extraction.region_enrichment import (
+    attach_proof_location,
+    attach_statement_location,
+)
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
-from doc_processing.extraction.statement_spans import _suffix_anchor_span
+from doc_processing.extraction.statement_spans import LocatedSpan, _suffix_anchor_span
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 
 
@@ -92,6 +96,45 @@ def _ocr_blocks_from_lines(
             )
         pages.append(page_blocks)
     return {"pages": pages}
+
+
+def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
+    statement = {
+        "index": 0,
+        "part_file": "chunk_001.json",
+        "part_statement_index": 0,
+        "statement": "Theorem 1. Test.",
+    }
+    pdf_regions = [{"page": 1, "bbox": [1, 2, 3, 4]}]
+    line_regions = [{"page": 1, "line": 2}]
+    proof_pdf_regions = [{"page": 1, "bbox": [4, 5, 6, 7]}]
+    proof_line_regions = [{"page": 1, "line": 3}]
+
+    attach_statement_location(
+        statement,
+        part_file="chunk_001.json",
+        statement_span=LocatedSpan(source_span=(3, 18), document_span=(10, 25)),
+        pdf_regions=pdf_regions,
+        line_regions=line_regions,
+    )
+    attach_proof_location(
+        statement,
+        proof_span=LocatedSpan(source_span=(19, 32), document_span=(26, 39)),
+        proof_pdf_regions=proof_pdf_regions,
+        proof_line_regions=proof_line_regions,
+    )
+
+    assert statement["source_chunk"] == "chunk_001"
+    assert statement["source_offsets"] == {"start": 3, "end": 18}
+    assert statement["markdown_start_offset"] == 10
+    assert statement["markdown_end_offset"] == 25
+    assert statement["pdf_regions"] is pdf_regions
+    assert statement["line_regions"] is line_regions
+    assert statement["proof_source_offsets"] == {"start": 19, "end": 32}
+    assert statement["proof_markdown_start_offset"] == 26
+    assert statement["proof_markdown_end_offset"] == 39
+    assert statement["proof_pdf_regions"] is proof_pdf_regions
+    assert statement["proof_line_regions"] is proof_line_regions
 
 
 def test_build_markdown_chunks_carries_absolute_offsets() -> None:

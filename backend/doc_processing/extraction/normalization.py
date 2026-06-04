@@ -1,27 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from doc_processing.extraction.contracts import (
+    ExtractedReferencePayload,
+    ExtractedStatementPayload,
+    NormalizedExtractionPayload,
+)
+from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
 from doc_processing.llm_io.payloads import normalize_llm_payload
 
-STATEMENT_TYPES = {
-    "Definition",
-    "Notation",
-    "Algorithm",
-    "Example",
-    "Remark",
-    "Assumption",
-    "Observation",
-    "Lemma",
-    "Proposition",
-    "Theorem",
-    "Corollary",
-    "Conjecture",
-    "Claim",
-    "Problem",
-    "Exercise",
-}
+EXTRACTION_STATEMENT_TYPES = frozenset(
+    canonical.title() for canonical in STATEMENT_ENVIRONMENTS
+)
 
 REFERENCE_KINDS = {"absolute", "relative", "semantic"}
 
@@ -33,7 +26,7 @@ def _is_optional_string(value: Any) -> bool:
 def _validate_reference_item(
     item: Any, *, statement_index: int, reference_index: int
 ) -> None:
-    if not isinstance(item, dict):
+    if not isinstance(item, Mapping):
         raise ValueError(
             f"Statement {statement_index} reference {reference_index} is not an object"
         )
@@ -65,7 +58,7 @@ def _validate_reference_item(
 
 
 def _validate_statement_item(item: Any, *, statement_index: int) -> None:
-    if not isinstance(item, dict):
+    if not isinstance(item, Mapping):
         raise ValueError(f"Statement {statement_index} is not an object")
 
     expected_keys = {
@@ -85,7 +78,7 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
             f"expected {sorted(expected_keys)}, got {sorted(actual_keys)}"
         )
 
-    if item.get("type") not in STATEMENT_TYPES:
+    if item.get("type") not in EXTRACTION_STATEMENT_TYPES:
         raise ValueError(
             f"Statement {statement_index} has invalid type: {item.get('type')!r}"
         )
@@ -117,6 +110,35 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         )
 
 
+def _as_extracted_reference_payload(
+    item: Mapping[str, Any],
+    *,
+    statement_index: int,
+    reference_index: int,
+) -> ExtractedReferencePayload:
+    _validate_reference_item(
+        item, statement_index=statement_index, reference_index=reference_index
+    )
+    return cast(ExtractedReferencePayload, item)
+
+
+def as_extracted_statement_payload(
+    item: Mapping[str, Any],
+    *,
+    statement_index: int,
+) -> ExtractedStatementPayload:
+    _validate_statement_item(item, statement_index=statement_index)
+    references = item.get("references")
+    if isinstance(references, list):
+        for reference_index, reference in enumerate(references):
+            _as_extracted_reference_payload(
+                reference,
+                statement_index=statement_index,
+                reference_index=reference_index,
+            )
+    return cast(ExtractedStatementPayload, item)
+
+
 def _normalize_response_data(response: Any) -> list[Any]:
     if isinstance(response, list):
         return response
@@ -138,7 +160,7 @@ def _normalize_response_data(response: Any) -> list[Any]:
 
 def normalize_extraction_completion(
     source_file: Path, completion: dict[str, Any]
-) -> dict[str, Any]:
+) -> NormalizedExtractionPayload:
     normalized = normalize_llm_payload(
         {
             "source_file": str(source_file),
@@ -146,7 +168,17 @@ def normalize_extraction_completion(
         }
     )
     raw_items = _normalize_response_data(normalized.get("response"))
-    normalized["response"] = raw_items
-    for statement_index, item in enumerate(raw_items):
-        _validate_statement_item(item, statement_index=statement_index)
-    return normalized
+    response = [
+        as_extracted_statement_payload(item, statement_index=statement_index)
+        for statement_index, item in enumerate(raw_items)
+    ]
+    normalized["response"] = response
+    return cast(NormalizedExtractionPayload, normalized)
+
+
+__all__ = [
+    "EXTRACTION_STATEMENT_TYPES",
+    "REFERENCE_KINDS",
+    "as_extracted_statement_payload",
+    "normalize_extraction_completion",
+]

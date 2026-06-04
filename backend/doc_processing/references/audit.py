@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypedDict
 
 from doc_processing.references.audit_config import ReferenceFuzzyConfig
 from doc_processing.references.comparable_entries import (
-    _expand_comparable_entries,
-    _mismatch_record,
+    ReferenceMismatchRecordPayload,
+    build_mismatch_record,
+    to_comparable_entries,
 )
 from doc_processing.references.locator_matching import (
     consume_exact_matches,
@@ -13,21 +14,31 @@ from doc_processing.references.locator_matching import (
     pair_same_locator_wrong_type,
 )
 from doc_processing.references.semantic_extraction import (
-    _extract_programmatic_references,
+    extract_programmatic_references,
 )
+
+
+class ReferenceAuditPayload(TypedDict):
+    structured_comparable_reference_total: int
+    programmatic_reference_total: int
+    exact_match_total: int
+    same_type_wrong_locator_total: int
+    same_locator_wrong_type_total: int
+    ambiguous_total: int
+    structured_only_total: int
+    programmatic_only_total: int
+    mismatches: list[ReferenceMismatchRecordPayload]
 
 
 def audit_references_for_statement(
     statement: dict[str, Any],
     structured_refs: list[dict[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], ReferenceAuditPayload]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    programmatic_refs = _extract_programmatic_references(statement)
-    structured_entries = _expand_comparable_entries(
-        structured_refs, origin="structured"
-    )
-    programmatic_entries = _expand_comparable_entries(
+    programmatic_refs = extract_programmatic_references(statement)
+    structured_entries = to_comparable_entries(structured_refs, origin="structured")
+    programmatic_entries = to_comparable_entries(
         programmatic_refs, origin="programmatic"
     )
 
@@ -51,7 +62,7 @@ def audit_references_for_statement(
 
     mismatches = wrong_type + wrong_locator + ambiguities
     mismatches.extend(
-        _mismatch_record(
+        build_mismatch_record(
             issue_type="structured_only",
             structured_entry=entry,
             programmatic_entry=None,
@@ -59,7 +70,7 @@ def audit_references_for_statement(
         for entry in remaining_structured
     )
     mismatches.extend(
-        _mismatch_record(
+        build_mismatch_record(
             issue_type="programmatic_only",
             structured_entry=None,
             programmatic_entry=entry,
@@ -67,7 +78,7 @@ def audit_references_for_statement(
         for entry in remaining_programmatic
     )
 
-    audit = {
+    audit: ReferenceAuditPayload = {
         "structured_comparable_reference_total": len(structured_entries),
         "programmatic_reference_total": len(programmatic_entries),
         "exact_match_total": exact_matches,
@@ -81,4 +92,4 @@ def audit_references_for_statement(
     return programmatic_refs, audit
 
 
-__all__ = ["audit_references_for_statement"]
+__all__ = ["ReferenceAuditPayload", "audit_references_for_statement"]

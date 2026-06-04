@@ -14,7 +14,7 @@ from doc_processing.references.resolver import (
 )
 from doc_processing.references.summary import build_reference_resolution_summary
 
-from .contracts import EnrichmentConfig
+from .contracts import EnrichedStatementPayload, EnrichmentConfig
 from .extraction_runner import ExtractionPart
 from .parts import flatten_statement_payloads
 from .statement_spans import (
@@ -30,7 +30,7 @@ from .statement_spans import (
 
 def _flatten_extraction_parts(
     parts: list[ExtractionPart],
-) -> tuple[list[dict[str, Any]], dict[str, ExtractionPart], int]:
+) -> tuple[list[EnrichedStatementPayload], dict[str, ExtractionPart], int]:
     flattened = flatten_statement_payloads(
         (part.part_name, part.payload) for part in parts
     )
@@ -41,6 +41,50 @@ def _flatten_extraction_parts(
         if part_name in parts_by_name
     }
     return flattened.statements, part_sources, flattened.skipped
+
+
+def attach_statement_location(
+    statement: EnrichedStatementPayload,
+    *,
+    part_file: str | None,
+    statement_span: LocatedSpan,
+    pdf_regions: list[dict[str, Any]],
+    line_regions: list[dict[str, Any]],
+) -> None:
+    statement["source_chunk"] = (
+        part_file.removesuffix(".json") if isinstance(part_file, str) else None
+    )
+    statement["source_offsets"] = _offset_dict(statement_span.source_span)
+    statement["markdown_start_offset"] = (
+        statement_span.document_span[0]
+        if statement_span.document_span is not None
+        else None
+    )
+    statement["markdown_end_offset"] = (
+        statement_span.document_span[1]
+        if statement_span.document_span is not None
+        else None
+    )
+    statement["pdf_regions"] = pdf_regions
+    statement["line_regions"] = line_regions
+
+
+def attach_proof_location(
+    statement: EnrichedStatementPayload,
+    *,
+    proof_span: LocatedSpan,
+    proof_pdf_regions: list[dict[str, Any]],
+    proof_line_regions: list[dict[str, Any]],
+) -> None:
+    statement["proof_source_offsets"] = _optional_offset_dict(proof_span.source_span)
+    statement["proof_markdown_start_offset"] = (
+        proof_span.document_span[0] if proof_span.document_span is not None else None
+    )
+    statement["proof_markdown_end_offset"] = (
+        proof_span.document_span[1] if proof_span.document_span is not None else None
+    )
+    statement["proof_pdf_regions"] = proof_pdf_regions
+    statement["proof_line_regions"] = proof_line_regions
 
 
 def _span_regions(
@@ -80,7 +124,7 @@ def _text_regions(
 
 
 def _attach_statement_regions(
-    statements: list[dict[str, Any]],
+    statements: list[EnrichedStatementPayload],
     *,
     document_markdown: str,
     part_sources: dict[str, ExtractionPart],
@@ -153,22 +197,13 @@ def _attach_statement_regions(
             config=config,
         )
 
-        statement["source_chunk"] = (
-            part_file.removesuffix(".json") if isinstance(part_file, str) else None
+        attach_statement_location(
+            statement,
+            part_file=part_file if isinstance(part_file, str) else None,
+            statement_span=statement_span,
+            pdf_regions=pdf_regions,
+            line_regions=line_regions,
         )
-        statement["source_offsets"] = _offset_dict(statement_span.source_span)
-        statement["markdown_start_offset"] = (
-            statement_span.document_span[0]
-            if statement_span.document_span is not None
-            else None
-        )
-        statement["markdown_end_offset"] = (
-            statement_span.document_span[1]
-            if statement_span.document_span is not None
-            else None
-        )
-        statement["pdf_regions"] = pdf_regions
-        statement["line_regions"] = line_regions
 
         if isinstance(proof_text, str):
             proof_pdf_regions, proof_line_regions = _text_regions(
@@ -181,21 +216,12 @@ def _attach_statement_regions(
             proof_pdf_regions = []
             proof_line_regions = []
 
-        statement["proof_source_offsets"] = _optional_offset_dict(
-            proof_span.source_span
+        attach_proof_location(
+            statement,
+            proof_span=proof_span,
+            proof_pdf_regions=proof_pdf_regions,
+            proof_line_regions=proof_line_regions,
         )
-        statement["proof_markdown_start_offset"] = (
-            proof_span.document_span[0]
-            if proof_span.document_span is not None
-            else None
-        )
-        statement["proof_markdown_end_offset"] = (
-            proof_span.document_span[1]
-            if proof_span.document_span is not None
-            else None
-        )
-        statement["proof_pdf_regions"] = proof_pdf_regions
-        statement["proof_line_regions"] = proof_line_regions
 
         if pdf_regions or line_regions:
             highlighted_count += 1

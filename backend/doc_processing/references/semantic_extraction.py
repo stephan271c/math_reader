@@ -24,8 +24,8 @@ from doc_processing.latex_utils.references.semantics import (
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 from doc_processing.references.comparable_entries import (
-    _annotate_programmatic_reference_identity,
-    _ref_programmatic_identities,
+    annotate_programmatic_reference_identity,
+    to_programmatic_reference_identities,
 )
 
 TYPE_TRAILING_SEGMENT_RE = re.compile(
@@ -171,7 +171,7 @@ def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
     return labels
 
 
-def _extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str, Any]]:
+def extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str, Any]]:
     own_type, own_labels = _statement_self_identity(statement)
     own_equations = _statement_self_equations(statement)
 
@@ -194,8 +194,8 @@ def _extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str
             ref_copy = dict(raw_ref)
             ref_copy["source_field"] = source_field
             enrich_reference_classification(ref_copy)
-            _annotate_programmatic_reference_identity(ref_copy)
-            identities = _ref_programmatic_identities(ref_copy)
+            annotate_programmatic_reference_identity(ref_copy)
+            identities = to_programmatic_reference_identities(ref_copy)
 
             filtered_identities: list[dict[str, Any]] = []
             for identity in identities:
@@ -231,3 +231,9 @@ def _extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str
             refs.append(ref_copy)
 
     return refs
+
+
+_extract_programmatic_references = extract_programmatic_references
+
+
+__all__ = ["extract_programmatic_references"]

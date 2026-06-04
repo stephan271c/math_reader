@@ -9,7 +9,7 @@ from doc_processing.references.audit_config import (
     ReferenceFuzzyConfig,
     ReferenceFuzzyWeights,
 )
-from doc_processing.references.comparable_entries import _mismatch_record
+from doc_processing.references.comparable_entries import build_mismatch_record
 
 
 __all__ = [
@@ -211,7 +211,7 @@ def pair_same_locator_wrong_type(
 
         programmatic_entry = remaining_programmatic.pop(match_index)
         mismatches.append(
-            _mismatch_record(
+            build_mismatch_record(
                 issue_type="same_locator_wrong_type",
                 structured_entry=structured_entry,
                 programmatic_entry=programmatic_entry,
@@ -451,7 +451,7 @@ def _ordered_fuzzy_partition_match(
     used_structured = {left for left, _ in matched_pairs}
     used_programmatic = {right for _, right in matched_pairs}
     mismatches = [
-        _mismatch_record(
+        build_mismatch_record(
             issue_type="same_type_wrong_locator",
             structured_entry=structured_entries[left],
             programmatic_entry=programmatic_entries[right],
@@ -742,7 +742,7 @@ def _pair_statement_mismatches(
 
         programmatic_entry = remaining_programmatic.pop(match_index)
         mismatches.append(
-            _mismatch_record(
+            build_mismatch_record(
                 issue_type=issue_type,
                 structured_entry=structured_entry,
                 programmatic_entry=programmatic_entry,

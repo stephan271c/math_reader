@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Required, TypedDict
 
 from doc_processing.references.identity import (
     comparable_reference_identities,
@@ -9,7 +9,34 @@ from doc_processing.references.identity import (
 )
 
 
-def _annotate_programmatic_reference_identity(ref_copy: dict[str, Any]) -> None:
+class ComparableReferenceEntryPayload(TypedDict, total=False):
+    origin: Required[str]
+    raw: Required[str]
+    category: Required[str]
+    signature: Required[str]
+    normalized_identity: Required[str]
+    statement_type: str
+    locator: str
+    citation_items: list[str]
+    source_field: str
+
+
+class ReferenceMismatchRecordPayload(TypedDict, total=False):
+    issue_type: Required[str]
+    structured_raw: str | None
+    programmatic_raw: str | None
+    structured_identity: str | None
+    programmatic_identity: str | None
+    match_confidence: str
+    match_score: dict[str, object]
+    structured_best_alternative_margin: float
+    programmatic_best_alternative_margin: float
+    structured_identities: list[str]
+    programmatic_identities: list[str]
+    candidate_pairs: list[dict[str, object]]
+
+
+def annotate_programmatic_reference_identity(ref_copy: dict[str, Any]) -> None:
     parsed = parsed_statement_identity(ref_copy)
     if parsed is not None:
         parsed_type, parsed_number = parsed
@@ -17,7 +44,7 @@ def _annotate_programmatic_reference_identity(ref_copy: dict[str, Any]) -> None:
         ref_copy["parsed_statement_number"] = parsed_number
 
 
-def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
+def to_programmatic_reference_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         reference_identity_to_dict(identity)
         for identity in comparable_reference_identities(ref)
@@ -26,8 +53,8 @@ def _ref_programmatic_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _structured_comparable_identities(ref: dict[str, Any]) -> list[dict[str, Any]]:
     ref_copy = dict(ref)
-    _annotate_programmatic_reference_identity(ref_copy)
-    identities = _ref_programmatic_identities(ref_copy)
+    annotate_programmatic_reference_identity(ref_copy)
+    identities = to_programmatic_reference_identities(ref_copy)
     if identities:
         return identities
     return []
@@ -38,7 +65,7 @@ def _comparison_entry(
     ref: dict[str, Any],
     identity: dict[str, Any],
     origin: str,
-) -> dict[str, Any]:
+) -> ComparableReferenceEntryPayload:
     entry = {
         "origin": origin,
         "raw": str(ref.get("raw") or ""),
@@ -57,10 +84,10 @@ def _comparison_entry(
     return entry
 
 
-def _expand_comparable_entries(
+def to_comparable_entries(
     refs: list[dict[str, Any]], *, origin: str
-) -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = []
+) -> list[ComparableReferenceEntryPayload]:
+    entries: list[ComparableReferenceEntryPayload] = []
     for ref in refs:
         identities = (
             ref.get("comparison_identities")
@@ -89,7 +116,7 @@ def _expand_comparable_entries(
     return entries
 
 
-def _mismatch_record(
+def build_mismatch_record(
     *,
     issue_type: str,
     structured_entry: dict[str, Any] | None,
@@ -98,7 +125,7 @@ def _mismatch_record(
     match_score: dict[str, Any] | None = None,
     structured_best_alternative_margin: float | None = None,
     programmatic_best_alternative_margin: float | None = None,
-) -> dict[str, Any]:
+) -> ReferenceMismatchRecordPayload:
     record = {
         "issue_type": issue_type,
         "structured_raw": structured_entry.get("raw")
@@ -127,3 +154,19 @@ def _mismatch_record(
             programmatic_best_alternative_margin, 4
         )
     return record
+
+
+_annotate_programmatic_reference_identity = annotate_programmatic_reference_identity
+_ref_programmatic_identities = to_programmatic_reference_identities
+_expand_comparable_entries = to_comparable_entries
+_mismatch_record = build_mismatch_record
+
+
+__all__ = [
+    "ComparableReferenceEntryPayload",
+    "ReferenceMismatchRecordPayload",
+    "annotate_programmatic_reference_identity",
+    "build_mismatch_record",
+    "to_comparable_entries",
+    "to_programmatic_reference_identities",
+]

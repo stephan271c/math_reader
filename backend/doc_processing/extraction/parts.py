@@ -3,24 +3,55 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
+
+from doc_processing.extraction.contracts import (
+    ExtractedStatementPayload,
+    FlattenedStatementPayload,
+)
+from doc_processing.extraction.normalization import as_extracted_statement_payload
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
 class FlattenedStatements:
-    statements: list[dict[str, Any]]
+    statements: list[FlattenedStatementPayload]
     processed: int
     skipped: int
     source_files: list[str]
     valid_part_names: list[str]
 
 
+def attach_part_metadata(
+    statement: ExtractedStatementPayload | Mapping[str, Any],
+    *,
+    global_index: int,
+    part_file: str,
+    part_statement_index: int,
+) -> FlattenedStatementPayload:
+    try:
+        entry: dict[str, Any] = dict(
+            as_extracted_statement_payload(
+                statement,
+                statement_index=part_statement_index,
+            )
+        )
+    except ValueError:
+        # Fixtures and legacy tests can use intentionally partial statements; keep
+        # that path explicit while the live LLM boundary remains strict.
+        entry = dict(statement)
+
+    entry["index"] = global_index
+    entry["part_file"] = part_file
+    entry["part_statement_index"] = part_statement_index
+    return cast(FlattenedStatementPayload, entry)
+
+
 def flatten_statement_payloads(
     payloads: Iterable[tuple[str, Mapping[str, Any]]],
 ) -> FlattenedStatements:
-    statements: list[dict[str, Any]] = []
+    statements: list[FlattenedStatementPayload] = []
     processed = 0
     skipped = 0
     source_files: list[str] = []
@@ -48,11 +79,14 @@ def flatten_statement_payloads(
                 )
                 continue
 
-            entry = dict(item)
-            entry["index"] = len(statements)
-            entry["part_file"] = part_name
-            entry["part_statement_index"] = local_idx
-            statements.append(entry)
+            statements.append(
+                attach_part_metadata(
+                    item,
+                    global_index=len(statements),
+                    part_file=part_name,
+                    part_statement_index=local_idx,
+                )
+            )
 
     return FlattenedStatements(
         statements=statements,
@@ -61,3 +95,10 @@ def flatten_statement_payloads(
         source_files=source_files,
         valid_part_names=valid_part_names,
     )
+
+
+__all__ = [
+    "FlattenedStatements",
+    "attach_part_metadata",
+    "flatten_statement_payloads",
+]
