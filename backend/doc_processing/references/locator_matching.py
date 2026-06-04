@@ -12,15 +12,26 @@ from doc_processing.references.audit_config import (
 from doc_processing.references.comparable_entries import _mismatch_record
 
 
-def _locator_segments(locator: str | None) -> list[str]:
+__all__ = [
+    "annotate_edge_confidence",
+    "compatible_partition_key",
+    "consume_exact_matches",
+    "locator_segments",
+    "locator_similarity",
+    "ordered_fuzzy_match",
+    "pair_same_locator_wrong_type",
+]
+
+
+def locator_segments(locator: str | None) -> list[str]:
     if not isinstance(locator, str) or not locator:
         return []
     return [segment for segment in locator.split(".") if segment]
 
 
 def _trailing_numeric_delta(left: str | None, right: str | None) -> int | None:
-    left_segments = _locator_segments(left)
-    right_segments = _locator_segments(right)
+    left_segments = locator_segments(left)
+    right_segments = locator_segments(right)
     if not left_segments or not right_segments:
         return None
     left_tail = left_segments[-1]
@@ -56,7 +67,7 @@ def _single_segment_numeric_typo(
     )
 
 
-def _locator_similarity(
+def locator_similarity(
     left: str | None,
     right: str | None,
     composite_weights: ReferenceFuzzyWeights | None = None,
@@ -66,8 +77,8 @@ def _locator_similarity(
     right_text = str(right or "")
     edit_ratio = float(fuzz.ratio(left_text, right_text))
     partial_ratio = float(fuzz.partial_ratio(left_text, right_text))
-    left_segments = _locator_segments(left_text)
-    right_segments = _locator_segments(right_text)
+    left_segments = locator_segments(left_text)
+    right_segments = locator_segments(right_text)
     common_prefix = 0
     for left_segment, right_segment in zip(left_segments, right_segments):
         if left_segment != right_segment:
@@ -112,7 +123,7 @@ def _locator_similarity(
     }
 
 
-def _compatible_partition_key(entry: dict[str, Any]) -> tuple[Any, ...] | None:
+def compatible_partition_key(entry: dict[str, Any]) -> tuple[Any, ...] | None:
     category = entry.get("category")
     if category == "statement":
         return ("statement", entry.get("statement_type"))
@@ -139,7 +150,7 @@ def _is_wrong_type_candidate(
     )
 
 
-def _pair_same_locator_wrong_type(
+def pair_same_locator_wrong_type(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -180,14 +191,14 @@ def _build_locator_edge(
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> dict[str, Any] | None:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    if _compatible_partition_key(structured_entry) != _compatible_partition_key(
+    if compatible_partition_key(structured_entry) != compatible_partition_key(
         programmatic_entry
     ):
         return None
     if structured_entry.get("signature") == programmatic_entry.get("signature"):
         return None
 
-    score = _locator_similarity(
+    score = locator_similarity(
         structured_entry.get("locator"),
         programmatic_entry.get("locator"),
         fuzzy_config.composite_weights,
@@ -211,7 +222,7 @@ def _build_locator_edge(
     }
 
 
-def _annotate_edge_confidence(
+def annotate_edge_confidence(
     edges: list[dict[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> None:
@@ -251,8 +262,8 @@ def _annotate_edge_confidence(
         edge["structured_best_alternative_margin"] = structured_margin
         edge["programmatic_best_alternative_margin"] = programmatic_margin
         max_segment_count = max(
-            len(_locator_segments(edge["structured_entry"].get("locator"))),
-            len(_locator_segments(edge["programmatic_entry"].get("locator"))),
+            len(locator_segments(edge["structured_entry"].get("locator"))),
+            len(locator_segments(edge["programmatic_entry"].get("locator"))),
             1,
         )
         same_parent_context = (
@@ -354,7 +365,7 @@ def _ordered_fuzzy_partition_match(
     if not edges:
         return structured_entries, programmatic_entries, [], []
 
-    _annotate_edge_confidence(edges, fuzzy_config)
+    annotate_edge_confidence(edges, fuzzy_config)
     high_confidence_lookup = {
         (edge["structured_index"], edge["programmatic_index"]): edge
         for edge in edges
@@ -527,7 +538,7 @@ def _ordered_fuzzy_partition_match(
     return final_structured, final_programmatic, mismatches, ambiguity_records
 
 
-def _ordered_fuzzy_match(
+def ordered_fuzzy_match(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
@@ -548,14 +559,14 @@ def _ordered_fuzzy_match(
     remaining_programmatic: list[dict[str, Any]] = []
 
     for entry in structured_entries:
-        partition_key = _compatible_partition_key(entry)
+        partition_key = compatible_partition_key(entry)
         if partition_key is None:
             remaining_structured.append(entry)
             continue
         partitioned_structured[partition_key].append(entry)
 
     for entry in programmatic_entries:
-        partition_key = _compatible_partition_key(entry)
+        partition_key = compatible_partition_key(entry)
         if partition_key is None:
             remaining_programmatic.append(entry)
             continue
@@ -592,7 +603,7 @@ def _ordered_fuzzy_match(
     return remaining_structured, remaining_programmatic, mismatches, ambiguity_records
 
 
-def _consume_exact_matches(
+def consume_exact_matches(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:

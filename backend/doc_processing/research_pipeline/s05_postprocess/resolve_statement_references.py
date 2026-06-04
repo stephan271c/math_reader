@@ -13,9 +13,6 @@ import json
 import logging
 from pathlib import Path
 
-from doc_processing.references.locator_matching import (
-    _locator_similarity as _locator_similarity,
-)
 from doc_processing.references.resolver import resolve_directory
 
 logger = logging.getLogger(__name__)

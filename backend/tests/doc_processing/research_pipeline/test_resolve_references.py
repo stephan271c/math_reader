@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from doc_processing.references.locator_matching import locator_similarity
 from doc_processing.research_pipeline.s05_postprocess.resolve_statement_references import (
-    _locator_similarity,
     resolve_directory,
 )
 
@@ -2518,11 +2518,11 @@ class ResolveReferencesTests(unittest.TestCase):
             )
 
     def test_locator_similarity_scoring(self) -> None:
-        exact = _locator_similarity("3.20", "3.20")
-        one_digit = _locator_similarity("3.21", "3.20")
-        top_level_change = _locator_similarity("5.20", "4.20")
-        different_segment_count = _locator_similarity("4.3", "4.10")
-        appendix = _locator_similarity("A.3", "A.4")
+        exact = locator_similarity("3.20", "3.20")
+        one_digit = locator_similarity("3.21", "3.20")
+        top_level_change = locator_similarity("5.20", "4.20")
+        different_segment_count = locator_similarity("4.3", "4.10")
+        appendix = locator_similarity("A.3", "A.4")
 
         self.assertGreater(exact["composite"], one_digit["composite"])
         self.assertTrue(one_digit["single_segment_numeric_typo"])

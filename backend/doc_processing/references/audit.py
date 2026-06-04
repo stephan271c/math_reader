@@ -8,9 +8,9 @@ from doc_processing.references.comparable_entries import (
     _mismatch_record,
 )
 from doc_processing.references.locator_matching import (
-    _consume_exact_matches,
-    _ordered_fuzzy_match,
-    _pair_same_locator_wrong_type,
+    consume_exact_matches,
+    ordered_fuzzy_match,
+    pair_same_locator_wrong_type,
 )
 from doc_processing.references.semantic_extraction import (
     _extract_programmatic_references,
@@ -31,20 +31,18 @@ def audit_references_for_statement(
         programmatic_refs, origin="programmatic"
     )
 
-    remaining_structured, remaining_programmatic, exact_matches = (
-        _consume_exact_matches(
-            structured_entries,
-            programmatic_entries,
-        )
+    remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
+        structured_entries,
+        programmatic_entries,
     )
     remaining_structured, remaining_programmatic, wrong_type = (
-        _pair_same_locator_wrong_type(
+        pair_same_locator_wrong_type(
             remaining_structured,
             remaining_programmatic,
         )
     )
     remaining_structured, remaining_programmatic, wrong_locator, ambiguities = (
-        _ordered_fuzzy_match(
+        ordered_fuzzy_match(
             remaining_structured,
             remaining_programmatic,
             fuzzy_config,
