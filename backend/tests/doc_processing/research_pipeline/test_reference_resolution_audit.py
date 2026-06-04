@@ -2,6 +2,7 @@ import unittest
 
 from doc_processing.references.audit_config import ReferenceFuzzyConfig
 from doc_processing.references.locator_matching import (
+    build_locator_candidate_edges,
     consume_exact_matches,
     locator_similarity,
     ordered_fuzzy_match,
@@ -23,6 +24,62 @@ def make_statement_entry(
 
 
 class ReferenceResolutionAuditTests(unittest.TestCase):
+    def test_build_locator_candidate_edges_filters_same_signature_pairs(self) -> None:
+        structured = [make_statement_entry("theorem", "2.1")]
+        programmatic = [make_statement_entry("theorem", "2.1")]
+
+        self.assertEqual(build_locator_candidate_edges(structured, programmatic), [])
+
+    def test_build_locator_candidate_edges_filters_incompatible_partitions(
+        self,
+    ) -> None:
+        structured = [make_statement_entry("theorem", "2.1")]
+        programmatic = [make_statement_entry("lemma", "2.2")]
+
+        self.assertEqual(build_locator_candidate_edges(structured, programmatic), [])
+
+    def test_build_locator_candidate_edges_uses_default_predicate(self) -> None:
+        structured = [make_statement_entry("theorem", "2.10")]
+        programmatic = [make_statement_entry("theorem", "2.20")]
+
+        self.assertEqual(build_locator_candidate_edges(structured, programmatic), [])
+
+    def test_build_locator_candidate_edges_accepts_custom_predicate(self) -> None:
+        structured = [make_statement_entry("theorem", "2.10")]
+        programmatic = [make_statement_entry("theorem", "2.20")]
+
+        edges = build_locator_candidate_edges(
+            structured,
+            programmatic,
+            score_is_eligible=lambda score: score["composite"] >= 50.0,
+        )
+
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(edges[0]["score"]["composite"], 51.25)
+
+    def test_build_locator_candidate_edges_returns_annotated_public_shape(
+        self,
+    ) -> None:
+        structured = [make_statement_entry("theorem", "2.10.1")]
+        programmatic = [make_statement_entry("theorem", "2.10.2")]
+
+        edges = build_locator_candidate_edges(structured, programmatic)
+
+        self.assertEqual(len(edges), 1)
+        edge = edges[0]
+        self.assertIn("high_confidence", edge)
+        self.assertIsInstance(edge["structured_best_alternative_margin"], float)
+        self.assertIsInstance(edge["programmatic_best_alternative_margin"], float)
+        self.assertNotIn("eligible", edge)
+        self.assertEqual(
+            edge["structured_best_alternative_margin"],
+            edge["score"]["composite"],
+        )
+        self.assertEqual(
+            edge["programmatic_best_alternative_margin"],
+            edge["score"]["composite"],
+        )
+
     def test_consume_exact_matches_counts_identical_signatures(self) -> None:
         structured = [make_statement_entry("theorem", "2.1")]
         programmatic = [make_statement_entry("theorem", "2.1")]

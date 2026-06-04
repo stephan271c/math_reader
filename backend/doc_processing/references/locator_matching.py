@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable, TypedDict
 
 from rapidfuzz import fuzz
 
@@ -13,7 +13,9 @@ from doc_processing.references.comparable_entries import _mismatch_record
 
 
 __all__ = [
-    "annotate_edge_confidence",
+    "LocatorCandidateEdge",
+    "LocatorSimilarityScore",
+    "build_locator_candidate_edges",
     "compatible_partition_key",
     "consume_exact_matches",
     "locator_segments",
@@ -21,6 +23,42 @@ __all__ = [
     "ordered_fuzzy_match",
     "pair_same_locator_wrong_type",
 ]
+
+
+class LocatorSimilarityScore(TypedDict):
+    edit_ratio: float
+    partial_ratio: float
+    effective_edit_ratio: float
+    prefix_segment_ratio: float
+    common_prefix_segments: int
+    segment_count_match: bool
+    tail_numeric_delta: int | None
+    differing_segment_position: int | None
+    differing_segment_delta: int | None
+    single_segment_numeric_typo: bool
+    composite: float
+
+
+class LocatorCandidateEdge(TypedDict):
+    structured_index: int
+    programmatic_index: int
+    structured_entry: dict[str, Any]
+    programmatic_entry: dict[str, Any]
+    score: LocatorSimilarityScore
+    high_confidence: bool
+    structured_best_alternative_margin: float
+    programmatic_best_alternative_margin: float
+
+
+class _LocatorCandidateEdgeDraft(TypedDict):
+    structured_index: int
+    programmatic_index: int
+    structured_entry: dict[str, Any]
+    programmatic_entry: dict[str, Any]
+    score: LocatorSimilarityScore
+
+
+LocatorScorePredicate = Callable[[LocatorSimilarityScore], bool]
 
 
 def locator_segments(locator: str | None) -> list[str]:
@@ -71,7 +109,7 @@ def locator_similarity(
     left: str | None,
     right: str | None,
     composite_weights: ReferenceFuzzyWeights | None = None,
-) -> dict[str, Any]:
+) -> LocatorSimilarityScore:
     composite_weights = composite_weights or ReferenceFuzzyWeights()
     left_text = str(left or "")
     right_text = str(right or "")
@@ -188,9 +226,9 @@ def _build_locator_edge(
     programmatic_index: int,
     structured_entry: dict[str, Any],
     programmatic_entry: dict[str, Any],
-    fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> dict[str, Any] | None:
-    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
+    fuzzy_config: ReferenceFuzzyConfig,
+    score_is_eligible: LocatorScorePredicate,
+) -> _LocatorCandidateEdgeDraft | None:
     if compatible_partition_key(structured_entry) != compatible_partition_key(
         programmatic_entry
     ):
@@ -203,10 +241,7 @@ def _build_locator_edge(
         programmatic_entry.get("locator"),
         fuzzy_config.composite_weights,
     )
-    if (
-        score["composite"] < fuzzy_config.ambig_min_composite
-        or score["effective_edit_ratio"] < fuzzy_config.ambig_min_edit
-    ):
+    if not score_is_eligible(score):
         return None
 
     return {
@@ -215,20 +250,55 @@ def _build_locator_edge(
         "structured_entry": structured_entry,
         "programmatic_entry": programmatic_entry,
         "score": score,
-        "eligible": True,
-        "high_confidence": False,
-        "structured_best_alternative_margin": None,
-        "programmatic_best_alternative_margin": None,
     }
 
 
-def annotate_edge_confidence(
-    edges: list[dict[str, Any]],
+def _score_meets_ambiguity_threshold(
+    score: LocatorSimilarityScore,
+    fuzzy_config: ReferenceFuzzyConfig,
+) -> bool:
+    return (
+        score["composite"] >= fuzzy_config.ambig_min_composite
+        and score["effective_edit_ratio"] >= fuzzy_config.ambig_min_edit
+    )
+
+
+def build_locator_candidate_edges(
+    structured_entries: list[dict[str, Any]],
+    programmatic_entries: list[dict[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> None:
+    *,
+    score_is_eligible: LocatorScorePredicate | None = None,
+) -> list[LocatorCandidateEdge]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    by_structured: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    by_programmatic: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    if score_is_eligible is None:
+
+        def score_is_eligible(score: LocatorSimilarityScore) -> bool:
+            return _score_meets_ambiguity_threshold(score, fuzzy_config)
+
+    edge_drafts: list[_LocatorCandidateEdgeDraft] = []
+    for structured_index, structured_entry in enumerate(structured_entries):
+        for programmatic_index, programmatic_entry in enumerate(programmatic_entries):
+            edge = _build_locator_edge(
+                structured_index,
+                programmatic_index,
+                structured_entry,
+                programmatic_entry,
+                fuzzy_config,
+                score_is_eligible,
+            )
+            if edge is not None:
+                edge_drafts.append(edge)
+
+    return _annotate_edge_confidence(edge_drafts, fuzzy_config)
+
+
+def _annotate_edge_confidence(
+    edges: list[_LocatorCandidateEdgeDraft],
+    fuzzy_config: ReferenceFuzzyConfig,
+) -> list[LocatorCandidateEdge]:
+    by_structured: dict[int, list[_LocatorCandidateEdgeDraft]] = defaultdict(list)
+    by_programmatic: dict[int, list[_LocatorCandidateEdgeDraft]] = defaultdict(list)
     for edge in edges:
         by_structured[edge["structured_index"]].append(edge)
         by_programmatic[edge["programmatic_index"]].append(edge)
@@ -236,6 +306,7 @@ def annotate_edge_confidence(
     for bucket in list(by_structured.values()) + list(by_programmatic.values()):
         bucket.sort(key=lambda edge: edge["score"]["composite"], reverse=True)
 
+    annotated_edges: list[LocatorCandidateEdge] = []
     for edge in edges:
         structured_bucket = by_structured[edge["structured_index"]]
         programmatic_bucket = by_programmatic[edge["programmatic_index"]]
@@ -259,8 +330,6 @@ def annotate_edge_confidence(
             if programmatic_runner_up is not None
             else edge["score"]["composite"]
         )
-        edge["structured_best_alternative_margin"] = structured_margin
-        edge["programmatic_best_alternative_margin"] = programmatic_margin
         max_segment_count = max(
             len(locator_segments(edge["structured_entry"].get("locator"))),
             len(locator_segments(edge["programmatic_entry"].get("locator"))),
@@ -269,19 +338,32 @@ def annotate_edge_confidence(
         same_parent_context = (
             edge["score"]["common_prefix_segments"] >= max_segment_count - 1
         )
-        edge["high_confidence"] = (
-            edge["score"]["composite"] >= fuzzy_config.high_min_composite
-            and edge["score"]["effective_edit_ratio"] >= fuzzy_config.high_min_edit
-            and structured_margin >= fuzzy_config.margin_min
-            and programmatic_margin >= fuzzy_config.margin_min
-            and same_parent_context
+        annotated_edges.append(
+            {
+                "structured_index": edge["structured_index"],
+                "programmatic_index": edge["programmatic_index"],
+                "structured_entry": edge["structured_entry"],
+                "programmatic_entry": edge["programmatic_entry"],
+                "score": edge["score"],
+                "high_confidence": (
+                    edge["score"]["composite"] >= fuzzy_config.high_min_composite
+                    and edge["score"]["effective_edit_ratio"]
+                    >= fuzzy_config.high_min_edit
+                    and structured_margin >= fuzzy_config.margin_min
+                    and programmatic_margin >= fuzzy_config.margin_min
+                    and same_parent_context
+                ),
+                "structured_best_alternative_margin": structured_margin,
+                "programmatic_best_alternative_margin": programmatic_margin,
+            }
         )
+    return annotated_edges
 
 
 def _run_ordered_match_dp(
     structured_entries: list[dict[str, Any]],
     programmatic_entries: list[dict[str, Any]],
-    edge_lookup: dict[tuple[int, int], dict[str, Any]],
+    edge_lookup: dict[tuple[int, int], LocatorCandidateEdge],
 ) -> set[tuple[int, int]]:
     rows = len(structured_entries)
     cols = len(programmatic_entries)
@@ -349,23 +431,14 @@ def _ordered_fuzzy_partition_match(
     list[dict[str, Any]],
 ]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    edges: list[dict[str, Any]] = []
-    for structured_index, structured_entry in enumerate(structured_entries):
-        for programmatic_index, programmatic_entry in enumerate(programmatic_entries):
-            edge = _build_locator_edge(
-                structured_index,
-                programmatic_index,
-                structured_entry,
-                programmatic_entry,
-                fuzzy_config,
-            )
-            if edge is not None:
-                edges.append(edge)
+    edges = build_locator_candidate_edges(
+        structured_entries,
+        programmatic_entries,
+        fuzzy_config,
+    )
 
     if not edges:
         return structured_entries, programmatic_entries, [], []
-
-    annotate_edge_confidence(edges, fuzzy_config)
     high_confidence_lookup = {
         (edge["structured_index"], edge["programmatic_index"]): edge
         for edge in edges
