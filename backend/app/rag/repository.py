@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete
@@ -12,6 +11,7 @@ from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
+    RagIndexingDraft,
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
 )
@@ -75,8 +75,7 @@ class RAGRepository:
         self,
         *,
         document_id: UUID,
-        rag_manifest_json: dict[str, Any],
-        chunks: Sequence[RagChunkDraft],
+        result: RagIndexingDraft,
         embeddings: Sequence[list[float]],
     ) -> DocumentArtifact:
         document = await self.session.get(Document, document_id)
@@ -88,10 +87,10 @@ class RAGRepository:
         artifact = await DocumentArtifactRepository(
             self.session
         ).get_or_create_artifact(document_id)
-        artifact.rag_manifest_json = rag_manifest_json
+        artifact.rag_manifest_json = result.rag_manifest
         await self.replace_document_chunks(
             document_id=document_id,
-            chunks=chunks,
+            chunks=result.chunks,
             embeddings=embeddings,
         )
         await self.session.flush()

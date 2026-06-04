@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.rag.drafts import RagChunkDraft
+from app.rag.drafts import RagChunkDraft, RagIndexingDraft
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGRepository
 
@@ -77,15 +78,20 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
                 processing_progress_json={"phase": "indexing"},
             )
         )
-        await RAGRepository(session).store_rag_result(
-            document_id=document_id,
-            rag_manifest_json={"chunk_count": 1},
+        result = RagIndexingDraft(
+            chunk_count=1,
+            oversized_chunk_count=0,
+            rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
             chunks=[
                 RagChunkDraft(
                     chunk_id="chunk_001",
                     text="A persisted chunk.",
                 )
             ],
+        )
+        await RAGRepository(session).store_rag_result(
+            document_id=document_id,
+            result=result,
             embeddings=[[0.1, 0.0]],
         )
         await session.commit()
@@ -102,8 +108,87 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
     assert chunk is not None
     assert document.status == DocumentStatus.indexing_pending
     assert document.processing_progress_json == {"phase": "indexing"}
-    assert artifact.rag_manifest_json == {"chunk_count": 1}
+    assert artifact.rag_manifest_json == {
+        "chunk_count": 1,
+        "oversized_chunk_count": 0,
+    }
     assert chunk.text == "A persisted chunk."
+
+
+async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    result = RagIndexingDraft(
+        chunk_count=2,
+        oversized_chunk_count=1,
+        rag_manifest={
+            "chunk_count": 2,
+            "oversized_chunk_count": 1,
+            "chunker_version": "test",
+        },
+        chunks=[
+            RagChunkDraft(chunk_id="chunk_001", text="A persisted chunk."),
+            RagChunkDraft(
+                chunk_id="chunk_002",
+                text="A persisted oversized chunk.",
+                oversized=True,
+            ),
+        ],
+    )
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexed,
+            )
+        )
+        await RAGRepository(session).store_rag_result(
+            document_id=document_id,
+            result=result,
+            embeddings=[[0.1, 0.0], [0.0, 0.1]],
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk)
+                .where(DocumentChunk.document_id == document_id)
+                .order_by(DocumentChunk.chunk_id)
+            )
+        ).all()
+
+    assert artifact is not None
+    assert artifact.rag_manifest_json["chunk_count"] == len(result.chunks)
+    assert artifact.rag_manifest_json["oversized_chunk_count"] == sum(
+        1 for chunk in result.chunks if chunk.oversized
+    )
+    assert len(chunks) == len(result.chunks)
+    assert [chunk.chunk_id for chunk in chunks] == ["chunk_001", "chunk_002"]
+    assert sum(1 for chunk in chunks if chunk.is_oversized) == 1
+
+
+async def test_store_rag_result_rejects_old_independent_manifest_and_chunks_api(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+
+    async with session_factory() as session:
+        with pytest.raises(TypeError):
+            await RAGRepository(session).store_rag_result(
+                document_id=document_id,
+                rag_manifest_json={"chunk_count": 2},
+                chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+                embeddings=[[0.1, 0.0]],
+            )
 
 
 async def test_replace_document_chunks_persists_valid_region_payloads_exactly(

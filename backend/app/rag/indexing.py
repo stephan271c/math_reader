@@ -127,8 +127,7 @@ class RAGIndexingService:
         async with self.session_factory() as session:
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                rag_manifest_json=result.rag_manifest,
-                chunks=result.chunks,
+                result=result,
                 embeddings=embeddings,
             )
             await DocumentPipelineStateService(session).store_indexing_success(
