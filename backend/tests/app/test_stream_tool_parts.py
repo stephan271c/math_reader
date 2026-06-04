@@ -204,3 +204,36 @@ def test_error_tool_output_has_no_data_chunks() -> None:
     )
 
     assert tool_data_chunks("call-error", output_result) == ()
+
+
+def test_ambiguous_success_tool_artifact_emits_no_data_chunks() -> None:
+    output_result = ToolOutputResult(
+        status="success",
+        output="ok",
+        artifact={"targets": [], "sources": []},
+    )
+
+    assert tool_data_chunks("call-mixed", output_result) == ()
+
+
+def test_malformed_statement_selector_emits_no_data_chunks() -> None:
+    output_result = ToolOutputResult(
+        status="success",
+        output="ok",
+        artifact={"targets": "not-a-list"},
+    )
+
+    assert tool_data_chunks("call-malformed", output_result) == ()
+
+
+def test_non_dict_tool_message_artifact_is_ignored() -> None:
+    output_result = tool_output_result(
+        ToolMessage(
+            content="ok",
+            name="statement_search",
+            tool_call_id="call-bad-artifact",
+            artifact=["bad"],
+        )
+    )
+
+    assert output_result.artifact is None

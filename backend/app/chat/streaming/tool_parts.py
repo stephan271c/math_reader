@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeGuard, cast
 
 from langchain_core.messages import ToolMessage
 
@@ -10,7 +10,7 @@ from app.chat.context.message_metadata_types import (
     PersistedToolPart,
     PersistedUiPart,
 )
-from app.chat.agent.tool.types import ToolArtifact
+from app.chat.agent.tool.types import RetrievalSourceArtifact, ToolArtifact
 from app.chat.streaming.langchain_adapter import _content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
@@ -19,6 +19,7 @@ from app.chat.streaming.protocol import (
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
 )
+from app.statement_index.types import StatementSearchSourceArtifact
 
 _TOOL_STEP_TITLES = {
     "retrieve_project_context": "Retrieving context",
@@ -163,11 +164,12 @@ def _statement_search_source_chunk(
     tool_call_id: str,
     output_result: ToolOutputResult,
 ) -> DataStatementSearchSourceChunk | None:
-    if output_result.status == "error" or not isinstance(output_result.artifact, dict):
+    artifact = output_result.artifact
+    if output_result.status == "error" or artifact is None:
         return None
-    if "targets" not in output_result.artifact:
+    if not _is_statement_search_artifact(artifact):
         return None
-    data = dict(output_result.artifact)
+    data = dict(artifact)
     data["toolCallId"] = tool_call_id
     return DataStatementSearchSourceChunk(
         id=tool_call_id,
@@ -179,17 +181,29 @@ def _rag_sources_chunk(
     tool_call_id: str,
     output_result: ToolOutputResult,
 ) -> DataRagSourcesChunk | None:
-    if output_result.status == "error" or not isinstance(output_result.artifact, dict):
+    artifact = output_result.artifact
+    if output_result.status == "error" or artifact is None:
         return None
-    sources = output_result.artifact.get("sources")
-    if not isinstance(sources, list):
+    if not _is_rag_sources_artifact(artifact):
         return None
-    data = dict(output_result.artifact)
+    data = dict(artifact)
     data["toolCallId"] = tool_call_id
     return DataRagSourcesChunk(
         id=tool_call_id,
         data=data,
     )
+
+
+def _is_statement_search_artifact(
+    artifact: ToolArtifact,
+) -> TypeGuard[StatementSearchSourceArtifact]:
+    return "sources" not in artifact and isinstance(artifact.get("targets"), list)
+
+
+def _is_rag_sources_artifact(
+    artifact: ToolArtifact,
+) -> TypeGuard[RetrievalSourceArtifact]:
+    return "targets" not in artifact and isinstance(artifact.get("sources"), list)
 
 
 def _persisted_data_part(

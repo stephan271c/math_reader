@@ -419,6 +419,57 @@ async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
     }
 
 
+async def test_step_events_mixed_artifact_emits_no_data_chunks() -> None:
+    persisted_ui_parts = [
+        {"type": "step-start"},
+        {
+            "type": "tool-statement_search",
+            "toolCallId": "call-mixed",
+            "state": "input-available",
+            "input": {"query": "Lemma 4.4"},
+            "title": "Using statement search",
+        },
+    ]
+    events = [
+        event
+        async for event in _step_events_from_updates(
+            {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content='{"ok":true}',
+                            name="statement_search",
+                            tool_call_id="call-mixed",
+                            artifact={"targets": [], "sources": []},
+                        )
+                    ]
+                }
+            },
+            active_steps={"call-mixed": "Using statement search"},
+            active_tool_part_indexes={"call-mixed": 1},
+            completed_steps=set(),
+            persisted_ui_parts=persisted_ui_parts,
+        )
+    ]
+
+    chunks = _ui_chunks("".join(events))
+    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
+        "tool-output-available",
+        "finish-step",
+    ]
+    assert persisted_ui_parts == [
+        {"type": "step-start"},
+        {
+            "type": "tool-statement_search",
+            "toolCallId": "call-mixed",
+            "state": "output-available",
+            "input": {"query": "Lemma 4.4"},
+            "title": "Using statement search",
+            "output": {"ok": True},
+        },
+    ]
+
+
 async def test_step_events_title_read_file_tool() -> None:
     events = [
         event
