@@ -13,6 +13,7 @@ AGENT_RUNTIME_TOOLS_STEP = "tools"
 __all__ = [
     "AGENT_RUNTIME_STEP_METADATA_KEY",
     "AGENT_RUNTIME_TOOLS_STEP",
+    "StreamContentPart",
     "content_parts_from_message_stream_part",
     "content_to_text",
     "messages_from_update",
@@ -20,7 +21,7 @@ __all__ = [
 ]
 
 
-class _StreamContentPart(TypedDict):
+class StreamContentPart(TypedDict):
     type: Literal["reasoning", "text"]
     text: str
 
@@ -48,7 +49,7 @@ def messages_from_update(step_update: Any) -> list[BaseMessage]:
 
 def content_parts_from_message_stream_part(
     stream_data: Any,
-) -> list[_StreamContentPart]:
+) -> list[StreamContentPart]:
     if not isinstance(stream_data, tuple | list) or not stream_data:
         return []
     message = stream_data[0]
@@ -78,8 +79,8 @@ def _is_tool_step_message(metadata: dict[str, Any]) -> bool:
     return metadata.get(AGENT_RUNTIME_STEP_METADATA_KEY) == AGENT_RUNTIME_TOOLS_STEP
 
 
-def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[_StreamContentPart]:
-    parts: list[_StreamContentPart] = []
+def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[StreamContentPart]:
+    parts: list[StreamContentPart] = []
     for item in content_blocks:
         if isinstance(item, str):
             parts.append({"type": "text", "text": item})
