@@ -948,19 +948,13 @@ def test_generated_context_metadata_canonicalization_migration(
                                 "id": first_document_id,
                                 "title": "First.pdf",
                                 "status": "uploaded",
-                                "checksum_sha256": None,
-                                "source_pdf_sha256": None,
-                                "ocr_markdown_sha256": None,
-                                "ocr_blocks_sha256": None,
                             },
                             {
                                 "id": second_document_id,
                                 "title": "Second.pdf",
                                 "status": "ocr_ready",
                                 "checksum_sha256": None,
-                                "source_pdf_sha256": None,
                                 "ocr_markdown_sha256": "ocr",
-                                "ocr_blocks_sha256": None,
                             },
                         ],
                     },
@@ -1223,15 +1217,44 @@ def test_generated_context_metadata_canonicalization_migration(
             )
         }
 
-    aggregate_events = rows[aggregate_context_id]["project_document_events"]
-    assert [event["item"]["id"] for event in aggregate_events] == [
-        first_document_id,
-        second_document_id,
-    ]
-    assert aggregate_events[0]["item"]["status"] == "no_ocr_markdown"
-    assert aggregate_events[0]["item"]["is_current"] is False
-    assert aggregate_events[1]["item"]["status"] == "ocr_markdown_no_rag_chunks"
-    assert aggregate_events[1]["item"]["is_current"] is False
+    assert rows[aggregate_context_id] == {
+        "project_document_events": [
+            {
+                "item": {
+                    "id": first_document_id,
+                    "title": "First.pdf",
+                    "status": "no_ocr_markdown",
+                    "is_current": False,
+                },
+                "snapshot": {
+                    "id": first_document_id,
+                    "title": "First.pdf",
+                    "status": "uploaded",
+                    "checksum_sha256": None,
+                    "source_pdf_sha256": None,
+                    "ocr_markdown_sha256": None,
+                    "ocr_blocks_sha256": None,
+                },
+            },
+            {
+                "item": {
+                    "id": second_document_id,
+                    "title": "Second.pdf",
+                    "status": "ocr_markdown_no_rag_chunks",
+                    "is_current": False,
+                },
+                "snapshot": {
+                    "id": second_document_id,
+                    "title": "Second.pdf",
+                    "status": "ocr_ready",
+                    "checksum_sha256": None,
+                    "source_pdf_sha256": None,
+                    "ocr_markdown_sha256": "ocr",
+                    "ocr_blocks_sha256": None,
+                },
+            },
+        ]
+    }
     assert "project_documents" not in rows[aggregate_context_id]
     assert "project_document_snapshots" not in rows[aggregate_context_id]
     assert {

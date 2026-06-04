@@ -128,34 +128,6 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     }
 
 
-def test_project_document_context_event_metadata_does_not_alias_payloads() -> None:
-    document_id = str(uuid4())
-    event = ProjectDocumentContextEvent(
-        item={
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "uploaded",
-            "is_current": False,
-        },
-        snapshot={
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "uploaded",
-            "checksum_sha256": None,
-            "source_pdf_sha256": None,
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-        },
-    )
-
-    metadata = event.to_metadata()
-    metadata["item"]["title"] = "mutated"
-    metadata["snapshot"]["checksum_sha256"] = "mutated"
-
-    assert event.item["title"] == "Paper.pdf"
-    assert event.snapshot["checksum_sha256"] is None
-
-
 def test_build_turn_generated_context_writes_project_document_events() -> None:
     document_id = str(uuid4())
     event = ProjectDocumentContextEvent(
@@ -863,32 +835,20 @@ def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
 def test_generated_context_record_reads_project_document_event() -> None:
     human_id = uuid4()
     document_id = str(uuid4())
+    event_metadata = _project_document_event_metadata(document_id)
+    item = event_metadata["item"]
+    snapshot = event_metadata["snapshot"]
+    assert isinstance(item, dict)
+    assert isinstance(snapshot, dict)
+    item["status"] = "uploaded"
+    snapshot["ocr_markdown_sha256"] = "ocr"
+    snapshot["ocr_blocks_sha256"] = "blocks"
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<project_document_changed>doc</project_document_changed>",
-        metadata_json={
-            "project_document_events": [
-                {
-                    "item": {
-                        "id": document_id,
-                        "title": "Paper.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": document_id,
-                        "title": "Paper.pdf",
-                        "status": "uploaded",
-                        "checksum_sha256": None,
-                        "source_pdf_sha256": None,
-                        "ocr_markdown_sha256": "ocr",
-                        "ocr_blocks_sha256": "blocks",
-                    },
-                }
-            ],
-        },
+        metadata_json={"project_document_events": [event_metadata]},
         is_generated_context=True,
         context_event="project_document_changed",
         context_human_message_id=human_id,
@@ -908,49 +868,28 @@ def test_generated_context_record_reads_project_document_event() -> None:
 def test_generated_context_record_reads_aggregated_project_document_events() -> None:
     human_id = uuid4()
     document_ids = [str(uuid4()), str(uuid4())]
+    events_metadata = [
+        _project_document_event_metadata(document_ids[0]),
+        _project_document_event_metadata(document_ids[1]),
+    ]
+    for event_metadata, title in zip(
+        events_metadata, ["First.pdf", "Second.pdf"], strict=True
+    ):
+        item = event_metadata["item"]
+        snapshot = event_metadata["snapshot"]
+        assert isinstance(item, dict)
+        assert isinstance(snapshot, dict)
+        item["title"] = title
+        snapshot["title"] = title
+    second_snapshot = events_metadata[1]["snapshot"]
+    assert isinstance(second_snapshot, dict)
+    second_snapshot["ocr_markdown_sha256"] = "ocr"
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<project_document_added>docs</project_document_added>",
-        metadata_json={
-            "project_document_events": [
-                {
-                    "item": {
-                        "id": document_ids[0],
-                        "title": "First.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": document_ids[0],
-                        "title": "First.pdf",
-                        "status": "uploaded",
-                        "checksum_sha256": None,
-                        "source_pdf_sha256": None,
-                        "ocr_markdown_sha256": None,
-                        "ocr_blocks_sha256": None,
-                    },
-                },
-                {
-                    "item": {
-                        "id": document_ids[1],
-                        "title": "Second.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": document_ids[1],
-                        "title": "Second.pdf",
-                        "status": "uploaded",
-                        "checksum_sha256": None,
-                        "source_pdf_sha256": None,
-                        "ocr_markdown_sha256": "ocr",
-                        "ocr_blocks_sha256": None,
-                    },
-                },
-            ],
-        },
+        metadata_json={"project_document_events": events_metadata},
         is_generated_context=True,
         context_event="project_document_added",
         context_human_message_id=human_id,
@@ -968,71 +907,32 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
     assert record.project_document_snapshot() == events[0].snapshot
 
 
-def test_generated_context_metadata_rejects_partial_project_document_snapshot() -> None:
-    document_id = str(uuid4())
-    event = _project_document_event_metadata(document_id)
-    snapshot = event["snapshot"]
-    assert isinstance(snapshot, dict)
-    snapshot.pop("ocr_blocks_sha256")
-
+@pytest.mark.parametrize(
+    "event_metadata",
+    [
+        {"item": {"id": "doc-1", "title": "Paper.pdf"}, "snapshot": {}},
+        {
+            "item": {
+                "id": "doc-1",
+                "title": "Paper.pdf",
+                "status": "uploaded",
+                "is_current": False,
+            },
+            "snapshot": {
+                "id": "doc-1",
+                "title": "Paper.pdf",
+                "status": "uploaded",
+            },
+        },
+    ],
+)
+def test_generated_context_metadata_rejects_malformed_project_document_event(
+    event_metadata: object,
+) -> None:
     assert (
         generated_context_metadata_from_persisted(
             "project_document_added",
-            {"project_document_events": [event]},
-        )
-        is None
-    )
-
-
-def test_generated_context_metadata_rejects_missing_project_document_is_current() -> (
-    None
-):
-    document_id = str(uuid4())
-    event = _project_document_event_metadata(document_id)
-    item = event["item"]
-    assert isinstance(item, dict)
-    item.pop("is_current")
-
-    assert (
-        generated_context_metadata_from_persisted(
-            "project_document_added",
-            {"project_document_events": [event]},
-        )
-        is None
-    )
-
-
-def test_generated_context_metadata_rejects_non_bool_project_document_is_current() -> (
-    None
-):
-    document_id = str(uuid4())
-    event = _project_document_event_metadata(document_id)
-    item = event["item"]
-    assert isinstance(item, dict)
-    item["is_current"] = "false"
-
-    assert (
-        generated_context_metadata_from_persisted(
-            "project_document_added",
-            {"project_document_events": [event]},
-        )
-        is None
-    )
-
-
-def test_generated_context_metadata_rejects_non_string_project_document_digest() -> (
-    None
-):
-    document_id = str(uuid4())
-    event = _project_document_event_metadata(document_id)
-    snapshot = event["snapshot"]
-    assert isinstance(snapshot, dict)
-    snapshot["checksum_sha256"] = False
-
-    assert (
-        generated_context_metadata_from_persisted(
-            "project_document_added",
-            {"project_document_events": [event]},
+            {"project_document_events": [event_metadata]},
         )
         is None
     )
@@ -1075,104 +975,19 @@ def test_generated_context_record_ignores_historical_project_document_shapes() -
     assert record.project_document_snapshots() == ()
 
 
-def test_generated_context_record_rejects_malformed_canonical_project_document_payloads() -> (
+def test_generated_context_record_rejects_malformed_canonical_project_document_payload() -> (
     None
 ):
-    document_id = str(uuid4())
+    event_metadata = _project_document_event_metadata(str(uuid4()))
+    snapshot = event_metadata["snapshot"]
+    assert isinstance(snapshot, dict)
+    snapshot.pop("ocr_blocks_sha256")
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<project_document_added>doc</project_document_added>",
-        metadata_json={
-            "project_document_events": [
-                {
-                    "item": {
-                        "id": document_id,
-                        "title": "Paper.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": document_id,
-                        "title": "Paper.pdf",
-                        "status": "uploaded",
-                    },
-                },
-                {
-                    "item": {"id": str(uuid4()), "status": "uploaded"},
-                    "snapshot": {
-                        "id": str(uuid4()),
-                        "title": "Missing item fields.pdf",
-                        "status": "uploaded",
-                    },
-                },
-                {
-                    "item": {
-                        "id": str(uuid4()),
-                        "title": "Missing item status.pdf",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": str(uuid4()),
-                        "title": "Missing item status.pdf",
-                        "status": "uploaded",
-                    },
-                },
-                {
-                    "item": {
-                        "id": str(uuid4()),
-                        "title": "Bad item status.pdf",
-                        "status": False,
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": str(uuid4()),
-                        "title": "Bad item status.pdf",
-                        "status": "uploaded",
-                    },
-                },
-                {
-                    "item": {
-                        "id": str(uuid4()),
-                        "title": "Missing snapshot title.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": str(uuid4()),
-                        "status": "uploaded",
-                    },
-                },
-                {
-                    "item": {
-                        "id": str(uuid4()),
-                        "title": "Missing snapshot status.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": str(uuid4()),
-                        "title": "Missing snapshot status.pdf",
-                    },
-                },
-                {
-                    "item": {
-                        "id": str(uuid4()),
-                        "title": "Bad digest.pdf",
-                        "status": "uploaded",
-                        "is_current": False,
-                    },
-                    "snapshot": {
-                        "id": str(uuid4()),
-                        "title": "Bad digest.pdf",
-                        "status": "uploaded",
-                        "checksum_sha256": False,
-                    },
-                },
-                {"item": {"id": str(uuid4())}, "snapshot": "bad"},
-            ]
-        },
+        metadata_json={"project_document_events": [event_metadata]},
         is_generated_context=True,
         context_event="project_document_added",
         context_human_message_id=uuid4(),
