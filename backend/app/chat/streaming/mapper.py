@@ -7,9 +7,9 @@ from uuid import UUID, uuid4
 from langchain_core.messages import AIMessage, ToolMessage
 
 from app.chat.streaming.langchain_adapter import (
-    _content_parts_from_message_stream_part,
-    _messages_from_update,
-    _stream_part,
+    content_parts_from_message_stream_part,
+    messages_from_update,
+    stream_part,
 )
 from app.chat.streaming.tool_parts import (
     PersistedUiParts,
@@ -96,7 +96,7 @@ class StreamEventMapper:
     state: AssistantStreamState
 
     def events_from_agent_chunk(self, chunk: Any) -> list[StreamChunk]:
-        stream_type, stream_data = _stream_part(chunk)
+        stream_type, stream_data = stream_part(chunk)
         if stream_type == "updates":
             return self._events_from_update_chunk(stream_data)
         if stream_type == "messages":
@@ -122,7 +122,7 @@ class StreamEventMapper:
 
         events: list[StreamChunk] = []
         for step_update in stream_data.values():
-            for message in _messages_from_update(step_update):
+            for message in messages_from_update(step_update):
                 if isinstance(message, AIMessage):
                     events.extend(self._events_from_ai_update_message(message))
                 elif isinstance(message, ToolMessage):
@@ -180,7 +180,7 @@ class StreamEventMapper:
 
     def _events_from_message_chunk(self, stream_data: Any) -> list[StreamChunk]:
         events: list[StreamChunk] = []
-        for content_part in _content_parts_from_message_stream_part(stream_data):
+        for content_part in content_parts_from_message_stream_part(stream_data):
             if content_part["type"] == "reasoning":
                 events.extend(self.state.append_reasoning_delta(content_part["text"]))
             elif content_part["type"] == "text":

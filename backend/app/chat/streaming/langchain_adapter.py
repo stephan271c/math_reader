@@ -10,13 +10,22 @@ logger = logging.getLogger(__name__)
 AGENT_RUNTIME_STEP_METADATA_KEY = "langgraph_node"
 AGENT_RUNTIME_TOOLS_STEP = "tools"
 
+__all__ = [
+    "AGENT_RUNTIME_STEP_METADATA_KEY",
+    "AGENT_RUNTIME_TOOLS_STEP",
+    "content_parts_from_message_stream_part",
+    "content_to_text",
+    "messages_from_update",
+    "stream_part",
+]
+
 
 class _StreamContentPart(TypedDict):
     type: Literal["reasoning", "text"]
     text: str
 
 
-def _stream_part(chunk: Any) -> tuple[str, Any]:
+def stream_part(chunk: Any) -> tuple[str, Any]:
     if isinstance(chunk, dict) and "type" in chunk:
         return str(chunk["type"]), chunk.get("data")
     if isinstance(chunk, tuple) and len(chunk) == 2:
@@ -24,7 +33,7 @@ def _stream_part(chunk: Any) -> tuple[str, Any]:
     return "", chunk
 
 
-def _messages_from_update(step_update: Any) -> list[BaseMessage]:
+def messages_from_update(step_update: Any) -> list[BaseMessage]:
     if isinstance(step_update, BaseMessage):
         return [step_update]
     if not isinstance(step_update, dict):
@@ -37,7 +46,7 @@ def _messages_from_update(step_update: Any) -> list[BaseMessage]:
     return []
 
 
-def _content_parts_from_message_stream_part(
+def content_parts_from_message_stream_part(
     stream_data: Any,
 ) -> list[_StreamContentPart]:
     if not isinstance(stream_data, tuple | list) or not stream_data:
@@ -59,7 +68,7 @@ def _content_parts_from_message_stream_part(
         parts = _content_blocks_to_ui_parts(content_blocks)
         if parts:
             return parts
-    text = _content_to_text(message.content)
+    text = content_to_text(message.content)
     return [{"type": "text", "text": text}] if text else []
 
 
@@ -114,7 +123,7 @@ def _message_has_tool_calls(message: BaseMessage) -> bool:
     return False
 
 
-def _content_to_text(content: object) -> str:
+def content_to_text(content: object) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):

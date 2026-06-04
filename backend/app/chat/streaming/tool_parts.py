@@ -11,7 +11,7 @@ from app.chat.context.message_metadata_types import (
     PersistedUiPart,
 )
 from app.chat.agent.tool.types import RetrievalSourceArtifact, ToolArtifact
-from app.chat.streaming.langchain_adapter import _content_to_text
+from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataStatementSearchSourceChunk,
@@ -252,7 +252,7 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
         error_text = (
-            output if isinstance(output, str) else _content_to_text(message.content)
+            output if isinstance(output, str) else content_to_text(message.content)
         )
         return ToolOutputResult(
             status="error",
