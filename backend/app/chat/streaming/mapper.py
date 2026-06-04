@@ -11,16 +11,14 @@ from app.chat.streaming.langchain_adapter import (
     _messages_from_update,
     _stream_part,
 )
-from app.chat.streaming.persistence import (
+from app.chat.streaming.tool_parts import (
     PersistedUiParts,
-    _persisted_data_part,
-    _rag_sources_chunk,
-    _statement_search_source_chunk,
-    _stream_tool_input_chunk,
-    _stream_tool_output_chunk,
-    _tool_input_from_args,
-    _tool_output_result,
-    _tool_step_title,
+    stream_tool_input_chunk,
+    stream_tool_output_chunk,
+    tool_data_chunks,
+    tool_input_from_args,
+    tool_output_result,
+    tool_step_title,
 )
 from app.chat.streaming.protocol import (
     FinishStepChunk,
@@ -138,8 +136,8 @@ class StreamEventMapper:
             if tool_call_id in self.state.active_steps:
                 continue
             tool_name = str(tool_call.get("name", ""))
-            title = _tool_step_title(tool_name)
-            tool_input = _tool_input_from_args(tool_call.get("args"))
+            title = tool_step_title(tool_name)
+            tool_input = tool_input_from_args(tool_call.get("args"))
 
             self.state.active_steps[tool_call_id] = title
             self.state.persisted_ui_parts.add_tool_input(
@@ -150,7 +148,7 @@ class StreamEventMapper:
             )
             events.append(StartStepChunk())
             events.append(
-                _stream_tool_input_chunk(
+                stream_tool_input_chunk(
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     tool_input=tool_input,
@@ -168,23 +166,14 @@ class StreamEventMapper:
             return []
 
         self.state.completed_steps.add(tool_call_id)
-        output_result = _tool_output_result(message)
+        output_result = tool_output_result(message)
         self.state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
         events: list[StreamChunk] = [
-            _stream_tool_output_chunk(tool_call_id, output_result)
+            stream_tool_output_chunk(tool_call_id, output_result)
         ]
-        source_chunk = _statement_search_source_chunk(tool_call_id, output_result)
-        if source_chunk is not None:
-            events.append(source_chunk)
-            self.state.persisted_ui_parts.parts.append(
-                _persisted_data_part(source_chunk)
-            )
-        rag_sources_chunk = _rag_sources_chunk(tool_call_id, output_result)
-        if rag_sources_chunk is not None:
-            events.append(rag_sources_chunk)
-            self.state.persisted_ui_parts.parts.append(
-                _persisted_data_part(rag_sources_chunk)
-            )
+        for data_chunk in tool_data_chunks(tool_call_id, output_result):
+            events.append(data_chunk)
+            self.state.persisted_ui_parts.add_data_chunk(data_chunk)
         events.extend(self.finish_active_content_parts())
         events.append(FinishStepChunk())
         return events

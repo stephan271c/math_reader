@@ -224,7 +224,7 @@ class ChatRepository:
             .where(ChatMessage.context_human_message_id == human_message_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
-        return sorted(result.all(), key=_context_message_sort_key)
+        return sorted(result.all(), key=generated_context_record_sort_key)
 
     async def get_latest_reading_position_context_page(
         self,
@@ -377,10 +377,6 @@ class ChatRepository:
             .where(ChatThread.id == thread_id)
             .values(updated_at=func.now())
         )
-
-
-def _context_message_sort_key(message: ChatMessage) -> tuple[int, str]:
-    return generated_context_record_sort_key(message)
 
 
 def _visible_message_filters(thread_id: UUID) -> tuple[object, object]:

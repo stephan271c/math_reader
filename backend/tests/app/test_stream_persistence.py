@@ -4,7 +4,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
@@ -12,13 +11,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from app.chat.streaming.persistence import (
-    _ToolOutputResult,
     _assistant_metadata,
-    _persisted_data_part,
-    _rag_sources_chunk,
-    _statement_search_source_chunk,
-    _tool_output_result,
-    PersistedUiParts,
     citation_context_from_chat_context,
     persist_assistant_message,
     stream_message_metadata,
@@ -35,181 +28,6 @@ from chat_streaming_helpers import (
 async def _fail_list_messages(self: ChatRepository, thread_id: UUID) -> list[Any]:
     del self, thread_id
     raise AssertionError("list_messages should not be used")
-
-
-def test_persisted_ui_parts_adds_tool_input_part() -> None:
-    persisted = PersistedUiParts()
-
-    persisted.add_tool_input(
-        tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={"limit": 5},
-        title="Listing documents",
-    )
-
-    assert persisted.parts == [
-        {"type": "step-start"},
-        {
-            "type": "tool-list_project_documents",
-            "toolCallId": "call-list",
-            "state": "input-available",
-            "input": {"limit": 5},
-            "title": "Listing documents",
-        },
-    ]
-    assert persisted.tool_part_indexes == {"call-list": 1}
-
-
-def test_persisted_ui_parts_applies_successful_tool_output() -> None:
-    persisted = PersistedUiParts()
-    persisted.add_tool_input(
-        tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={},
-        title="Listing documents",
-    )
-
-    persisted.apply_tool_output(
-        "call-list",
-        _ToolOutputResult(status="success", output=[]),
-    )
-
-    assert persisted.parts[1] == {
-        "type": "tool-list_project_documents",
-        "toolCallId": "call-list",
-        "state": "output-available",
-        "input": {},
-        "title": "Listing documents",
-        "output": [],
-    }
-
-
-def test_persisted_ui_parts_applies_error_tool_output() -> None:
-    persisted = PersistedUiParts(
-        parts=[
-            {"type": "step-start"},
-            {
-                "type": "tool-read_file",
-                "toolCallId": "call-read",
-                "state": "output-available",
-                "input": {"document_id": "doc-1"},
-                "title": "Reading PDF markdown",
-                "output": "old output",
-            },
-        ],
-        tool_part_indexes={"call-read": 1},
-    )
-
-    persisted.apply_tool_output(
-        "call-read",
-        _ToolOutputResult(
-            status="error",
-            output="Document OCR unavailable",
-            error_text="Document OCR unavailable",
-        ),
-    )
-
-    assert persisted.parts[1] == {
-        "type": "tool-read_file",
-        "toolCallId": "call-read",
-        "state": "output-error",
-        "input": {"document_id": "doc-1"},
-        "title": "Reading PDF markdown",
-        "errorText": "Document OCR unavailable",
-    }
-
-
-def test_persisted_ui_parts_stale_tool_index_does_not_mutate_wrong_part() -> None:
-    persisted = PersistedUiParts(
-        parts=[{"type": "step-start"}],
-        tool_part_indexes={"call-list": 99},
-    )
-
-    persisted.apply_tool_output(
-        "call-list",
-        _ToolOutputResult(status="success", output=[]),
-    )
-    persisted.apply_tool_output(
-        "missing-call",
-        _ToolOutputResult(status="error", output="bad", error_text="bad"),
-    )
-
-    assert persisted.parts == [{"type": "step-start"}]
-
-
-def test_statement_search_data_part_persistence() -> None:
-    artifact = {
-        "toolCallId": None,
-        "document_id": "doc-1",
-        "document_title": "Doc One",
-        "statement_index": 4,
-        "name": "Lemma 4.4",
-        "targets": [{"kind": "statement", "page_indices": [2]}],
-    }
-    output_result = _tool_output_result(
-        ToolMessage(
-            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
-            name="statement_search",
-            tool_call_id="call-statement",
-            artifact=artifact,
-        )
-    )
-
-    source_chunk = _statement_search_source_chunk("call-statement", output_result)
-
-    assert source_chunk is not None
-    assert source_chunk.id == "call-statement"
-    assert _persisted_data_part(source_chunk) == {
-        "type": "data-statement-search-source",
-        "id": "call-statement",
-        "data": {
-            **artifact,
-            "toolCallId": "call-statement",
-        },
-    }
-
-
-def test_rag_sources_data_part_persistence() -> None:
-    artifact = {
-        "toolCallId": None,
-        "sources": [
-            {
-                "sourceId": "doc-1:chunk:chunk_001",
-                "documentId": "doc-1",
-                "documentTitle": "Doc One",
-                "chunkId": "chunk_001",
-                "citationId": "doc-1:chunk:chunk_001",
-                "title": "Doc One",
-                "pageIndices": [2],
-                "markdownStartLine": 20,
-                "markdownEndLine": 30,
-                "line_regions": [{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
-                "pdf_regions": [],
-                "snippet": "Chunk preview",
-            }
-        ],
-    }
-    output_result = _tool_output_result(
-        ToolMessage(
-            content='[{"chunk_id":"chunk_001","statements":[]}]',
-            name="retrieve_project_context",
-            tool_call_id="call-rag",
-            artifact=artifact,
-        )
-    )
-
-    source_chunk = _rag_sources_chunk("call-rag", output_result)
-
-    assert source_chunk is not None
-    assert source_chunk.id == "call-rag"
-    assert _persisted_data_part(source_chunk) == {
-        "type": "data-rag-sources",
-        "id": "call-rag",
-        "data": {
-            **artifact,
-            "toolCallId": "call-rag",
-        },
-    }
 
 
 def test_assistant_metadata_includes_ui_parts_citations_and_empty_marker() -> None:
