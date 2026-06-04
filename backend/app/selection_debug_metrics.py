@@ -102,4 +102,4 @@ def _index_list(value: object) -> list[int] | None:
         for item in value
     ):
         return None
-    return value
+    return list(value)

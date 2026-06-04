@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat.context.selection_types import selection_input_from_metadata
+from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
 
 def test_selection_input_from_metadata_parses_minimal_selection_fresh() -> None:
@@ -22,6 +23,35 @@ def test_selection_input_from_metadata_parses_minimal_selection_fresh() -> None:
     assert parsed is not None
     assert parsed["pages"] is not metadata["pages"]
     assert parsed["pages"][0] is not metadata["pages"][0]
+
+
+def test_selection_input_from_metadata_copies_debug_metric_lists() -> None:
+    selected_page_indices = [0]
+    expanded_statement_indices = [1, 2]
+    metadata = {
+        "document_id": "doc-1",
+        "text": "selected",
+        "pages": [],
+        "debug_metrics": {
+            "selected_page_indices": selected_page_indices,
+            "expanded_statement_indices": expanded_statement_indices,
+        },
+    }
+
+    selection = selection_input_from_metadata(metadata)
+
+    assert selection is not None
+    debug_metrics = selection["debug_metrics"]
+    assert debug_metrics is not None
+    assert debug_metrics["selected_page_indices"] == [0]
+    assert debug_metrics["expanded_statement_indices"] == [1, 2]
+    assert debug_metrics["selected_page_indices"] is not selected_page_indices
+    assert debug_metrics["expanded_statement_indices"] is not expanded_statement_indices
+
+    debug_metrics["selected_page_indices"].append(99)
+    debug_metrics["expanded_statement_indices"].append(100)
+    assert selected_page_indices == [0]
+    assert expanded_statement_indices == [1, 2]
 
 
 def test_selection_input_from_metadata_parses_full_selection() -> None:
@@ -196,3 +226,26 @@ def test_selection_input_from_metadata_ignores_invalid_debug_metrics() -> None:
         "pages": [],
         "text": "selected",
     }
+
+
+def test_sanitize_selection_debug_metrics_copies_index_lists() -> None:
+    selected_page_indices = [0, 1]
+    expanded_statement_indices = [2, 3]
+
+    metrics = sanitize_selection_debug_metrics(
+        {
+            "selected_page_indices": selected_page_indices,
+            "expanded_statement_indices": expanded_statement_indices,
+        }
+    )
+
+    assert metrics is not None
+    assert metrics["selected_page_indices"] == [0, 1]
+    assert metrics["expanded_statement_indices"] == [2, 3]
+    assert metrics["selected_page_indices"] is not selected_page_indices
+    assert metrics["expanded_statement_indices"] is not expanded_statement_indices
+
+    metrics["selected_page_indices"].append(99)
+    metrics["expanded_statement_indices"].append(100)
+    assert selected_page_indices == [0, 1]
+    assert expanded_statement_indices == [2, 3]
