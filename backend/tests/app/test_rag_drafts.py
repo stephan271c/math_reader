@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.rag.drafts import (
+    RagChunkDraft,
+    RagIndexingDraft,
     RagLineRegionDraft,
     rag_indexing_draft_from_chunking_result,
     rag_line_regions_to_payload,
@@ -195,3 +197,53 @@ def test_rag_indexing_draft_rejects_manifest_oversized_chunk_count_mismatch() ->
                 "chunks": [{"chunk_id": "chunk_001", "text": "one", "oversized": True}],
             }
         )
+
+
+def test_rag_indexing_persistence_payload_returns_fresh_manifest() -> None:
+    draft = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={
+            "chunk_count": 1,
+            "oversized_chunk_count": 0,
+            "chunker_version": "test",
+        },
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+
+    payload = draft.to_persistence_payload()
+    draft.rag_manifest["chunk_count"] = 2
+
+    assert payload.rag_manifest is not draft.rag_manifest
+    assert payload.rag_manifest == {
+        "chunk_count": 1,
+        "oversized_chunk_count": 0,
+        "chunker_version": "test",
+    }
+    assert payload.chunks == tuple(draft.chunks)
+
+
+def test_rag_indexing_persistence_payload_rejects_mutated_manifest_count() -> None:
+    draft = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+    draft.rag_manifest["chunk_count"] = 2
+
+    with pytest.raises(ValidationError, match="rag_manifest chunk_count"):
+        draft.to_persistence_payload()
+
+
+def test_rag_indexing_persistence_payload_rejects_mutated_chunks() -> None:
+    draft = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+    draft.chunks.append(RagChunkDraft(chunk_id="chunk_002", text="two"))
+
+    with pytest.raises(ValidationError, match="chunk_count must match"):
+        draft.to_persistence_payload()

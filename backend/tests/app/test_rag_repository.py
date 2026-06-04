@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
@@ -174,6 +175,135 @@ async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
     assert len(chunks) == len(result.chunks)
     assert [chunk.chunk_id for chunk in chunks] == ["chunk_001", "chunk_002"]
     assert sum(1 for chunk in chunks if chunk.is_oversized) == 1
+
+
+async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    result = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+    result.rag_manifest["chunk_count"] = 2
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexed,
+            )
+        )
+
+        with pytest.raises(ValidationError, match="rag_manifest chunk_count"):
+            await RAGRepository(session).store_rag_result(
+                document_id=document_id,
+                result=result,
+                embeddings=[[0.1, 0.0]],
+            )
+
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+
+    assert artifact is None
+    assert chunks == []
+
+
+async def test_store_rag_result_rejects_mutated_manifest_oversized_count(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    result = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+    result.rag_manifest["oversized_chunk_count"] = 1
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexed,
+            )
+        )
+
+        with pytest.raises(ValidationError, match="rag_manifest oversized_chunk_count"):
+            await RAGRepository(session).store_rag_result(
+                document_id=document_id,
+                result=result,
+                embeddings=[[0.1, 0.0]],
+            )
+
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+
+    assert artifact is None
+    assert chunks == []
+
+
+async def test_store_rag_result_rejects_mutated_chunks(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    result = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+    result.chunks.append(RagChunkDraft(chunk_id="chunk_002", text="two"))
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexed,
+            )
+        )
+
+        with pytest.raises(ValidationError, match="chunk_count must match"):
+            await RAGRepository(session).store_rag_result(
+                document_id=document_id,
+                result=result,
+                embeddings=[[0.1, 0.0], [0.0, 0.1]],
+            )
+
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+
+    assert artifact is None
+    assert chunks == []
 
 
 async def test_store_rag_result_rejects_old_independent_manifest_and_chunks_api(

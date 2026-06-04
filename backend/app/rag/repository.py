@@ -84,13 +84,14 @@ class RAGRepository:
                 f"Document {document_id} was not found."
             )
 
+        payload = result.to_persistence_payload()
         artifact = await DocumentArtifactRepository(
             self.session
         ).get_or_create_artifact(document_id)
-        artifact.rag_manifest_json = result.rag_manifest
+        artifact.rag_manifest_json = payload.rag_manifest
         await self.replace_document_chunks(
             document_id=document_id,
-            chunks=result.chunks,
+            chunks=payload.chunks,
             embeddings=embeddings,
         )
         await self.session.flush()

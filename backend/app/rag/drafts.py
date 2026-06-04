@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from typing import Self
 
@@ -103,6 +104,12 @@ class RagChunkDraft(BaseModel):
     chunker_config: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class RagIndexingPersistencePayload:
+    rag_manifest: dict[str, Any]
+    chunks: tuple[RagChunkDraft, ...]
+
+
 class RagIndexingDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -110,6 +117,13 @@ class RagIndexingDraft(BaseModel):
     oversized_chunk_count: int | None = Field(default=None, ge=0)
     rag_manifest: dict[str, Any]
     chunks: list[RagChunkDraft]
+
+    def to_persistence_payload(self) -> RagIndexingPersistencePayload:
+        validated = type(self).model_validate(self.model_dump(mode="python"))
+        return RagIndexingPersistencePayload(
+            rag_manifest=validated.rag_manifest,
+            chunks=tuple(validated.chunks),
+        )
 
     @field_validator("chunk_count", mode="before")
     @classmethod
