@@ -27,6 +27,7 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.baseline import selection_with_trusted_document_title
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.alignment import AlignmentIndexService
@@ -88,6 +89,61 @@ def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys(
     )
 
     assert snapshot is None
+
+
+def test_selection_with_trusted_document_title_ignores_partial_baseline_snapshot() -> (
+    None
+):
+    selection = {
+        "document_id": "doc-1",
+        "text": "selected text",
+        "pages": [],
+    }
+    baseline = {
+        "projectDocumentSnapshots": [
+            {
+                "id": "doc-1",
+                "title": "Legacy partial title.pdf",
+                "status": "uploaded",
+            }
+        ]
+    }
+
+    enriched = selection_with_trusted_document_title(selection, baseline)
+
+    assert enriched == selection
+    assert "document_title" not in enriched
+
+
+def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot() -> (
+    None
+):
+    selection = {
+        "document_id": "doc-1",
+        "document_title": "Client title.pdf",
+        "text": "selected text",
+        "pages": [],
+    }
+    baseline = {
+        "projectDocumentSnapshots": [
+            {
+                "id": "doc-1",
+                "title": "  Complete\nsnapshot title.pdf  ",
+                "status": "uploaded",
+                "checksum_sha256": "checksum",
+                "source_pdf_sha256": None,
+                "ocr_markdown_sha256": None,
+                "ocr_blocks_sha256": None,
+            }
+        ]
+    }
+
+    enriched = selection_with_trusted_document_title(selection, baseline)
+
+    assert enriched == {
+        **selection,
+        "document_title": "Complete snapshot title.pdf",
+    }
 
 
 async def _seed_thread(

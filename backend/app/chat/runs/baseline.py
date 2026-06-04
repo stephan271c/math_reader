@@ -11,6 +11,7 @@ from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.runs.document_loader import ProjectDocumentLoader
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 
@@ -76,12 +77,13 @@ def _trusted_selection_document_title(
     selection: SelectionInput,
     baseline: PdfChatContextBaseline,
 ) -> str | None:
-    snapshots = baseline.get("projectDocumentSnapshots")
-    if not isinstance(snapshots, list):
+    raw_snapshots = baseline.get("projectDocumentSnapshots")
+    if not isinstance(raw_snapshots, list):
         return None
-    for snapshot in snapshots:
-        if not isinstance(snapshot, dict):
+    for raw_snapshot in raw_snapshots:
+        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
+        if snapshot is None:
             continue
-        if snapshot.get("id") == selection["document_id"]:
-            return _normalize_selection_document_title(snapshot.get("title"))
+        if snapshot.id == selection["document_id"]:
+            return _normalize_selection_document_title(snapshot.title)
     return None
