@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal
 
+from doc_processing.references.signatures import ReferenceSignature
+
 TYPE_ALIASES: dict[str, str] = {
     "thm": "theorem",
     "lem": "lemma",
@@ -211,25 +213,6 @@ class CandidateReport:
             "type": self.type,
             "excerpt": self.excerpt,
             "metrics": self.metrics,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class ReferenceSignature:
-    category: ReferenceSignatureCategory
-    key: str
-    kind: str | None = None
-
-    def signature_id(self) -> str:
-        if self.category in ("target_statement", "target_equation"):
-            return f"{self.category}|{self.key}"
-        return f"{self.category}|{self.kind or ''}|{self.key}"
-
-    def to_dict(self) -> dict[str, str | None]:
-        return {
-            "category": self.category,
-            "key": self.key,
-            "kind": self.kind,
         }
 
 

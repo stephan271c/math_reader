@@ -9,6 +9,7 @@ from doc_processing.references.identity import (
     semantic_locator_identity,
     semantic_locator_parts,
 )
+from doc_processing.references.signatures import reference_signatures_from_payload
 
 
 def test_parsed_statement_identity_prefers_structured_fields() -> None:
@@ -87,4 +88,20 @@ def test_comparable_reference_identities_expand_grouped_references() -> None:
         "statement:assumption|3",
         "statement:theorem|2.1",
         "statement:theorem|2.2",
+    ]
+
+
+def test_reference_signatures_from_payload_builds_canonical_verifier_signature() -> (
+    None
+):
+    signatures = reference_signatures_from_payload(
+        {"raw": r"\eqref{eq:main}", "kind": "absolute"}
+    )
+
+    assert [signature.to_dict() for signature in signatures] == [
+        {
+            "category": "target_equation",
+            "key": "label:eq:main",
+            "kind": "absolute",
+        }
     ]

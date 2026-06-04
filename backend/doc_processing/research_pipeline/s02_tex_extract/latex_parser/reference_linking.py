@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
@@ -10,13 +9,23 @@ from doc_processing.latex_utils.references.labels import parse_typed_label_suffi
 from doc_processing.latex_utils.references.mentions import extract_references_from_text
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
-    normalize_reference_label_verbatim,
-    normalize_type,
 )
-from doc_processing.latex_utils.references.parsing import TAG_RE, parse_equation_labels
+from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.latex_utils.syntax.environments import scan_latex_document
 from doc_processing.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
+from doc_processing.references.contracts import (
+    ReferenceResolutionResult,
+    reference_mention_from_payload,
+)
+from doc_processing.references.mention_resolver import (
+    ReferenceResolutionPolicy,
+    resolve_reference_mention,
+)
+from doc_processing.references.target_index import (
+    build_statement_reference_target_index,
+    enrich_tex_reference_target_index,
+)
 
 
 def _extract_statement_equation_numbers(
@@ -76,66 +85,31 @@ def build_statement_registries(
     dict[str, list[int]],
     dict[str, list[int]],
 ]:
-    by_label: dict[str, list[int]] = defaultdict(list)
-    by_type_number: dict[tuple[str, str], list[int]] = defaultdict(list)
-    by_type_label_suffix: dict[tuple[str, str], list[int]] = defaultdict(list)
-    by_equation_number: dict[str, list[int]] = defaultdict(list)
-    by_equation_label: dict[str, list[int]] = defaultdict(list)
-
-    for statement in statements:
-        index = statement["index"]
-        normalized_type = normalize_type(statement.get("type"))
-
-        raw_labels: list[str] = []
-        if isinstance(statement.get("label"), str):
-            raw_labels.append(statement["label"])
-        all_labels = statement.get("_all_labels")
-        if isinstance(all_labels, list):
-            raw_labels.extend(str(raw) for raw in all_labels)
-
-        unique_label_keys: list[str] = []
-        seen_label_keys: set[str] = set()
-        for raw_label in raw_labels:
-            label_key = normalize_reference_label_canonical(raw_label)
-            if not label_key or label_key in seen_label_keys:
-                continue
-            seen_label_keys.add(label_key)
-            unique_label_keys.append(label_key)
-
-            by_label[label_key].append(index)
-
-            if normalized_type:
-                typed_suffix = _typed_label_suffix(label_key)
-                if typed_suffix and typed_suffix[0] == normalized_type:
-                    by_type_label_suffix[typed_suffix].append(index)
-
-        for label_key in unique_label_keys:
-            resolved_number = normalize_reference_label_canonical(
-                aux_label_to_number.get(label_key)
-            )
-            if not resolved_number or not normalized_type:
-                continue
-            statement["_resolved_number"] = resolved_number
-            by_type_number[(normalized_type, resolved_number)].append(index)
-
-        equation_numbers = _extract_statement_equation_numbers(
-            statement, aux_label_to_number
-        )
-        statement["_equation_numbers"] = equation_numbers
-        for eq in equation_numbers:
-            by_equation_number[eq].append(index)
-
-        equation_labels = _extract_statement_equation_labels(statement)
-        statement["_equation_labels"] = equation_labels
-        for eq_label in equation_labels:
-            by_equation_label[eq_label].append(index)
-
+    target_index = build_statement_reference_target_index(
+        statements,
+        aux_label_to_number=aux_label_to_number,
+    )
     return (
-        by_label,
-        by_type_number,
-        by_type_label_suffix,
-        by_equation_number,
-        by_equation_label,
+        {
+            key: [target.index for target in targets]
+            for key, targets in target_index.by_label.items()
+        },
+        {
+            key: [target.index for target in targets]
+            for key, targets in target_index.by_type_number.items()
+        },
+        {
+            key: [target.index for target in targets]
+            for key, targets in target_index.by_type_label_suffix.items()
+        },
+        {
+            key: [target.index for target in targets]
+            for key, targets in target_index.by_equation_number.items()
+        },
+        {
+            key: [target.index for target in targets]
+            for key, targets in target_index.by_equation_label.items()
+        },
     )
 
 
@@ -363,490 +337,85 @@ def _create_or_get_label_ref_object(
     return obj_index
 
 
-def _lookup_casefold_unique(value: str, key_map: dict[str, list[str]]) -> list[str]:
-    options = key_map.get(value.casefold(), [])
-    if len(options) == 1:
-        return options
-    if len(options) > 1:
-        return options
-    return []
-
-
-def _aux_bibliography_entry(aux_key: str, marker: str | None) -> dict[str, str]:
-    return {
-        "bib_key": aux_key,
-        "citation_marker": marker,
-        "entry_text": f"@aux{{{aux_key}}}",
-        "source_file": "_aux",
-        "source_file_rel": "_aux",
-        "provenance": "aux_bibcite",
-    }
-
-
-def _aux_equation_candidate(
-    *,
-    latex_label: str,
-    display_number: str | None,
-) -> dict[str, Any]:
-    return {
-        "display_numbers": [display_number] if display_number else [],
-        "latex_labels": [latex_label] if latex_label else [],
-        "source_file": "_aux",
-        "source_file_rel": "_aux",
-        "line_number": 0,
-        "line_context": {"prev": "", "line": "", "next": ""},
-        "content_excerpt": "",
-    }
-
-
-def _dedupe_preserve_order(values: list[int]) -> list[int]:
-    seen: set[int] = set()
-    deduped: list[int] = []
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        deduped.append(value)
-    return deduped
-
-
-def _resolve_statement_candidates(
+def _apply_canonical_resolution(
     ref: dict[str, Any],
-    candidates: list[int],
-    statements: list[dict[str, Any]],
-) -> bool:
-    if len(candidates) == 1:
-        target_stmt = statements[candidates[0]]
-        _link_statement_ref(
-            ref,
-            candidates[0],
-            _primary_target_value(target_stmt),
-        )
-        return True
-    if len(candidates) > 1:
-        _mark_orphan(ref, "ambiguous", len(candidates))
-        return True
-    return False
-
-
-def _resolve_equation_candidates(
-    ref: dict[str, Any],
-    candidates: list[int],
-    equation_candidates: list[dict[str, Any]],
+    result: ReferenceResolutionResult,
     *,
-    matched_display_number: str | None,
-    matched_latex_label: str | None = None,
-    matched_latex_label_by_idx: dict[int, str] | None = None,
     ref_objects: list[dict[str, Any]],
     eq_object_index: dict[tuple[str, int, str, str, str], int],
-    provenance: str = "source_registry",
-) -> bool:
-    if len(candidates) == 1:
-        eq_idx = candidates[0]
-        label = matched_latex_label
-        if matched_latex_label_by_idx is not None:
-            label = matched_latex_label_by_idx.get(eq_idx)
-        obj_idx = _create_or_get_equation_ref_object(
-            equation_candidates[eq_idx],
-            matched_display_number=matched_display_number,
-            matched_latex_label=label,
-            ref_objects=ref_objects,
-            eq_object_index=eq_object_index,
-            provenance=provenance,
-        )
-        _link_ref_object_ref(ref, obj_idx)
-        return True
-    if len(candidates) > 1:
-        _mark_orphan(ref, "ambiguous", len(candidates))
-        return True
-    return False
-
-
-def _resolve_label_object_candidates(
-    ref: dict[str, Any],
-    candidates: list[dict[str, Any]],
-    *,
-    ref_objects: list[dict[str, Any]],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> bool:
-    if len(candidates) == 1:
-        obj_idx = _create_or_get_label_ref_object(
-            candidates[0],
-            ref_objects=ref_objects,
-            label_object_index=label_object_index,
-        )
-        _link_ref_object_ref(ref, obj_idx)
-        return True
-    if len(candidates) > 1:
-        _mark_orphan(ref, "ambiguous", len(candidates))
-        return True
-    return False
-
-
-def _resolve_non_math_command_ref(
-    ref: dict[str, Any],
-    command_label_key: str,
-    *,
-    non_math_label_scopes: dict[str, str],
-    non_math_label_objects: dict[str, list[dict[str, Any]]],
-    reference_policy: ReferencePolicy,
-    ref_objects: list[dict[str, Any]],
-    non_math_object_index: dict[tuple[str, str, str, str, int], int],
-) -> bool:
-    non_math_reason = non_math_label_scopes.get(command_label_key)
-    if non_math_reason is None:
-        return False
-
-    if reference_policy.reference_scope == "math":
-        _mark_out_of_scope(ref, non_math_reason)
-        return True
-
-    candidates = non_math_label_objects.get(command_label_key, [])
-    if len(candidates) == 1:
-        obj_idx = _create_or_get_non_math_ref_object(
-            candidates[0],
-            ref_objects=ref_objects,
-            non_math_object_index=non_math_object_index,
-        )
-        _link_non_math_ref_object_ref(ref, obj_idx, non_math_reason)
-        return True
-    if len(candidates) > 1:
-        _mark_non_math_orphan(ref, "ambiguous", len(candidates), non_math_reason)
-        return True
-
-    _mark_out_of_scope(ref, non_math_reason)
-    return True
-
-
-def _resolve_command_absolute_ref(
-    ref: dict[str, Any],
-    command_label: Any,
-    command_label_key: str,
-    *,
-    statements: list[dict[str, Any]],
-    statement_by_label: dict[str, list[int]],
-    statement_by_equation_label: dict[str, list[int]],
-    equation_by_label: dict[str, list[int]],
-    equation_candidates: list[dict[str, Any]],
-    non_math_label_scopes: dict[str, str],
-    non_math_label_objects: dict[str, list[dict[str, Any]]],
-    reference_policy: ReferencePolicy,
-    label_index: dict[str, list[dict[str, Any]]],
-    aux_label_to_number: dict[str, str],
-    ref_objects: list[dict[str, Any]],
-    eq_object_index: dict[tuple[str, int, str, str, str], int],
-    non_math_object_index: dict[tuple[str, str, str, str, int], int],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> bool:
-    if _resolve_statement_candidates(
-        ref, statement_by_label.get(command_label_key, []), statements
-    ):
-        return True
-
-    if _resolve_statement_candidates(
-        ref, statement_by_equation_label.get(command_label_key, []), statements
-    ):
-        return True
-
-    if _resolve_equation_candidates(
-        ref,
-        equation_by_label.get(command_label_key, []),
-        equation_candidates,
-        matched_display_number=None,
-        matched_latex_label=command_label,
-        ref_objects=ref_objects,
-        eq_object_index=eq_object_index,
-    ):
-        return True
-
-    if _resolve_non_math_command_ref(
-        ref,
-        command_label_key,
-        non_math_label_scopes=non_math_label_scopes,
-        non_math_label_objects=non_math_label_objects,
-        reference_policy=reference_policy,
-        ref_objects=ref_objects,
-        non_math_object_index=non_math_object_index,
-    ):
-        return True
-
-    if _resolve_label_object_candidates(
-        ref,
-        label_index.get(command_label_key, []),
-        ref_objects=ref_objects,
-        label_object_index=label_object_index,
-    ):
-        return True
-
-    if str(ref.get("_command") or "").lower() != "eqref":
-        return False
-
-    aux_display_number = normalize_reference_label_canonical(
-        aux_label_to_number.get(command_label_key)
-    )
-    if not aux_display_number:
-        return False
-
-    aux_candidate = _aux_equation_candidate(
-        latex_label=command_label_key,
-        display_number=aux_display_number,
-    )
-    aux_candidates = [aux_candidate]
-    return _resolve_equation_candidates(
-        ref,
-        [0],
-        aux_candidates,
-        matched_display_number=aux_display_number,
-        matched_latex_label=command_label_key,
-        ref_objects=ref_objects,
-        eq_object_index=eq_object_index,
-        provenance="aux_label",
-    )
-
-
-def _resolve_typed_absolute_ref(
-    ref: dict[str, Any],
-    parsed_type: str,
-    parsed_label_key: str,
-    *,
-    statements: list[dict[str, Any]],
-    statement_by_type_number: dict[tuple[str, str], list[int]],
-    statement_by_type_label_suffix: dict[tuple[str, str], list[int]],
-) -> bool:
-    if _resolve_statement_candidates(
-        ref,
-        statement_by_type_number.get((parsed_type, parsed_label_key), []),
-        statements,
-    ):
-        return True
-
-    return _resolve_statement_candidates(
-        ref,
-        statement_by_type_label_suffix.get((parsed_type, parsed_label_key), []),
-        statements,
-    )
-
-
-def _label_candidates_for_aux_keys(
-    aux_label_keys: list[str],
-    label_index: dict[str, list[dict[str, Any]]],
-) -> list[dict[str, Any]]:
-    aux_label_candidates: list[dict[str, Any]] = []
-    seen_label_candidates: set[tuple[str, str, int]] = set()
-    for label_key in aux_label_keys:
-        for candidate in label_index.get(label_key, []):
-            dedupe_key = (
-                str(candidate.get("latex_label") or ""),
-                str(
-                    candidate.get("source_file_rel")
-                    or candidate.get("source_file")
-                    or ""
-                ),
-                int(candidate.get("line_number") or 0),
-            )
-            if dedupe_key in seen_label_candidates:
-                continue
-            seen_label_candidates.add(dedupe_key)
-            aux_label_candidates.append(candidate)
-    return aux_label_candidates
-
-
-def _resolve_aux_number_labels(
-    ref: dict[str, Any],
-    eq_label: str,
-    aux_label_keys: list[str],
-    *,
-    statements: list[dict[str, Any]],
-    statement_by_label: dict[str, list[int]],
-    statement_by_equation_label: dict[str, list[int]],
-    equation_by_label: dict[str, list[int]],
-    equation_candidates: list[dict[str, Any]],
-    label_index: dict[str, list[dict[str, Any]]],
-    ref_objects: list[dict[str, Any]],
-    eq_object_index: dict[tuple[str, int, str, str, str], int],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> bool:
-    aux_statement_candidates: list[int] = []
-    for label_key in aux_label_keys:
-        aux_statement_candidates.extend(statement_by_label.get(label_key, []))
-    aux_statement_candidates = _dedupe_preserve_order(aux_statement_candidates)
-    if _resolve_statement_candidates(ref, aux_statement_candidates, statements):
-        return True
-
-    aux_statement_eq_candidates: list[int] = []
-    for label_key in aux_label_keys:
-        aux_statement_eq_candidates.extend(
-            statement_by_equation_label.get(label_key, [])
-        )
-    aux_statement_eq_candidates = _dedupe_preserve_order(aux_statement_eq_candidates)
-    if _resolve_statement_candidates(ref, aux_statement_eq_candidates, statements):
-        return True
-
-    aux_equation_candidates: list[int] = []
-    equation_label_for_idx: dict[int, str] = {}
-    for label_key in aux_label_keys:
-        for eq_idx in equation_by_label.get(label_key, []):
-            aux_equation_candidates.append(eq_idx)
-            if eq_idx not in equation_label_for_idx:
-                equation_label_for_idx[eq_idx] = label_key
-    aux_equation_candidates = _dedupe_preserve_order(aux_equation_candidates)
-    if _resolve_equation_candidates(
-        ref,
-        aux_equation_candidates,
-        equation_candidates,
-        matched_display_number=eq_label,
-        matched_latex_label_by_idx=equation_label_for_idx,
-        ref_objects=ref_objects,
-        eq_object_index=eq_object_index,
-    ):
-        return True
-
-    return _resolve_label_object_candidates(
-        ref,
-        _label_candidates_for_aux_keys(aux_label_keys, label_index),
-        ref_objects=ref_objects,
-        label_object_index=label_object_index,
-    )
-
-
-def _resolve_equation_number_absolute_ref(
-    ref: dict[str, Any],
-    eq_label: str,
-    *,
-    statements: list[dict[str, Any]],
-    statement_by_equation_number: dict[str, list[int]],
-    equation_by_number: dict[str, list[int]],
-    equation_candidates: list[dict[str, Any]],
-    aux_number_to_labels: dict[str, list[str]],
-    statement_by_label: dict[str, list[int]],
-    statement_by_equation_label: dict[str, list[int]],
-    equation_by_label: dict[str, list[int]],
-    label_index: dict[str, list[dict[str, Any]]],
-    ref_objects: list[dict[str, Any]],
-    eq_object_index: dict[tuple[str, int, str, str, str], int],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> bool:
-    if _resolve_statement_candidates(
-        ref, statement_by_equation_number.get(eq_label, []), statements
-    ):
-        return True
-
-    if _resolve_equation_candidates(
-        ref,
-        equation_by_number.get(eq_label, []),
-        equation_candidates,
-        matched_display_number=eq_label,
-        matched_latex_label=None,
-        ref_objects=ref_objects,
-        eq_object_index=eq_object_index,
-    ):
-        return True
-
-    aux_label_keys = aux_number_to_labels.get(eq_label, [])
-    if aux_label_keys and _resolve_aux_number_labels(
-        ref,
-        eq_label,
-        aux_label_keys,
-        statements=statements,
-        statement_by_label=statement_by_label,
-        statement_by_equation_label=statement_by_equation_label,
-        equation_by_label=equation_by_label,
-        equation_candidates=equation_candidates,
-        label_index=label_index,
-        ref_objects=ref_objects,
-        eq_object_index=eq_object_index,
-        label_object_index=label_object_index,
-    ):
-        return True
-
-    _mark_orphan(ref, "not_found", 0)
-    return True
-
-
-def _bibliography_candidate_keys(
-    citation_item: str,
-    exact_keys: dict[str, Any],
-    keys_by_casefold: dict[str, list[str]],
-    marker_to_bib_keys: dict[str, list[str]],
-) -> list[str]:
-    if citation_item in exact_keys:
-        return [citation_item]
-
-    casefold_candidates = _lookup_casefold_unique(citation_item, keys_by_casefold)
-    if casefold_candidates:
-        return casefold_candidates
-
-    if citation_item.isdigit() and citation_item in marker_to_bib_keys:
-        return marker_to_bib_keys[citation_item]
-
-    if citation_item.startswith("[") and citation_item.endswith("]"):
-        token = citation_item.strip("[]")
-        if token in exact_keys:
-            return [token]
-        return _lookup_casefold_unique(token, keys_by_casefold)
-
-    return []
-
-
-def _resolve_semantic_bibliography_ref(
-    ref: dict[str, Any],
-    *,
-    bibliography_registry: dict[str, dict[str, str]],
-    aux_bib_key_to_marker: dict[str, str],
-    marker_to_bib_keys: dict[str, list[str]],
-    bib_keys_by_casefold: dict[str, list[str]],
-    aux_bib_keys_by_casefold: dict[str, list[str]],
-    ref_objects: list[dict[str, Any]],
     bib_object_index: dict[str, int],
-) -> bool:
-    citation_item = ref.get("_citation_item")
-    candidate_keys: list[str] = []
-    aux_candidate_keys: list[str] = []
+    non_math_object_index: dict[tuple[str, str, str, str, int], int],
+    label_object_index: dict[tuple[str, str, str, int], int],
+) -> None:
+    target = result.target
+    if result.status == "linked" and target is not None:
+        if target.target_kind == "statement":
+            _link_statement_ref(
+                ref,
+                target.statement_index
+                if target.statement_index is not None
+                else target.index,
+                target.display_text or target.locator,
+            )
+            return
 
-    if isinstance(citation_item, str) and citation_item:
-        candidate_keys = _bibliography_candidate_keys(
-            citation_item,
-            bibliography_registry,
-            bib_keys_by_casefold,
-            marker_to_bib_keys,
-        )
-        aux_candidate_keys = _bibliography_candidate_keys(
-            citation_item,
-            aux_bib_key_to_marker,
-            aux_bib_keys_by_casefold,
-            marker_to_bib_keys,
-        )
+        if target.target_kind == "equation":
+            candidate = dict(target.payload.get("candidate") or {})
+            obj_idx = _create_or_get_equation_ref_object(
+                candidate,
+                matched_display_number=target.locator,
+                matched_latex_label=target.label,
+                ref_objects=ref_objects,
+                eq_object_index=eq_object_index,
+                provenance=str(target.payload.get("provenance") or "source_registry"),
+            )
+            _link_ref_object_ref(ref, obj_idx)
+            return
 
-    if len(candidate_keys) == 1:
-        bib_entry = bibliography_registry.get(candidate_keys[0])
-    elif len(candidate_keys) > 1:
-        _mark_orphan(ref, "ambiguous", len(candidate_keys))
-        return True
+        if target.target_kind == "bibliography":
+            entry = dict(target.payload.get("entry") or {})
+            obj_idx = _create_or_get_bib_ref_object(
+                entry,
+                ref_objects=ref_objects,
+                bib_object_index=bib_object_index,
+            )
+            _link_ref_object_ref(ref, obj_idx)
+            return
+
+        if target.target_kind == "non_math":
+            candidate = dict(target.payload.get("candidate") or {})
+            scope_reason = str(
+                target.payload.get("scope_reason")
+                or result.metadata.get("scope_reason")
+                or ""
+            )
+            obj_idx = _create_or_get_non_math_ref_object(
+                candidate,
+                ref_objects=ref_objects,
+                non_math_object_index=non_math_object_index,
+            )
+            _link_non_math_ref_object_ref(ref, obj_idx, scope_reason)
+            return
+
+        if target.target_kind == "label":
+            candidate = dict(target.payload.get("candidate") or {})
+            obj_idx = _create_or_get_label_ref_object(
+                candidate,
+                ref_objects=ref_objects,
+                label_object_index=label_object_index,
+            )
+            _link_ref_object_ref(ref, obj_idx)
+            return
+
+    reason = result.reason or "not_found"
+    count = result.candidate_count
+    scope_reason = result.metadata.get("scope_reason")
+    if result.status == "out_of_scope":
+        _mark_out_of_scope(ref, str(scope_reason or reason))
+    elif scope_reason:
+        _mark_non_math_orphan(ref, reason, count, str(scope_reason))
     else:
-        bib_entry = None
-
-    if bib_entry is not None:
-        obj_idx = _create_or_get_bib_ref_object(
-            bib_entry,
-            ref_objects=ref_objects,
-            bib_object_index=bib_object_index,
-        )
-        _link_ref_object_ref(ref, obj_idx)
-    elif len(aux_candidate_keys) == 1:
-        aux_key = aux_candidate_keys[0]
-        aux_entry = _aux_bibliography_entry(aux_key, aux_bib_key_to_marker.get(aux_key))
-        obj_idx = _create_or_get_bib_ref_object(
-            aux_entry,
-            ref_objects=ref_objects,
-            bib_object_index=bib_object_index,
-        )
-        _link_ref_object_ref(ref, obj_idx)
-    elif len(aux_candidate_keys) > 1:
-        _mark_orphan(ref, "ambiguous", len(aux_candidate_keys))
-    else:
-        _mark_orphan(ref, "not_found", 0)
-
-    return True
+        _mark_orphan(ref, reason, count)
 
 
 def _should_suppress_ref(
@@ -874,51 +443,24 @@ def link_references(
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    (
-        statement_by_label,
-        statement_by_type_number,
-        statement_by_type_label_suffix,
-        statement_by_equation_number,
-        statement_by_equation_label,
-    ) = build_statement_registries(statements, aux_label_to_number)
-
-    equation_by_label: dict[str, list[int]] = defaultdict(list)
-    equation_by_number: dict[str, list[int]] = defaultdict(list)
-    for eq_idx, candidate in enumerate(equation_candidates):
-        for label in candidate.get("latex_labels", []):
-            label_key = normalize_reference_label_canonical(label)
-            if label_key:
-                equation_by_label[label_key].append(eq_idx)
-        for number in candidate.get("display_numbers", []):
-            number_key = normalize_reference_label_canonical(number)
-            if number_key:
-                equation_by_number[number_key].append(eq_idx)
-
-    marker_to_bib_keys: dict[str, list[str]] = defaultdict(list)
-    for key, marker in aux_bib_key_to_marker.items():
-        marker_to_bib_keys[marker].append(key)
-
-    aux_number_to_labels: dict[str, list[str]] = defaultdict(list)
-    aux_number_to_label_set: dict[str, set[str]] = defaultdict(set)
-    for raw_label, raw_number in aux_label_to_number.items():
-        label_key = normalize_reference_label_canonical(raw_label)
-        number_key = normalize_reference_label_canonical(raw_number)
-        if not label_key or not number_key:
-            continue
-        seen_labels = aux_number_to_label_set[number_key]
-        if label_key in seen_labels:
-            continue
-        seen_labels.add(label_key)
-        aux_number_to_labels[number_key].append(label_key)
-
-    bib_keys_by_casefold: dict[str, list[str]] = defaultdict(list)
-    for key in bibliography_registry:
-        bib_keys_by_casefold[key.casefold()].append(key)
-    aux_bib_keys_by_casefold: dict[str, list[str]] = defaultdict(list)
-    for key in aux_bib_key_to_marker:
-        aux_bib_keys_by_casefold[key.casefold()].append(key)
-
-    label_index = global_label_index or {}
+    targets = enrich_tex_reference_target_index(
+        build_statement_reference_target_index(
+            statements,
+            aux_label_to_number=aux_label_to_number,
+        ),
+        equation_candidates=equation_candidates,
+        bibliography_registry=bibliography_registry,
+        non_math_label_scopes=non_math_label_scopes,
+        non_math_label_objects=non_math_label_objects,
+        aux_label_to_number=aux_label_to_number,
+        aux_bib_key_to_marker=aux_bib_key_to_marker,
+        global_label_index=global_label_index or {},
+    )
+    resolution_policy = ReferenceResolutionPolicy(
+        reference_scope=reference_policy.reference_scope,
+        aux_compile_available=aux_compile_available,
+        allow_non_math_targets=reference_policy.reference_scope != "math",
+    )
 
     ref_objects: list[dict[str, Any]] = []
     eq_object_index: dict[tuple[str, int, str, str, str], int] = {}
@@ -948,107 +490,29 @@ def link_references(
             if isinstance(ref_copy.get("_confidence_tier"), str):
                 ref_copy["confidence_tier"] = ref_copy["_confidence_tier"]
 
-            if ref_copy.get("kind") == "absolute":
-                parsed_type = ref_copy.get("_parsed_type")
-                parsed_label = ref_copy.get("_parsed_label")
-                command_label = ref_copy.get("_ref_label")
-                parsed_label_key = normalize_reference_label_canonical(parsed_label)
-                command_label_key = normalize_reference_label_canonical(command_label)
-                is_command_ref = isinstance(
-                    ref_copy.get("_command"), str
-                ) and isinstance(command_label_key, str)
-
-                if is_command_ref and isinstance(command_label_key, str):
-                    if _resolve_command_absolute_ref(
-                        ref_copy,
-                        command_label,
-                        command_label_key,
-                        statements=statements,
-                        statement_by_label=statement_by_label,
-                        statement_by_equation_label=statement_by_equation_label,
-                        equation_by_label=equation_by_label,
-                        equation_candidates=equation_candidates,
-                        non_math_label_scopes=non_math_label_scopes,
-                        non_math_label_objects=non_math_label_objects,
-                        reference_policy=reference_policy,
-                        label_index=label_index,
-                        aux_label_to_number=aux_label_to_number,
-                        ref_objects=ref_objects,
-                        eq_object_index=eq_object_index,
-                        non_math_object_index=non_math_object_index,
-                        label_object_index=label_object_index,
-                    ):
-                        resolved_refs.append(ref_copy)
-                        continue
-
-                if (
-                    not is_command_ref
-                    and isinstance(parsed_type, str)
-                    and isinstance(parsed_label_key, str)
-                ):
-                    if _resolve_typed_absolute_ref(
-                        ref_copy,
-                        parsed_type,
-                        parsed_label_key,
-                        statements=statements,
-                        statement_by_type_number=statement_by_type_number,
-                        statement_by_type_label_suffix=statement_by_type_label_suffix,
-                    ):
-                        resolved_refs.append(ref_copy)
-                        continue
-
-                equation_labels = ref_copy.get("_equation_labels")
-                if not isinstance(equation_labels, list) or not equation_labels:
-                    equation_labels = parse_equation_labels(
-                        str(ref_copy.get("raw") or ""),
-                        normalize_reference_label_fn=normalize_reference_label_verbatim,
-                    )
-
-                if equation_labels:
-                    eq_label = normalize_reference_label_canonical(equation_labels[0])
-                    if eq_label:
-                        _resolve_equation_number_absolute_ref(
-                            ref_copy,
-                            eq_label,
-                            statements=statements,
-                            statement_by_equation_number=statement_by_equation_number,
-                            equation_by_number=equation_by_number,
-                            equation_candidates=equation_candidates,
-                            aux_number_to_labels=aux_number_to_labels,
-                            statement_by_label=statement_by_label,
-                            statement_by_equation_label=statement_by_equation_label,
-                            equation_by_label=equation_by_label,
-                            label_index=label_index,
-                            ref_objects=ref_objects,
-                            eq_object_index=eq_object_index,
-                            label_object_index=label_object_index,
-                        )
-                        resolved_refs.append(ref_copy)
-                        continue
-
-                if is_command_ref and not aux_compile_available:
-                    _mark_orphan(ref_copy, "compile_unavailable", 0)
-                else:
-                    _mark_orphan(ref_copy, "not_found", 0)
-
+            mention = reference_mention_from_payload(ref_copy)
+            if mention is None:
+                _mark_orphan(ref_copy, "parse_failure", 0)
                 resolved_refs.append(ref_copy)
                 continue
 
-            if ref_copy.get("kind") == "semantic":
-                _resolve_semantic_bibliography_ref(
-                    ref_copy,
-                    bibliography_registry=bibliography_registry,
-                    aux_bib_key_to_marker=aux_bib_key_to_marker,
-                    marker_to_bib_keys=marker_to_bib_keys,
-                    bib_keys_by_casefold=bib_keys_by_casefold,
-                    aux_bib_keys_by_casefold=aux_bib_keys_by_casefold,
-                    ref_objects=ref_objects,
-                    bib_object_index=bib_object_index,
-                )
-                resolved_refs.append(ref_copy)
-                continue
-
-            _mark_orphan(ref_copy, "not_found", 0)
+            result = resolve_reference_mention(
+                mention,
+                targets,
+                source_statement_index=statement.get("index")
+                if isinstance(statement.get("index"), int)
+                else None,
+                policy=resolution_policy,
+            )
+            _apply_canonical_resolution(
+                ref_copy,
+                result,
+                ref_objects=ref_objects,
+                eq_object_index=eq_object_index,
+                bib_object_index=bib_object_index,
+                non_math_object_index=non_math_object_index,
+                label_object_index=label_object_index,
+            )
             resolved_refs.append(ref_copy)
 
         cleaned_refs: list[dict[str, Any]] = []

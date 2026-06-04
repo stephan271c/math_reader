@@ -963,10 +963,143 @@ class ReferenceLinkingTests(unittest.TestCase):
         statements, ref_objects = self._link(tex)
         ref = statements[0]["references"][0]
         self.assertEqual(ref["kind"], "semantic")
+        self.assertNotIn("citation_items", ref)
+        self.assertNotIn("_citation_item", ref)
         self.assertEqual(ref["target_collection"], "ref_objects")
         self.assertEqual(ref["target_index"], 0)
         self.assertEqual(ref_objects[0]["object_type"], "bibliography")
         self.assertEqual(ref_objects[0]["bib_key"], "smith24")
+
+    def test_citation_locator_links_without_duplicate_absolute_orphan(self) -> None:
+        tex = "\\begin{remark}By Theorem 2.1 [smith24].\\end{remark}\n"
+        statements, ref_objects = self._link(tex)
+        refs = statements[0]["references"]
+        self.assertEqual(len(refs), 1)
+        ref = refs[0]
+        self.assertEqual(ref["kind"], "semantic")
+        self.assertEqual(ref["citation_statement_type"], "theorem")
+        self.assertEqual(ref["citation_statement_number"], "2.1")
+        self.assertEqual(ref["citation_locator"], "2.1")
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertFalse(ref["orphaned"])
+        self.assertNotIn("citation_items", ref)
+        self.assertNotIn("_citation_item", ref)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "smith24")
+
+    def test_alphabetic_citation_locator_links_without_duplicate_absolute_orphan(
+        self,
+    ) -> None:
+        tex = "\\begin{remark}By [Smith, Theorem 2.1].\\end{remark}\n"
+        statements, ref_objects = self._link(
+            tex,
+            bibliography_registry={
+                "Smith": {
+                    "bib_key": "Smith",
+                    "citation_marker": "S",
+                    "entry_text": "Smith.",
+                    "source_file": "paper.tex",
+                }
+            },
+            aux_bib_key_to_marker={},
+        )
+        refs = statements[0]["references"]
+        self.assertEqual(len(refs), 1)
+        ref = refs[0]
+        self.assertEqual(ref["kind"], "semantic")
+        self.assertEqual(ref["citation_statement_type"], "theorem")
+        self.assertEqual(ref["citation_statement_number"], "2.1")
+        self.assertEqual(ref["citation_locator"], "2.1")
+        self.assertEqual(ref["target_collection"], "ref_objects")
+        self.assertEqual(ref["target_index"], 0)
+        self.assertFalse(ref["orphaned"])
+        self.assertNotIn("citation_items", ref)
+        self.assertNotIn("_citation_item", ref)
+        self.assertEqual(ref_objects[0]["object_type"], "bibliography")
+        self.assertEqual(ref_objects[0]["bib_key"], "Smith")
+
+    def test_multi_key_citation_locator_links_all_bibliography_keys(self) -> None:
+        tex = "\\begin{remark}By [AB16, CD17, Theorem 2.1].\\end{remark}\n"
+        statements, ref_objects = self._link(
+            tex,
+            bibliography_registry={
+                "AB16": {
+                    "bib_key": "AB16",
+                    "citation_marker": "1",
+                    "entry_text": "AB.",
+                    "source_file": "paper.tex",
+                },
+                "CD17": {
+                    "bib_key": "CD17",
+                    "citation_marker": "2",
+                    "entry_text": "CD.",
+                    "source_file": "paper.tex",
+                },
+            },
+            aux_bib_key_to_marker={},
+        )
+        refs = statements[0]["references"]
+        self.assertEqual(len(refs), 2)
+        self.assertEqual([ref["kind"] for ref in refs], ["semantic", "semantic"])
+        self.assertEqual(
+            [ref["citation_statement_number"] for ref in refs],
+            ["2.1", "2.1"],
+        )
+        self.assertEqual(
+            [ref["target_collection"] for ref in refs],
+            ["ref_objects", "ref_objects"],
+        )
+        self.assertEqual([ref["target_index"] for ref in refs], [0, 1])
+        self.assertFalse(any(ref["orphaned"] for ref in refs))
+        self.assertTrue(all("citation_items" not in ref for ref in refs))
+        self.assertTrue(all("_citation_item" not in ref for ref in refs))
+        self.assertEqual(
+            [ref_object["bib_key"] for ref_object in ref_objects],
+            ["AB16", "CD17"],
+        )
+
+    def test_alphabetic_multi_key_citation_locator_links_all_bibliography_keys(
+        self,
+    ) -> None:
+        tex = "\\begin{remark}By [Smith, Jones, Theorem 2.1].\\end{remark}\n"
+        statements, ref_objects = self._link(
+            tex,
+            bibliography_registry={
+                "Smith": {
+                    "bib_key": "Smith",
+                    "citation_marker": "S",
+                    "entry_text": "Smith.",
+                    "source_file": "paper.tex",
+                },
+                "Jones": {
+                    "bib_key": "Jones",
+                    "citation_marker": "J",
+                    "entry_text": "Jones.",
+                    "source_file": "paper.tex",
+                },
+            },
+            aux_bib_key_to_marker={},
+        )
+        refs = statements[0]["references"]
+        self.assertEqual(len(refs), 2)
+        self.assertEqual([ref["kind"] for ref in refs], ["semantic", "semantic"])
+        self.assertEqual(
+            [ref["citation_statement_number"] for ref in refs],
+            ["2.1", "2.1"],
+        )
+        self.assertEqual(
+            [ref["target_collection"] for ref in refs],
+            ["ref_objects", "ref_objects"],
+        )
+        self.assertEqual([ref["target_index"] for ref in refs], [0, 1])
+        self.assertFalse(any(ref["orphaned"] for ref in refs))
+        self.assertTrue(all("citation_items" not in ref for ref in refs))
+        self.assertTrue(all("_citation_item" not in ref for ref in refs))
+        self.assertEqual(
+            [ref_object["bib_key"] for ref_object in ref_objects],
+            ["Smith", "Jones"],
+        )
 
     def test_citation_semantic_case_insensitive_lookup_links(self) -> None:
         tex = "\\begin{remark}By \\\\cite{Smith24}.\\end{remark}\n"
@@ -1078,8 +1211,19 @@ class ReferenceLinkingTests(unittest.TestCase):
         refs = extract_references_from_text(
             text, reference_policy=ReferencePolicy(profile="gold")
         )
-        semantic_raw = [ref["raw"] for ref in refs if ref["kind"] == "semantic"]
-        self.assertEqual(semantic_raw, [r"\cite{smith24}"])
+        semantic_refs = [ref for ref in refs if ref["kind"] == "semantic"]
+        self.assertEqual(
+            semantic_refs,
+            [
+                {
+                    "raw": r"\cite{smith24}",
+                    "kind": "semantic",
+                    "citation": "[smith24]",
+                    "target": None,
+                    "_citation_item": "smith24",
+                }
+            ],
+        )
 
     def test_guarded_textual_mode_masks_cite_optional_argument(self) -> None:
         text = r"\cite[Theorem 3.1]{foo} and Theorem 4.2."

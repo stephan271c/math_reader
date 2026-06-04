@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from doc_processing.references.contracts import (
+    ReferenceMention,
+    ReferenceResolutionResult,
+    ReferenceTarget,
+    reference_mention_from_payload,
+    reference_mention_to_payload,
+    reference_resolution_to_legacy_payload,
+)
+
+
+def test_reference_mention_payload_round_trip_preserves_legacy_fields() -> None:
+    payload = {
+        "raw": r"\eqref{eq:main}",
+        "kind": "absolute",
+        "citation": None,
+        "target": None,
+        "_ref_label": "eq:main",
+        "_command": "eqref",
+        "_confidence_tier": "high",
+    }
+
+    mention = reference_mention_from_payload(payload)
+
+    assert mention is not None
+    assert mention.label == "eq:main"
+    assert mention.command == "eqref"
+    assert reference_mention_to_payload(mention) == payload
+
+
+def test_semantic_reference_mention_round_trip_preserves_citation_locator_fields() -> (
+    None
+):
+    payload = {
+        "raw": "Theorem 3.2 [Smith24]",
+        "kind": "semantic",
+        "citation": "[Smith24]",
+        "target": None,
+        "citation_items": ["Smith24"],
+        "citation_statement_type": "theorem",
+        "citation_statement_number": "3.2",
+        "citation_locator": "3.2",
+        "citation_statement_name": "Smith theorem",
+    }
+
+    mention = reference_mention_from_payload(payload)
+
+    assert mention is not None
+    assert mention.ref_type == "theorem"
+    assert mention.locator == "3.2"
+    assert reference_mention_to_payload(mention) == {
+        **payload,
+        "_citation_item": "Smith24",
+    }
+
+
+def test_parser_created_semantic_mention_emits_private_citation_item_only() -> None:
+    payload = reference_mention_to_payload(
+        ReferenceMention(
+            raw_text=r"\cite{smith24}",
+            kind="semantic",
+            citation="[smith24]",
+            citation_items=("smith24",),
+            metadata={"target": None},
+        )
+    )
+
+    assert payload == {
+        "raw": r"\cite{smith24}",
+        "kind": "semantic",
+        "citation": "[smith24]",
+        "target": None,
+        "_citation_item": "smith24",
+    }
+
+
+def test_parser_created_multi_semantic_mention_preserves_private_citation_items() -> (
+    None
+):
+    payload = reference_mention_to_payload(
+        ReferenceMention(
+            raw_text="[AB16, CD17, Theorem 2.1]",
+            kind="semantic",
+            citation="[AB16, CD17, Theorem 2.1]",
+            citation_items=("AB16", "CD17"),
+            ref_type="theorem",
+            locator="2.1",
+            metadata={
+                "target": None,
+                "citation_statement_type": "theorem",
+                "citation_statement_number": "2.1",
+                "citation_locator": "2.1",
+            },
+        )
+    )
+    mention = reference_mention_from_payload(payload)
+
+    assert payload["_citation_items"] == ["AB16", "CD17"]
+    assert payload["_citation_item"] == "AB16"
+    assert "citation_items" not in payload
+    assert mention is not None
+    assert mention.citation_items == ("AB16", "CD17")
+
+
+def test_resolution_result_converts_to_legacy_statement_payload() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Theorem 2.1", "kind": "absolute", "_parsed_type": "theorem"}
+    )
+    assert mention is not None
+    result = ReferenceResolutionResult(
+        mention=mention,
+        status="linked",
+        target=ReferenceTarget(
+            target_kind="statement",
+            index=3,
+            statement_index=3,
+            locator="2.1",
+            display_text="2.1",
+        ),
+        reason="resolved",
+        candidate_count=1,
+    )
+
+    legacy = reference_resolution_to_legacy_payload(
+        result,
+        base_payload={"raw": "Theorem 2.1", "kind": "absolute"},
+    )
+
+    assert legacy["target_collection"] == "statements"
+    assert legacy["target_index"] == 3
+    assert legacy["target"] == "2.1"
+    assert legacy["orphaned"] is False
+    assert legacy["resolution_status"] == "linked"
+
+
+def test_resolution_result_preserves_zero_statement_index() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Lemma 1", "kind": "absolute", "_parsed_type": "lemma"}
+    )
+    assert mention is not None
+    result = ReferenceResolutionResult(
+        mention=mention,
+        status="linked",
+        target=ReferenceTarget(
+            target_kind="statement",
+            index=99,
+            statement_index=0,
+            locator="1",
+            display_text="1",
+        ),
+        reason="resolved",
+        candidate_count=1,
+    )
+
+    legacy = reference_resolution_to_legacy_payload(
+        result,
+        base_payload={"raw": "Lemma 1", "kind": "absolute"},
+    )
+
+    assert legacy["target_index"] == 0

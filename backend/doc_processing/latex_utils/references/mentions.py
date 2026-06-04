@@ -5,19 +5,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from doc_processing.references.contracts import (
+    ReferenceMention,
+    reference_mention_to_payload,
+)
+
 from ..statements.types import ABSOLUTE_TYPE_GROUP
 from .commands import CITE_COMMAND_RE, REF_COMMAND_RE
 from .policy import ReferencePolicy
-from .parsing import EQUATION_MENTION_RE
+from .parsing import extract_reference_mentions_from_text
 from .normalization import (
-    normalize_reference_label_canonical,
     normalize_reference_label_verbatim,
     normalize_type,
-)
-from .parsing import (
-    find_absolute_references,
-    parse_citation_groups,
-    parse_equation_labels,
 )
 
 TEXTUAL_LABEL_TOKEN = (
@@ -153,112 +152,28 @@ def extract_references_from_text(
     text: str, *, reference_policy: ReferencePolicy
 ) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
-
-    for match in REF_COMMAND_RE.finditer(text):
-        cmd = match.group("cmd")
-        for label in _split_label_list(match.group("labels")):
-            refs.append(
-                {
-                    "raw": f"\\{cmd}{{{label}}}",
-                    "kind": "absolute",
-                    "citation": None,
-                    "target": None,
-                    "_ref_label": normalize_reference_label_canonical(label),
-                    "_command": cmd.lower(),
-                }
-            )
-
-    refs.extend(
-        _find_grouped_textual_absolute_references(
-            text,
-            mode=reference_policy.textual_absolute_mode,
-        )
-    )
-
-    for parsed in find_absolute_references(
+    for mention in extract_reference_mentions_from_text(
         text,
-        mode=reference_policy.textual_absolute_mode,
-        normalize_type_fn=normalize_type,
-        normalize_reference_label_fn=normalize_reference_label_verbatim,
+        reference_policy=reference_policy,
     ):
-        confidence_tier = _textual_confidence_tier(
-            parsed["raw"], parsed["parsed_label"]
-        )
-        refs.append(
-            {
-                "raw": parsed["raw"],
-                "kind": "absolute",
-                "citation": None,
-                "target": parsed["parsed_label"],
-                "_parsed_type": parsed["parsed_type"],
-                "_parsed_label": parsed["parsed_label"],
-                "_textual_absolute": True,
-                "_confidence_tier": confidence_tier,
-            }
-        )
+        refs.extend(_legacy_payloads_from_mention(mention))
+    return refs
 
-    refs = _drop_truncated_group_members(refs)
 
-    for match in EQUATION_MENTION_RE.finditer(text):
-        raw = match.group(0).strip()
-        labels = parse_equation_labels(
-            raw,
-            normalize_reference_label_fn=normalize_reference_label_verbatim,
-        )
-        if not labels:
-            continue
-        refs.append(
-            {
-                "raw": raw,
-                "kind": "absolute",
-                "citation": None,
-                "target": None,
-                "_equation_labels": labels,
-            }
-        )
+def _legacy_payloads_from_mention(mention: ReferenceMention) -> list[dict[str, Any]]:
+    payload = reference_mention_to_payload(mention)
+    if (
+        mention.kind != "semantic"
+        or len(mention.citation_items) <= 1
+        or "citation_items" in mention.metadata
+    ):
+        return [payload]
 
-    for match in CITE_COMMAND_RE.finditer(text):
-        keys = _split_label_list(match.group("keys"))
-        for key in keys:
-            refs.append(
-                {
-                    "raw": f"\\cite{{{key}}}",
-                    "kind": "semantic",
-                    "citation": f"[{key}]",
-                    "target": None,
-                    "_citation_item": key,
-                }
-            )
-
-    if reference_policy.enable_bracket_citations:
-        seen_items: set[str] = set()
-        for group in parse_citation_groups(text):
-            for item in group.get("citation_items", []):
-                normalized_item = str(item).strip()
-                if not normalized_item or normalized_item in seen_items:
-                    continue
-                seen_items.add(normalized_item)
-                refs.append(
-                    {
-                        "raw": f"[{normalized_item}]",
-                        "kind": "semantic",
-                        "citation": f"[{normalized_item}]",
-                        "target": None,
-                        "_citation_item": normalized_item,
-                    }
-                )
-
-    deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str | None]] = set()
-    for ref in refs:
-        key = (
-            str(ref.get("kind") or ""),
-            str(ref.get("raw") or ""),
-            ref.get("citation") if isinstance(ref.get("citation"), str) else None,
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(ref)
-
-    return deduped
+    payload.pop("_citation_items", None)
+    return [
+        {
+            **payload,
+            "_citation_item": citation_item,
+        }
+        for citation_item in mention.citation_items
+    ]
