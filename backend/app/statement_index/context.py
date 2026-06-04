@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.region_geometry import (
+    AppLineRegion,
+    AppPdfRegion,
+    line_regions_to_payload,
+    pdf_regions_to_payload,
+)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
 from app.statement_index.types import (
@@ -112,8 +117,8 @@ def statement_context(
         "markdown_start_line": _statement_markdown_start_line(statement),
         "markdown_end_line": _statement_markdown_end_line(statement),
         "page_indices": _statement_page_indices(statement),
-        "pdf_regions": _statement_pdf_regions(statement),
-        "line_regions": _statement_line_regions(statement),
+        "pdf_regions": pdf_regions_to_payload(_statement_pdf_regions(statement)),
+        "line_regions": line_regions_to_payload(_statement_line_regions(statement)),
         "proof_markdown_start_offset": getattr(
             statement, "proof_markdown_start_offset", None
         ),
@@ -123,8 +128,8 @@ def statement_context(
         "proof_markdown_start_line": statement.proof_markdown_start_line,
         "proof_markdown_end_line": statement.proof_markdown_end_line,
         "proof_page_indices": statement.proof_page_indices,
-        "proof_pdf_regions": statement.proof_pdf_regions,
-        "proof_line_regions": statement.proof_line_regions,
+        "proof_pdf_regions": pdf_regions_to_payload(statement.proof_pdf_regions),
+        "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
         "snippet": _snippet(statement.statement_text or statement.proof_text),
     }
     if matched_parts is not None:
@@ -213,8 +218,8 @@ def _highlight_target(
         "kind": kind,
         "label": label,
         "page_indices": page_indices,
-        "line_regions": line_regions,
-        "pdf_regions": pdf_regions,
+        "line_regions": line_regions_to_payload(line_regions),
+        "pdf_regions": pdf_regions_to_payload(pdf_regions),
     }
 
 
@@ -277,8 +282,8 @@ def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
         "page_start_index": statement.page_start_index,
         "page_end_index": statement.page_end_index,
         "page_indices": statement.page_indices,
-        "pdf_regions": statement.pdf_regions,
-        "line_regions": statement.line_regions,
+        "pdf_regions": pdf_regions_to_payload(statement.pdf_regions),
+        "line_regions": line_regions_to_payload(statement.line_regions),
         "proof_markdown_start_offset": statement.proof_markdown_start_offset,
         "proof_markdown_end_offset": statement.proof_markdown_end_offset,
         "proof_markdown_start_line": statement.proof_markdown_start_line,
@@ -286,8 +291,8 @@ def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
         "proof_page_start_index": statement.proof_page_start_index,
         "proof_page_end_index": statement.proof_page_end_index,
         "proof_page_indices": statement.proof_page_indices,
-        "proof_pdf_regions": statement.proof_pdf_regions,
-        "proof_line_regions": statement.proof_line_regions,
+        "proof_pdf_regions": pdf_regions_to_payload(statement.proof_pdf_regions),
+        "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
         "equations": statement.equations,
         "references": [
             _statement_relationship(reference) for reference in record.references

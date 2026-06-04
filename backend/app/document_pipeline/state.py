@@ -13,6 +13,7 @@ from app.documents.artifact_repository import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -27,14 +28,14 @@ def statement_extraction_progress(
     completed: int,
     total: int | None,
     message: str | None = None,
-) -> dict[str, Any]:
-    return {
-        "phase": "statement_extraction",
-        "completed": max(0, completed),
-        "total": total if total is None else max(0, total),
-        "unit": "parts",
-        "message": message,
-    }
+) -> DocumentProcessingProgress:
+    return DocumentProcessingProgress(
+        phase="statement_extraction",
+        completed=max(0, completed),
+        total=total if total is None else max(0, total),
+        unit="parts",
+        message=message,
+    )
 
 
 class DocumentPipelineStateService:
@@ -106,10 +107,12 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        progress: dict[str, Any] | None,
+        progress: DocumentProcessingProgress | None,
     ) -> Document:
         document = await self._get_document_or_raise(document_id)
-        document.processing_progress_json = progress
+        document.processing_progress_json = (
+            progress.model_dump(mode="json") if progress is not None else None
+        )
         await self.session.flush()
         await self.session.refresh(document)
         return document

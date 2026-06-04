@@ -11,6 +11,7 @@ from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService, _normalize_hnsw_iterative_scan
+from app.region_geometry import AppLineRegion, AppPdfRegion
 from doc_processing.retrieval.search_normalization import normalize_search_text
 
 
@@ -359,8 +360,12 @@ async def test_retrieval_fallback_returns_explicit_citation_fields(
     assert result.markdown_start_line == 3
     assert result.markdown_end_line == 5
     assert result.page_indices == [1]
-    assert result.pdf_regions == [{"page_index": 1, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
-    assert result.line_regions == [{"page_index": 1, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}]
+    assert result.pdf_regions == [
+        AppPdfRegion(page_index=1, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+    ]
+    assert result.line_regions == [
+        AppLineRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0))
+    ]
     assert result.statement_indices == [7]
     assert result.math_spans == ["inline_math"]
 

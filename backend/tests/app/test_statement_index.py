@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.region_geometry import AppLineRegion, AppPdfRegion
 from app.statement_index.context import statement_context
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
@@ -359,9 +360,11 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.page_indices == [0]
         assert lemma.page_start_index == 0
         assert lemma.page_end_index == 0
-        assert lemma.pdf_regions == [{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
+        assert lemma.pdf_regions == [
+            AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+        ]
         assert lemma.line_regions == [
-            {"page_index": 0, "bbox_2d": None, "block_index": 0, "line_index": 1}
+            AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=1)
         ]
         assert lemma.proof_markdown_start_offset == 12
         assert lemma.proof_markdown_end_offset == 29
@@ -369,10 +372,10 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert lemma.proof_markdown_end_line == 2
         assert lemma.proof_page_indices == [0]
         assert lemma.proof_pdf_regions == [
-            {"page_index": 0, "bbox_2d": [1.0, 5.0, 3.0, 6.0]}
+            AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
         ]
         assert lemma.proof_line_regions == [
-            {"page_index": 0, "bbox_2d": None, "block_index": 0, "line_index": 2}
+            AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
         ]
         assert lemma.equations == ["1.1"]
         assert lemma.used_by == [1]

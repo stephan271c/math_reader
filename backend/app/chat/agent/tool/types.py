@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )
@@ -79,8 +79,8 @@ class RetrievalArtifactSource(TypedDict):
     pageIndices: list[int]
     markdownStartLine: int | None
     markdownEndLine: int | None
-    line_regions: list[AppLineRegion]
-    pdf_regions: list[AppPdfRegion]
+    line_regions: list[AppLineRegionPayload]
+    pdf_regions: list[AppPdfRegionPayload]
     snippet: str | None
 
 

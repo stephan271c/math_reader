@@ -13,6 +13,7 @@ from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
     SelectionResolutionService,
 )
+from app.region_geometry import AppLineRegion
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -525,6 +526,15 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
     )
     payload = draft.to_payload()
 
+    assert draft.line_regions == [
+        AppLineRegion(
+            page_index=1,
+            block_index=4,
+            line_index=5,
+            global_line_index=9,
+            bbox_2d=(0.0, 1.0, 2.0, 3.0),
+        )
+    ]
     assert payload["text"] == "mapped text"
     assert payload["raw_pdf_text"] == "raw text"
     assert payload["sentence_indices"] == [2]
@@ -537,8 +547,6 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
             "line_index": 5,
             "global_line_index": 9,
             "bbox_2d": [0.0, 1.0, 2.0, 3.0],
-            "text_excerpt": "mapped text",
-            "match_modes": ["direct"],
         }
     ]
     assert payload["matched_blocks_by_page"] == [

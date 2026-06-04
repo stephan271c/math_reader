@@ -33,11 +33,20 @@ class PersistedDataPart(TypedDict):
 type PersistedUiPart = PersistedStepStartPart | PersistedToolPart | PersistedDataPart
 
 
+class CitationContextMetadata(TypedDict):
+    current_pdf_document_id: str | None
+
+
+class StreamMessageMetadata(TypedDict):
+    backend_message_id: str
+    citation_context: NotRequired[CitationContextMetadata]
+
+
 class ChatMessageMetadata(TypedDict, total=False):
     selection: SelectionInput | None
     ui_parts: list[PersistedUiPart]
     empty_response: bool
-    citation_context: dict[str, str | None]
+    citation_context: CitationContextMetadata
     reading_position: dict[str, Any]
     current_pdf_page: CurrentPdfPageContext | None
     project_document_events: list[ProjectDocumentContextEventMetadata]

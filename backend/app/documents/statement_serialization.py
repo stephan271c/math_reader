@@ -6,6 +6,7 @@ from app.documents.schemas import (
     DocumentStatementCatalogItem,
     DocumentStatementDetailRead,
 )
+from app.region_geometry import line_regions_to_payload, pdf_regions_to_payload
 from app.statement_index.context import statement_context
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 
@@ -47,13 +48,13 @@ def serialize_statement_detail(
         references=statement.references,
         used_by=statement.used_by,
         page_indices=statement.page_indices,
-        pdf_regions=statement.pdf_regions,
-        line_regions=statement.line_regions,
+        pdf_regions=pdf_regions_to_payload(statement.pdf_regions),
+        line_regions=line_regions_to_payload(statement.line_regions),
         markdown_start_line=statement.markdown_start_line,
         markdown_end_line=statement.markdown_end_line,
         proof_page_indices=statement.proof_page_indices,
-        proof_pdf_regions=statement.proof_pdf_regions,
-        proof_line_regions=statement.proof_line_regions,
+        proof_pdf_regions=pdf_regions_to_payload(statement.proof_pdf_regions),
+        proof_line_regions=line_regions_to_payload(statement.proof_line_regions),
         proof_markdown_start_line=statement.proof_markdown_start_line,
         proof_markdown_end_line=statement.proof_markdown_end_line,
     )

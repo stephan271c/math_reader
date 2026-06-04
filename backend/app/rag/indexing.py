@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -14,6 +15,11 @@ from app.document_pipeline.state import (
 )
 from app.documents.repository import DocumentsRepository
 from app.rag.embeddings import embed_texts
+from app.rag.drafts import (
+    RagChunkDraft,
+    RagIndexingDraft,
+    rag_indexing_draft_from_chunking_result,
+)
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
 from doc_processing.retrieval.contracts import RAGChunkingConfig
@@ -41,10 +47,10 @@ class RAGIndexingService:
         *,
         document_id: UUID,
         config: RAGChunkingConfig,
-    ) -> dict:
+    ) -> RagIndexingDraft:
         indexing_input = await self._load_indexing_input(document_id)
         result = self._build_rag_result(indexing_input, config)
-        embeddings = await self._embed_chunks(result)
+        embeddings = await self._embed_chunks(result.chunks)
         await self._store_rag_result(
             document_id=document_id,
             result=result,
@@ -92,35 +98,37 @@ class RAGIndexingService:
         self,
         indexing_input: RAGIndexingInput,
         config: RAGChunkingConfig,
-    ) -> dict[str, Any]:
-        return run_rag_chunking(
-            document_id=str(indexing_input.document_id),
-            markdown_text=indexing_input.markdown_text,
-            resolved_payload=indexing_input.resolved_payload,
-            ocr_blocks=indexing_input.ocr_blocks,
-            source_pdf=indexing_input.source_pdf,
-            source_ocr_markdown_sha256=indexing_input.source_ocr_markdown_sha256,
-            source_ocr_blocks_sha256=indexing_input.source_ocr_blocks_sha256,
-            source_pdf_sha256=indexing_input.source_pdf_sha256,
-            config=config,
+    ) -> RagIndexingDraft:
+        return rag_indexing_draft_from_chunking_result(
+            run_rag_chunking(
+                document_id=str(indexing_input.document_id),
+                markdown_text=indexing_input.markdown_text,
+                resolved_payload=indexing_input.resolved_payload,
+                ocr_blocks=indexing_input.ocr_blocks,
+                source_pdf=indexing_input.source_pdf,
+                source_ocr_markdown_sha256=indexing_input.source_ocr_markdown_sha256,
+                source_ocr_blocks_sha256=indexing_input.source_ocr_blocks_sha256,
+                source_pdf_sha256=indexing_input.source_pdf_sha256,
+                config=config,
+            )
         )
 
-    async def _embed_chunks(self, result: dict[str, Any]) -> list[list[float]]:
-        texts = [str(chunk["text"]) for chunk in result["chunks"]]
+    async def _embed_chunks(self, chunks: Sequence[RagChunkDraft]) -> list[list[float]]:
+        texts = [chunk.text for chunk in chunks]
         return await asyncio.to_thread(embed_texts, texts) if texts else []
 
     async def _store_rag_result(
         self,
         *,
         document_id: UUID,
-        result: dict[str, Any],
+        result: RagIndexingDraft,
         embeddings: list[list[float]],
     ) -> None:
         async with self.session_factory() as session:
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                rag_manifest_json=result["rag_manifest"],
-                chunks=result["chunks"],
+                rag_manifest_json=result.rag_manifest,
+                chunks=result.chunks,
                 embeddings=embeddings,
             )
             await DocumentPipelineStateService(session).store_indexing_success(

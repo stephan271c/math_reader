@@ -11,7 +11,11 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentsContext,
 )
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
-from app.chat.context.selection_types import SelectionInput, SelectionPageInput
+from app.chat.context.selection_types import (
+    SelectionInput,
+    SelectionPageInput,
+    SelectionStatementInput,
+)
 from app.statement_index.types import MentionedStatementContext
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
@@ -135,18 +139,17 @@ def render_active_selection_context(selection: SelectionInput) -> str:
         lines.append(f"Document title: {document_title}")
     lines.append(f"Pages: {_format_selection_pages(selection['pages'])}")
     expansion = selection.get("selection_expansion")
-    if isinstance(expansion, dict):
+    if expansion is not None:
         expanded_names = _list_of_renderable_statement_links(
             expansion.get("expanded_statement_names")
         )
         if expanded_names:
             lines.append("Expanded statements: " + ", ".join(expanded_names))
     statements = selection.get("statements")
-    if isinstance(statements, list) and statements:
+    if statements:
         lines.append("Statements:")
         for statement in statements:
-            if isinstance(statement, dict):
-                lines.extend(_render_selection_statement(statement))
+            lines.extend(_render_selection_statement(statement))
     lines.extend(
         [
             "Text:",
@@ -306,24 +309,19 @@ def _render_selection_document_title(value: object) -> str | None:
     return escape(title[:MAX_SELECTION_DOCUMENT_TITLE_CHARS], quote=True)
 
 
-def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
-    name = statement.get("name")
-    label = str(name) if isinstance(name, str) and name else None
+def _render_selection_statement(statement: SelectionStatementInput) -> list[str]:
+    label = statement["name"] if statement["name"] else None
     coverage = statement.get("coverage")
     matched_parts = statement.get("matched_parts")
     attrs = [f"- {label}" if label else "-"]
     if isinstance(coverage, (int, float)):
         attrs.append(f"coverage {coverage:.2f}")
-    if isinstance(matched_parts, list) and matched_parts:
-        attrs.append("matched " + ", ".join(str(part) for part in matched_parts))
+    if matched_parts:
+        attrs.append("matched " + ", ".join(matched_parts))
 
     lines = [" ".join(attrs)]
-    references = _list_of_renderable_statement_links(
-        statement.get("reference_names")
-    ) or _list_of_renderable_statement_links(statement.get("references"))
-    used_by = _list_of_renderable_statement_links(
-        statement.get("used_by_names")
-    ) or _list_of_renderable_statement_links(statement.get("used_by"))
+    references = _list_of_renderable_statement_links(statement.get("reference_names"))
+    used_by = _list_of_renderable_statement_links(statement.get("used_by_names"))
     if references:
         lines.append(f"  references: {_format_statement_links(references)}")
     if used_by:
@@ -331,18 +329,13 @@ def _render_selection_statement(statement: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _list_of_renderable_statement_links(value: Any) -> list[str]:
-    if not isinstance(value, list):
+def _list_of_renderable_statement_links(value: list[str] | None) -> list[str]:
+    if value is None:
         return []
     rendered: list[str] = []
     for item in value:
-        if isinstance(item, str) and item.strip():
+        if item.strip():
             rendered.append(item.strip())
-            continue
-        if isinstance(item, dict):
-            name = item.get("name")
-            if isinstance(name, str) and name.strip():
-                rendered.append(name.strip())
     return rendered
 
 

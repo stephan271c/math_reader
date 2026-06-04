@@ -9,6 +9,7 @@ from app.chat.agent.tool.types import (
     RetrievalSourceArtifact,
 )
 from app.rag.retrieval import RetrievalResult
+from app.region_geometry import line_regions_to_payload, pdf_regions_to_payload
 from app.statement_index.types import StatementContextResult
 
 RETRIEVAL_SNIPPET_MAX_CHARS = 320
@@ -105,8 +106,8 @@ def retrieval_artifact_source(
         "pageIndices": item.page_indices,
         "markdownStartLine": item.markdown_start_line,
         "markdownEndLine": item.markdown_end_line,
-        "line_regions": item.line_regions,
-        "pdf_regions": item.pdf_regions,
+        "line_regions": line_regions_to_payload(item.line_regions),
+        "pdf_regions": pdf_regions_to_payload(item.pdf_regions),
         "snippet": _retrieval_snippet(item.text),
     }
 

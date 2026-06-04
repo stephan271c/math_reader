@@ -924,12 +924,7 @@ export type SelectionDebugMetrics = {
  * SelectionExpansion
  */
 export type SelectionExpansion = {
-    /**
-     * Expanded Offsets
-     */
-    expanded_offsets: {
-        [key: string]: number | null;
-    };
+    expanded_offsets: SelectionOffsetRange;
     /**
      * Expanded Statement Indices
      */
@@ -938,12 +933,27 @@ export type SelectionExpansion = {
      * Expanded Statement Names
      */
     expanded_statement_names?: Array<string>;
+    original_offsets: SelectionOffsetRange;
     /**
-     * Original Offsets
+     * Threshold
      */
-    original_offsets: {
-        [key: string]: number | null;
-    };
+    threshold: number;
+};
+
+/**
+ * SelectionExpansionInput
+ */
+export type SelectionExpansionInput = {
+    expanded_offsets: SelectionOffsetRange;
+    /**
+     * Expanded Statement Indices
+     */
+    expanded_statement_indices: Array<number>;
+    /**
+     * Expanded Statement Names
+     */
+    expanded_statement_names?: Array<string>;
+    original_offsets: SelectionOffsetRange;
     /**
      * Threshold
      */
@@ -971,22 +981,29 @@ export type SelectionInput = {
      * Raw Pdf Text
      */
     raw_pdf_text?: string | null;
-    /**
-     * Selection Expansion
-     */
-    selection_expansion?: {
-        [key: string]: unknown;
-    } | null;
+    selection_expansion?: SelectionExpansionInput | null;
     /**
      * Statements
      */
-    statements?: Array<{
-        [key: string]: unknown;
-    }>;
+    statements?: Array<SelectionStatementInput>;
     /**
      * Text
      */
     text: string;
+};
+
+/**
+ * SelectionOffsetRange
+ */
+export type SelectionOffsetRange = {
+    /**
+     * End
+     */
+    end: number | null;
+    /**
+     * Start
+     */
+    start: number | null;
 };
 
 /**
@@ -1039,6 +1056,62 @@ export type SelectionResolveRequest = {
  * SelectionStatementContext
  */
 export type SelectionStatementContext = {
+    /**
+     * Author Label
+     */
+    author_label?: string | null;
+    /**
+     * Coverage
+     */
+    coverage?: number | null;
+    /**
+     * Labels
+     */
+    labels?: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Matched Parts
+     */
+    matched_parts?: Array<string>;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Reference Names
+     */
+    reference_names?: Array<string>;
+    /**
+     * References
+     */
+    references?: Array<number>;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Statement Type
+     */
+    statement_type?: string | null;
+    /**
+     * System Number
+     */
+    system_number?: string | null;
+    /**
+     * Used By
+     */
+    used_by?: Array<number>;
+    /**
+     * Used By Names
+     */
+    used_by_names?: Array<string>;
+};
+
+/**
+ * SelectionStatementInput
+ */
+export type SelectionStatementInput = {
     /**
      * Author Label
      */

@@ -11,8 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.region_geometry import (
+    line_regions_to_payload,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
+    pdf_regions_to_payload,
 )
 from app.documents.models import Document
 from app.statement_index.builder import (
@@ -138,8 +140,8 @@ def _document_statement_from_draft(
         page_start_index=draft.page_start_index,
         page_end_index=draft.page_end_index,
         page_indices_json=draft.page_indices,
-        pdf_regions_json=draft.pdf_regions,
-        line_regions_json=draft.line_regions,
+        pdf_regions_json=pdf_regions_to_payload(draft.pdf_regions),
+        line_regions_json=line_regions_to_payload(draft.line_regions),
         proof_markdown_start_offset=draft.proof_markdown_start_offset,
         proof_markdown_end_offset=draft.proof_markdown_end_offset,
         proof_markdown_start_line=draft.proof_markdown_start_line,
@@ -147,8 +149,8 @@ def _document_statement_from_draft(
         proof_page_start_index=draft.proof_page_start_index,
         proof_page_end_index=draft.proof_page_end_index,
         proof_page_indices_json=draft.proof_page_indices,
-        proof_pdf_regions_json=draft.proof_pdf_regions,
-        proof_line_regions_json=draft.proof_line_regions,
+        proof_pdf_regions_json=pdf_regions_to_payload(draft.proof_pdf_regions),
+        proof_line_regions_json=line_regions_to_payload(draft.proof_line_regions),
         equations=draft.equations,
         references=draft.references,
         used_by=draft.used_by,
@@ -537,8 +539,12 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "page_start_index": statement.page_start_index,
         "page_end_index": statement.page_end_index,
         "page_indices": _list_of_ints(statement.page_indices_json),
-        "pdf_regions": normalize_pdf_regions_for_app(statement.pdf_regions_json),
-        "line_regions": normalize_line_regions_for_app(statement.line_regions_json),
+        "pdf_regions": pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(statement.pdf_regions_json)
+        ),
+        "line_regions": line_regions_to_payload(
+            normalize_line_regions_for_app(statement.line_regions_json)
+        ),
         "proof_markdown_start_offset": statement.proof_markdown_start_offset,
         "proof_markdown_end_offset": statement.proof_markdown_end_offset,
         "proof_markdown_start_line": statement.proof_markdown_start_line,
@@ -546,11 +552,11 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "proof_page_start_index": statement.proof_page_start_index,
         "proof_page_end_index": statement.proof_page_end_index,
         "proof_page_indices": _list_of_ints(statement.proof_page_indices_json),
-        "proof_pdf_regions": normalize_pdf_regions_for_app(
-            statement.proof_pdf_regions_json
+        "proof_pdf_regions": pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(statement.proof_pdf_regions_json)
         ),
-        "proof_line_regions": normalize_line_regions_for_app(
-            statement.proof_line_regions_json
+        "proof_line_regions": line_regions_to_payload(
+            normalize_line_regions_for_app(statement.proof_line_regions_json)
         ),
         "equations": statement.equations or [],
         "references": _stored_pointer_indices(statement.references),

@@ -654,8 +654,8 @@ async def test_document_pipeline_service_stores_rag_chunks(
         config=RAGChunkingConfig(max_chars=120, min_chunk_chars=20),
     )
 
-    assert result["chunk_count"] == 2
-    assert result["rag_manifest"]["chunk_count"] == 2
+    assert result.chunk_count == 2
+    assert result.rag_manifest["chunk_count"] == 2
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -860,7 +860,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         config=RAGChunkingConfig(max_chars=120),
     )
 
-    assert result["chunk_count"] == 1
+    assert result.chunk_count == 1
     assert observed_active_counts == [0, 0]
     assert tracked_session_factory.active_count == 0
 

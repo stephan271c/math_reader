@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, NotRequired, TypedDict
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class MentionedStatementContext(TypedDict):
@@ -39,15 +39,15 @@ class StatementContextResult(TypedDict):
     markdown_start_line: int | None
     markdown_end_line: int | None
     page_indices: list[int]
-    pdf_regions: list[AppPdfRegion]
-    line_regions: list[AppLineRegion]
+    pdf_regions: list[AppPdfRegionPayload]
+    line_regions: list[AppLineRegionPayload]
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
     proof_markdown_end_line: int | None
     proof_page_indices: list[int]
-    proof_pdf_regions: list[AppPdfRegion]
-    proof_line_regions: list[AppLineRegion]
+    proof_pdf_regions: list[AppPdfRegionPayload]
+    proof_line_regions: list[AppLineRegionPayload]
     snippet: str | None
     matched_parts: NotRequired[list[str]]
     coverage: NotRequired[float]
@@ -87,8 +87,8 @@ class StatementSearchSourceTarget(TypedDict):
     kind: str
     label: str
     page_indices: list[int]
-    line_regions: list[AppLineRegion]
-    pdf_regions: list[AppPdfRegion]
+    line_regions: list[AppLineRegionPayload]
+    pdf_regions: list[AppPdfRegionPayload]
 
 
 class StatementSearchSourceArtifact(TypedDict):

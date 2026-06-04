@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus
+from app.documents.progress import DocumentProcessingProgress
 from app.selection_debug_metrics import SelectionDebugMetrics
 
 
@@ -65,20 +66,22 @@ class SelectionStatementContext(BaseModel):
     coverage: float | None = None
 
 
+class SelectionOffsetRange(BaseModel):
+    start: int | None
+    end: int | None
+
+
+class MatchedBlocksByPagePayload(BaseModel):
+    page_index: int
+    block_indices: list[int]
+
+
 class SelectionExpansion(BaseModel):
-    original_offsets: dict[str, int | None]
-    expanded_offsets: dict[str, int | None]
+    original_offsets: SelectionOffsetRange
+    expanded_offsets: SelectionOffsetRange
     threshold: float
     expanded_statement_indices: list[int]
     expanded_statement_names: list[str] = Field(default_factory=list)
-
-
-class DocumentProcessingProgress(BaseModel):
-    phase: Literal["statement_extraction", "indexing", "ocr"]
-    completed: int = Field(ge=0)
-    total: int | None = Field(default=None, ge=0)
-    unit: Literal["parts", "chunks", "pages"]
-    message: str | None = None
 
 
 class ResolvedSelectionResponse(BaseModel):
@@ -86,10 +89,10 @@ class ResolvedSelectionResponse(BaseModel):
     text: str
     raw_pdf_text: str
     sentence_indices: list[int]
-    source_offsets: dict[str, int | None]
+    source_offsets: SelectionOffsetRange
     matched_page_indices: list[int]
     line_regions: list[LineRegion]
-    matched_blocks_by_page: list[dict[str, Any]]
+    matched_blocks_by_page: list[MatchedBlocksByPagePayload]
     text_match_score: float
     resolution_method: str
     statements: list[SelectionStatementContext] = Field(default_factory=list)

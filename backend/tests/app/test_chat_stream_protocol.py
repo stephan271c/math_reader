@@ -26,14 +26,20 @@ def test_stream_chunk_serializes_public_aliases() -> None:
     frame = encode_ui_sse_chunk(
         StartChunk(
             message_id="message-1",
-            message_metadata={"backend_message_id": "message-1"},
+            message_metadata={
+                "backend_message_id": "message-1",
+                "citation_context": {"current_pdf_document_id": "doc-active"},
+            },
         )
     )
 
     assert _payload(frame) == {
         "type": "start",
         "messageId": "message-1",
-        "messageMetadata": {"backend_message_id": "message-1"},
+        "messageMetadata": {
+            "backend_message_id": "message-1",
+            "citation_context": {"current_pdf_document_id": "doc-active"},
+        },
     }
 
 

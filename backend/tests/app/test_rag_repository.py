@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.rag.drafts import RagChunkDraft
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGRepository
 
@@ -30,10 +31,14 @@ async def test_replace_document_chunks_computes_missing_search_text(
         await RAGRepository(session).replace_document_chunks(
             document_id=document_id,
             chunks=[
-                {
-                    "chunk_id": "chunk_001",
-                    "text": "The rendered inequality α ≤ beta appears here.",
-                }
+                RagChunkDraft(
+                    chunk_id="chunk_001",
+                    text="The rendered inequality α ≤ beta appears here.",
+                    pdf_regions=[{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+                    line_regions=[
+                        {"page_index": 0, "bbox_2d": None, "global_line_index": 7}
+                    ],
+                )
             ],
             embeddings=[[0.1, 0.0]],
         )
@@ -46,6 +51,12 @@ async def test_replace_document_chunks_computes_missing_search_text(
 
     assert chunk is not None
     assert chunk.search_text == "the rendered inequality alpha le beta appears here"
+    assert chunk.pdf_regions_json == [
+        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert chunk.line_regions_json == [
+        {"page_index": 0, "bbox_2d": None, "global_line_index": 7}
+    ]
 
 
 async def test_store_rag_result_does_not_update_document_lifecycle_status(
@@ -70,10 +81,10 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
             document_id=document_id,
             rag_manifest_json={"chunk_count": 1},
             chunks=[
-                {
-                    "chunk_id": "chunk_001",
-                    "text": "A persisted chunk.",
-                }
+                RagChunkDraft(
+                    chunk_id="chunk_001",
+                    text="A persisted chunk.",
+                )
             ],
             embeddings=[[0.1, 0.0]],
         )

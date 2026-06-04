@@ -295,6 +295,13 @@ def test_generated_context_messages_precede_human_message() -> None:
                 "coverage": 0.75,
             }
         ],
+        "selection_expansion": {
+            "original_offsets": {"start": 0, "end": 22},
+            "expanded_offsets": {"start": 0, "end": 22},
+            "threshold": 0.5,
+            "expanded_statement_indices": [2],
+            "expanded_statement_names": ["Theorem 2"],
+        },
     }
 
     drafts = build_turn_generated_context(
@@ -325,6 +332,7 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "<reading_position>" in str(messages[0].content)
     assert "<active_selection>" in str(messages[0].content)
     assert "Document title: Active Paper.pdf" in str(messages[0].content)
+    assert "Expanded statements: Theorem 2" in str(messages[0].content)
     assert "Theorem 2" in str(messages[0].content)
     assert "(index 2)" not in str(messages[0].content)
     assert "references: Lemma 1" in str(messages[0].content)

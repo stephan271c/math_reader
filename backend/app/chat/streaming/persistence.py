@@ -5,7 +5,9 @@ from uuid import UUID
 
 from app.chat.context.message_metadata_types import (
     ChatMessageMetadata,
+    CitationContextMetadata,
     PersistedUiPart,
+    StreamMessageMetadata,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.runs.replacement import ChatReplacementPlan, apply_replacement_plan
@@ -26,7 +28,7 @@ async def persist_assistant_message(
     turn_id: UUID,
     emitted_text: str,
     persisted_ui_parts: list[PersistedUiPart],
-    citation_context: dict[str, str | None] | None = None,
+    citation_context: CitationContextMetadata | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
 ) -> None:
     session_factory = get_session_factory()
@@ -56,7 +58,7 @@ def _assistant_metadata(
     *,
     emitted_text: str,
     persisted_ui_parts: list[PersistedUiPart],
-    citation_context: dict[str, str | None] | None = None,
+    citation_context: CitationContextMetadata | None = None,
 ) -> ChatMessageMetadata | None:
     metadata: ChatMessageMetadata = {}
     if persisted_ui_parts:
@@ -70,7 +72,7 @@ def _assistant_metadata(
 
 def citation_context_from_chat_context(
     context: dict[str, Any],
-) -> dict[str, str | None] | None:
+) -> CitationContextMetadata | None:
     document_id = context.get("currentPdfDocumentId")
     if not isinstance(document_id, str) or not document_id.strip():
         return None
@@ -80,9 +82,9 @@ def citation_context_from_chat_context(
 def stream_message_metadata(
     *,
     assistant_message_id: UUID,
-    citation_context: dict[str, str | None] | None,
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {"backend_message_id": str(assistant_message_id)}
+    citation_context: CitationContextMetadata | None,
+) -> StreamMessageMetadata:
+    metadata: StreamMessageMetadata = {"backend_message_id": str(assistant_message_id)}
     if citation_context is not None:
         metadata["citation_context"] = citation_context
     return metadata

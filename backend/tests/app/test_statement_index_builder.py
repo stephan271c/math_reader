@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.region_geometry import AppLineRegion, AppPdfRegion
 from app.statement_index.builder import (
     StatementIndexInput,
     build_statement_label_drafts,
@@ -112,24 +113,28 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert lemma.page_indices == [0]
     assert lemma.page_start_index == 0
     assert lemma.page_end_index == 0
-    assert lemma.pdf_regions == [{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
+    assert lemma.pdf_regions == [
+        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+    ]
     assert lemma.line_regions == [
-        {"page_index": 0, "bbox_2d": None, "global_line_index": 3}
+        AppLineRegion(page_index=0, bbox_2d=None, global_line_index=3)
     ]
     assert lemma.proof_markdown_start_line == 2
     assert lemma.proof_markdown_end_line == 2
     assert lemma.proof_page_indices == [1]
     assert lemma.proof_pdf_regions == [
-        {"page_index": 1, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
+        AppPdfRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0))
     ]
     assert lemma.proof_line_regions == [
-        {"page_index": 1, "bbox_2d": None, "block_index": 0, "line_index": 2}
+        AppLineRegion(page_index=1, bbox_2d=None, block_index=0, line_index=2)
     ]
 
     theorem = drafts[1]
     assert theorem.markdown_start_offset == theorem_start
     assert theorem.markdown_start_line == 4
-    assert theorem.pdf_regions == [{"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}]
+    assert theorem.pdf_regions == [
+        AppPdfRegion(page_index=2, bbox_2d=(2.0, 3.0, 4.0, 5.0))
+    ]
     assert theorem.page_indices == [2]
 
 

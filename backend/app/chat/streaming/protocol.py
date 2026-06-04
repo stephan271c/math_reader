@@ -4,6 +4,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from app.chat.context.message_metadata_types import StreamMessageMetadata
+
 
 class StreamChunkModel(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -12,7 +14,7 @@ class StreamChunkModel(BaseModel):
 class StartChunk(StreamChunkModel):
     type: Literal["start"] = "start"
     message_id: str | None = Field(default=None, alias="messageId")
-    message_metadata: dict[str, Any] | None = Field(
+    message_metadata: StreamMessageMetadata | None = Field(
         default=None,
         alias="messageMetadata",
     )
@@ -80,7 +82,7 @@ class ToolOutputErrorChunk(StreamChunkModel):
 
 class MessageMetadataChunk(StreamChunkModel):
     type: Literal["message-metadata"] = "message-metadata"
-    message_metadata: dict[str, Any] = Field(alias="messageMetadata")
+    message_metadata: StreamMessageMetadata = Field(alias="messageMetadata")
 
 
 class ErrorChunk(StreamChunkModel):
@@ -94,7 +96,7 @@ class FinishChunk(StreamChunkModel):
         default=None,
         alias="finishReason",
     )
-    message_metadata: dict[str, Any] | None = Field(
+    message_metadata: StreamMessageMetadata | None = Field(
         default=None,
         alias="messageMetadata",
     )

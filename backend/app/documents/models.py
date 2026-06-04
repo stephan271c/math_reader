@@ -12,6 +12,7 @@ from app.db.types import (
     NulStrippingText,
 )
 from app.documents.enums import DocumentStatus
+from app.documents.progress import DocumentProcessingProgress
 
 if TYPE_CHECKING:
     from app.projects.models import ProjectDocument
@@ -49,8 +50,10 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     @property
-    def processing_progress(self) -> dict[str, Any] | None:
-        return self.processing_progress_json
+    def processing_progress(self) -> DocumentProcessingProgress | None:
+        if self.processing_progress_json is None:
+            return None
+        return DocumentProcessingProgress.model_validate(self.processing_progress_json)
 
     artifact: Mapped["DocumentArtifact | None"] = relationship(
         back_populates="document",

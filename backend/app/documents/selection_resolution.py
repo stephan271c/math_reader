@@ -10,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.documents.alignment import AlignmentIndexService
 from app.documents.models import Document
 from app.documents.schemas import ResolvedSelectionResponse, SelectionPageRequest
+from app.region_geometry import AppLineRegion, line_regions_to_payload
 from app.statement_index.context import statement_context, statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
+from app.statement_index.types import StatementContextResult
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -134,6 +136,34 @@ class SelectionDebugMetricsDraft:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectionResolvedRect:
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    def to_payload(self) -> dict[str, float]:
+        return {
+            "x0": self.x0,
+            "y0": self.y0,
+            "x1": self.x1,
+            "y1": self.y1,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionResolvedPage:
+    page_index: int
+    rects: tuple[SelectionResolvedRect, ...]
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "page_index": self.page_index,
+            "rects": [rect.to_payload() for rect in self.rects],
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedSelectionDraft:
     document_id: UUID
     text: str
@@ -141,13 +171,13 @@ class ResolvedSelectionDraft:
     sentence_indices: list[int]
     source_offsets: SelectionOffsets
     matched_page_indices: list[int]
-    line_regions: list[dict[str, Any]]
-    matched_blocks_by_page: list[dict[str, Any]]
+    line_regions: list[AppLineRegion]
+    matched_blocks_by_page: list[MatchedBlocksByPage]
     text_match_score: float
     resolution_method: str
-    statements: list[dict[str, Any]] = field(default_factory=list)
+    statements: list[StatementContextResult] = field(default_factory=list)
     selection_expansion: SelectionExpansionDraft | None = None
-    resolved_pages: list[dict[str, Any]] | None = None
+    resolved_pages: list[SelectionResolvedPage] | None = None
     debug_metrics: SelectionDebugMetricsDraft | None = None
 
     @classmethod
@@ -165,12 +195,11 @@ class ResolvedSelectionDraft:
             source_offsets=result.source_offsets,
             matched_page_indices=list(result.matched_page_indices),
             line_regions=[
-                _line_region_payload(region) for region in result.line_regions
+                app_region
+                for region in result.line_regions
+                if (app_region := _app_line_region_from_selection(region)) is not None
             ],
-            matched_blocks_by_page=[
-                _matched_blocks_payload(blocks)
-                for blocks in result.matched_blocks_by_page
-            ],
+            matched_blocks_by_page=list(result.matched_blocks_by_page),
             text_match_score=result.text_match_score,
             resolution_method=result.resolution_method,
             debug_metrics=SelectionDebugMetricsDraft.from_resolution_metrics(
@@ -199,15 +228,20 @@ class ResolvedSelectionDraft:
             "sentence_indices": self.sentence_indices,
             "source_offsets": _offsets_payload(self.source_offsets),
             "matched_page_indices": self.matched_page_indices,
-            "line_regions": self.line_regions,
-            "matched_blocks_by_page": self.matched_blocks_by_page,
+            "line_regions": line_regions_to_payload(self.line_regions),
+            "matched_blocks_by_page": [
+                _matched_blocks_payload(blocks)
+                for blocks in self.matched_blocks_by_page
+            ],
             "text_match_score": self.text_match_score,
             "resolution_method": self.resolution_method,
             "statements": self.statements,
             "selection_expansion": self.selection_expansion.to_payload()
             if self.selection_expansion
             else None,
-            "resolved_pages": self.resolved_pages,
+            "resolved_pages": [page.to_payload() for page in self.resolved_pages]
+            if self.resolved_pages
+            else None,
             "debug_metrics": self.debug_metrics.to_payload()
             if self.debug_metrics
             else None,
@@ -445,21 +479,21 @@ def _offsets_payload(offsets: SelectionOffsets) -> dict[str, int | None]:
     return {"start": offsets.start, "end": offsets.end}
 
 
-def _line_region_payload(region: SelectionLineRegion) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "page_index": region.page_index,
-        "block_index": region.block_index,
-        "line_index": region.line_index,
-        "global_line_index": region.global_line_index,
-        "bbox_2d": list(region.bbox_2d) if region.bbox_2d is not None else None,
-        "text_excerpt": region.text_excerpt,
-    }
-    if region.match_modes:
-        payload["match_modes"] = list(region.match_modes)
-    return payload
+def _app_line_region_from_selection(
+    region: SelectionLineRegion,
+) -> AppLineRegion | None:
+    if region.page_index is None:
+        return None
+    return AppLineRegion(
+        page_index=region.page_index,
+        bbox_2d=region.bbox_2d,
+        global_line_index=region.global_line_index,
+        block_index=region.block_index,
+        line_index=region.line_index,
+    )
 
 
-def _matched_blocks_payload(blocks: MatchedBlocksByPage) -> dict[str, Any]:
+def _matched_blocks_payload(blocks: MatchedBlocksByPage) -> dict[str, object]:
     return {
         "page_index": blocks.page_index,
         "block_indices": list(blocks.block_indices),
@@ -512,7 +546,7 @@ def _selection_statement_context(
     statement_names_by_index: dict[int, str],
     matched_parts: list[str] | None = None,
     coverage: float | None = None,
-) -> dict[str, Any]:
+) -> StatementContextResult:
     payload = statement_context(
         statement,
         matched_parts=matched_parts,
@@ -604,7 +638,7 @@ def _score_statement_by_offsets(
 def _score_statement_by_line_regions(
     statement: StatementIndexRecord,
     *,
-    selection_line_regions: list[dict[str, Any]],
+    selection_line_regions: list[AppLineRegion],
 ) -> ScoredStatement | None:
     statement_regions = statement.line_regions
     proof_regions = statement.proof_line_regions
@@ -638,28 +672,16 @@ def _score_statement_by_line_regions(
     )
 
 
-def _line_region_key(region: dict[str, Any]) -> tuple[Any, ...] | None:
-    page_index = region.get("page_index")
-    global_line_index = region.get("global_line_index")
-    if isinstance(page_index, int) and isinstance(global_line_index, int):
-        return ("global", page_index, global_line_index)
-    block_index = region.get("block_index")
-    line_index = region.get("line_index")
-    if (
-        isinstance(page_index, int)
-        and isinstance(block_index, int)
-        and isinstance(line_index, int)
-    ):
-        return ("block", page_index, block_index, line_index)
-    return None
+def _line_region_key(region: AppLineRegion) -> tuple[object, ...] | None:
+    return region.identity_key
 
 
-def _line_regions_overlap(left: dict[str, Any], right: dict[str, Any]) -> bool:
+def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
     left_key = _line_region_key(left)
     right_key = _line_region_key(right)
     if left_key is not None and left_key == right_key:
         return True
-    if left.get("page_index") != right.get("page_index"):
+    if left.page_index != right.page_index:
         return False
     left_rect = _region_rect(left)
     right_rect = _region_rect(right)
@@ -668,16 +690,8 @@ def _line_regions_overlap(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return _rect_overlap_ratio(left_rect, right_rect) > 0.15
 
 
-def _region_rect(region: dict[str, Any]) -> tuple[float, float, float, float] | None:
-    bbox = region.get("bbox_2d")
-    if not isinstance(bbox, list) or len(bbox) != 4:
-        return None
-    values: list[float] = []
-    for item in bbox:
-        if not isinstance(item, (int, float)):
-            return None
-        values.append(float(item))
-    return values[0], values[1], values[2], values[3]
+def _region_rect(region: AppLineRegion) -> tuple[float, float, float, float] | None:
+    return region.bbox_2d
 
 
 def _rect_overlap_ratio(
@@ -700,69 +714,63 @@ def _rect_overlap_ratio(
 
 def _merge_line_regions(
     statements: Iterable[StatementIndexRecord],
-) -> list[dict[str, Any]]:
-    merged: list[dict[str, Any]] = []
-    seen: set[tuple[Any, ...]] = set()
+) -> list[AppLineRegion]:
+    merged: list[AppLineRegion] = []
+    seen: set[tuple[object, ...]] = set()
     for statement in statements:
         for region in [*statement.line_regions, *statement.proof_line_regions]:
             key = _line_region_key(region)
             if key is None:
-                rect = region.get("bbox_2d")
-                key = ("bbox", region.get("page_index"), tuple(rect or ()))
+                key = ("bbox", region.page_index, region.bbox_2d or ())
             if key in seen:
                 continue
             seen.add(key)
             merged.append(region)
     merged.sort(
         key=lambda item: (
-            item.get("page_index", -1),
-            item.get("global_line_index", item.get("line_index", -1)),
+            item.page_index,
+            item.global_line_index
+            if item.global_line_index is not None
+            else item.line_index
+            if item.line_index is not None
+            else -1,
         )
     )
     return merged
 
 
-def _page_indices_from_line_regions(line_regions: list[dict[str, Any]]) -> list[int]:
-    return sorted(
-        {
-            page_index
-            for region in line_regions
-            if isinstance((page_index := region.get("page_index")), int)
-        }
-    )
+def _page_indices_from_line_regions(line_regions: Iterable[AppLineRegion]) -> list[int]:
+    return sorted({region.page_index for region in line_regions})
 
 
 def _blocks_by_page_from_line_regions(
-    line_regions: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    line_regions: Iterable[AppLineRegion],
+) -> list[MatchedBlocksByPage]:
     by_page: dict[int, set[int]] = {}
     for region in line_regions:
-        page_index = region.get("page_index")
-        block_index = region.get("block_index")
-        if isinstance(page_index, int) and isinstance(block_index, int):
-            by_page.setdefault(page_index, set()).add(block_index)
+        if region.block_index is not None:
+            by_page.setdefault(region.page_index, set()).add(region.block_index)
     return [
-        {"page_index": page_index, "block_indices": sorted(blocks)}
+        MatchedBlocksByPage(page_index=page_index, block_indices=tuple(sorted(blocks)))
         for page_index, blocks in sorted(by_page.items())
     ]
 
 
 def _selection_pages_from_line_regions(
-    line_regions: list[dict[str, Any]],
-) -> list[dict[str, Any]] | None:
-    pages: dict[int, list[dict[str, float]]] = {}
+    line_regions: Iterable[AppLineRegion],
+) -> list[SelectionResolvedPage] | None:
+    pages: dict[int, list[SelectionResolvedRect]] = {}
     for region in line_regions:
-        page_index = region.get("page_index")
         rect = _region_rect(region)
-        if not isinstance(page_index, int) or rect is None:
+        if rect is None:
             continue
         x0, y0, x1, y1 = rect
-        pages.setdefault(page_index, []).append(
-            {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+        pages.setdefault(region.page_index, []).append(
+            SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)
         )
     if not pages:
         return None
     return [
-        {"page_index": page_index, "rects": rects}
+        SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
         for page_index, rects in sorted(pages.items())
     ]

@@ -8,7 +8,10 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.document_pipeline.state import DocumentPipelineStateService
+from app.document_pipeline.state import (
+    DocumentPipelineStateService,
+    statement_extraction_progress,
+)
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from app.ingestion.ocr import DocumentOcrService
@@ -518,13 +521,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             async with self.session_factory() as session:
                 await DocumentPipelineStateService(session).update_statement_progress(
                     document_id=document_id,
-                    progress={
-                        "phase": "statement_extraction",
-                        "completed": 5,
-                        "total": 15,
-                        "unit": "parts",
-                        "message": None,
-                    },
+                    progress=statement_extraction_progress(completed=5, total=15),
                 )
                 await session.commit()
             raise RuntimeError("statement extraction failed")

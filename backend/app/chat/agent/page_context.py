@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,12 @@ from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
 
 PageConfidence = Literal["high", "medium", "unavailable"]
+
+
+class PageMarkdownWindow(TypedDict):
+    markdown_start_line: int
+    markdown_end_line: int
+    confidence: PageConfidence
 
 
 async def resolve_current_page_context(
@@ -80,7 +86,7 @@ def page_markdown_window_from_alignment(
     markdown: str,
     alignment: dict[str, Any],
     page_index: int,
-) -> dict[str, int | PageConfidence] | None:
+) -> PageMarkdownWindow | None:
     lines = alignment.get("lines")
     if not isinstance(lines, list):
         return None

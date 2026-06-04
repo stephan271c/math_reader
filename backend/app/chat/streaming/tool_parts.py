@@ -10,6 +10,7 @@ from app.chat.context.message_metadata_types import (
     PersistedToolPart,
     PersistedUiPart,
 )
+from app.chat.agent.tool.types import ToolArtifact
 from app.chat.streaming.langchain_adapter import _content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
@@ -44,7 +45,7 @@ class ToolOutputResult:
     status: Literal["success", "error"]
     output: Any
     error_text: str | None = None
-    artifact: Any = None
+    artifact: ToolArtifact | None = None
 
 
 @dataclass(slots=True)
@@ -233,6 +234,7 @@ def _updated_persisted_tool_part(
 
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:
     output = _parse_tool_output(message.content)
+    artifact = _tool_artifact_from_message(message)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
         error_text = (
@@ -242,13 +244,20 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
             status="error",
             output=output,
             error_text=error_text,
-            artifact=getattr(message, "artifact", None),
+            artifact=artifact,
         )
     return ToolOutputResult(
         status="success",
         output=output,
-        artifact=getattr(message, "artifact", None),
+        artifact=artifact,
     )
+
+
+def _tool_artifact_from_message(message: ToolMessage) -> ToolArtifact | None:
+    artifact = getattr(message, "artifact", None)
+    if not isinstance(artifact, dict):
+        return None
+    return cast(ToolArtifact, artifact)
 
 
 def _parse_tool_output(content: object) -> Any:

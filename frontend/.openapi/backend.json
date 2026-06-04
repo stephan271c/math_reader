@@ -1784,18 +1784,7 @@
       "SelectionExpansion": {
         "properties": {
           "expanded_offsets": {
-            "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "title": "Expanded Offsets",
-            "type": "object"
+            "$ref": "#/components/schemas/SelectionOffsetRange"
           },
           "expanded_statement_indices": {
             "items": {
@@ -1812,18 +1801,7 @@
             "type": "array"
           },
           "original_offsets": {
-            "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "title": "Original Offsets",
-            "type": "object"
+            "$ref": "#/components/schemas/SelectionOffsetRange"
           },
           "threshold": {
             "title": "Threshold",
@@ -1837,6 +1815,42 @@
           "expanded_statement_indices"
         ],
         "title": "SelectionExpansion",
+        "type": "object"
+      },
+      "SelectionExpansionInput": {
+        "properties": {
+          "expanded_offsets": {
+            "$ref": "#/components/schemas/SelectionOffsetRange"
+          },
+          "expanded_statement_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Expanded Statement Indices",
+            "type": "array"
+          },
+          "expanded_statement_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Expanded Statement Names",
+            "type": "array"
+          },
+          "original_offsets": {
+            "$ref": "#/components/schemas/SelectionOffsetRange"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "original_offsets",
+          "expanded_offsets",
+          "threshold",
+          "expanded_statement_indices"
+        ],
+        "title": "SelectionExpansionInput",
         "type": "object"
       },
       "SelectionInput": {
@@ -1887,19 +1901,16 @@
           "selection_expansion": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/SelectionExpansionInput"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Selection Expansion"
+            ]
           },
           "statements": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/SelectionStatementInput"
             },
             "title": "Statements",
             "type": "array"
@@ -1915,6 +1926,38 @@
           "text"
         ],
         "title": "SelectionInput",
+        "type": "object"
+      },
+      "SelectionOffsetRange": {
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "SelectionOffsetRange",
         "type": "object"
       },
       "SelectionPageInput": {
@@ -2088,6 +2131,111 @@
           "name"
         ],
         "title": "SelectionStatementContext",
+        "type": "object"
+      },
+      "SelectionStatementInput": {
+        "properties": {
+          "author_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Label"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "labels": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "matched_parts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched Parts",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reference_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Names",
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "statement_index": {
+            "title": "Statement Index",
+            "type": "integer"
+          },
+          "statement_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Type"
+          },
+          "system_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Number"
+          },
+          "used_by": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Used By",
+            "type": "array"
+          },
+          "used_by_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Used By Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "statement_index",
+          "name"
+        ],
+        "title": "SelectionStatementInput",
         "type": "object"
       }
     }
