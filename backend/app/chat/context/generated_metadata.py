@@ -117,7 +117,7 @@ def generated_context_metadata_from_persisted(
 
     if event in {"project_document_added", "project_document_changed"}:
         raw_events = payload.get("project_document_events")
-        if not isinstance(raw_events, list):
+        if not isinstance(raw_events, list) or not raw_events:
             return None
         events: list[ProjectDocumentContextEventMetadata] = []
         for raw_event in raw_events:

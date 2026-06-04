@@ -1797,6 +1797,51 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     assert str(added_id) in context_message.content
 
 
+async def test_prepare_new_run_omits_project_document_context_for_add_then_remove(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    transient_document_id = await _seed_project_document(
+        session_factory,
+        project_id,
+        title="Transient Paper",
+    )
+    async with session_factory() as session:
+        await ProjectsRepository(session).remove_document(
+            project_id,
+            transient_document_id,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="What changed?"),
+        )
+
+    assert len(prepared.agent_input["messages"]) == 1
+    assert all(
+        "<project_document_added>" not in message.content
+        and "<project_document_changed>" not in message.content
+        for message in prepared.agent_input["messages"]
+        if isinstance(message, SystemMessage)
+    )
+
+
 async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_ready(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

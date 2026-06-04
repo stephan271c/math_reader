@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
 from app.chat.enums import ChatMessageRole
 from app.chat.context.generated import (
     build_turn_generated_context,
@@ -182,6 +184,20 @@ def test_build_turn_generated_context_writes_project_document_events() -> None:
 
     assert len(drafts) == 1
     assert drafts[0].metadata_json == {"project_document_events": [event.to_metadata()]}
+
+
+def test_build_turn_generated_context_skips_empty_project_document_events() -> None:
+    drafts = build_turn_generated_context(
+        selection=None,
+        current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
+        project_documents_added=[],
+        project_documents_changed=[],
+    )
+
+    assert all(
+        draft.event not in {"project_document_added", "project_document_changed"}
+        for draft in drafts
+    )
 
 
 def test_current_pdf_page_coercion_rejects_boolean_integers() -> None:
@@ -682,6 +698,80 @@ def test_draft_from_persisted_context_message_reconstructs_project_document_even
     assert draft.metadata_json == {
         "project_document_events": [_project_document_event_metadata(document_id)]
     }
+
+
+@pytest.mark.parametrize(
+    "event",
+    ["project_document_added", "project_document_changed"],
+)
+def test_generated_context_metadata_rejects_empty_project_document_events(
+    event: str,
+) -> None:
+    assert (
+        generated_context_metadata_from_persisted(
+            event,
+            {"project_document_events": []},
+        )
+        is None
+    )
+
+
+def test_empty_project_document_events_fail_persisted_draft_reconstruction() -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<project_document_added></project_document_added>",
+        metadata_json={"project_document_events": []},
+        is_generated_context=True,
+        context_event="project_document_added",
+        context_human_message_id=uuid4(),
+    )
+
+    record = GeneratedContextRecord.from_message(message)
+
+    assert draft_from_persisted_context_message(message) is None
+    assert record is not None
+    assert record.to_generated_context_metadata() is None
+    assert record.project_document_events() == ()
+
+
+@pytest.mark.parametrize(
+    ("event", "document_count"),
+    [
+        ("project_document_added", 1),
+        ("project_document_changed", 1),
+        ("project_document_added", 2),
+        ("project_document_changed", 2),
+    ],
+)
+def test_non_empty_project_document_events_parse_and_reconstruct(
+    event: str,
+    document_count: int,
+) -> None:
+    events = [
+        _project_document_event_metadata(str(uuid4()))
+        for _index in range(document_count)
+    ]
+    metadata = {"project_document_events": events}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content=f"<{event}>docs</{event}>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event=event,
+        context_human_message_id=uuid4(),
+    )
+
+    parsed = generated_context_metadata_from_persisted(event, metadata)
+    draft = draft_from_persisted_context_message(message)
+
+    assert parsed == metadata
+    assert draft is not None
+    assert draft.event == event
+    assert draft.metadata_json == metadata
 
 
 def test_draft_from_persisted_context_message_rejects_malformed_project_document_event() -> (
