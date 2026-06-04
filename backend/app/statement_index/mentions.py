@@ -8,14 +8,14 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.statement_index.context import statement_display_name
+from app.statement_index.normalization import (
+    normalize_statement_label_candidates,
+    normalize_statement_type_with_typos,
+)
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     StatementIndexRecord,
-)
-from app.statement_index.service import (
-    _normalize_statement_label_candidates,
-    _normalize_statement_type_with_typos,
 )
 from app.statement_index.types import MentionedStatementContext
 
@@ -226,7 +226,7 @@ def _parse_mentioned_statement_name(
     raw_label: str,
     fallback_base_label: str | None = None,
 ) -> tuple[str, tuple[tuple[str, ...], ...]] | None:
-    normalized_type = _normalize_statement_type_with_typos(raw_type)
+    normalized_type = normalize_statement_type_with_typos(raw_type)
     if normalized_type is None:
         return None
 
@@ -235,7 +235,7 @@ def _parse_mentioned_statement_name(
     for label in (raw_label, fallback_base_label):
         if label is None:
             continue
-        normalized_labels = _normalize_statement_label_candidates(label)
+        normalized_labels = normalize_statement_label_candidates(label)
         if not normalized_labels or normalized_labels in seen_label_groups:
             continue
         seen_label_groups.add(normalized_labels)
