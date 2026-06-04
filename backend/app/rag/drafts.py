@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from collections.abc import Mapping
 from typing import Any
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class RagSourceOffsets(BaseModel):
@@ -19,15 +23,58 @@ class RagPdfRegionDraft(BaseModel):
     page_index: int = Field(ge=0)
     bbox_2d: list[float] = Field(min_length=4, max_length=4)
 
+    @field_validator("page_index", mode="before")
+    @classmethod
+    def _validate_strict_page_index(cls, value: object) -> object:
+        return _strict_int(value)
+
+    @field_validator("bbox_2d", mode="before")
+    @classmethod
+    def _validate_bbox_2d(cls, value: object) -> object:
+        return _bbox_2d(value)
+
 
 class RagLineRegionDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     page_index: int = Field(ge=0)
     bbox_2d: list[float] | None = Field(default=None, min_length=4, max_length=4)
-    global_line_index: int | None = None
-    block_index: int | None = None
-    line_index: int | None = None
+    global_line_index: int | None = Field(default=None, ge=0)
+    block_index: int | None = Field(default=None, ge=0)
+    line_index: int | None = Field(default=None, ge=0)
+
+    @field_validator("page_index", mode="before")
+    @classmethod
+    def _validate_strict_page_index(cls, value: object) -> object:
+        return _strict_int(value)
+
+    @field_validator("global_line_index", "block_index", "line_index", mode="before")
+    @classmethod
+    def _validate_strict_optional_index(cls, value: object) -> object:
+        if value is None:
+            return value
+        return _strict_int(value)
+
+    @field_validator("bbox_2d", mode="before")
+    @classmethod
+    def _validate_optional_bbox_2d(cls, value: object) -> object:
+        if value is None:
+            return value
+        return _bbox_2d(value)
+
+    @model_validator(mode="after")
+    def _validate_has_region_signal(self) -> Self:
+        has_bbox = self.bbox_2d is not None
+        has_global_line_index = self.global_line_index is not None
+        has_block_line_key = (
+            self.block_index is not None and self.line_index is not None
+        )
+        if not has_bbox and not has_global_line_index and not has_block_line_key:
+            raise ValueError(
+                "Line regions require bbox_2d, global_line_index, "
+                "or both block_index and line_index."
+            )
+        return self
 
 
 class RagChunkDraft(BaseModel):
@@ -63,6 +110,72 @@ class RagIndexingDraft(BaseModel):
     oversized_chunk_count: int | None = Field(default=None, ge=0)
     rag_manifest: dict[str, Any]
     chunks: list[RagChunkDraft]
+
+    @field_validator("chunk_count", mode="before")
+    @classmethod
+    def _validate_strict_chunk_count(cls, value: object) -> object:
+        return _strict_int(value)
+
+    @field_validator("oversized_chunk_count", mode="before")
+    @classmethod
+    def _validate_strict_optional_oversized_chunk_count(cls, value: object) -> object:
+        if value is None:
+            return value
+        return _strict_int(value)
+
+    @model_validator(mode="after")
+    def _validate_count_consistency(self) -> Self:
+        actual_chunk_count = len(self.chunks)
+        if self.chunk_count != actual_chunk_count:
+            raise ValueError("chunk_count must match the number of chunks.")
+
+        actual_oversized_count = sum(1 for chunk in self.chunks if chunk.oversized)
+        if (
+            self.oversized_chunk_count is not None
+            and self.oversized_chunk_count != actual_oversized_count
+        ):
+            raise ValueError("oversized_chunk_count must match oversized chunk flags.")
+
+        manifest_chunk_count = self.rag_manifest.get("chunk_count")
+        if manifest_chunk_count is not None:
+            manifest_chunk_count = _strict_int(manifest_chunk_count)
+            if manifest_chunk_count != self.chunk_count:
+                raise ValueError("rag_manifest chunk_count must match chunk_count.")
+
+        manifest_oversized_count = self.rag_manifest.get("oversized_chunk_count")
+        if manifest_oversized_count is not None:
+            manifest_oversized_count = _strict_int(manifest_oversized_count)
+            if manifest_oversized_count != actual_oversized_count:
+                raise ValueError(
+                    "rag_manifest oversized_chunk_count must match oversized chunks."
+                )
+
+        return self
+
+
+def rag_pdf_regions_to_payload(
+    regions: Iterable[RagPdfRegionDraft],
+) -> list[AppPdfRegionPayload]:
+    return [region.model_dump(mode="json") for region in regions]
+
+
+def rag_line_regions_to_payload(
+    regions: Iterable[RagLineRegionDraft],
+) -> list[AppLineRegionPayload]:
+    payloads: list[AppLineRegionPayload] = []
+    for region in regions:
+        payload: AppLineRegionPayload = {
+            "page_index": region.page_index,
+            "bbox_2d": region.bbox_2d,
+        }
+        if region.global_line_index is not None:
+            payload["global_line_index"] = region.global_line_index
+        if region.block_index is not None:
+            payload["block_index"] = region.block_index
+        if region.line_index is not None:
+            payload["line_index"] = region.line_index
+        payloads.append(payload)
+    return payloads
 
 
 def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
@@ -143,3 +256,18 @@ def _region_payloads(value: object, *, keys: tuple[str, ...]) -> object:
         {key: item.get(key) for key in keys} if isinstance(item, Mapping) else item
         for item in value
     ]
+
+
+def _strict_int(value: object) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise ValueError("Value must be a strict integer.")
+
+
+def _bbox_2d(value: object) -> object:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise ValueError("bbox_2d must contain exactly four numeric values.")
+    for item in value:
+        if not isinstance(item, (int, float)) or isinstance(item, bool):
+            raise ValueError("bbox_2d must contain exactly four numeric values.")
+    return value

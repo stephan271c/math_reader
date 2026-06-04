@@ -10,14 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
-from app.rag.drafts import RagChunkDraft
-from app.rag.models import DocumentChunk
-from app.region_geometry import (
-    line_regions_to_payload,
-    normalize_line_regions_for_app,
-    normalize_pdf_regions_for_app,
-    pdf_regions_to_payload,
+from app.rag.drafts import (
+    RagChunkDraft,
+    rag_line_regions_to_payload,
+    rag_pdf_regions_to_payload,
 )
+from app.rag.models import DocumentChunk
 from doc_processing.retrieval.search_normalization import normalize_search_text
 
 
@@ -58,22 +56,8 @@ class RAGRepository:
                     page_start_index=chunk.page_start_index,
                     page_end_index=chunk.page_end_index,
                     page_indices_json=chunk.page_indices,
-                    pdf_regions_json=pdf_regions_to_payload(
-                        normalize_pdf_regions_for_app(
-                            [
-                                region.model_dump(mode="json")
-                                for region in chunk.pdf_regions
-                            ]
-                        )
-                    ),
-                    line_regions_json=line_regions_to_payload(
-                        normalize_line_regions_for_app(
-                            [
-                                region.model_dump(mode="json")
-                                for region in chunk.line_regions
-                            ]
-                        )
-                    ),
+                    pdf_regions_json=rag_pdf_regions_to_payload(chunk.pdf_regions),
+                    line_regions_json=rag_line_regions_to_payload(chunk.line_regions),
                     statement_indices_json=chunk.statement_indices,
                     math_spans_json=chunk.math_spans,
                     is_oversized=chunk.oversized,

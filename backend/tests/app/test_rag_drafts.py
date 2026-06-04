@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.rag.drafts import rag_indexing_draft_from_chunking_result
+from app.rag.drafts import (
+    RagLineRegionDraft,
+    rag_indexing_draft_from_chunking_result,
+    rag_line_regions_to_payload,
+)
 
 
 def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
@@ -62,5 +66,132 @@ def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
                 "chunk_count": 1,
                 "rag_manifest": {"chunk_count": 1},
                 "chunks": [{"chunk_id": "chunk_001"}],
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "line_region",
+    [
+        {"page_index": 0},
+        {"page_index": 0, "block_index": 2},
+        {"page_index": 0, "line_index": 3},
+    ],
+)
+def test_rag_indexing_draft_adapter_rejects_incomplete_line_regions(
+    line_region: dict[str, int],
+) -> None:
+    with pytest.raises(ValidationError):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+                "chunks": [
+                    {
+                        "chunk_id": "chunk_001",
+                        "text": "A chunk.",
+                        "line_regions": [line_region],
+                    }
+                ],
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("line_region", "expected_payload"),
+    [
+        (
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+            {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
+        ),
+        (
+            {"page_index": 0, "global_line_index": 7},
+            {"page_index": 0, "bbox_2d": None, "global_line_index": 7},
+        ),
+        (
+            {"page_index": 0, "block_index": 2, "line_index": 3},
+            {"page_index": 0, "bbox_2d": None, "block_index": 2, "line_index": 3},
+        ),
+    ],
+)
+def test_rag_indexing_draft_adapter_accepts_valid_line_region_identities(
+    line_region: dict[str, object],
+    expected_payload: dict[str, object],
+) -> None:
+    draft = rag_indexing_draft_from_chunking_result(
+        {
+            "chunk_count": 1,
+            "oversized_chunk_count": 0,
+            "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+            "chunks": [
+                {
+                    "chunk_id": "chunk_001",
+                    "text": "A chunk.",
+                    "line_regions": [line_region],
+                }
+            ],
+        }
+    )
+
+    assert rag_line_regions_to_payload(draft.chunks[0].line_regions) == [
+        expected_payload
+    ]
+
+
+def test_rag_line_region_draft_requires_region_signal() -> None:
+    with pytest.raises(ValidationError):
+        RagLineRegionDraft(page_index=0)
+
+
+def test_rag_line_region_payload_keeps_bbox_none_for_line_identity() -> None:
+    assert rag_line_regions_to_payload(
+        [RagLineRegionDraft(page_index=0, global_line_index=7)]
+    ) == [{"page_index": 0, "bbox_2d": None, "global_line_index": 7}]
+
+
+def test_rag_indexing_draft_rejects_chunk_count_mismatch() -> None:
+    with pytest.raises(ValidationError):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 2,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
+                "chunks": [{"chunk_id": "chunk_001", "text": "one"}],
+            }
+        )
+
+
+def test_rag_indexing_draft_rejects_oversized_chunk_count_mismatch() -> None:
+    with pytest.raises(ValidationError):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+                "chunks": [{"chunk_id": "chunk_001", "text": "one", "oversized": True}],
+            }
+        )
+
+
+def test_rag_indexing_draft_rejects_manifest_chunk_count_mismatch() -> None:
+    with pytest.raises(ValidationError):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
+                "chunks": [{"chunk_id": "chunk_001", "text": "one"}],
+            }
+        )
+
+
+def test_rag_indexing_draft_rejects_manifest_oversized_chunk_count_mismatch() -> None:
+    with pytest.raises(ValidationError):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+                "chunks": [{"chunk_id": "chunk_001", "text": "one", "oversized": True}],
             }
         )
