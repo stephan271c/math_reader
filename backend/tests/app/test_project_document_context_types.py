@@ -8,9 +8,12 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextEventMetadata,
     ProjectDocumentContextItem,
-    ProjectDocumentSnapshotContext,
     project_document_context_event_from_metadata,
-    project_document_snapshot_context_from_metadata,
+    project_document_snapshot_from_metadata,
+)
+from app.projects.snapshots import (
+    ProjectDocumentSnapshot,
+    ProjectDocumentSnapshotMetadata,
 )
 
 
@@ -38,7 +41,7 @@ def _valid_item() -> ProjectDocumentContextItem:
     }
 
 
-def _valid_snapshot() -> ProjectDocumentSnapshotContext:
+def _valid_snapshot() -> ProjectDocumentSnapshotMetadata:
     return {
         "id": "doc-1",
         "title": "Paper.pdf",
@@ -48,6 +51,12 @@ def _valid_snapshot() -> ProjectDocumentSnapshotContext:
         "ocr_markdown_sha256": None,
         "ocr_blocks_sha256": None,
     }
+
+
+def _valid_snapshot_object() -> ProjectDocumentSnapshot:
+    snapshot = ProjectDocumentSnapshot.from_metadata(_valid_snapshot())
+    assert snapshot is not None
+    return snapshot
 
 
 def _without_key(value: Mapping[str, object], key: str) -> dict[str, object]:
@@ -63,7 +72,10 @@ def _valid_event_metadata() -> ProjectDocumentContextEventMetadata:
 
 
 def test_project_document_context_event_to_metadata_returns_fresh_leaf_dicts() -> None:
-    event = ProjectDocumentContextEvent(item=_valid_item(), snapshot=_valid_snapshot())
+    event = ProjectDocumentContextEvent(
+        item=_valid_item(),
+        snapshot=_valid_snapshot_object(),
+    )
 
     first = event.to_metadata()
     second = event.to_metadata()
@@ -75,7 +87,7 @@ def test_project_document_context_event_to_metadata_returns_fresh_leaf_dicts() -
     assert second["item"] is not first["item"]
     assert second["snapshot"] is not first["snapshot"]
     assert event.item["title"] == "Paper.pdf"
-    assert event.snapshot["checksum_sha256"] is None
+    assert event.snapshot.checksum_sha256 is None
     assert second == _valid_event_metadata()
 
 
@@ -83,22 +95,37 @@ def test_project_document_context_event_to_metadata_returns_fresh_leaf_dicts() -
     "missing_key",
     _SNAPSHOT_DIGEST_KEYS,
 )
-def test_project_document_snapshot_context_from_metadata_rejects_missing_digest_keys(
+def test_project_document_snapshot_from_metadata_rejects_missing_digest_keys(
     missing_key: str,
 ) -> None:
     assert (
-        project_document_snapshot_context_from_metadata(
+        project_document_snapshot_from_metadata(
             _without_key(_valid_snapshot(), missing_key)
         )
         is None
     )
 
 
-def test_project_document_snapshot_context_from_metadata_accepts_none_digests() -> None:
+def test_project_document_snapshot_from_metadata_accepts_none_digests() -> None:
     assert (
-        project_document_snapshot_context_from_metadata(_valid_snapshot())
-        == _valid_snapshot()
+        project_document_snapshot_from_metadata(_valid_snapshot())
+        == _valid_snapshot_object()
     )
+
+
+def test_project_document_snapshot_serializes_without_derived_has_ocr() -> None:
+    snapshot = ProjectDocumentSnapshot(
+        id="doc-1",
+        title="Ready.pdf",
+        status="ocr_ready",
+        checksum_sha256=None,
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
+
+    assert snapshot.has_ocr is True
+    assert "has_ocr" not in snapshot.to_metadata()
 
 
 def test_project_document_context_event_from_metadata_accepts_full_canonical_event() -> (
@@ -106,7 +133,10 @@ def test_project_document_context_event_from_metadata_accepts_full_canonical_eve
 ):
     assert project_document_context_event_from_metadata(
         _valid_event_metadata()
-    ) == ProjectDocumentContextEvent(item=_valid_item(), snapshot=_valid_snapshot())
+    ) == ProjectDocumentContextEvent(
+        item=_valid_item(),
+        snapshot=_valid_snapshot_object(),
+    )
 
 
 @pytest.mark.parametrize("missing_key", _ITEM_REQUIRED_KEYS)

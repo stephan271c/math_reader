@@ -14,10 +14,12 @@ from app.chat.context.generated_metadata import (
 )
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
+    project_document_context_event_from_metadata,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
@@ -112,23 +114,19 @@ class GeneratedContextRecord:
         metadata = self.to_generated_context_metadata()
         if metadata is None or "project_document_events" not in metadata:
             return ()
-        return tuple(
-            ProjectDocumentContextEvent(
-                item=event["item"],
-                snapshot=event["snapshot"],
-            )
-            for event in metadata["project_document_events"]
-        )
+        events: list[ProjectDocumentContextEvent] = []
+        for raw_event in metadata["project_document_events"]:
+            event = project_document_context_event_from_metadata(raw_event)
+            if event is not None:
+                events.append(event)
+        return tuple(events)
 
-    def project_document_snapshot(self) -> dict[str, Any] | None:
+    def project_document_snapshot(self) -> ProjectDocumentSnapshot | None:
         snapshots = self.project_document_snapshots()
         return snapshots[0] if snapshots else None
 
-    def project_document_snapshots(self) -> tuple[dict[str, Any], ...]:
-        return tuple(
-            cast(dict[str, Any], event.snapshot)
-            for event in self.project_document_events()
-        )
+    def project_document_snapshots(self) -> tuple[ProjectDocumentSnapshot, ...]:
+        return tuple(event.snapshot for event in self.project_document_events())
 
 
 def generated_context_human_message_id(message: "ChatMessage") -> str | None:

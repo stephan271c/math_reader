@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Protocol, cast
+from typing import Protocol
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,15 +12,12 @@ from app.chat.context.model_document_status import model_document_status
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
-    ProjectDocumentSnapshotContext,
     ProjectDocumentsContext,
-    project_document_snapshot_context_from_metadata,
 )
 from app.chat.models import ChatMessage
-from app.projects.repository import (
-    PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS,
+from app.projects.snapshots import (
     ProjectDocumentSnapshot,
-    coerce_project_document_baseline_snapshot_metadata,
+    ProjectDocumentSnapshotMetadata,
 )
 
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
@@ -157,16 +154,10 @@ def project_documents_from_turn(
     return tuple(events)
 
 
-def project_document_snapshot_context(
+def project_document_snapshot_metadata(
     document: ProjectDocumentSnapshot,
-) -> ProjectDocumentSnapshotContext:
-    return cast(ProjectDocumentSnapshotContext, document.as_metadata())
-
-
-def coerce_project_document_snapshot_context(
-    value: object,
-) -> ProjectDocumentSnapshotContext | None:
-    return project_document_snapshot_context_from_metadata(value)
+) -> ProjectDocumentSnapshotMetadata:
+    return document.to_metadata()
 
 
 def _latest_project_document_snapshots(
@@ -174,7 +165,7 @@ def _latest_project_document_snapshots(
     baseline: PdfChatContextBaseline,
     messages: Sequence[ChatMessage],
     exclude_human_id: UUID,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, ProjectDocumentSnapshot]:
     snapshots = dict(_baseline_project_document_snapshots(baseline))
     for message in messages:
         record = GeneratedContextRecord.from_message(message)
@@ -186,7 +177,7 @@ def _latest_project_document_snapshots(
         if record.human_message_id == exclude_human_id:
             continue
         for snapshot in record.project_document_snapshots():
-            snapshots[snapshot["id"]] = snapshot
+            snapshots[snapshot.id] = snapshot
     return snapshots
 
 
@@ -198,32 +189,28 @@ def _project_document_context_event(
             document,
             current_document_id=None,
         ),
-        snapshot=project_document_snapshot_context(document),
+        snapshot=document,
     )
 
 
 def _baseline_project_document_snapshots(
     baseline: PdfChatContextBaseline,
-) -> dict[str, dict[str, Any]]:
-    snapshots: dict[str, dict[str, Any]] = {}
+) -> dict[str, ProjectDocumentSnapshot]:
+    snapshots: dict[str, ProjectDocumentSnapshot] = {}
     raw_snapshots = baseline.get("projectDocumentSnapshots")
     if isinstance(raw_snapshots, list):
         for raw_snapshot in raw_snapshots:
-            snapshot = coerce_project_document_baseline_snapshot_metadata(raw_snapshot)
+            snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
             if snapshot is not None:
-                snapshots[snapshot["id"]] = snapshot
+                snapshots[snapshot.id] = snapshot
     return snapshots
 
 
 def _project_document_snapshot_changed(
-    baseline_snapshot: dict[str, Any],
+    baseline_snapshot: ProjectDocumentSnapshot,
     current_snapshot: ProjectDocumentSnapshot,
 ) -> bool:
-    current = current_snapshot.as_metadata()
-    for key in PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS:
-        if key in baseline_snapshot and baseline_snapshot[key] != current[key]:
-            return True
-    return False
+    return current_snapshot.changed_from(baseline_snapshot)
 
 
 def _ordered_documents(

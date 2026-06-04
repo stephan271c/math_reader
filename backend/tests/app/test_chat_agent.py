@@ -88,7 +88,7 @@ from app.chat.models import ChatMessage
 from app.core.config import Settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.projects.repository import ProjectDocumentSnapshot
+from app.projects.snapshots import ProjectDocumentSnapshot
 from app.rag.embeddings import embed_query
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
@@ -372,15 +372,15 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     "status": "uploaded",
                     "is_current": False,
                 },
-                snapshot={
-                    "id": document_id,
-                    "title": f"Added {index}.pdf",
-                    "status": "uploaded",
-                    "checksum_sha256": None,
-                    "source_pdf_sha256": None,
-                    "ocr_markdown_sha256": None,
-                    "ocr_blocks_sha256": None,
-                },
+                snapshot=ProjectDocumentSnapshot(
+                    id=document_id,
+                    title=f"Added {index}.pdf",
+                    status="uploaded",
+                    checksum_sha256=None,
+                    source_pdf_sha256=None,
+                    ocr_markdown_sha256=None,
+                    ocr_blocks_sha256=None,
+                ),
             )
             for index, document_id in enumerate(added_ids, start=1)
         ),
@@ -392,15 +392,15 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     "status": "uploaded",
                     "is_current": False,
                 },
-                snapshot={
-                    "id": document_id,
-                    "title": f"Changed {index}.pdf",
-                    "status": "uploaded",
-                    "checksum_sha256": None,
-                    "source_pdf_sha256": None,
-                    "ocr_markdown_sha256": "ocr",
-                    "ocr_blocks_sha256": None,
-                },
+                snapshot=ProjectDocumentSnapshot(
+                    id=document_id,
+                    title=f"Changed {index}.pdf",
+                    status="uploaded",
+                    checksum_sha256=None,
+                    source_pdf_sha256=None,
+                    ocr_markdown_sha256="ocr",
+                    ocr_blocks_sha256=None,
+                ),
             )
             for index, document_id in enumerate(changed_ids, start=1)
         ),
@@ -489,7 +489,6 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
             id=str(uuid4()),
             title='A <bad "title">.pdf',
             status=DocumentStatus.ocr_ready.value,
-            has_ocr=True,
             checksum_sha256=uuid4().hex,
             source_pdf_sha256=None,
             ocr_markdown_sha256=uuid4().hex,
@@ -543,7 +542,6 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
         id=str(uuid4()),
         title="OCR Ready.pdf",
         status=DocumentStatus.ocr_ready.value,
-        has_ocr=True,
         checksum_sha256=uuid4().hex,
         source_pdf_sha256=None,
         ocr_markdown_sha256=None,

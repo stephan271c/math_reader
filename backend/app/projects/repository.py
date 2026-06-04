@@ -1,77 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.chat.context.project_document_context_types import (
-    PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS,
-)
 from app.chat.models import ChatThread
 from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
-
-OCR_READY_STATUSES = {
-    "ocr_ready",
-    "statements_pending",
-    "statements_ready",
-    "indexing_pending",
-    "chunks_pending",
-    "indexed",
-    "indexing_failed",
-    "statement_failed",
-}
-
-PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS = ("title", "status")
-PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS = (
-    *PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS,
-    *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS,
-)
-
-
-def coerce_project_document_baseline_snapshot_metadata(
-    value: object,
-) -> dict[str, Any] | None:
-    """Tolerant old-baseline snapshot parser, not canonical event metadata."""
-    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
-        return None
-    snapshot: dict[str, Any] = {"id": value["id"]}
-    for key in PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS:
-        candidate = value.get(key)
-        if isinstance(candidate, str):
-            snapshot[key] = candidate
-    for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
-        if key not in value:
-            continue
-        candidate = value.get(key)
-        if isinstance(candidate, str) or candidate is None:
-            snapshot[key] = candidate
-    return snapshot
-
-
-@dataclass(frozen=True, slots=True)
-class ProjectDocumentSnapshot:
-    id: str
-    title: str
-    status: str
-    has_ocr: bool
-    checksum_sha256: str | None
-    source_pdf_sha256: str | None
-    ocr_markdown_sha256: str | None
-    ocr_blocks_sha256: str | None
-
-    def as_metadata(self) -> dict[str, str | None]:
-        metadata: dict[str, str | None] = {"id": self.id}
-        for key in PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS:
-            metadata[key] = getattr(self, key)
-        for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
-            metadata[key] = getattr(self, key)
-        return metadata
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 
 class ProjectsRepository:
@@ -176,8 +115,6 @@ class ProjectsRepository:
                     id=str(row.id),
                     title=row.title,
                     status=status,
-                    has_ocr=bool(row.ocr_markdown_sha256)
-                    or status in OCR_READY_STATUSES,
                     checksum_sha256=row.checksum_sha256,
                     source_pdf_sha256=row.source_pdf_sha256,
                     ocr_markdown_sha256=row.ocr_markdown_sha256,

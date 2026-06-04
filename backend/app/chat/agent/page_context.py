@@ -10,7 +10,8 @@ from app.chat.context.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
 from app.documents.repository import DocumentsRepository
-from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+from app.projects.repository import ProjectsRepository
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 PageConfidence = Literal["high", "medium", "unavailable"]
 

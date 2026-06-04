@@ -29,6 +29,7 @@ from app.chat.context.generated_records import (
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.models import ChatMessage
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 
 def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
@@ -65,6 +66,27 @@ def _project_document_event_metadata(document_id: str) -> dict[str, object]:
     }
 
 
+def _project_document_snapshot(
+    document_id: str,
+    *,
+    title: str = "Paper.pdf",
+    status: str = "uploaded",
+    checksum_sha256: str | None = None,
+    source_pdf_sha256: str | None = None,
+    ocr_markdown_sha256: str | None = None,
+    ocr_blocks_sha256: str | None = None,
+) -> ProjectDocumentSnapshot:
+    return ProjectDocumentSnapshot(
+        id=document_id,
+        title=title,
+        status=status,
+        checksum_sha256=checksum_sha256,
+        source_pdf_sha256=source_pdf_sha256,
+        ocr_markdown_sha256=ocr_markdown_sha256,
+        ocr_blocks_sha256=ocr_blocks_sha256,
+    )
+
+
 def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     document_id = str(uuid4())
     selection = {
@@ -85,15 +107,10 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
             "status": "uploaded",
             "is_current": False,
         },
-        snapshot={
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "uploaded",
-            "checksum_sha256": None,
-            "source_pdf_sha256": None,
-            "ocr_markdown_sha256": "ocr",
-            "ocr_blocks_sha256": None,
-        },
+        snapshot=_project_document_snapshot(
+            document_id,
+            ocr_markdown_sha256="ocr",
+        ),
     )
     statement = {
         "document_id": document_id,
@@ -137,15 +154,7 @@ def test_build_turn_generated_context_writes_project_document_events() -> None:
             "status": "uploaded",
             "is_current": False,
         },
-        snapshot={
-            "id": document_id,
-            "title": "Paper.pdf",
-            "status": "uploaded",
-            "checksum_sha256": None,
-            "source_pdf_sha256": None,
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-        },
+        snapshot=_project_document_snapshot(document_id),
     )
 
     drafts = build_turn_generated_context(
@@ -861,8 +870,8 @@ def test_generated_context_record_reads_project_document_event() -> None:
     assert event is not None
     assert event.item["id"] == document_id
     assert event.item["status"] == "ocr_markdown_no_rag_chunks"
-    assert event.snapshot["ocr_markdown_sha256"] == "ocr"
-    assert "has_ocr" not in event.snapshot
+    assert event.snapshot.ocr_markdown_sha256 == "ocr"
+    assert "has_ocr" not in event.snapshot.to_metadata()
 
 
 def test_generated_context_record_reads_aggregated_project_document_events() -> None:
@@ -900,9 +909,9 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
     assert record is not None
     events = record.project_document_events()
     assert [event.item["id"] for event in events] == document_ids
-    assert [
-        snapshot["id"] for snapshot in record.project_document_snapshots()
-    ] == document_ids
+    assert [snapshot.id for snapshot in record.project_document_snapshots()] == (
+        document_ids
+    )
     assert record.project_document_event() == events[0]
     assert record.project_document_snapshot() == events[0].snapshot
 

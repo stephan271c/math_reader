@@ -2,11 +2,9 @@ from __future__ import annotations
 
 from typing import NotRequired, TypedDict
 
-from app.chat.context.project_document_context_types import (
-    ProjectDocumentSnapshotContext,
-    ProjectDocumentsContext,
-)
+from app.chat.context.project_document_context_types import ProjectDocumentsContext
 from app.chat.context.selection_types import SelectionInput
+from app.projects.snapshots import ProjectDocumentSnapshotMetadata
 
 
 class CurrentPdfPageContext(TypedDict):
@@ -21,7 +19,7 @@ class CurrentPdfPageContext(TypedDict):
 
 class PdfChatContextBaseline(TypedDict, total=False):
     projectDocuments: ProjectDocumentsContext
-    projectDocumentSnapshots: list[ProjectDocumentSnapshotContext]
+    projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
     initialCurrentPdfName: str | None
     initialCurrentPdfDocumentId: str | None
     initialCurrentPdfPage: CurrentPdfPageContext | None

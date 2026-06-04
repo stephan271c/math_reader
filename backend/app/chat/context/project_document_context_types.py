@@ -2,18 +2,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, TypedDict, cast
+from typing import TypedDict
 
 from app.chat.context.model_document_status import (
     ModelDocumentStatus,
     model_document_status,
 )
-
-PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS = (
-    "checksum_sha256",
-    "source_pdf_sha256",
-    "ocr_markdown_sha256",
-    "ocr_blocks_sha256",
+from app.projects.snapshots import (
+    ProjectDocumentSnapshot,
+    ProjectDocumentSnapshotMetadata,
 )
 
 
@@ -31,30 +28,20 @@ class ProjectDocumentContextItem(TypedDict):
     is_current: bool
 
 
-class ProjectDocumentSnapshotContext(TypedDict):
-    id: str
-    title: str
-    status: str
-    checksum_sha256: str | None
-    source_pdf_sha256: str | None
-    ocr_markdown_sha256: str | None
-    ocr_blocks_sha256: str | None
-
-
 class ProjectDocumentContextEventMetadata(TypedDict):
     item: ProjectDocumentContextItem
-    snapshot: ProjectDocumentSnapshotContext
+    snapshot: ProjectDocumentSnapshotMetadata
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentContextEvent:
     item: ProjectDocumentContextItem
-    snapshot: ProjectDocumentSnapshotContext
+    snapshot: ProjectDocumentSnapshot
 
     def to_metadata(self) -> ProjectDocumentContextEventMetadata:
         return {
             "item": dict(self.item),
-            "snapshot": dict(self.snapshot),
+            "snapshot": self.snapshot.to_metadata(),
         }
 
 
@@ -68,7 +55,7 @@ class ProjectDocumentsContext(TypedDict):
 def project_document_context_item_from_metadata(
     value: object,
     *,
-    snapshot: ProjectDocumentSnapshotContext | None,
+    snapshot: ProjectDocumentSnapshot | None,
 ) -> ProjectDocumentContextItem | None:
     if not isinstance(value, Mapping):
         return None
@@ -83,9 +70,7 @@ def project_document_context_item_from_metadata(
         or not isinstance(is_current, bool)
     ):
         return None
-    has_ocr_markdown = snapshot is not None and isinstance(
-        snapshot["ocr_markdown_sha256"], str
-    )
+    has_ocr_markdown = snapshot is not None and bool(snapshot.ocr_markdown_sha256)
     return {
         "id": document_id,
         "title": title,
@@ -97,33 +82,10 @@ def project_document_context_item_from_metadata(
     }
 
 
-def project_document_snapshot_context_from_metadata(
+def project_document_snapshot_from_metadata(
     value: object,
-) -> ProjectDocumentSnapshotContext | None:
-    if not isinstance(value, Mapping):
-        return None
-    document_id = value.get("id")
-    title = value.get("title")
-    status = value.get("status")
-    if (
-        not isinstance(document_id, str)
-        or not isinstance(title, str)
-        or not isinstance(status, str)
-    ):
-        return None
-    snapshot: dict[str, Any] = {
-        "id": document_id,
-        "title": title,
-        "status": status,
-    }
-    for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
-        if key not in value:
-            return None
-        digest = value.get(key)
-        if digest is not None and not isinstance(digest, str):
-            return None
-        snapshot[key] = digest
-    return cast(ProjectDocumentSnapshotContext, snapshot)
+) -> ProjectDocumentSnapshot | None:
+    return ProjectDocumentSnapshot.from_metadata(value)
 
 
 def project_document_context_event_from_metadata(
@@ -131,7 +93,7 @@ def project_document_context_event_from_metadata(
 ) -> ProjectDocumentContextEvent | None:
     if not isinstance(value, Mapping):
         return None
-    snapshot = project_document_snapshot_context_from_metadata(value.get("snapshot"))
+    snapshot = project_document_snapshot_from_metadata(value.get("snapshot"))
     item = project_document_context_item_from_metadata(
         value.get("item"),
         snapshot=snapshot,

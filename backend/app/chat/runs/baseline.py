@@ -5,7 +5,7 @@ from typing import cast
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_documents import (
     build_project_documents_context,
-    project_document_snapshot_context,
+    project_document_snapshot_metadata,
 )
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
@@ -34,7 +34,7 @@ async def ensure_context_baseline(
             current_document_id=current_pdf.document_id,
         ),
         "projectDocumentSnapshots": [
-            project_document_snapshot_context(document) for document in documents
+            project_document_snapshot_metadata(document) for document in documents
         ],
         "initialCurrentPdfName": current_pdf.name,
         "initialCurrentPdfDocumentId": current_pdf.document_id,

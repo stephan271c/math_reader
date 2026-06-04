@@ -6,7 +6,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+from app.projects.repository import ProjectsRepository
+from app.projects.snapshots import ProjectDocumentSnapshot
 
 
 class ProjectDocumentLoader(Protocol):

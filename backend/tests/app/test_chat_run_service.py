@@ -34,11 +34,8 @@ from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
-from app.projects.repository import (
-    ProjectDocumentSnapshot,
-    ProjectsRepository,
-    coerce_project_document_baseline_snapshot_metadata,
-)
+from app.projects.repository import ProjectsRepository
+from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.alignment import (
@@ -79,10 +76,10 @@ class _FakeCheckpointHistory:
         return self.before_human_checkpoint_id
 
 
-def test_project_document_baseline_snapshot_metadata_preserves_absent_digest_keys() -> (
+def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys() -> (
     None
 ):
-    snapshot = coerce_project_document_baseline_snapshot_metadata(
+    snapshot = ProjectDocumentSnapshot.from_metadata(
         {
             "id": "doc-1",
             "title": "Old baseline.pdf",
@@ -90,11 +87,7 @@ def test_project_document_baseline_snapshot_metadata_preserves_absent_digest_key
         }
     )
 
-    assert snapshot == {
-        "id": "doc-1",
-        "title": "Old baseline.pdf",
-        "status": "uploaded",
-    }
+    assert snapshot is None
 
 
 async def _seed_thread(
