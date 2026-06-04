@@ -1,24 +1,23 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, TypeGuard, TypedDict, cast
+from collections.abc import Mapping, Sequence
+from typing import Any, TypeGuard, TypedDict
 
-from app.chat.context.model_document_status import model_document_status
+from app.chat.context.generated_context_events import ContextEvent
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextEventMetadata,
-    ProjectDocumentContextItem,
-    ProjectDocumentSnapshotContext,
+    project_document_context_event_from_metadata,
 )
-from app.chat.context.selection_types import SelectionInput
+from app.chat.context.selection_types import (
+    SelectionInput,
+    selection_input_from_metadata,
+)
 from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import MentionedStatementContext
 
-_PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS = (
-    "checksum_sha256",
-    "source_pdf_sha256",
-    "ocr_markdown_sha256",
-    "ocr_blocks_sha256",
+_CONTEXT_IDENTITY_KEYS = frozenset(
+    ("generated_context", "context_event", "human_message_id")
 )
 
 
@@ -85,16 +84,66 @@ def mentioned_statements_context_metadata(
     return {"mentioned_statements": [dict(statement) for statement in statements]}
 
 
+def generated_context_metadata_from_persisted(
+    event: ContextEvent,
+    metadata: object,
+) -> GeneratedContextMetadata | None:
+    if not isinstance(metadata, Mapping):
+        return None
+    payload = {
+        key: value
+        for key, value in metadata.items()
+        if key not in _CONTEXT_IDENTITY_KEYS
+    }
+
+    if event == "active_selection":
+        selection = selection_input_from_metadata(payload.get("selection"))
+        return {"selection": selection} if selection is not None else None
+
+    if event == "reading_position":
+        if "reading_position" not in payload:
+            return None
+        reading_position = coerce_reading_position_metadata(
+            payload.get("reading_position")
+        )
+        if reading_position is None:
+            return None
+        return {
+            "reading_position": reading_position,
+            "current_pdf_page": coerce_current_pdf_page_context(
+                payload.get("current_pdf_page")
+            ),
+        }
+
+    if event in {"project_document_added", "project_document_changed"}:
+        raw_events = payload.get("project_document_events")
+        if not isinstance(raw_events, list):
+            return None
+        events: list[ProjectDocumentContextEventMetadata] = []
+        for raw_event in raw_events:
+            context_event = project_document_context_event_from_metadata(raw_event)
+            if context_event is None:
+                return None
+            events.append(context_event.to_metadata())
+        return {"project_document_events": events}
+
+    if event == "mentioned_statements":
+        if "mentioned_statements" not in payload:
+            return None
+        raw_statements = payload.get("mentioned_statements")
+        if not isinstance(raw_statements, list):
+            return None
+        return {
+            "mentioned_statements": [
+                dict(statement)
+                for statement in coerce_mentioned_statement_contexts(raw_statements)
+            ]
+        }
+    return None
+
+
 def coerce_selection_input(value: object) -> SelectionInput | None:
-    if not isinstance(value, dict):
-        return None
-    if (
-        not isinstance(value.get("document_id"), str)
-        or not isinstance(value.get("pages"), list)
-        or not isinstance(value.get("text"), str)
-    ):
-        return None
-    return cast(SelectionInput, dict(value))
+    return selection_input_from_metadata(value)
 
 
 def coerce_reading_position_metadata(
@@ -145,80 +194,6 @@ def coerce_current_pdf_page_context(value: object) -> CurrentPdfPageContext | No
     _copy_optional_typed_value(page, value, key="mapping_method", expected_type=str)
     _copy_optional_typed_value(page, value, key="confidence", expected_type=str)
     return page
-
-
-def coerce_project_document_context_item(
-    value: object,
-    *,
-    snapshot: ProjectDocumentSnapshotContext | None,
-) -> ProjectDocumentContextItem | None:
-    if not isinstance(value, dict):
-        return None
-    document_id = value.get("id")
-    title = value.get("title")
-    status = value.get("status")
-    is_current = value.get("is_current")
-    if (
-        not isinstance(document_id, str)
-        or not isinstance(title, str)
-        or not isinstance(status, str)
-        or not isinstance(is_current, bool)
-    ):
-        return None
-    item: dict[str, Any] = {
-        "id": document_id,
-        "title": title,
-        "is_current": is_current,
-    }
-    item["status"] = model_document_status(
-        status,
-        has_ocr_markdown=bool(
-            snapshot and isinstance(snapshot.get("ocr_markdown_sha256"), str)
-        ),
-    )
-    return cast(ProjectDocumentContextItem, item)
-
-
-def coerce_project_document_context_event(
-    value: object,
-) -> ProjectDocumentContextEvent | None:
-    if not isinstance(value, dict):
-        return None
-    snapshot = _coerce_project_document_snapshot_context(value.get("snapshot"))
-    item = coerce_project_document_context_item(value.get("item"), snapshot=snapshot)
-    if item is None or snapshot is None:
-        return None
-    return ProjectDocumentContextEvent(
-        item=item,
-        snapshot=snapshot,
-    )
-
-
-def _coerce_project_document_snapshot_context(
-    value: object,
-) -> ProjectDocumentSnapshotContext | None:
-    if not isinstance(value, dict):
-        return None
-    document_id = value.get("id")
-    title = value.get("title")
-    status = value.get("status")
-    if (
-        not isinstance(document_id, str)
-        or not isinstance(title, str)
-        or not isinstance(status, str)
-    ):
-        return None
-    snapshot: dict[str, Any] = {
-        "id": document_id,
-        "title": title,
-        "status": status,
-    }
-    for key in _PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
-        digest = value.get(key)
-        if digest is not None and not isinstance(digest, str):
-            return None
-        snapshot[key] = digest
-    return cast(ProjectDocumentSnapshotContext, snapshot)
 
 
 def coerce_mentioned_statement_contexts(

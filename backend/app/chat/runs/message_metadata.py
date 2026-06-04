@@ -5,9 +5,12 @@ from typing import Any, cast
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.selection_types import (
+    SelectionInput,
+    selection_input_from_metadata,
+)
 from app.chat.models import ChatMessage
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
-from app.chat.context.selection_types import SelectionInput
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
 logger = logging.getLogger("app.chat.runs.service")
@@ -77,7 +80,7 @@ def message_selection(message: ChatMessage) -> SelectionInput | None:
 def metadata_selection(metadata_json: dict[str, Any] | None) -> SelectionInput | None:
     if not isinstance(metadata_json, dict):
         return None
-    return parse_selection_input(metadata_json.get("selection"))
+    return selection_input_from_metadata(metadata_json.get("selection"))
 
 
 def coerce_chat_message_metadata(
@@ -85,19 +88,17 @@ def coerce_chat_message_metadata(
 ) -> ChatMessageMetadata | None:
     if not isinstance(metadata_json, dict):
         return None
-    return cast(ChatMessageMetadata, metadata_json)
 
-
-def parse_selection_input(value: object) -> SelectionInput | None:
-    if not isinstance(value, dict):
+    clean: dict[str, Any] = {
+        key: value for key, value in metadata_json.items() if key != "selection"
+    }
+    if "selection" in metadata_json:
+        selection = selection_input_from_metadata(metadata_json.get("selection"))
+        if selection is not None:
+            clean["selection"] = selection
+    if not clean:
         return None
-    if not isinstance(value.get("document_id"), str):
-        return None
-    if not isinstance(value.get("text"), str):
-        return None
-    if not isinstance(value.get("pages"), list):
-        return None
-    return cast(SelectionInput, value)
+    return cast(ChatMessageMetadata, clean)
 
 
 def message_turn_id(message: ChatMessage) -> UUID | None:

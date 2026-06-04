@@ -9,6 +9,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.chat.context.project_document_context_types import (
+    PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS,
+)
 from app.chat.models import ChatThread
 from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
@@ -25,21 +28,16 @@ OCR_READY_STATUSES = {
 }
 
 PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS = ("title", "status")
-PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS = (
-    "checksum_sha256",
-    "source_pdf_sha256",
-    "ocr_markdown_sha256",
-    "ocr_blocks_sha256",
-)
 PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS = (
     *PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS,
-    *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS,
+    *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS,
 )
 
 
-def coerce_project_document_snapshot_metadata(
+def coerce_project_document_baseline_snapshot_metadata(
     value: object,
 ) -> dict[str, Any] | None:
+    """Tolerant old-baseline snapshot parser, not canonical event metadata."""
     if not isinstance(value, dict) or not isinstance(value.get("id"), str):
         return None
     snapshot: dict[str, Any] = {"id": value["id"]}
@@ -47,7 +45,9 @@ def coerce_project_document_snapshot_metadata(
         candidate = value.get(key)
         if isinstance(candidate, str):
             snapshot[key] = candidate
-    for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS:
+    for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
+        if key not in value:
+            continue
         candidate = value.get(key)
         if isinstance(candidate, str) or candidate is None:
             snapshot[key] = candidate
@@ -69,7 +69,7 @@ class ProjectDocumentSnapshot:
         metadata: dict[str, str | None] = {"id": self.id}
         for key in PROJECT_DOCUMENT_SNAPSHOT_TEXT_METADATA_KEYS:
             metadata[key] = getattr(self, key)
-        for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_METADATA_KEYS:
+        for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
             metadata[key] = getattr(self, key)
         return metadata
 

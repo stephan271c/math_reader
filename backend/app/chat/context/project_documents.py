@@ -14,12 +14,13 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentSnapshotContext,
     ProjectDocumentsContext,
+    project_document_snapshot_context_from_metadata,
 )
 from app.chat.models import ChatMessage
 from app.projects.repository import (
     PROJECT_DOCUMENT_SNAPSHOT_COMPARISON_KEYS,
     ProjectDocumentSnapshot,
-    coerce_project_document_snapshot_metadata,
+    coerce_project_document_baseline_snapshot_metadata,
 )
 
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
@@ -165,10 +166,7 @@ def project_document_snapshot_context(
 def coerce_project_document_snapshot_context(
     value: object,
 ) -> ProjectDocumentSnapshotContext | None:
-    snapshot = coerce_project_document_snapshot_metadata(value)
-    return (
-        cast(ProjectDocumentSnapshotContext, snapshot) if snapshot is not None else None
-    )
+    return project_document_snapshot_context_from_metadata(value)
 
 
 def _latest_project_document_snapshots(
@@ -211,7 +209,7 @@ def _baseline_project_document_snapshots(
     raw_snapshots = baseline.get("projectDocumentSnapshots")
     if isinstance(raw_snapshots, list):
         for raw_snapshot in raw_snapshots:
-            snapshot = coerce_project_document_snapshot_metadata(raw_snapshot)
+            snapshot = coerce_project_document_baseline_snapshot_metadata(raw_snapshot)
             if snapshot is not None:
                 snapshots[snapshot["id"]] = snapshot
     return snapshots

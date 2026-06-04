@@ -11,6 +11,7 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
     active_selection_context_metadata,
     coerce_current_pdf_page_context,
+    generated_context_metadata_from_persisted,
     mentioned_statements_context_metadata,
     project_document_events_context_metadata,
     reading_position_context_metadata,
@@ -26,6 +27,40 @@ from app.chat.context.generated_records import (
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.models import ChatMessage
+
+
+def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
+    return {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2.5, "x1": 3, "y1": 4}],
+            }
+        ],
+        "text": "selected text",
+    }
+
+
+def _project_document_event_metadata(document_id: str) -> dict[str, object]:
+    return {
+        "item": {
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "no_ocr_markdown",
+            "is_current": False,
+        },
+        "snapshot": {
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "checksum_sha256": None,
+            "source_pdf_sha256": None,
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+        },
+    }
 
 
 def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
@@ -89,6 +124,34 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     assert mentioned_statements_context_metadata([statement]) == {
         "mentioned_statements": [statement]
     }
+
+
+def test_project_document_context_event_metadata_does_not_alias_payloads() -> None:
+    document_id = str(uuid4())
+    event = ProjectDocumentContextEvent(
+        item={
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "is_current": False,
+        },
+        snapshot={
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "checksum_sha256": None,
+            "source_pdf_sha256": None,
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+        },
+    )
+
+    metadata = event.to_metadata()
+    metadata["item"]["title"] = "mutated"
+    metadata["snapshot"]["checksum_sha256"] = "mutated"
+
+    assert event.item["title"] == "Paper.pdf"
+    assert event.snapshot["checksum_sha256"] is None
 
 
 def test_build_turn_generated_context_writes_project_document_events() -> None:
@@ -216,7 +279,7 @@ def test_generated_context_record_uses_projected_identity_with_payload_metadata(
     assert current_pdf.name == "paper.pdf"
     assert current_pdf.document_id == "doc-1"
     assert current_pdf.page == page
-    assert record.to_message_metadata() == {
+    assert record.to_generated_context_metadata() == {
         "reading_position": {
             "current_pdf_name": "paper.pdf",
             "document_id": "doc-1",
@@ -268,8 +331,33 @@ def test_generated_context_record_sort_key_uses_event_order() -> None:
     )
 
 
+def test_current_pdf_page_from_context_message_ignores_non_reading_position_events() -> (
+    None
+):
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>selected</active_selection>",
+        metadata_json={
+            "selection": _valid_selection(),
+            "current_pdf_page": {
+                "document_id": "doc-1",
+                "page_index": 1,
+                "page_number": 2,
+            },
+        },
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    assert current_pdf_page_from_context_message(message) is None
+
+
 def test_draft_from_persisted_context_message_reconstructs_context_draft() -> None:
     human_id = uuid4()
+    selection = _valid_selection()
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
@@ -279,7 +367,7 @@ def test_draft_from_persisted_context_message_reconstructs_context_draft() -> No
             "generated_context": False,
             "context_event": "reading_position",
             "human_message_id": str(uuid4()),
-            "selection": {"text": "selected"},
+            "selection": selection,
         },
         is_generated_context=True,
         context_event="active_selection",
@@ -291,7 +379,212 @@ def test_draft_from_persisted_context_message_reconstructs_context_draft() -> No
     assert draft is not None
     assert draft.event == "active_selection"
     assert draft.content == "<active_selection>selected</active_selection>"
-    assert draft.metadata_json == {"selection": {"text": "selected"}}
+    assert draft.metadata_json == {
+        "selection": {
+            "document_id": "doc-1",
+            "document_title": "Paper.pdf",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+                }
+            ],
+            "text": "selected text",
+        }
+    }
+
+
+def test_draft_from_persisted_context_message_rejects_malformed_active_selection_metadata() -> (
+    None
+):
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>selected</active_selection>",
+        metadata_json={"selection": {"text": "selected"}},
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    assert draft_from_persisted_context_message(message) is None
+
+
+def test_generated_context_record_active_selection_returns_parsed_selection() -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>selected</active_selection>",
+        metadata_json={"selection": _valid_selection()},
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    record = GeneratedContextRecord.from_message(message)
+
+    assert record is not None
+    assert record.active_selection() == {
+        "document_id": "doc-1",
+        "document_title": "Paper.pdf",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+        "text": "selected text",
+    }
+
+
+def test_generated_context_record_active_selection_rejects_malformed_selection() -> (
+    None
+):
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>selected</active_selection>",
+        metadata_json={"selection": {"text": "selected"}},
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    record = GeneratedContextRecord.from_message(message)
+
+    assert record is not None
+    assert record.active_selection() is None
+
+
+def test_generated_context_metadata_from_persisted_validates_active_selection() -> None:
+    metadata = {
+        "generated_context": True,
+        "context_event": "active_selection",
+        "selection": {
+            **_valid_selection(),
+            "statements": [
+                {
+                    "statement_index": 1,
+                    "name": "Theorem 1",
+                    "references": [2],
+                    "reference_names": ["Lemma 1"],
+                    "coverage": 0.75,
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 1, "end": 5},
+                "expanded_offsets": {"start": None, "end": 8},
+                "threshold": 0.5,
+                "expanded_statement_indices": [1, 2],
+                "expanded_statement_names": ["Theorem 1"],
+            },
+            "debug_metrics": {"selected_line_count": 2},
+        },
+    }
+
+    parsed = generated_context_metadata_from_persisted("active_selection", metadata)
+
+    assert parsed == {
+        "selection": {
+            "document_id": "doc-1",
+            "document_title": "Paper.pdf",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+                }
+            ],
+            "text": "selected text",
+            "statements": [
+                {
+                    "statement_index": 1,
+                    "name": "Theorem 1",
+                    "references": [2],
+                    "reference_names": ["Lemma 1"],
+                    "coverage": 0.75,
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 1, "end": 5},
+                "expanded_offsets": {"start": None, "end": 8},
+                "threshold": 0.5,
+                "expanded_statement_indices": [1, 2],
+                "expanded_statement_names": ["Theorem 1"],
+            },
+            "debug_metrics": {"selected_line_count": 2},
+        }
+    }
+    assert parsed is not metadata
+    assert parsed is not None
+    assert parsed["selection"] is not metadata["selection"]
+
+
+def test_generated_context_metadata_from_persisted_rejects_boolean_selection_numbers() -> (
+    None
+):
+    assert (
+        generated_context_metadata_from_persisted(
+            "active_selection",
+            {
+                "selection": {
+                    "document_id": "doc-1",
+                    "pages": [{"page_index": True, "rects": []}],
+                    "text": "selected text",
+                }
+            },
+        )
+        is None
+    )
+    assert (
+        generated_context_metadata_from_persisted(
+            "active_selection",
+            {
+                "selection": {
+                    "document_id": "doc-1",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": False, "y0": 0, "x1": 1, "y1": 1}],
+                        }
+                    ],
+                    "text": "selected text",
+                }
+            },
+        )
+        is None
+    )
+    assert (
+        generated_context_metadata_from_persisted(
+            "active_selection",
+            {
+                "selection": {
+                    **_valid_selection(),
+                    "statements": [{"statement_index": True, "name": "Bad"}],
+                }
+            },
+        )
+        is None
+    )
+    assert (
+        generated_context_metadata_from_persisted(
+            "active_selection",
+            {
+                "selection": {
+                    **_valid_selection(),
+                    "selection_expansion": {
+                        "original_offsets": {"start": 0, "end": 1},
+                        "expanded_offsets": {"start": 0, "end": 2},
+                        "threshold": 0.5,
+                        "expanded_statement_indices": [False],
+                    },
+                }
+            },
+        )
+        is None
+    )
 
 
 def test_draft_from_persisted_context_message_ignores_unknown_events() -> None:
@@ -307,6 +600,145 @@ def test_draft_from_persisted_context_message_ignores_unknown_events() -> None:
     )
 
     assert draft_from_persisted_context_message(message) is None
+
+
+def test_draft_from_persisted_context_message_rejects_malformed_reading_position_metadata() -> (
+    None
+):
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>bad</reading_position>",
+        metadata_json={"reading_position": "bad"},
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=uuid4(),
+    )
+
+    assert draft_from_persisted_context_message(message) is None
+
+
+def test_draft_from_persisted_context_message_reconstructs_reading_position() -> None:
+    document_id = str(uuid4())
+    page = {
+        "document_id": document_id,
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": 10,
+        "confidence": "high",
+    }
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>Current visible page: 3</reading_position>",
+        metadata_json={
+            "reading_position": {
+                "current_pdf_name": "Paper.pdf",
+                "document_id": document_id,
+            },
+            "current_pdf_page": page,
+        },
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=uuid4(),
+    )
+
+    draft = draft_from_persisted_context_message(message)
+
+    assert draft is not None
+    assert draft.event == "reading_position"
+    assert draft.metadata_json == {
+        "reading_position": {
+            "current_pdf_name": "Paper.pdf",
+            "document_id": document_id,
+        },
+        "current_pdf_page": page,
+    }
+
+
+def test_draft_from_persisted_context_message_reconstructs_project_document_event() -> (
+    None
+):
+    document_id = str(uuid4())
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<project_document_added>doc</project_document_added>",
+        metadata_json={
+            "project_document_events": [_project_document_event_metadata(document_id)]
+        },
+        is_generated_context=True,
+        context_event="project_document_added",
+        context_human_message_id=uuid4(),
+    )
+
+    draft = draft_from_persisted_context_message(message)
+
+    assert draft is not None
+    assert draft.event == "project_document_added"
+    assert draft.metadata_json == {
+        "project_document_events": [_project_document_event_metadata(document_id)]
+    }
+
+
+def test_draft_from_persisted_context_message_rejects_malformed_project_document_event() -> (
+    None
+):
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<project_document_added>doc</project_document_added>",
+        metadata_json={
+            "project_document_events": [
+                {
+                    "item": {"id": str(uuid4()), "title": "Bad.pdf"},
+                    "snapshot": {"id": str(uuid4()), "title": "Bad.pdf"},
+                }
+            ]
+        },
+        is_generated_context=True,
+        context_event="project_document_added",
+        context_human_message_id=uuid4(),
+    )
+
+    assert draft_from_persisted_context_message(message) is None
+
+
+def test_draft_from_persisted_context_message_filters_mentioned_statement_items() -> (
+    None
+):
+    document_id = str(uuid4())
+    statement = {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "statement_index": 1,
+        "name": "Theorem 1",
+        "reference_names": ["Lemma 1"],
+        "used_by_names": [],
+        "markdown_start_line": 1,
+        "markdown_end_line": 2,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+    }
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<mentioned_statements>Theorem 1</mentioned_statements>",
+        metadata_json={"mentioned_statements": [statement, {"name": "bad"}]},
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=uuid4(),
+    )
+
+    draft = draft_from_persisted_context_message(message)
+
+    assert draft is not None
+    assert draft.metadata_json == {"mentioned_statements": [statement]}
 
 
 def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
@@ -446,6 +878,76 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
     assert record.project_document_snapshot() == events[0].snapshot
 
 
+def test_generated_context_metadata_rejects_partial_project_document_snapshot() -> None:
+    document_id = str(uuid4())
+    event = _project_document_event_metadata(document_id)
+    snapshot = event["snapshot"]
+    assert isinstance(snapshot, dict)
+    snapshot.pop("ocr_blocks_sha256")
+
+    assert (
+        generated_context_metadata_from_persisted(
+            "project_document_added",
+            {"project_document_events": [event]},
+        )
+        is None
+    )
+
+
+def test_generated_context_metadata_rejects_missing_project_document_is_current() -> (
+    None
+):
+    document_id = str(uuid4())
+    event = _project_document_event_metadata(document_id)
+    item = event["item"]
+    assert isinstance(item, dict)
+    item.pop("is_current")
+
+    assert (
+        generated_context_metadata_from_persisted(
+            "project_document_added",
+            {"project_document_events": [event]},
+        )
+        is None
+    )
+
+
+def test_generated_context_metadata_rejects_non_bool_project_document_is_current() -> (
+    None
+):
+    document_id = str(uuid4())
+    event = _project_document_event_metadata(document_id)
+    item = event["item"]
+    assert isinstance(item, dict)
+    item["is_current"] = "false"
+
+    assert (
+        generated_context_metadata_from_persisted(
+            "project_document_added",
+            {"project_document_events": [event]},
+        )
+        is None
+    )
+
+
+def test_generated_context_metadata_rejects_non_string_project_document_digest() -> (
+    None
+):
+    document_id = str(uuid4())
+    event = _project_document_event_metadata(document_id)
+    snapshot = event["snapshot"]
+    assert isinstance(snapshot, dict)
+    snapshot["checksum_sha256"] = False
+
+    assert (
+        generated_context_metadata_from_persisted(
+            "project_document_added",
+            {"project_document_events": [event]},
+        )
+        is None
+    )
+
+
 def test_generated_context_record_ignores_historical_project_document_shapes() -> None:
     document_id = str(uuid4())
     message = ChatMessage(
@@ -483,7 +985,9 @@ def test_generated_context_record_ignores_historical_project_document_shapes() -
     assert record.project_document_snapshots() == ()
 
 
-def test_generated_context_record_filters_malformed_canonical_payloads() -> None:
+def test_generated_context_record_rejects_malformed_canonical_project_document_payloads() -> (
+    None
+):
     document_id = str(uuid4())
     message = ChatMessage(
         id=uuid4(),
@@ -587,7 +1091,4 @@ def test_generated_context_record_filters_malformed_canonical_payloads() -> None
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    events = record.project_document_events()
-    assert len(events) == 1
-    assert events[0].item["id"] == document_id
-    assert events[0].snapshot["checksum_sha256"] is None
+    assert record.project_document_events() == ()

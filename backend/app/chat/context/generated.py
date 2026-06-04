@@ -8,9 +8,14 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
     GeneratedContextMetadata,
     active_selection_context_metadata,
+    generated_context_metadata_from_persisted,
     mentioned_statements_context_metadata,
     project_document_events_context_metadata,
     reading_position_context_metadata,
+)
+from app.chat.context.generated_context_events import (
+    CONTEXT_EVENT_ORDER,
+    ContextEvent,
 )
 from app.chat.context.rendering import (
     render_active_selection_context,
@@ -19,11 +24,7 @@ from app.chat.context.rendering import (
     render_project_documents_changed_context,
     render_reading_position_context as render_page_reading_position_context,
 )
-from app.chat.context.generated_records import (
-    CONTEXT_EVENT_ORDER,
-    ContextEvent,
-    GeneratedContextRecord,
-)
+from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.selection_types import SelectionInput
 from app.statement_index.types import MentionedStatementContext
@@ -125,8 +126,14 @@ def draft_from_persisted_context_message(
     event = record.event
     if event not in CONTEXT_EVENT_ORDER:
         return None
+    metadata = generated_context_metadata_from_persisted(
+        cast(ContextEvent, event),
+        record.payload,
+    )
+    if metadata is None:
+        return None
     return GeneratedContextMessageDraft(
         event=cast(ContextEvent, event),
         content=message.content,
-        metadata_json=cast(GeneratedContextMetadata, record.to_message_metadata()),
+        metadata_json=metadata,
     )

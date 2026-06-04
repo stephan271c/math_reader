@@ -1079,6 +1079,23 @@ def test_generated_context_metadata_canonicalization_migration(
                             "document_id": first_document_id,
                             "pages": [],
                             "text": "selected",
+                            "statements": [
+                                {
+                                    "statement_index": 1,
+                                    "name": "Theorem 1",
+                                    "references": [2],
+                                    "reference_names": ["Lemma 1"],
+                                    "coverage": 0.75,
+                                }
+                            ],
+                            "selection_expansion": {
+                                "original_offsets": {"start": 1, "end": 5},
+                                "expanded_offsets": {"start": None, "end": 8},
+                                "threshold": 0.5,
+                                "expanded_statement_indices": [1, 2],
+                                "expanded_statement_names": ["Theorem 1"],
+                            },
+                            "debug_metrics": {"selected_line_count": 2},
                         },
                     },
                     "turn_id": None,
@@ -1247,6 +1264,23 @@ def test_generated_context_metadata_canonicalization_migration(
             "document_id": first_document_id,
             "pages": [],
             "text": "selected",
+            "statements": [
+                {
+                    "statement_index": 1,
+                    "name": "Theorem 1",
+                    "references": [2],
+                    "reference_names": ["Lemma 1"],
+                    "coverage": 0.75,
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 1, "end": 5},
+                "expanded_offsets": {"start": None, "end": 8},
+                "threshold": 0.5,
+                "expanded_statement_indices": [1, 2],
+                "expanded_statement_names": ["Theorem 1"],
+            },
+            "debug_metrics": {"selected_line_count": 2},
         }
     }
     assert rows[reading_context_id] == {
@@ -1269,7 +1303,12 @@ def test_generated_context_metadata_canonicalization_migration(
         "current_pdf_page": None,
     }
     assert rows[mentioned_context_id] == {"mentioned_statements": []}
-    assert rows[unknown_context_id] == {"note": "kept"}
+    assert rows[unknown_context_id] == {
+        "generated_context": True,
+        "context_event": "unknown",
+        "human_message_id": str(human_id),
+        "note": "kept",
+    }
     assert rows[manual_context_id] == {
         "generated_context": True,
         "context_event": "active_selection",

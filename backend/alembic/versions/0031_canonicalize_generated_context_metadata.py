@@ -24,6 +24,15 @@ _CONTEXT_IDENTITY_KEYS = frozenset(
 _PROJECT_DOCUMENT_EVENTS = frozenset(
     ("project_document_added", "project_document_changed")
 )
+_KNOWN_CONTEXT_EVENTS = frozenset(
+    (
+        "active_selection",
+        "reading_position",
+        "project_document_added",
+        "project_document_changed",
+        "mentioned_statements",
+    )
+)
 _TEXT_SNAPSHOT_KEYS = ("title", "status")
 _DIGEST_SNAPSHOT_KEYS = (
     "checksum_sha256",
@@ -97,7 +106,194 @@ def _coerce_selection(value: object) -> dict[str, Any] | None:
         or not isinstance(value.get("text"), str)
     ):
         return None
-    return dict(value)
+    selection: dict[str, Any] = {
+        "document_id": value["document_id"],
+        "pages": [],
+        "text": value["text"],
+    }
+    for raw_page in value["pages"]:
+        page = _coerce_selection_page(raw_page)
+        if page is None:
+            return None
+        selection["pages"].append(page)
+    for key in ("document_title", "raw_pdf_text"):
+        if key not in value:
+            continue
+        candidate = value.get(key)
+        if candidate is not None and not isinstance(candidate, str):
+            return None
+        selection[key] = candidate
+    if "statements" in value:
+        statements = _coerce_selection_statements(value.get("statements"))
+        if statements is None:
+            return None
+        selection["statements"] = statements
+    if "selection_expansion" in value:
+        expansion = _coerce_selection_expansion(value.get("selection_expansion"))
+        if expansion is None and value.get("selection_expansion") is not None:
+            return None
+        selection["selection_expansion"] = expansion
+    if "debug_metrics" in value:
+        debug_metrics = value.get("debug_metrics")
+        if debug_metrics is not None and not isinstance(debug_metrics, dict):
+            return None
+        selection["debug_metrics"] = (
+            dict(debug_metrics) if isinstance(debug_metrics, dict) else None
+        )
+    return selection
+
+
+def _coerce_selection_page(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    page_index = value.get("page_index")
+    rects = value.get("rects")
+    if not _is_strict_int(page_index) or not isinstance(rects, list):
+        return None
+    clean_rects: list[dict[str, float]] = []
+    for raw_rect in rects:
+        rect = _coerce_selection_rect(raw_rect)
+        if rect is None:
+            return None
+        clean_rects.append(rect)
+    return {"page_index": page_index, "rects": clean_rects}
+
+
+def _coerce_selection_rect(value: object) -> dict[str, float] | None:
+    if not isinstance(value, dict):
+        return None
+    rect: dict[str, float] = {}
+    for key in ("x0", "y0", "x1", "y1"):
+        candidate = _coerce_number(value.get(key))
+        if candidate is None:
+            return None
+        rect[key] = candidate
+    return rect
+
+
+def _coerce_selection_statements(value: object) -> list[dict[str, Any]] | None:
+    if not isinstance(value, list):
+        return None
+    statements: list[dict[str, Any]] = []
+    for raw_statement in value:
+        statement = _coerce_selection_statement(raw_statement)
+        if statement is None:
+            return None
+        statements.append(statement)
+    return statements
+
+
+def _coerce_selection_statement(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    statement_index = value.get("statement_index")
+    name = value.get("name")
+    if not _is_strict_int(statement_index) or not isinstance(name, str):
+        return None
+    statement: dict[str, Any] = {
+        "statement_index": statement_index,
+        "name": name,
+    }
+    for key in ("statement_type", "author_label", "system_number"):
+        if key not in value:
+            continue
+        candidate = value.get(key)
+        if candidate is not None and not isinstance(candidate, str):
+            return None
+        statement[key] = candidate
+    if "labels" in value:
+        labels = value.get("labels")
+        if not isinstance(labels, list) or not all(
+            isinstance(label, dict) for label in labels
+        ):
+            return None
+        statement["labels"] = [dict(label) for label in labels]
+    for key in ("references", "used_by"):
+        if key not in value:
+            continue
+        indices = _coerce_strict_int_list(value.get(key))
+        if indices is None:
+            return None
+        statement[key] = indices
+    for key in ("reference_names", "used_by_names", "matched_parts"):
+        if key not in value:
+            continue
+        strings = _coerce_required_string_list(value.get(key))
+        if strings is None:
+            return None
+        statement[key] = strings
+    if "coverage" in value:
+        coverage = value.get("coverage")
+        if coverage is not None:
+            coverage = _coerce_number(coverage)
+            if coverage is None:
+                return None
+        statement["coverage"] = coverage
+    return statement
+
+
+def _coerce_selection_expansion(value: object) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return None
+    original_offsets = _coerce_selection_offset_range(value.get("original_offsets"))
+    expanded_offsets = _coerce_selection_offset_range(value.get("expanded_offsets"))
+    threshold = _coerce_number(value.get("threshold"))
+    expanded_indices = _coerce_strict_int_list(value.get("expanded_statement_indices"))
+    if (
+        original_offsets is None
+        or expanded_offsets is None
+        or threshold is None
+        or expanded_indices is None
+    ):
+        return None
+    expansion: dict[str, Any] = {
+        "original_offsets": original_offsets,
+        "expanded_offsets": expanded_offsets,
+        "threshold": threshold,
+        "expanded_statement_indices": expanded_indices,
+    }
+    if "expanded_statement_names" in value:
+        names = _coerce_required_string_list(value.get("expanded_statement_names"))
+        if names is None:
+            return None
+        expansion["expanded_statement_names"] = names
+    return expansion
+
+
+def _coerce_selection_offset_range(value: object) -> dict[str, int | None] | None:
+    if not isinstance(value, dict) or "start" not in value or "end" not in value:
+        return None
+    start = value.get("start")
+    end = value.get("end")
+    if (start is not None and not _is_strict_int(start)) or (
+        end is not None and not _is_strict_int(end)
+    ):
+        return None
+    return {"start": start, "end": end}
+
+
+def _coerce_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _coerce_strict_int_list(value: object) -> list[int] | None:
+    if not isinstance(value, list):
+        return None
+    if not all(_is_strict_int(item) for item in value):
+        return None
+    return list(value)
+
+
+def _coerce_required_string_list(value: object) -> list[str] | None:
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(item, str) for item in value):
+        return None
+    return list(value)
 
 
 def _coerce_reading_position(value: object) -> dict[str, str | None]:
@@ -253,31 +449,26 @@ def _coerce_mentioned_statements(value: object) -> list[dict[str, Any]]:
 
 def _canonical_metadata(event: object, metadata: object) -> dict[str, Any]:
     stripped = _strip_identity(metadata)
-    try:
-        if event == "active_selection":
-            selection = _coerce_selection(stripped.get("selection"))
-            return {"selection": selection} if selection is not None else {}
-        if event == "reading_position":
-            return {
-                "reading_position": _coerce_reading_position(
-                    stripped.get("reading_position")
-                ),
-                "current_pdf_page": _coerce_current_pdf_page(
-                    stripped.get("current_pdf_page")
-                ),
-            }
-        if event in _PROJECT_DOCUMENT_EVENTS:
-            return {
-                "project_document_events": _coerce_project_document_events(stripped)
-            }
-        if event == "mentioned_statements":
-            return {
-                "mentioned_statements": _coerce_mentioned_statements(
-                    stripped.get("mentioned_statements")
-                )
-            }
-    except Exception:
-        return stripped
+    if event == "active_selection":
+        selection = _coerce_selection(stripped.get("selection"))
+        return {"selection": selection} if selection is not None else {}
+    if event == "reading_position":
+        return {
+            "reading_position": _coerce_reading_position(
+                stripped.get("reading_position")
+            ),
+            "current_pdf_page": _coerce_current_pdf_page(
+                stripped.get("current_pdf_page")
+            ),
+        }
+    if event in _PROJECT_DOCUMENT_EVENTS:
+        return {"project_document_events": _coerce_project_document_events(stripped)}
+    if event == "mentioned_statements":
+        return {
+            "mentioned_statements": _coerce_mentioned_statements(
+                stripped.get("mentioned_statements")
+            )
+        }
     return stripped
 
 
@@ -294,6 +485,7 @@ def upgrade() -> None:
         ).where(
             messages.c.role == "context",
             messages.c.is_generated_context.is_(True),
+            messages.c.context_event.in_(_KNOWN_CONTEXT_EVENTS),
         )
     )
     for row in rows:

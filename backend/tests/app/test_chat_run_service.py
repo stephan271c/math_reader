@@ -34,7 +34,11 @@ from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
-from app.projects.repository import ProjectDocumentSnapshot, ProjectsRepository
+from app.projects.repository import (
+    ProjectDocumentSnapshot,
+    ProjectsRepository,
+    coerce_project_document_baseline_snapshot_metadata,
+)
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.alignment import (
@@ -73,6 +77,24 @@ class _FakeCheckpointHistory:
     ) -> str | None:
         self.before_turn_calls.append((thread_id, turn_id))
         return self.before_human_checkpoint_id
+
+
+def test_project_document_baseline_snapshot_metadata_preserves_absent_digest_keys() -> (
+    None
+):
+    snapshot = coerce_project_document_baseline_snapshot_metadata(
+        {
+            "id": "doc-1",
+            "title": "Old baseline.pdf",
+            "status": "uploaded",
+        }
+    )
+
+    assert snapshot == {
+        "id": "doc-1",
+        "title": "Old baseline.pdf",
+        "status": "uploaded",
+    }
 
 
 async def _seed_thread(
@@ -2608,6 +2630,16 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
+    expected_selection = {
+        "document_id": selection["document_id"],
+        "text": "selected text",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+    }
 
     _, preserved_thread_id = await _seed_thread(session_factory)
     preserved_human_id, preserved_assistant_id = await _seed_messages(
@@ -2631,7 +2663,7 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
             payload=ChatRerunRequest(),
         )
 
-    assert preserved.context["selection"] == selection
+    assert preserved.context["selection"] == expected_selection
     assert preserved.replacement_plan is not None
     assert len(preserved.replacement_plan.generated_context_drafts) == 1
     assert (
@@ -2670,6 +2702,46 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
     assert len(cleared.agent_input["messages"]) == 2
     assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
     assert isinstance(cleared.agent_input["messages"][1], HumanMessage)
+
+    _, malformed_thread_id = await _seed_thread(session_factory)
+    _malformed_human_id, malformed_assistant_id = await _seed_messages(
+        session_factory,
+        malformed_thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+        metadata_by_index={
+            0: {
+                "selection": {
+                    **selection,
+                    "selection_expansion": {
+                        "original_offsets": {"start": 0, "end": 1},
+                        "expanded_offsets": {"start": 0, "end": 2},
+                        "threshold": 0.5,
+                        "expanded_statement_indices": [False],
+                    },
+                }
+            }
+        },
+    )
+    malformed_history = _FakeCheckpointHistory()
+
+    async with session_factory() as session:
+        malformed = await ChatRunService(
+            session,
+            _service_request(malformed_history),
+        ).prepare_rerun_for_streaming(
+            thread_id=malformed_thread_id,
+            assistant_message_id=malformed_assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert malformed.context["selection"] is None
+    assert malformed.replacement_plan is not None
+    assert malformed.replacement_plan.generated_context_drafts == ()
+    assert isinstance(malformed.agent_input["messages"][0], SystemMessage)
+    assert "<active_selection>" not in malformed.agent_input["messages"][0].content
 
 
 async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
@@ -2919,6 +2991,16 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
+    expected_selection = {
+        "document_id": selection["document_id"],
+        "text": "selected text",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+    }
 
     _, preserved_thread_id = await _seed_thread(session_factory)
     preserved_human_id, preserved_assistant_id = await _seed_messages(
@@ -2942,11 +3024,11 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
             payload=ChatEditRequest(message="new question"),
         )
 
-    assert preserved.context["selection"] == selection
+    assert preserved.context["selection"] == expected_selection
     assert preserved.replacement_plan is not None
     assert preserved.replacement_plan.update_human_message is not None
     assert preserved.replacement_plan.update_human_message.metadata_json == {
-        "selection": selection
+        "selection": expected_selection
     }
     assert len(preserved.replacement_plan.generated_context_drafts) == 1
     assert (
@@ -3000,3 +3082,45 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert cleared_messages[0].metadata_json == {"selection": selection}
     assert cleared_messages[0].content == "old question"
     assert cleared_messages[1].content == "old answer"
+
+    _, malformed_thread_id = await _seed_thread(session_factory)
+    malformed_human_id, _malformed_assistant_id = await _seed_messages(
+        session_factory,
+        malformed_thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={
+            0: {
+                "selection": {
+                    **selection,
+                    "selection_expansion": {
+                        "original_offsets": {"start": 0, "end": 1},
+                        "expanded_offsets": {"start": 0, "end": 2},
+                        "threshold": 0.5,
+                        "expanded_statement_indices": [False],
+                    },
+                }
+            }
+        },
+    )
+    malformed_history = _FakeCheckpointHistory()
+
+    async with session_factory() as session:
+        malformed = await ChatRunService(
+            session,
+            _service_request(malformed_history),
+        ).prepare_edit_for_streaming(
+            thread_id=malformed_thread_id,
+            human_message_id=malformed_human_id,
+            payload=ChatEditRequest(message="new question"),
+        )
+
+    assert malformed.context["selection"] is None
+    assert malformed.replacement_plan is not None
+    assert malformed.replacement_plan.update_human_message is not None
+    assert malformed.replacement_plan.update_human_message.metadata_json is None
+    assert malformed.replacement_plan.generated_context_drafts == ()
+    assert isinstance(malformed.agent_input["messages"][0], SystemMessage)
+    assert "<active_selection>" not in malformed.agent_input["messages"][0].content

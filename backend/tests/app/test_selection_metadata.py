@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+from app.chat.context.selection_types import selection_input_from_metadata
+
+
+def test_selection_input_from_metadata_parses_minimal_selection_fresh() -> None:
+    metadata = {
+        "document_id": "doc-1",
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": []}],
+        "unexpected": "dropped",
+    }
+
+    parsed = selection_input_from_metadata(metadata)
+
+    assert parsed == {
+        "document_id": "doc-1",
+        "pages": [{"page_index": 0, "rects": []}],
+        "text": "selected text",
+    }
+    assert parsed is not metadata
+    assert parsed is not None
+    assert parsed["pages"] is not metadata["pages"]
+    assert parsed["pages"][0] is not metadata["pages"][0]
+
+
+def test_selection_input_from_metadata_parses_full_selection() -> None:
+    metadata = {
+        "document_id": "doc-1",
+        "document_title": "Paper.pdf",
+        "raw_pdf_text": None,
+        "text": "selected text",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2.5, "x1": 3, "y1": 4}],
+            }
+        ],
+        "statements": [
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "statement_type": "theorem",
+                "author_label": None,
+                "system_number": "1",
+                "labels": [{"kind": "number", "value": "1"}],
+                "references": [2],
+                "used_by": [3],
+                "reference_names": ["Lemma 1"],
+                "used_by_names": ["Corollary 1"],
+                "matched_parts": ["Theorem"],
+                "coverage": 0.75,
+            }
+        ],
+        "selection_expansion": {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": None, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1, 2],
+            "expanded_statement_names": ["Theorem 1"],
+        },
+    }
+
+    assert selection_input_from_metadata(metadata) == {
+        "document_id": "doc-1",
+        "document_title": "Paper.pdf",
+        "raw_pdf_text": None,
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+        "text": "selected text",
+        "statements": [
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "statement_type": "theorem",
+                "author_label": None,
+                "system_number": "1",
+                "labels": [{"kind": "number", "value": "1"}],
+                "references": [2],
+                "used_by": [3],
+                "reference_names": ["Lemma 1"],
+                "used_by_names": ["Corollary 1"],
+                "matched_parts": ["Theorem"],
+                "coverage": 0.75,
+            }
+        ],
+        "selection_expansion": {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": None, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1, 2],
+            "expanded_statement_names": ["Theorem 1"],
+        },
+    }
+
+
+def test_selection_input_from_metadata_rejects_missing_required_fields() -> None:
+    assert selection_input_from_metadata({"text": "selected", "pages": []}) is None
+    assert selection_input_from_metadata({"document_id": "doc-1", "pages": []}) is None
+    assert (
+        selection_input_from_metadata({"document_id": "doc-1", "text": "selected"})
+        is None
+    )
+
+
+def test_selection_input_from_metadata_rejects_invalid_pages_and_rects() -> None:
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [{"page_index": True, "rects": []}],
+            }
+        )
+        is None
+    )
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": "1", "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+            }
+        )
+        is None
+    )
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [
+                    {
+                        "page_index": 0,
+                        "rects": [{"x0": False, "y0": 0, "x1": 1, "y1": 1}],
+                    }
+                ],
+            }
+        )
+        is None
+    )
+
+
+def test_selection_input_from_metadata_rejects_malformed_statements() -> None:
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [],
+                "statements": [{"statement_index": 1, "name": 2}],
+            }
+        )
+        is None
+    )
+
+
+def test_selection_input_from_metadata_rejects_malformed_expansion() -> None:
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [],
+                "selection_expansion": {
+                    "original_offsets": {"start": 0, "end": 1},
+                    "expanded_offsets": {"start": 0, "end": 2},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [False],
+                },
+            }
+        )
+        is None
+    )
+
+
+def test_selection_input_from_metadata_ignores_invalid_debug_metrics() -> None:
+    assert selection_input_from_metadata(
+        {
+            "document_id": "doc-1",
+            "text": "selected",
+            "pages": [],
+            "debug_metrics": "invalid",
+        }
+    ) == {
+        "document_id": "doc-1",
+        "pages": [],
+        "text": "selected",
+    }

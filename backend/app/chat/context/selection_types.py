@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, NotRequired, TypedDict
+from collections.abc import Mapping
+from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
-from app.selection_debug_metrics import SelectionDebugMetrics
+from app.selection_debug_metrics import (
+    SelectionDebugMetrics,
+    sanitize_selection_debug_metrics,
+)
 
 
 class RectInput(TypedDict):
@@ -45,6 +49,10 @@ class SelectionExpansionInput(TypedDict):
     expanded_statement_names: NotRequired[list[str]]
 
 
+# SelectionInput is the app-owned persisted chat subset of
+# documents.schemas.ResolvedSelectionResponse. Persisted metadata enters the app
+# as untrusted JSON, so selection_input_from_metadata is the single boundary that
+# validates and normalizes this subset before rendering, rerun, edit, or replay.
 class SelectionInput(TypedDict):
     document_id: str
     document_title: NotRequired[str | None]
@@ -54,3 +62,232 @@ class SelectionInput(TypedDict):
     statements: NotRequired[list[SelectionStatementInput]]
     selection_expansion: NotRequired[SelectionExpansionInput | None]
     debug_metrics: NotRequired[SelectionDebugMetrics | None]
+
+
+def selection_input_from_metadata(value: object) -> SelectionInput | None:
+    if not isinstance(value, Mapping):
+        return None
+
+    document_id = value.get("document_id")
+    text = value.get("text")
+    pages = value.get("pages")
+    if not isinstance(document_id, str):
+        return None
+    if not isinstance(text, str):
+        return None
+    # Historical metadata may contain an empty pages list. Keep accepting that
+    # shape, but validate every page when pages are present.
+    if not isinstance(pages, list):
+        return None
+
+    clean: dict[str, Any] = {
+        "document_id": document_id,
+        "pages": [],
+        "text": text,
+    }
+    for raw_page in pages:
+        page = _selection_page_from_metadata(raw_page)
+        if page is None:
+            return None
+        clean["pages"].append(page)
+
+    for key in ("document_title", "raw_pdf_text"):
+        if key not in value:
+            continue
+        optional_text = value.get(key)
+        if optional_text is not None and not isinstance(optional_text, str):
+            return None
+        clean[key] = optional_text
+
+    if "statements" in value:
+        statements = _selection_statements_from_metadata(value.get("statements"))
+        if statements is None:
+            return None
+        clean["statements"] = statements
+
+    if "selection_expansion" in value:
+        expansion = _selection_expansion_from_metadata(value.get("selection_expansion"))
+        if expansion is None and value.get("selection_expansion") is not None:
+            return None
+        clean["selection_expansion"] = expansion
+
+    if "debug_metrics" in value:
+        debug_metrics = value.get("debug_metrics")
+        if debug_metrics is None:
+            clean["debug_metrics"] = None
+        else:
+            sanitized_metrics = sanitize_selection_debug_metrics(debug_metrics)
+            if sanitized_metrics is not None:
+                clean["debug_metrics"] = sanitized_metrics
+
+    return cast(SelectionInput, clean)
+
+
+def _selection_page_from_metadata(value: object) -> SelectionPageInput | None:
+    if not isinstance(value, Mapping):
+        return None
+    page_index = value.get("page_index")
+    rects = value.get("rects")
+    if not _is_strict_int(page_index) or not isinstance(rects, list):
+        return None
+    clean_rects: list[RectInput] = []
+    for raw_rect in rects:
+        rect = _rect_from_metadata(raw_rect)
+        if rect is None:
+            return None
+        clean_rects.append(rect)
+    return {"page_index": page_index, "rects": clean_rects}
+
+
+def _rect_from_metadata(value: object) -> RectInput | None:
+    if not isinstance(value, Mapping):
+        return None
+    rect: dict[str, float] = {}
+    for key in ("x0", "y0", "x1", "y1"):
+        number = _number_from_metadata(value.get(key))
+        if number is None:
+            return None
+        rect[key] = number
+    return cast(RectInput, rect)
+
+
+def _selection_statements_from_metadata(
+    value: object,
+) -> list[SelectionStatementInput] | None:
+    if not isinstance(value, list):
+        return None
+    statements: list[SelectionStatementInput] = []
+    for raw_statement in value:
+        statement = _selection_statement_from_metadata(raw_statement)
+        if statement is None:
+            return None
+        statements.append(statement)
+    return statements
+
+
+def _selection_statement_from_metadata(
+    value: object,
+) -> SelectionStatementInput | None:
+    if not isinstance(value, Mapping):
+        return None
+    statement_index = value.get("statement_index")
+    name = value.get("name")
+    if not _is_strict_int(statement_index) or not isinstance(name, str):
+        return None
+    statement: dict[str, Any] = {
+        "statement_index": statement_index,
+        "name": name,
+    }
+    for key in ("statement_type", "author_label", "system_number"):
+        if key in value:
+            candidate = value.get(key)
+            if candidate is not None and not isinstance(candidate, str):
+                return None
+            statement[key] = candidate
+    if "labels" in value:
+        labels = value.get("labels")
+        if not isinstance(labels, list) or not all(
+            isinstance(label, Mapping) for label in labels
+        ):
+            return None
+        statement["labels"] = [dict(label) for label in labels]
+    for key in ("references", "used_by"):
+        if key in value:
+            indices = _strict_int_list_from_metadata(value.get(key))
+            if indices is None:
+                return None
+            statement[key] = indices
+    for key in ("reference_names", "used_by_names", "matched_parts"):
+        if key in value:
+            strings = _required_string_list_from_metadata(value.get(key))
+            if strings is None:
+                return None
+            statement[key] = strings
+    if "coverage" in value:
+        coverage = value.get("coverage")
+        if coverage is not None:
+            coverage = _number_from_metadata(coverage)
+            if coverage is None:
+                return None
+        statement["coverage"] = coverage
+    return cast(SelectionStatementInput, statement)
+
+
+def _selection_expansion_from_metadata(
+    value: object,
+) -> SelectionExpansionInput | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        return None
+    original_offsets = _selection_offset_range_from_metadata(
+        value.get("original_offsets")
+    )
+    expanded_offsets = _selection_offset_range_from_metadata(
+        value.get("expanded_offsets")
+    )
+    threshold = _number_from_metadata(value.get("threshold"))
+    expanded_indices = _strict_int_list_from_metadata(
+        value.get("expanded_statement_indices")
+    )
+    if (
+        original_offsets is None
+        or expanded_offsets is None
+        or threshold is None
+        or expanded_indices is None
+    ):
+        return None
+    expansion: dict[str, Any] = {
+        "original_offsets": original_offsets,
+        "expanded_offsets": expanded_offsets,
+        "threshold": threshold,
+        "expanded_statement_indices": expanded_indices,
+    }
+    if "expanded_statement_names" in value:
+        names = _required_string_list_from_metadata(
+            value.get("expanded_statement_names")
+        )
+        if names is None:
+            return None
+        expansion["expanded_statement_names"] = names
+    return cast(SelectionExpansionInput, expansion)
+
+
+def _selection_offset_range_from_metadata(
+    value: object,
+) -> SelectionOffsetRange | None:
+    if not isinstance(value, Mapping) or "start" not in value or "end" not in value:
+        return None
+    start = value.get("start")
+    end = value.get("end")
+    if (start is not None and not _is_strict_int(start)) or (
+        end is not None and not _is_strict_int(end)
+    ):
+        return None
+    return {"start": start, "end": end}
+
+
+def _number_from_metadata(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _strict_int_list_from_metadata(value: object) -> list[int] | None:
+    if not isinstance(value, list):
+        return None
+    if not all(_is_strict_int(item) for item in value):
+        return None
+    return list(value)
+
+
+def _required_string_list_from_metadata(value: object) -> list[str] | None:
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(item, str) for item in value):
+        return None
+    return list(value)
+
+
+def _is_strict_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
