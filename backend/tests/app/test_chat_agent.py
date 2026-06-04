@@ -44,6 +44,7 @@ from app.chat.context.rendering import (
 from app.chat.context.persisted_generated import (
     persisted_chat_messages_to_langchain_messages,
 )
+from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.types import PdfChatContext
 from app.chat.context.model_document_status import model_document_status
@@ -356,14 +357,14 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
         selection=None,
         current_pdf=CurrentPdfContext(),
         project_documents_added=tuple(
-            {
-                "item": {
+            ProjectDocumentContextEvent(
+                item={
                     "id": document_id,
                     "title": f"Added {index}.pdf",
                     "status": "uploaded",
                     "is_current": False,
                 },
-                "snapshot": {
+                snapshot={
                     "id": document_id,
                     "title": f"Added {index}.pdf",
                     "status": "uploaded",
@@ -372,18 +373,18 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     "ocr_markdown_sha256": None,
                     "ocr_blocks_sha256": None,
                 },
-            }
+            )
             for index, document_id in enumerate(added_ids, start=1)
         ),
         project_documents_changed=tuple(
-            {
-                "item": {
+            ProjectDocumentContextEvent(
+                item={
                     "id": document_id,
                     "title": f"Changed {index}.pdf",
                     "status": "uploaded",
                     "is_current": False,
                 },
-                "snapshot": {
+                snapshot={
                     "id": document_id,
                     "title": f"Changed {index}.pdf",
                     "status": "uploaded",
@@ -392,7 +393,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     "ocr_markdown_sha256": "ocr",
                     "ocr_blocks_sha256": None,
                 },
-            }
+            )
             for index, document_id in enumerate(changed_ids, start=1)
         ),
     )
@@ -406,11 +407,12 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
     assert drafts[1].content.count("<project_document_changed>") == 1
     assert all(document_id in drafts[1].content for document_id in changed_ids)
     assert [
-        item["id"] for item in drafts[0].metadata_json["project_documents"]
+        event["item"]["id"]
+        for event in drafts[0].metadata_json["project_document_events"]
     ] == added_ids
     assert [
-        snapshot["id"]
-        for snapshot in drafts[1].metadata_json["project_document_snapshots"]
+        event["snapshot"]["id"]
+        for event in drafts[1].metadata_json["project_document_events"]
     ] == changed_ids
 
 

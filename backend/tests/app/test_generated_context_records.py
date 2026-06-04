@@ -3,7 +3,18 @@ from __future__ import annotations
 from uuid import uuid4
 
 from app.chat.enums import ChatMessageRole
-from app.chat.context.generated import draft_from_persisted_context_message
+from app.chat.context.generated import (
+    build_turn_generated_context,
+    draft_from_persisted_context_message,
+)
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated_metadata import (
+    active_selection_context_metadata,
+    coerce_current_pdf_page_context,
+    mentioned_statements_context_metadata,
+    project_document_events_context_metadata,
+    reading_position_context_metadata,
+)
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
     context_event,
@@ -13,7 +24,129 @@ from app.chat.context.generated_records import (
     generated_context_record_sort_key,
     is_generated_context_message,
 )
+from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.models import ChatMessage
+
+
+def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
+    document_id = str(uuid4())
+    selection = {
+        "document_id": document_id,
+        "pages": [{"page_index": 0, "rects": []}],
+        "text": "selected text",
+    }
+    page = {
+        "document_id": document_id,
+        "page_index": 1,
+        "page_number": 2,
+        "confidence": "high",
+    }
+    event = ProjectDocumentContextEvent(
+        item={
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "is_current": False,
+        },
+        snapshot={
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "checksum_sha256": None,
+            "source_pdf_sha256": None,
+            "ocr_markdown_sha256": "ocr",
+            "ocr_blocks_sha256": None,
+        },
+    )
+    statement = {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "statement_index": 1,
+        "name": "Theorem 1",
+        "reference_names": [],
+        "used_by_names": [],
+        "markdown_start_line": 1,
+        "markdown_end_line": 2,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+    }
+
+    assert active_selection_context_metadata(selection) == {"selection": selection}
+    assert reading_position_context_metadata(
+        current_pdf_name="Paper.pdf",
+        document_id=document_id,
+        page=page,
+    ) == {
+        "reading_position": {
+            "current_pdf_name": "Paper.pdf",
+            "document_id": document_id,
+        },
+        "current_pdf_page": page,
+    }
+    assert project_document_events_context_metadata([event]) == {
+        "project_document_events": [event.to_metadata()]
+    }
+    assert mentioned_statements_context_metadata([statement]) == {
+        "mentioned_statements": [statement]
+    }
+
+
+def test_build_turn_generated_context_writes_project_document_events() -> None:
+    document_id = str(uuid4())
+    event = ProjectDocumentContextEvent(
+        item={
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "is_current": False,
+        },
+        snapshot={
+            "id": document_id,
+            "title": "Paper.pdf",
+            "status": "uploaded",
+            "checksum_sha256": None,
+            "source_pdf_sha256": None,
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+        },
+    )
+
+    drafts = build_turn_generated_context(
+        selection=None,
+        current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
+        project_documents_added=[event],
+    )
+
+    assert len(drafts) == 1
+    assert drafts[0].metadata_json == {"project_document_events": [event.to_metadata()]}
+
+
+def test_current_pdf_page_coercion_rejects_boolean_integers() -> None:
+    assert (
+        coerce_current_pdf_page_context(
+            {
+                "document_id": "doc-1",
+                "page_index": True,
+                "page_number": 2,
+            }
+        )
+        is None
+    )
+
+    assert coerce_current_pdf_page_context(
+        {
+            "document_id": "doc-1",
+            "page_index": 1,
+            "page_number": 2,
+            "markdown_start_line": False,
+            "markdown_end_line": 12,
+        }
+    ) == {
+        "document_id": "doc-1",
+        "page_index": 1,
+        "page_number": 2,
+        "markdown_end_line": 12,
+    }
 
 
 def test_generated_context_record_ignores_metadata_only_identity() -> None:
@@ -214,20 +347,25 @@ def test_generated_context_record_reads_project_document_event() -> None:
         role=ChatMessageRole.context,
         content="<project_document_changed>doc</project_document_changed>",
         metadata_json={
-            "project_document": {
-                "id": document_id,
-                "title": "Paper.pdf",
-                "status": "uploaded",
-            },
-            "project_document_snapshot": {
-                "id": document_id,
-                "title": "Paper.pdf",
-                "status": "uploaded",
-                "checksum_sha256": None,
-                "source_pdf_sha256": None,
-                "ocr_markdown_sha256": "ocr",
-                "ocr_blocks_sha256": "blocks",
-            },
+            "project_document_events": [
+                {
+                    "item": {
+                        "id": document_id,
+                        "title": "Paper.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": document_id,
+                        "title": "Paper.pdf",
+                        "status": "uploaded",
+                        "checksum_sha256": None,
+                        "source_pdf_sha256": None,
+                        "ocr_markdown_sha256": "ocr",
+                        "ocr_blocks_sha256": "blocks",
+                    },
+                }
+            ],
         },
         is_generated_context=True,
         context_event="project_document_changed",
@@ -239,10 +377,10 @@ def test_generated_context_record_reads_project_document_event() -> None:
     assert record is not None
     event = record.project_document_event()
     assert event is not None
-    assert event["item"]["id"] == document_id
-    assert event["item"]["status"] == "ocr_markdown_no_rag_chunks"
-    assert event["snapshot"]["ocr_markdown_sha256"] == "ocr"
-    assert "has_ocr" not in event["snapshot"]
+    assert event.item["id"] == document_id
+    assert event.item["status"] == "ocr_markdown_no_rag_chunks"
+    assert event.snapshot["ocr_markdown_sha256"] == "ocr"
+    assert "has_ocr" not in event.snapshot
 
 
 def test_generated_context_record_reads_aggregated_project_document_events() -> None:
@@ -254,36 +392,40 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
         role=ChatMessageRole.context,
         content="<project_document_added>docs</project_document_added>",
         metadata_json={
-            "project_documents": [
+            "project_document_events": [
                 {
-                    "id": document_ids[0],
-                    "title": "First.pdf",
-                    "status": "uploaded",
+                    "item": {
+                        "id": document_ids[0],
+                        "title": "First.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": document_ids[0],
+                        "title": "First.pdf",
+                        "status": "uploaded",
+                        "checksum_sha256": None,
+                        "source_pdf_sha256": None,
+                        "ocr_markdown_sha256": None,
+                        "ocr_blocks_sha256": None,
+                    },
                 },
                 {
-                    "id": document_ids[1],
-                    "title": "Second.pdf",
-                    "status": "uploaded",
-                },
-            ],
-            "project_document_snapshots": [
-                {
-                    "id": document_ids[0],
-                    "title": "First.pdf",
-                    "status": "uploaded",
-                    "checksum_sha256": None,
-                    "source_pdf_sha256": None,
-                    "ocr_markdown_sha256": None,
-                    "ocr_blocks_sha256": None,
-                },
-                {
-                    "id": document_ids[1],
-                    "title": "Second.pdf",
-                    "status": "uploaded",
-                    "checksum_sha256": None,
-                    "source_pdf_sha256": None,
-                    "ocr_markdown_sha256": "ocr",
-                    "ocr_blocks_sha256": None,
+                    "item": {
+                        "id": document_ids[1],
+                        "title": "Second.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": document_ids[1],
+                        "title": "Second.pdf",
+                        "status": "uploaded",
+                        "checksum_sha256": None,
+                        "source_pdf_sha256": None,
+                        "ocr_markdown_sha256": "ocr",
+                        "ocr_blocks_sha256": None,
+                    },
                 },
             ],
         },
@@ -296,9 +438,156 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
 
     assert record is not None
     events = record.project_document_events()
-    assert [event["item"]["id"] for event in events] == document_ids
+    assert [event.item["id"] for event in events] == document_ids
     assert [
         snapshot["id"] for snapshot in record.project_document_snapshots()
     ] == document_ids
     assert record.project_document_event() == events[0]
-    assert record.project_document_snapshot() == events[0]["snapshot"]
+    assert record.project_document_snapshot() == events[0].snapshot
+
+
+def test_generated_context_record_ignores_historical_project_document_shapes() -> None:
+    document_id = str(uuid4())
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<project_document_added>doc</project_document_added>",
+        metadata_json={
+            "project_document": {"id": document_id, "title": "Paper.pdf"},
+            "project_document_snapshot": {
+                "id": document_id,
+                "title": "Paper.pdf",
+                "status": "uploaded",
+            },
+            "project_documents": [
+                {"id": document_id, "title": "Paper.pdf"},
+            ],
+            "project_document_snapshots": [
+                {
+                    "id": document_id,
+                    "title": "Paper.pdf",
+                    "status": "uploaded",
+                },
+            ],
+        },
+        is_generated_context=True,
+        context_event="project_document_added",
+        context_human_message_id=uuid4(),
+    )
+
+    record = GeneratedContextRecord.from_message(message)
+
+    assert record is not None
+    assert record.project_document_events() == ()
+    assert record.project_document_snapshots() == ()
+
+
+def test_generated_context_record_filters_malformed_canonical_payloads() -> None:
+    document_id = str(uuid4())
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<project_document_added>doc</project_document_added>",
+        metadata_json={
+            "project_document_events": [
+                {
+                    "item": {
+                        "id": document_id,
+                        "title": "Paper.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": document_id,
+                        "title": "Paper.pdf",
+                        "status": "uploaded",
+                    },
+                },
+                {
+                    "item": {"id": str(uuid4()), "status": "uploaded"},
+                    "snapshot": {
+                        "id": str(uuid4()),
+                        "title": "Missing item fields.pdf",
+                        "status": "uploaded",
+                    },
+                },
+                {
+                    "item": {
+                        "id": str(uuid4()),
+                        "title": "Missing item status.pdf",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": str(uuid4()),
+                        "title": "Missing item status.pdf",
+                        "status": "uploaded",
+                    },
+                },
+                {
+                    "item": {
+                        "id": str(uuid4()),
+                        "title": "Bad item status.pdf",
+                        "status": False,
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": str(uuid4()),
+                        "title": "Bad item status.pdf",
+                        "status": "uploaded",
+                    },
+                },
+                {
+                    "item": {
+                        "id": str(uuid4()),
+                        "title": "Missing snapshot title.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": str(uuid4()),
+                        "status": "uploaded",
+                    },
+                },
+                {
+                    "item": {
+                        "id": str(uuid4()),
+                        "title": "Missing snapshot status.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": str(uuid4()),
+                        "title": "Missing snapshot status.pdf",
+                    },
+                },
+                {
+                    "item": {
+                        "id": str(uuid4()),
+                        "title": "Bad digest.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    "snapshot": {
+                        "id": str(uuid4()),
+                        "title": "Bad digest.pdf",
+                        "status": "uploaded",
+                        "checksum_sha256": False,
+                    },
+                },
+                {"item": {"id": str(uuid4())}, "snapshot": "bad"},
+            ]
+        },
+        is_generated_context=True,
+        context_event="project_document_added",
+        context_human_message_id=uuid4(),
+    )
+
+    record = GeneratedContextRecord.from_message(message)
+
+    assert record is not None
+    events = record.project_document_events()
+    assert len(events) == 1
+    assert events[0].item["id"] == document_id
+    assert events[0].snapshot["checksum_sha256"] is None

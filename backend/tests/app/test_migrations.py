@@ -842,6 +842,440 @@ def test_generated_context_metadata_migration_backfills_human_message_fk(
     assert orphan_context.context_human_message_id is None
 
 
+def test_generated_context_metadata_canonicalization_migration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "canonical-chat-context.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0030_add_statement_extraction_parts")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    project_id = uuid4()
+    thread_id = uuid4()
+    human_id = uuid4()
+    aggregate_context_id = uuid4()
+    single_context_id = uuid4()
+    malformed_project_context_id = uuid4()
+    active_context_id = uuid4()
+    reading_context_id = uuid4()
+    reading_bool_page_context_id = uuid4()
+    mentioned_context_id = uuid4()
+    unknown_context_id = uuid4()
+    manual_context_id = uuid4()
+    first_document_id = str(uuid4())
+    second_document_id = str(uuid4())
+    projects = sa.table(
+        "projects",
+        sa.column("id", sa.Uuid()),
+        sa.column("name", sa.String()),
+    )
+    threads = sa.table(
+        "chat_threads",
+        sa.column("id", sa.Uuid()),
+        sa.column("project_id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("metadata_json", sa.JSON()),
+    )
+    messages = sa.table(
+        "chat_messages",
+        sa.column("id", sa.Uuid()),
+        sa.column("thread_id", sa.Uuid()),
+        sa.column("role", sa.String()),
+        sa.column("content", sa.Text()),
+        sa.column("metadata_json", sa.JSON()),
+        sa.column("turn_id", sa.Uuid()),
+        sa.column("is_generated_context", sa.Boolean()),
+        sa.column("context_event", sa.String()),
+        sa.column("context_human_message_id", sa.Uuid()),
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            projects.insert().values(id=project_id, name="Canonical project")
+        )
+        connection.execute(
+            threads.insert().values(
+                id=thread_id,
+                project_id=project_id,
+                title="Canonical thread",
+                metadata_json={},
+            )
+        )
+        connection.execute(
+            messages.insert(),
+            [
+                {
+                    "id": human_id,
+                    "thread_id": thread_id,
+                    "role": "human",
+                    "content": "Human message",
+                    "metadata_json": {},
+                    "turn_id": None,
+                    "is_generated_context": False,
+                    "context_event": None,
+                    "context_human_message_id": None,
+                },
+                {
+                    "id": aggregate_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Aggregate project documents",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "project_document_added",
+                        "human_message_id": str(human_id),
+                        "project_documents": [
+                            {
+                                "id": first_document_id,
+                                "title": "First.pdf",
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": second_document_id,
+                                "title": "Second.pdf",
+                                "status": "uploaded",
+                                "is_current": False,
+                            },
+                        ],
+                        "project_document_snapshots": [
+                            {
+                                "id": first_document_id,
+                                "title": "First.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": None,
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": None,
+                                "ocr_blocks_sha256": None,
+                            },
+                            {
+                                "id": second_document_id,
+                                "title": "Second.pdf",
+                                "status": "ocr_ready",
+                                "checksum_sha256": None,
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": "ocr",
+                                "ocr_blocks_sha256": None,
+                            },
+                        ],
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "project_document_added",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": single_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Single project document",
+                    "metadata_json": {
+                        "project_document": {
+                            "id": first_document_id,
+                            "title": "First.pdf",
+                            "status": "indexed",
+                        },
+                        "project_document_snapshot": {
+                            "id": first_document_id,
+                            "title": "First.pdf",
+                            "status": "indexed",
+                            "checksum_sha256": "checksum",
+                            "source_pdf_sha256": None,
+                            "ocr_markdown_sha256": "ocr",
+                            "ocr_blocks_sha256": "blocks",
+                        },
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "project_document_changed",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": malformed_project_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Malformed project documents",
+                    "metadata_json": {
+                        "project_documents": [
+                            {
+                                "id": str(uuid4()),
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Missing status.pdf",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Bad status.pdf",
+                                "status": False,
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Missing snapshot title.pdf",
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Missing snapshot status.pdf",
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Bad digest.pdf",
+                                "status": "uploaded",
+                            },
+                        ],
+                        "project_document_snapshots": [
+                            {
+                                "id": str(uuid4()),
+                                "title": "Missing item title.pdf",
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Missing item status.pdf",
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Bad item status.pdf",
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "status": "uploaded",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Missing snapshot status.pdf",
+                            },
+                            {
+                                "id": str(uuid4()),
+                                "title": "Bad digest.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": False,
+                            },
+                        ],
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "project_document_added",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": active_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Selection",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "active_selection",
+                        "human_message_id": str(human_id),
+                        "ignored": "removed",
+                        "selection": {
+                            "document_id": first_document_id,
+                            "pages": [],
+                            "text": "selected",
+                        },
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "active_selection",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": reading_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Reading position",
+                    "metadata_json": {
+                        "reading_position": {
+                            "current_pdf_name": 7,
+                            "document_id": first_document_id,
+                        },
+                        "current_pdf_page": {
+                            "document_id": first_document_id,
+                            "page_index": 1,
+                            "page_number": 2,
+                            "markdown_start_line": False,
+                            "mapping_method": "ocr",
+                        },
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "reading_position",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": reading_bool_page_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Reading position bool page",
+                    "metadata_json": {
+                        "reading_position": {
+                            "current_pdf_name": "Bool.pdf",
+                            "document_id": first_document_id,
+                        },
+                        "current_pdf_page": {
+                            "document_id": first_document_id,
+                            "page_index": True,
+                            "page_number": 2,
+                        },
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "reading_position",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": mentioned_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Mentioned statements",
+                    "metadata_json": {"mentioned_statements": "bad"},
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "mentioned_statements",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": unknown_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Unknown generated context",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "unknown",
+                        "human_message_id": str(human_id),
+                        "note": "kept",
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "unknown",
+                    "context_human_message_id": human_id,
+                },
+                {
+                    "id": manual_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Manual context",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "active_selection",
+                    },
+                    "turn_id": None,
+                    "is_generated_context": False,
+                    "context_event": None,
+                    "context_human_message_id": None,
+                },
+            ],
+        )
+
+    command.upgrade(config, "head")
+
+    migrated_messages = sa.table(
+        "chat_messages",
+        sa.column("id", sa.Uuid()),
+        sa.column("metadata_json", sa.JSON()),
+    )
+    with engine.connect() as connection:
+        rows = {
+            row.id: row.metadata_json
+            for row in connection.execute(
+                select(migrated_messages).where(
+                    migrated_messages.c.id.in_(
+                        [
+                            aggregate_context_id,
+                            single_context_id,
+                            malformed_project_context_id,
+                            active_context_id,
+                            reading_context_id,
+                            reading_bool_page_context_id,
+                            mentioned_context_id,
+                            unknown_context_id,
+                            manual_context_id,
+                        ]
+                    )
+                )
+            )
+        }
+
+    aggregate_events = rows[aggregate_context_id]["project_document_events"]
+    assert [event["item"]["id"] for event in aggregate_events] == [
+        first_document_id,
+        second_document_id,
+    ]
+    assert aggregate_events[0]["item"]["status"] == "no_ocr_markdown"
+    assert aggregate_events[0]["item"]["is_current"] is False
+    assert aggregate_events[1]["item"]["status"] == "ocr_markdown_no_rag_chunks"
+    assert aggregate_events[1]["item"]["is_current"] is False
+    assert "project_documents" not in rows[aggregate_context_id]
+    assert "project_document_snapshots" not in rows[aggregate_context_id]
+    assert {
+        "generated_context",
+        "context_event",
+        "human_message_id",
+    }.isdisjoint(rows[aggregate_context_id])
+
+    assert rows[single_context_id] == {
+        "project_document_events": [
+            {
+                "item": {
+                    "id": first_document_id,
+                    "title": "First.pdf",
+                    "status": "fully_indexed",
+                    "is_current": False,
+                },
+                "snapshot": {
+                    "id": first_document_id,
+                    "title": "First.pdf",
+                    "status": "indexed",
+                    "checksum_sha256": "checksum",
+                    "source_pdf_sha256": None,
+                    "ocr_markdown_sha256": "ocr",
+                    "ocr_blocks_sha256": "blocks",
+                },
+            }
+        ]
+    }
+    assert rows[malformed_project_context_id] == {"project_document_events": []}
+    assert rows[active_context_id] == {
+        "selection": {
+            "document_id": first_document_id,
+            "pages": [],
+            "text": "selected",
+        }
+    }
+    assert rows[reading_context_id] == {
+        "reading_position": {
+            "current_pdf_name": None,
+            "document_id": first_document_id,
+        },
+        "current_pdf_page": {
+            "document_id": first_document_id,
+            "page_index": 1,
+            "page_number": 2,
+            "mapping_method": "ocr",
+        },
+    }
+    assert rows[reading_bool_page_context_id] == {
+        "reading_position": {
+            "current_pdf_name": "Bool.pdf",
+            "document_id": first_document_id,
+        },
+        "current_pdf_page": None,
+    }
+    assert rows[mentioned_context_id] == {"mentioned_statements": []}
+    assert rows[unknown_context_id] == {"note": "kept"}
+    assert rows[manual_context_id] == {
+        "generated_context": True,
+        "context_event": "active_selection",
+    }
+
+
 def test_artifact_source_hash_migration_clears_legacy_alignment_caches(
     tmp_path: Path, monkeypatch
 ) -> None:

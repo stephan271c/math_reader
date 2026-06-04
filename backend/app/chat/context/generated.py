@@ -2,9 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated_metadata import (
+    GeneratedContextMetadata,
+    active_selection_context_metadata,
+    mentioned_statements_context_metadata,
+    project_document_events_context_metadata,
+    reading_position_context_metadata,
+)
 from app.chat.context.rendering import (
     render_active_selection_context,
     render_mentioned_statements_context,
@@ -17,7 +24,6 @@ from app.chat.context.generated_records import (
     ContextEvent,
     GeneratedContextRecord,
 )
-from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.selection_types import SelectionInput
 from app.statement_index.types import MentionedStatementContext
@@ -30,7 +36,7 @@ if TYPE_CHECKING:
 class GeneratedContextMessageDraft:
     event: ContextEvent
     content: str
-    metadata_json: ChatMessageMetadata
+    metadata_json: GeneratedContextMetadata
 
 
 def build_turn_generated_context(
@@ -44,40 +50,24 @@ def build_turn_generated_context(
 ) -> tuple[GeneratedContextMessageDraft, ...]:
     drafts: list[GeneratedContextMessageDraft] = []
     if project_documents_added:
-        added_items = [
-            event_payload["item"] for event_payload in project_documents_added
-        ]
+        added_items = [event.item for event in project_documents_added]
         drafts.append(
             GeneratedContextMessageDraft(
                 event="project_document_added",
                 content=render_project_documents_added_context(added_items),
-                metadata_json=_generated_context_metadata(
-                    extra={
-                        "project_documents": added_items,
-                        "project_document_snapshots": [
-                            event_payload["snapshot"]
-                            for event_payload in project_documents_added
-                        ],
-                    },
+                metadata_json=project_document_events_context_metadata(
+                    project_documents_added
                 ),
             )
         )
     if project_documents_changed:
-        changed_items = [
-            event_payload["item"] for event_payload in project_documents_changed
-        ]
+        changed_items = [event.item for event in project_documents_changed]
         drafts.append(
             GeneratedContextMessageDraft(
                 event="project_document_changed",
                 content=render_project_documents_changed_context(changed_items),
-                metadata_json=_generated_context_metadata(
-                    extra={
-                        "project_documents": changed_items,
-                        "project_document_snapshots": [
-                            event_payload["snapshot"]
-                            for event_payload in project_documents_changed
-                        ],
-                    },
+                metadata_json=project_document_events_context_metadata(
+                    project_documents_changed
                 ),
             )
         )
@@ -88,14 +78,10 @@ def build_turn_generated_context(
                 GeneratedContextMessageDraft(
                     event="reading_position",
                     content=reading_position,
-                    metadata_json=_generated_context_metadata(
-                        extra={
-                            "reading_position": {
-                                "current_pdf_name": current_pdf.name,
-                                "document_id": current_pdf.document_id,
-                            },
-                            "current_pdf_page": current_pdf.page,
-                        },
+                    metadata_json=reading_position_context_metadata(
+                        current_pdf_name=current_pdf.name,
+                        document_id=current_pdf.document_id,
+                        page=current_pdf.page,
                     ),
                 )
             )
@@ -104,9 +90,7 @@ def build_turn_generated_context(
             GeneratedContextMessageDraft(
                 event="active_selection",
                 content=render_active_selection_context(selection),
-                metadata_json=_generated_context_metadata(
-                    extra={"selection": selection},
-                ),
+                metadata_json=active_selection_context_metadata(selection),
             )
         )
     if mentioned_statements:
@@ -115,9 +99,7 @@ def build_turn_generated_context(
             GeneratedContextMessageDraft(
                 event="mentioned_statements",
                 content=render_mentioned_statements_context(statements),
-                metadata_json=_generated_context_metadata(
-                    extra={"mentioned_statements": statements},
-                ),
+                metadata_json=mentioned_statements_context_metadata(statements),
             )
         )
     drafts.sort(key=lambda draft: CONTEXT_EVENT_ORDER.get(draft.event, 100))
@@ -146,15 +128,5 @@ def draft_from_persisted_context_message(
     return GeneratedContextMessageDraft(
         event=cast(ContextEvent, event),
         content=message.content,
-        metadata_json=record.to_message_metadata(),
+        metadata_json=cast(GeneratedContextMetadata, record.to_message_metadata()),
     )
-
-
-def _generated_context_metadata(
-    *,
-    extra: dict[str, Any] | None = None,
-) -> ChatMessageMetadata:
-    metadata: dict[str, Any] = {}
-    if extra:
-        metadata.update(extra)
-    return cast(ChatMessageMetadata, metadata)

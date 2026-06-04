@@ -30,9 +30,21 @@ class ProjectDocumentSnapshotContext(TypedDict):
     ocr_blocks_sha256: str | None
 
 
-class ProjectDocumentContextEvent(TypedDict):
+class ProjectDocumentContextEventMetadata(TypedDict):
     item: ProjectDocumentContextItem
     snapshot: ProjectDocumentSnapshotContext
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentContextEvent:
+    item: ProjectDocumentContextItem
+    snapshot: ProjectDocumentSnapshotContext
+
+    def to_metadata(self) -> ProjectDocumentContextEventMetadata:
+        return {
+            "item": self.item,
+            "snapshot": self.snapshot,
+        }
 
 
 class ProjectDocumentsContext(TypedDict):

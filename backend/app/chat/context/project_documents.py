@@ -195,13 +195,13 @@ def _latest_project_document_snapshots(
 def _project_document_context_event(
     document: ProjectDocumentSnapshot,
 ) -> ProjectDocumentContextEvent:
-    return {
-        "item": build_project_document_context_item(
+    return ProjectDocumentContextEvent(
+        item=build_project_document_context_item(
             document,
             current_document_id=None,
         ),
-        "snapshot": project_document_snapshot_context(document),
-    }
+        snapshot=project_document_snapshot_context(document),
+    )
 
 
 def _baseline_project_document_snapshots(

@@ -4,8 +4,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.project_document_context_types import (
-    ProjectDocumentContextItem,
-    ProjectDocumentSnapshotContext,
+    ProjectDocumentContextEventMetadata,
 )
 from app.chat.context.selection_types import SelectionInput
 from app.statement_index.types import MentionedStatementContext
@@ -41,8 +40,5 @@ class ChatMessageMetadata(TypedDict, total=False):
     citation_context: dict[str, str | None]
     reading_position: dict[str, Any]
     current_pdf_page: CurrentPdfPageContext | None
-    project_document: ProjectDocumentContextItem
-    project_document_snapshot: ProjectDocumentSnapshotContext
-    project_documents: list[ProjectDocumentContextItem]
-    project_document_snapshots: list[ProjectDocumentSnapshotContext]
+    project_document_events: list[ProjectDocumentContextEventMetadata]
     mentioned_statements: list[MentionedStatementContext]

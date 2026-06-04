@@ -1823,10 +1823,10 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
         and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 1
-    assert changed_events[0].metadata_json["project_documents"][0]["id"] == str(
-        document_id
-    )
-    snapshot = changed_events[0].metadata_json["project_document_snapshots"][0]
+    assert changed_events[0].metadata_json["project_document_events"][0]["item"][
+        "id"
+    ] == str(document_id)
+    snapshot = changed_events[0].metadata_json["project_document_events"][0]["snapshot"]
     assert snapshot["id"] == str(document_id)
     assert snapshot["ocr_markdown_sha256"] is not None
 
@@ -1912,21 +1912,21 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
         and message.context_event == "project_document_changed"
     ]
     assert len(added_events) == 1
-    assert added_events[0].metadata_json["project_document_snapshots"][0]["id"] == str(
-        added_id
-    )
+    assert added_events[0].metadata_json["project_document_events"][0]["snapshot"][
+        "id"
+    ] == str(added_id)
     assert (
-        added_events[0].metadata_json["project_document_snapshots"][0][
+        added_events[0].metadata_json["project_document_events"][0]["snapshot"][
             "ocr_markdown_sha256"
         ]
         is None
     )
     assert len(changed_events) == 1
-    assert changed_events[0].metadata_json["project_document_snapshots"][0][
+    assert changed_events[0].metadata_json["project_document_events"][0]["snapshot"][
         "id"
     ] == str(added_id)
     assert (
-        changed_events[0].metadata_json["project_document_snapshots"][0][
+        changed_events[0].metadata_json["project_document_events"][0]["snapshot"][
             "ocr_markdown_sha256"
         ]
         is not None
@@ -2004,8 +2004,12 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
         and message.context_event == "project_document_changed"
     ]
     assert len(changed_events) == 2
-    first_snapshot = changed_events[0].metadata_json["project_document_snapshots"][0]
-    second_snapshot = changed_events[1].metadata_json["project_document_snapshots"][0]
+    first_snapshot = changed_events[0].metadata_json["project_document_events"][0][
+        "snapshot"
+    ]
+    second_snapshot = changed_events[1].metadata_json["project_document_events"][0][
+        "snapshot"
+    ]
     assert first_snapshot["id"] == str(document_id)
     assert second_snapshot["id"] == str(document_id)
     assert first_snapshot["status"] == second_snapshot["status"] == "ocr_ready"
@@ -2136,8 +2140,8 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
     ]
     assert len(added_events) == 1
     assert {
-        snapshot["id"]
-        for snapshot in added_events[0].metadata_json["project_document_snapshots"]
+        event["snapshot"]["id"]
+        for event in added_events[0].metadata_json["project_document_events"]
     } == {str(document_id), str(added_id)}
 
 
@@ -2389,20 +2393,25 @@ async def test_prepare_rerun_replays_projected_project_document_context(
                 role=ChatMessageRole.context,
                 content="<project_document_added>doc</project_document_added>",
                 metadata_json={
-                    "project_document": {
-                        "id": document_id,
-                        "title": "Added.pdf",
-                        "status": "uploaded",
-                    },
-                    "project_document_snapshot": {
-                        "id": document_id,
-                        "title": "Added.pdf",
-                        "status": "uploaded",
-                        "checksum_sha256": None,
-                        "source_pdf_sha256": None,
-                        "ocr_markdown_sha256": "ocr",
-                        "ocr_blocks_sha256": "blocks",
-                    },
+                    "project_document_events": [
+                        {
+                            "item": {
+                                "id": document_id,
+                                "title": "Added.pdf",
+                                "status": "uploaded",
+                                "is_current": False,
+                            },
+                            "snapshot": {
+                                "id": document_id,
+                                "title": "Added.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": None,
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": "ocr",
+                                "ocr_blocks_sha256": "blocks",
+                            },
+                        }
+                    ],
                 },
                 is_generated_context=True,
                 context_event="project_document_added",
@@ -2457,36 +2466,40 @@ async def test_prepare_rerun_replays_aggregated_project_document_context(
                 role=ChatMessageRole.context,
                 content="<project_document_added>docs</project_document_added>",
                 metadata_json={
-                    "project_documents": [
+                    "project_document_events": [
                         {
-                            "id": document_ids[0],
-                            "title": "First.pdf",
-                            "status": "uploaded",
+                            "item": {
+                                "id": document_ids[0],
+                                "title": "First.pdf",
+                                "status": "uploaded",
+                                "is_current": False,
+                            },
+                            "snapshot": {
+                                "id": document_ids[0],
+                                "title": "First.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": None,
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": "first-ocr",
+                                "ocr_blocks_sha256": "first-blocks",
+                            },
                         },
                         {
-                            "id": document_ids[1],
-                            "title": "Second.pdf",
-                            "status": "uploaded",
-                        },
-                    ],
-                    "project_document_snapshots": [
-                        {
-                            "id": document_ids[0],
-                            "title": "First.pdf",
-                            "status": "uploaded",
-                            "checksum_sha256": None,
-                            "source_pdf_sha256": None,
-                            "ocr_markdown_sha256": "first-ocr",
-                            "ocr_blocks_sha256": "first-blocks",
-                        },
-                        {
-                            "id": document_ids[1],
-                            "title": "Second.pdf",
-                            "status": "uploaded",
-                            "checksum_sha256": None,
-                            "source_pdf_sha256": None,
-                            "ocr_markdown_sha256": "second-ocr",
-                            "ocr_blocks_sha256": "second-blocks",
+                            "item": {
+                                "id": document_ids[1],
+                                "title": "Second.pdf",
+                                "status": "uploaded",
+                                "is_current": False,
+                            },
+                            "snapshot": {
+                                "id": document_ids[1],
+                                "title": "Second.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": None,
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": "second-ocr",
+                                "ocr_blocks_sha256": "second-blocks",
+                            },
                         },
                     ],
                 },
@@ -2512,7 +2525,7 @@ async def test_prepare_rerun_replays_aggregated_project_document_context(
     draft = prepared.replacement_plan.generated_context_drafts[0]
     assert draft.event == "project_document_added"
     assert [
-        item["id"] for item in draft.metadata_json["project_documents"]
+        event["item"]["id"] for event in draft.metadata_json["project_document_events"]
     ] == document_ids
     context_message = prepared.agent_input["messages"][0]
     assert isinstance(context_message, SystemMessage)

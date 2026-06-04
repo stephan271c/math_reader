@@ -4,17 +4,19 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.generated_metadata import (
+    coerce_current_pdf_page_context,
+    coerce_project_document_context_event,
+    coerce_reading_position_metadata,
+    coerce_selection_input,
+)
 from app.chat.context.message_metadata_types import ChatMessageMetadata
-from app.chat.context.model_document_status import model_document_status
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
-    ProjectDocumentContextItem,
-    ProjectDocumentSnapshotContext,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.context.selection_types import SelectionInput
-from app.projects.repository import coerce_project_document_snapshot_metadata
+from app.chat.context.types import CurrentPdfPageContext
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
@@ -89,51 +91,23 @@ class GeneratedContextRecord:
     def active_selection(self) -> SelectionInput | None:
         if self.event != "active_selection":
             return None
-        selection = self.payload.get("selection")
-        return cast(SelectionInput, selection) if isinstance(selection, dict) else None
+        return coerce_selection_input(self.payload.get("selection"))
 
     def current_pdf(self) -> CurrentPdfRecordContext | None:
         if self.event != "reading_position":
             return None
         reading_position = self.payload.get("reading_position")
-        if not isinstance(reading_position, dict):
+        reading_position_metadata = coerce_reading_position_metadata(reading_position)
+        if reading_position_metadata is None:
             return None
-        name = reading_position.get("current_pdf_name")
-        document_id = reading_position.get("document_id")
         return CurrentPdfRecordContext(
-            name=name if isinstance(name, str) else None,
-            document_id=document_id if isinstance(document_id, str) else None,
+            name=reading_position_metadata["current_pdf_name"],
+            document_id=reading_position_metadata["document_id"],
             page=self.current_pdf_page(),
         )
 
     def current_pdf_page(self) -> CurrentPdfPageContext | None:
-        page = self.payload.get("current_pdf_page")
-        if not isinstance(page, dict):
-            return None
-        document_id = page.get("document_id")
-        page_index = page.get("page_index")
-        page_number = page.get("page_number")
-        if (
-            not isinstance(document_id, str)
-            or not isinstance(page_index, int)
-            or not isinstance(page_number, int)
-        ):
-            return None
-        result: CurrentPdfPageContext = {
-            "document_id": document_id,
-            "page_index": page_index,
-            "page_number": page_number,
-        }
-        for key in (
-            "markdown_start_line",
-            "markdown_end_line",
-            "mapping_method",
-            "confidence",
-        ):
-            value = page.get(key)
-            if value is not None:
-                result[key] = value
-        return result
+        return coerce_current_pdf_page_context(self.payload.get("current_pdf_page"))
 
     def project_document_event(self) -> ProjectDocumentContextEvent | None:
         events = self.project_document_events()
@@ -146,40 +120,13 @@ class GeneratedContextRecord:
         }:
             return ()
 
-        raw_items = self.payload.get("project_documents")
-        if isinstance(raw_items, list):
-            raw_snapshots = self.payload.get("project_document_snapshots")
-            if not isinstance(raw_snapshots, list):
-                return ()
-            events: list[ProjectDocumentContextEvent] = []
-            for raw_item, raw_snapshot in zip(raw_items, raw_snapshots, strict=False):
-                snapshot = coerce_project_document_snapshot_metadata(raw_snapshot)
-                item = _coerce_project_document_context_item(
-                    raw_item,
-                    snapshot=snapshot,
-                )
-                if item is None or snapshot is None:
-                    continue
-                events.append(
-                    {
-                        "item": cast(ProjectDocumentContextItem, item),
-                        "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
-                    }
-                )
-            return tuple(events)
-
-        snapshot = self.project_document_snapshot()
-        item = _coerce_project_document_context_item(
-            self.payload.get("project_document"),
-            snapshot=snapshot,
-        )
-        if item is None or snapshot is None:
+        raw_events = self.payload.get("project_document_events")
+        if not isinstance(raw_events, list):
             return ()
-        return (
-            {
-                "item": cast(ProjectDocumentContextItem, item),
-                "snapshot": cast(ProjectDocumentSnapshotContext, snapshot),
-            },
+        return tuple(
+            event
+            for raw_event in raw_events
+            if (event := coerce_project_document_context_event(raw_event)) is not None
         )
 
     def project_document_snapshot(self) -> dict[str, Any] | None:
@@ -187,22 +134,9 @@ class GeneratedContextRecord:
         return snapshots[0] if snapshots else None
 
     def project_document_snapshots(self) -> tuple[dict[str, Any], ...]:
-        raw_snapshots = self.payload.get("project_document_snapshots")
-        if isinstance(raw_snapshots, list):
-            snapshots = [
-                snapshot
-                for raw_snapshot in raw_snapshots
-                if (snapshot := coerce_project_document_snapshot_metadata(raw_snapshot))
-                is not None
-            ]
-            return tuple(snapshots)
-
-        snapshot = self._legacy_project_document_snapshot()
-        return (snapshot,) if snapshot is not None else ()
-
-    def _legacy_project_document_snapshot(self) -> dict[str, Any] | None:
-        return coerce_project_document_snapshot_metadata(
-            self.payload.get("project_document_snapshot")
+        return tuple(
+            cast(dict[str, Any], event.snapshot)
+            for event in self.project_document_events()
         )
 
 
@@ -262,24 +196,3 @@ def _parse_uuid(value: object) -> UUID | None:
         return UUID(str(value))
     except (TypeError, ValueError):
         return None
-
-
-def _coerce_project_document_context_item(
-    value: object,
-    *,
-    snapshot: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
-        return None
-    item: dict[str, Any] = {"id": value["id"]}
-    title = value.get("title")
-    if isinstance(title, str):
-        item["title"] = title
-    status = value.get("status")
-    item["status"] = model_document_status(
-        status if isinstance(status, str) else None,
-        has_ocr_markdown=bool(
-            snapshot and isinstance(snapshot.get("ocr_markdown_sha256"), str)
-        ),
-    )
-    return item
