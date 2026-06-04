@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -8,12 +9,16 @@ import pytest
 from app.documents.alignment import AlignmentIndexService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.documents.schemas import Rect, SelectionPageRequest
+from app.documents.schemas import Rect, SelectionPageRequest, SelectionStatementContext
 from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
     SelectionResolutionService,
+    SelectionStatementDraft,
 )
-from app.region_geometry import AppLineRegion
+from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -22,8 +27,6 @@ from doc_processing.selection.resolution import (
     SelectionResolutionResult,
     resolve_from_alignment_index,
 )
-from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )
@@ -137,6 +140,68 @@ def _typed_selection_result(
         text_match_score=text_match_score,
         resolution_method=resolution_method,
         debug_metrics=debug_metrics,
+    )
+
+
+def _statement_index_record(
+    *,
+    statement_index: int = 7,
+    statement_type: str | None = "Lemma",
+    author_label: str | None = "2",
+    system_number: str | None = None,
+    labels: list[dict[str, str]] | None = None,
+    references: list[int] | None = None,
+    used_by: list[int] | None = None,
+) -> StatementIndexRecord:
+    return StatementIndexRecord(
+        id=object(),
+        document_id=uuid4(),
+        statement_index=statement_index,
+        statement_type=statement_type,
+        author_label=author_label,
+        system_number=system_number,
+        statement_text="Lemma 2. Every compact set is closed.",
+        proof_text="Proof. Use the open cover definition.",
+        labels=labels if labels is not None else [{"label": "Lemma 2"}],
+        markdown_start_offset=10,
+        markdown_end_offset=45,
+        markdown_start_line=1,
+        markdown_end_line=2,
+        page_start_index=0,
+        page_end_index=0,
+        page_indices=[0],
+        pdf_regions=[AppPdfRegion(page_index=0, bbox_2d=(0.0, 0.0, 100.0, 20.0))],
+        line_regions=[
+            AppLineRegion(
+                page_index=0,
+                bbox_2d=(0.0, 0.0, 100.0, 20.0),
+                global_line_index=4,
+                block_index=1,
+                line_index=2,
+            )
+        ],
+        proof_markdown_start_offset=46,
+        proof_markdown_end_offset=83,
+        proof_markdown_start_line=3,
+        proof_markdown_end_line=4,
+        proof_page_start_index=0,
+        proof_page_end_index=0,
+        proof_page_indices=[0],
+        proof_pdf_regions=[
+            AppPdfRegion(page_index=0, bbox_2d=(0.0, 20.0, 100.0, 40.0))
+        ],
+        proof_line_regions=[
+            AppLineRegion(
+                page_index=0,
+                bbox_2d=(0.0, 20.0, 100.0, 40.0),
+                global_line_index=5,
+                block_index=1,
+                line_index=3,
+            )
+        ],
+        equations=[],
+        references=references if references is not None else [1, 2],
+        used_by=used_by if used_by is not None else [9],
     )
 
 
@@ -499,6 +564,20 @@ async def test_selection_resolution_raw_fallback_has_no_statement_metadata() -> 
 
 
 def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
+    statement_draft = SelectionStatementDraft(
+        statement_index=7,
+        name="Lemma 2",
+        statement_type="Lemma",
+        author_label="2",
+        system_number=None,
+        labels=[{"label": "Lemma 2"}],
+        references=[1],
+        used_by=[9],
+        reference_names=["Theorem 1"],
+        used_by_names=["Corollary 9"],
+        matched_parts=["statement"],
+        coverage=0.123456,
+    )
     draft = ResolvedSelectionDraft.from_resolution_result(
         document_id=uuid4(),
         result=_typed_selection_result(
@@ -524,6 +603,7 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
             selected_page_indices=(1,),
         ),
     )
+    draft = replace(draft, statements=[statement_draft])
     payload = draft.to_payload()
 
     assert draft.line_regions == [
@@ -552,6 +632,64 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
     assert payload["matched_blocks_by_page"] == [
         {"page_index": 1, "block_indices": [4]}
     ]
+    assert payload["statements"] == [statement_draft.to_payload()]
+    assert set(payload["statements"][0]) == set(SelectionStatementContext.model_fields)
+
+
+def test_selection_statement_draft_serializes_selection_response_fields_only() -> None:
+    matched_parts = ["statement"]
+    statement = _statement_index_record(
+        labels=[{"label": "Lemma 2"}],
+        references=[1, 2],
+        used_by=[9],
+    )
+
+    draft = SelectionStatementDraft.from_statement(
+        statement,
+        statement_names_by_index={
+            1: "Theorem 1",
+            2: "Definition 2",
+            9: "Corollary 9",
+        },
+        matched_parts=matched_parts,
+        coverage=0.987654,
+    )
+    matched_parts.append("proof")
+    statement.labels.append({"label": "mutated"})
+    statement.references.append(99)
+    statement.used_by.append(100)
+    payload = draft.to_payload()
+
+    assert not isinstance(draft, dict)
+    assert set(payload) == set(SelectionStatementContext.model_fields)
+    assert payload == {
+        "statement_index": 7,
+        "name": "Lemma 2",
+        "statement_type": "Lemma",
+        "author_label": "2",
+        "system_number": None,
+        "labels": [{"label": "Lemma 2"}],
+        "references": [1, 2],
+        "used_by": [9],
+        "reference_names": ["Theorem 1", "Definition 2"],
+        "used_by_names": ["Corollary 9"],
+        "matched_parts": ["statement"],
+        "coverage": 0.9877,
+    }
+    assert {
+        "pdf_regions",
+        "line_regions",
+        "statement",
+        "proof",
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "markdown_start_line",
+        "markdown_end_line",
+        "page_indices",
+        "proof_markdown_start_offset",
+        "proof_markdown_end_offset",
+        "proof_page_indices",
+    }.isdisjoint(payload)
 
 
 def test_resolve_from_alignment_index_returns_typed_result() -> None:

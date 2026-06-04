@@ -11,10 +11,9 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.models import Document
 from app.documents.schemas import ResolvedSelectionResponse, SelectionPageRequest
 from app.region_geometry import AppLineRegion, line_regions_to_payload
-from app.statement_index.context import statement_context, statement_display_name
+from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
-from app.statement_index.types import StatementContextResult
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -136,6 +135,78 @@ class SelectionDebugMetricsDraft:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectionStatementDraft:
+    statement_index: int
+    name: str
+    statement_type: str | None
+    author_label: str | None
+    system_number: str | None
+    labels: list[dict[str, str]]
+    references: list[int]
+    used_by: list[int]
+    reference_names: list[str]
+    used_by_names: list[str]
+    matched_parts: list[str]
+    coverage: float | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "labels", [dict(label) for label in self.labels])
+        object.__setattr__(self, "references", list(self.references))
+        object.__setattr__(self, "used_by", list(self.used_by))
+        object.__setattr__(self, "reference_names", list(self.reference_names))
+        object.__setattr__(self, "used_by_names", list(self.used_by_names))
+        object.__setattr__(self, "matched_parts", list(self.matched_parts))
+
+    @classmethod
+    def from_statement(
+        cls,
+        statement: StatementIndexRecord,
+        *,
+        statement_names_by_index: dict[int, str],
+        matched_parts: list[str],
+        coverage: float,
+    ) -> SelectionStatementDraft:
+        references = list(statement.references)
+        used_by = list(statement.used_by)
+        return cls(
+            statement_index=statement.statement_index,
+            name=statement_display_name(statement),
+            statement_type=statement.statement_type,
+            author_label=statement.author_label,
+            system_number=statement.system_number,
+            labels=[dict(label) for label in statement.labels],
+            references=references,
+            used_by=used_by,
+            reference_names=_relationship_names(
+                references,
+                statement_names_by_index=statement_names_by_index,
+            ),
+            used_by_names=_relationship_names(
+                used_by,
+                statement_names_by_index=statement_names_by_index,
+            ),
+            matched_parts=list(matched_parts),
+            coverage=coverage,
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "statement_index": self.statement_index,
+            "name": self.name,
+            "statement_type": self.statement_type,
+            "author_label": self.author_label,
+            "system_number": self.system_number,
+            "labels": [dict(label) for label in self.labels],
+            "references": list(self.references),
+            "used_by": list(self.used_by),
+            "reference_names": list(self.reference_names),
+            "used_by_names": list(self.used_by_names),
+            "matched_parts": list(self.matched_parts),
+            "coverage": round(self.coverage, 4) if self.coverage is not None else None,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class SelectionResolvedRect:
     x0: float
     y0: float
@@ -175,7 +246,7 @@ class ResolvedSelectionDraft:
     matched_blocks_by_page: list[MatchedBlocksByPage]
     text_match_score: float
     resolution_method: str
-    statements: list[StatementContextResult] = field(default_factory=list)
+    statements: list[SelectionStatementDraft] = field(default_factory=list)
     selection_expansion: SelectionExpansionDraft | None = None
     resolved_pages: list[SelectionResolvedPage] | None = None
     debug_metrics: SelectionDebugMetricsDraft | None = None
@@ -235,7 +306,7 @@ class ResolvedSelectionDraft:
             ],
             "text_match_score": self.text_match_score,
             "resolution_method": self.resolution_method,
-            "statements": self.statements,
+            "statements": [statement.to_payload() for statement in self.statements],
             "selection_expansion": self.selection_expansion.to_payload()
             if self.selection_expansion
             else None,
@@ -375,7 +446,7 @@ class SelectionResolutionService:
         return replace(
             result,
             statements=[
-                _selection_statement_context(
+                SelectionStatementDraft.from_statement(
                     item.statement,
                     statement_names_by_index=statement_names_by_index,
                     matched_parts=item.matched_parts,
@@ -538,29 +609,6 @@ def _relationship_names(
         seen.add(name)
         output.append(name)
     return output
-
-
-def _selection_statement_context(
-    statement: StatementIndexRecord,
-    *,
-    statement_names_by_index: dict[int, str],
-    matched_parts: list[str] | None = None,
-    coverage: float | None = None,
-) -> StatementContextResult:
-    payload = statement_context(
-        statement,
-        matched_parts=matched_parts,
-        coverage=coverage,
-    )
-    payload["reference_names"] = _relationship_names(
-        payload["references"],
-        statement_names_by_index=statement_names_by_index,
-    )
-    payload["used_by_names"] = _relationship_names(
-        payload["used_by"],
-        statement_names_by_index=statement_names_by_index,
-    )
-    return payload
 
 
 def _span_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
