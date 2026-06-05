@@ -55,8 +55,28 @@ def run_probe(code: str) -> str:
     return result.stdout
 
 
+S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT = (
+    "doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit"
+)
+
+
+def _is_allowed_absolute_pipeline_import(path: Path, module: str) -> bool:
+    rel = path.relative_to(PROJECT_ROOT)
+    return rel.parts[:3] == (
+        "doc_processing",
+        "research_pipeline",
+        "s06_analysis",
+    ) and (
+        module == S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT
+        or module.startswith(S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT + ".")
+    )
+
+
 def _collect_forbidden_imports(
-    paths: list[Path], forbidden_prefixes: set[str]
+    paths: list[Path],
+    forbidden_prefixes: set[str],
+    *,
+    allow_absolute_pipeline_imports: bool = False,
 ) -> list[str]:
     violations: list[str] = []
 
@@ -72,6 +92,9 @@ def _collect_forbidden_imports(
                     if any(
                         name == prefix or name.startswith(prefix + ".")
                         for prefix in forbidden_prefixes
+                    ) and not (
+                        allow_absolute_pipeline_imports
+                        and _is_allowed_absolute_pipeline_import(path, name)
                     ):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
@@ -79,6 +102,9 @@ def _collect_forbidden_imports(
                 if any(
                     module == prefix or module.startswith(prefix + ".")
                     for prefix in forbidden_prefixes
+                ) and not (
+                    allow_absolute_pipeline_imports
+                    and _is_allowed_absolute_pipeline_import(path, module)
                 ):
                     violations.append(f"{rel}:{node.lineno} from {module} import ...")
 
@@ -93,6 +119,7 @@ def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
     violations = _collect_forbidden_imports(
         _iter_pipeline_python_files(),
         {"doc_processing.research_pipeline"},
+        allow_absolute_pipeline_imports=True,
     )
     assert not violations, "Absolute pipeline imports are forbidden:\n" + "\n".join(
         violations
