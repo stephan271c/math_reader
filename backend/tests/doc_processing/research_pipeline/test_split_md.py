@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import doc_processing.markdown.parsing as markdown_parsing
 import doc_processing.markdown.splitting as split_md
@@ -358,7 +359,9 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertEqual([chunk.text for chunk in chunks], [paragraph])
         self.assertIn("Non-protected block", "\n".join(cm.output))
 
-    def test_split_sections_heading_overhead_matches_rendering(self) -> None:
+    def test_split_sections_legacy_adapter_heading_overhead_matches_rendering(
+        self,
+    ) -> None:
         section = split_md.Section(
             heading="Heading",
             level=2,
@@ -378,6 +381,29 @@ class SplitMarkdownTests(unittest.TestCase):
             all(chunk.metadata["section_heading"] == "Heading" for chunk in chunks)
         )
 
+    def test_split_sections_legacy_adapter_uses_slice_rescan_for_manual_section(
+        self,
+    ) -> None:
+        source = "\n\n".join(["aa", "bb", "cc"])
+        section = split_md.Section(
+            heading="Heading",
+            level=2,
+            text=source,
+            body_start=0,
+            body_end=len(source),
+            source_text=source,
+        )
+
+        with patch.object(
+            split_md,
+            "_split_legacy_section_body",
+            wraps=split_md._split_legacy_section_body,
+        ) as legacy_split:
+            chunks = split_md.split_sections_to_chunks([section], limit=3)
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(legacy_split.called)
+
     def test_split_sections_split_body_uses_metadata_without_repeated_heading(
         self,
     ) -> None:
@@ -385,8 +411,10 @@ class SplitMarkdownTests(unittest.TestCase):
             f"[{idx}] reference text number {idx} with enough words to force section splitting."
             for idx in range(1, 5)
         )
-        chunks = split_md.split_sections_to_chunks(
-            split_md.parse_markdown_text(markdown), limit=95
+        structure = split_md.parse_markdown_structure(markdown)
+        chunks = split_md.split_markdown_structure_to_chunks(
+            structure,
+            limit=95,
         )
 
         self.assertGreater(len(chunks), 1)
@@ -413,8 +441,9 @@ class SplitMarkdownTests(unittest.TestCase):
             ]
         )
 
-        chunks = split_md.split_sections_to_chunks(
-            split_md.parse_markdown_text(markdown),
+        structure = split_md.parse_markdown_structure(markdown)
+        chunks = split_md.split_markdown_structure_to_chunks(
+            structure,
             limit=95,
         )
 
@@ -429,6 +458,78 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertTrue(
             any("print('kept together')" in chunk.source_text for chunk in chunks)
         )
+
+    def test_split_markdown_structure_to_chunks_uses_canonical_context(self) -> None:
+        fenced_body = "\n".join(
+            [
+                "```python",
+                "# Fake Heading",
+                "Fake Setext",
+                "===========",
+                "---",
+                "Theorem 1. Not a theorem.",
+                "Proof. Not a proof.",
+                "```",
+            ]
+        )
+        markdown = "\n".join(
+            [
+                "---",
+                "title: Fake Front Matter Heading",
+                "---",
+                "# Real Heading",
+                "Intro paragraph with enough words to participate in splitting.",
+                "",
+                fenced_body,
+                "",
+                "Theorem 2. Real statement.",
+                "",
+                "Proof. Real proof. \u220e",
+                "",
+                "Tail paragraph with enough words to require another chunk.",
+                "",
+            ]
+        )
+        structure = split_md.parse_markdown_structure(markdown)
+
+        with patch.object(
+            split_md,
+            "_split_legacy_section_body",
+            side_effect=AssertionError("legacy fallback must not be used"),
+        ):
+            chunks = split_md.split_markdown_structure_to_chunks(
+                structure,
+                limit=85,
+            )
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(
+            all(
+                markdown[chunk.source_start : chunk.source_end] == chunk.source_text
+                for chunk in chunks
+            )
+        )
+        self.assertFalse(
+            any(chunk.source_text.startswith("# Fake Heading") for chunk in chunks)
+        )
+        self.assertEqual(
+            sum("Theorem 2. Real statement." in chunk.source_text for chunk in chunks),
+            1,
+        )
+        theorem_chunk = next(
+            chunk
+            for chunk in chunks
+            if "Theorem 2. Real statement." in chunk.source_text
+        )
+        self.assertIn("Proof. Real proof.", theorem_chunk.source_text)
+        fenced_chunks = [
+            chunk
+            for chunk in chunks
+            if "Theorem 1. Not a theorem." in chunk.source_text
+        ]
+        self.assertEqual(len(fenced_chunks), 1)
+        self.assertIn("```python", fenced_chunks[0].source_text)
+        self.assertIn("```", fenced_chunks[0].source_text.splitlines()[-1])
 
     def test_parse_setext_heading_offsets_match_source(self) -> None:
         markdown = "Preface\n\nMain Title\n==========\nBody\n"
@@ -577,7 +678,7 @@ class SplitMarkdownTests(unittest.TestCase):
     def test_nested_blockquote_keyword_recognized(self) -> None:
         """Test that >> **Theorem** is recognized as protected."""
         text = ">> **Theorem 1.** Statement."
-        info = split_md._analyze_paragraph(text)
+        info = split_md._classify_protected_paragraph(text)
         self.assertEqual(info.keyword, "theorem")
 
     def test_proof_end_false_positive_avoided(self) -> None:

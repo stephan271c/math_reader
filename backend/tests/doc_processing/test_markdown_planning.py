@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import asdict, fields
 
+import doc_processing.markdown.structure as markdown_structure
 from doc_processing.markdown.splitting import parse_markdown_text
 from doc_processing.markdown.planning import (
     ChunkSpan,
@@ -286,6 +287,84 @@ class MarkdownPlanningTests(unittest.TestCase):
         self.assertTrue(
             all(markdown[block.start : block.end] == block.text for block in blocks)
         )
+
+    def test_logical_block_spans_use_scan_derived_block_kinds(self) -> None:
+        markdown = "\n".join(
+            [
+                "---",
+                "title: Theorem 1. Not a theorem",
+                'fake: "# Not a heading"',
+                "---",
+                "",
+                "# Real Heading",
+                "",
+                "```python",
+                "# Not a heading",
+                "---",
+                "Theorem 2. Not a theorem.",
+                "Proof. Not a proof.",
+                "```",
+                "",
+                "Theorem 3. Real statement.",
+                "",
+                "Proof. Real proof. \u220e",
+                "",
+            ]
+        )
+
+        structure = parse_markdown_structure(markdown)
+        logical_blocks = build_logical_block_spans(
+            markdown,
+            structure=structure,
+            limit=1000,
+        )
+
+        self.assertEqual(
+            [block.kind for block in structure.blocks],
+            ["front_matter", "heading", "fence", "paragraph", "paragraph"],
+        )
+        self.assertEqual(
+            [section.heading for section in structure.sections], ["", "Real Heading"]
+        )
+        self.assertEqual(
+            [(block.kind, block.is_protected) for block in logical_blocks],
+            [
+                ("front_matter", False),
+                ("heading", False),
+                ("fence", True),
+                ("paragraph", True),
+            ],
+        )
+        self.assertEqual(
+            sum(
+                block.is_protected
+                and "Theorem 3. Real statement." in block.text
+                and "Proof. Real proof." in block.text
+                for block in logical_blocks
+            ),
+            1,
+        )
+        self.assertFalse(
+            any(
+                block.kind == "paragraph" and "Theorem 2. Not a theorem." in block.text
+                for block in logical_blocks
+            )
+        )
+        self.assertTrue(
+            all(
+                markdown[block.start : block.end] == block.text
+                for block in logical_blocks
+            )
+        )
+
+    def test_structure_module_does_not_export_section_context_registry(self) -> None:
+        section = parse_markdown_text("# H\nBody\n")[0]
+
+        self.assertFalse(hasattr(markdown_structure, "get_section_structure_context"))
+        self.assertFalse(
+            hasattr(markdown_structure, "register_section_structure_context")
+        )
+        self.assertNotIn("_structure", asdict(section))
 
 
 if __name__ == "__main__":

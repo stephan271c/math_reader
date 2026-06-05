@@ -3,7 +3,6 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any, Sequence
-import weakref
 
 from doc_processing.markdown.parsing import SENTENCE_BREAK_RE, SourceLine
 from doc_processing.markdown.scanning import (
@@ -30,7 +29,7 @@ class ProtectedSpan:
     payload: dict[str, Any] | None = None
 
 
-@dataclass(slots=True, weakref_slot=True)
+@dataclass(slots=True)
 class Section:
     heading: str
     level: int
@@ -52,37 +51,6 @@ class MarkdownStructure:
     sections: list[Section]
     boundary_positions: dict[str, list[int]]
     protected_spans: list[ProtectedSpan]
-
-
-@dataclass(frozen=True, slots=True)
-class SectionStructureContext:
-    text: str
-    blocks: list[MarkdownBlock]
-
-
-_SECTION_CONTEXTS: dict[int, SectionStructureContext] = {}
-_SECTION_FINALIZERS: dict[int, weakref.finalize] = {}
-
-
-def register_section_structure_context(structure: MarkdownStructure) -> None:
-    context = SectionStructureContext(text=structure.text, blocks=structure.blocks)
-    for section in structure.sections:
-        section_id = id(section)
-        _SECTION_CONTEXTS[section_id] = context
-        _SECTION_FINALIZERS[section_id] = weakref.finalize(
-            section,
-            _discard_section_structure_context,
-            section_id,
-        )
-
-
-def get_section_structure_context(section: Section) -> SectionStructureContext | None:
-    return _SECTION_CONTEXTS.get(id(section))
-
-
-def _discard_section_structure_context(section_id: int) -> None:
-    _SECTION_CONTEXTS.pop(section_id, None)
-    _SECTION_FINALIZERS.pop(section_id, None)
 
 
 def collect_fence_spans(text: str) -> list[ProtectedSpan]:
@@ -405,15 +373,12 @@ __all__ = [
     "MarkdownStructure",
     "ProtectedSpan",
     "Section",
-    "SectionStructureContext",
     "collect_boundary_positions",
     "collect_boundary_positions_from_scan",
     "collect_fence_spans",
     "collect_fence_spans_from_scan",
     "collect_markdown_blocks",
     "collect_markdown_blocks_from_scan",
-    "get_section_structure_context",
     "parse_markdown_sections",
     "parse_markdown_sections_from_scan",
-    "register_section_structure_context",
 ]

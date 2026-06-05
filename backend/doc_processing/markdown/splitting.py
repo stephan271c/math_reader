@@ -22,15 +22,15 @@ from doc_processing.markdown.planning import (
     PROTECTED_BLOCK_MAX_PARAGRAPHS,
     THEOREM_LIKE_KEYWORDS,
     LogicalBlockSpan as _TextSpan,
+    MarkdownStructure,
     Section,
-    analyze_paragraph,
     build_logical_block_spans,
+    classify_protected_paragraph,
     ends_proof,
     parse_markdown_structure,
     split_paragraph_spans,
     split_text_with_protected_block_spans,
 )
-from doc_processing.markdown.structure import get_section_structure_context
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,8 @@ class SplitChunk:
     metadata: dict[str, Any]
 
 
-def _analyze_paragraph(paragraph: str):
-    return analyze_paragraph(paragraph)
+def _classify_protected_paragraph(paragraph: str):
+    return classify_protected_paragraph(paragraph)
 
 
 def _ends_proof(paragraph: str) -> bool:
@@ -86,6 +86,14 @@ def _split_text_with_protected_block_spans(
         start=start,
         end=end,
         log=logger,
+    )
+
+
+def _split_legacy_section_body(
+    body_text: str, limit: int, *, base_offset: int
+) -> list[_TextSpan]:
+    return _split_text_with_protected_block_spans(
+        body_text, limit, base_offset=base_offset
     )
 
 
@@ -160,8 +168,39 @@ def _merge_chunk_metadata(
     return merged
 
 
+def split_markdown_structure_to_chunks(
+    structure: MarkdownStructure, limit: int = DEFAULT_CHUNK_LIMIT
+) -> List[SplitChunk]:
+    return _split_sections_to_chunks(
+        structure.sections,
+        limit=limit,
+        structure=structure,
+        allow_legacy_rescan=False,
+    )
+
+
 def split_sections_to_chunks(
     sections: List[Section], limit: int = DEFAULT_CHUNK_LIMIT
+) -> List[SplitChunk]:
+    """Legacy adapter for manually constructed or detached markdown sections.
+
+    Parsed markdown should use split_markdown_structure_to_chunks(...) so
+    oversized section splitting can reuse the canonical MarkdownStructure.
+    """
+    return _split_sections_to_chunks(
+        sections,
+        limit=limit,
+        structure=None,
+        allow_legacy_rescan=True,
+    )
+
+
+def _split_sections_to_chunks(
+    sections: List[Section],
+    *,
+    limit: int = DEFAULT_CHUNK_LIMIT,
+    structure: MarkdownStructure | None,
+    allow_legacy_rescan: bool,
 ) -> List[SplitChunk]:
     if limit <= 0:
         raise ValueError("limit must be positive")
@@ -246,21 +285,27 @@ def split_sections_to_chunks(
             limit,
         )
 
-        context = get_section_structure_context(section)
-        if context is not None and context.text:
+        if structure is not None:
             body_chunks = _split_text_with_protected_block_spans(
-                context.text,
+                structure.text,
                 limit,
-                blocks=context.blocks,
+                blocks=structure.blocks,
                 start=body_start,
                 end=body_end,
             )
-        else:
+        elif allow_legacy_rescan:
             # Legacy adapter path for manually constructed sections that do not
-            # carry parse_markdown_structure context.
+            # have an explicit MarkdownStructure. Normal parsed markdown flow
+            # uses split_markdown_structure_to_chunks(...) and cannot land here.
             body_text = source_text[body_start - source_start : body_end - source_start]
-            body_chunks = _split_text_with_protected_block_spans(
-                body_text, limit, base_offset=body_start
+            body_chunks = _split_legacy_section_body(
+                body_text,
+                limit,
+                base_offset=body_start,
+            )
+        else:
+            raise ValueError(
+                "MarkdownStructure is required when legacy section rescanning is disabled."
             )
         if not body_chunks:
             flush_current()
@@ -310,8 +355,8 @@ def split_markdown_file_to_files(
     limit: int = DEFAULT_CHUNK_LIMIT,
 ) -> List[Path]:
     input_path = Path(input_file)
-    sections = parse_markdown(input_path)
-    chunks = split_sections_to_chunks(sections, limit=limit)
+    structure = parse_markdown_structure(input_path.read_text(encoding="utf-8"))
+    chunks = split_markdown_structure_to_chunks(structure, limit=limit)
     target_dir = Path(output_dir) if output_dir else input_path.parent / "split"
     return write_markdown_chunks(chunks, target_dir, input_path.stem)
 
@@ -324,8 +369,8 @@ def _process_single_file(
 ) -> Tuple[int, int]:
     """Process a single markdown file. Returns (files_written, errors)."""
     try:
-        sections = parse_markdown(input_path)
-        chunks = split_sections_to_chunks(sections, limit=limit)
+        structure = parse_markdown_structure(input_path.read_text(encoding="utf-8"))
+        chunks = split_markdown_structure_to_chunks(structure, limit=limit)
         target_dir = output_dir if output_dir else input_path.parent / "split"
 
         if dry_run:
@@ -440,8 +485,10 @@ __all__ = [
     "THEOREM_LIKE_KEYWORDS",
     "main",
     "parse_markdown",
+    "parse_markdown_structure",
     "parse_markdown_text",
     "split_markdown_file_to_files",
+    "split_markdown_structure_to_chunks",
     "split_sections_to_chunks",
     "write_markdown_chunks",
 ]

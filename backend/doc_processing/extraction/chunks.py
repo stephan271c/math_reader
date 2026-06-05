@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from doc_processing.markdown.splitting import (
-    parse_markdown_text,
-    split_sections_to_chunks,
+    parse_markdown_structure,
+    split_markdown_structure_to_chunks,
 )
 
 from .contracts import _DEFAULT_CHUNK_LIMIT
@@ -26,8 +26,8 @@ def _build_markdown_chunks(
     if not markdown_text.strip():
         raise ValueError("OCR markdown output is empty.")
 
-    sections = parse_markdown_text(markdown_text)
-    split_chunks = split_sections_to_chunks(sections, limit=limit)
+    structure = parse_markdown_structure(markdown_text)
+    split_chunks = split_markdown_structure_to_chunks(structure, limit=limit)
     chunks: list[MarkdownChunk] = []
     for idx, split_chunk in enumerate(split_chunks, start=1):
         if (

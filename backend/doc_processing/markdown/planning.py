@@ -6,10 +6,6 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Iterable, Mapping, NamedTuple, Sequence
 
-from doc_processing.markdown.parsing import (
-    normalize_fence_probe,
-    opening_fence,
-)
 from doc_processing.markdown.scanning import (
     ATX_HEADING_RE,
     SETEXT_H1_RE,
@@ -32,7 +28,6 @@ from doc_processing.markdown.structure import (
     collect_markdown_blocks_from_scan,
     parse_markdown_sections,
     parse_markdown_sections_from_scan,
-    register_section_structure_context,
 )
 from doc_processing.text_spans import TextSpan, trim_text_span
 
@@ -90,6 +85,9 @@ class LogicalBlockSpan:
     start: int
     end: int
     is_protected: bool = False
+    kind: str = "paragraph"
+    heading_level: int | None = None
+    heading_text: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,11 +104,8 @@ class ChunkPlan:
     protected_spans: list[ProtectedSpan]
 
 
-class ParagraphInfo(NamedTuple):
+class ParagraphKeywordInfo(NamedTuple):
     keyword: str | None
-    is_header: bool
-    is_fenced: bool
-    is_thematic_break: bool
 
 
 def _is_escaped(text: str, position: int) -> bool:
@@ -205,7 +200,7 @@ def collect_math_spans(
     return spans
 
 
-def split_paragraph_spans(
+def logical_blocks_from_markdown_blocks(
     text: str,
     *,
     structure: MarkdownStructure | None = None,
@@ -231,31 +226,51 @@ def split_paragraph_spans(
         block_start = max(block.start, start)
         block_end = min(block.end, span_end)
         if block_end > block_start:
+            # Preserve source scanner metadata even when the requested section
+            # clips the block. The clipped text still belongs to that canonical
+            # markdown block kind, which prevents downstream text re-scanning.
             spans.append(
                 LogicalBlockSpan(
                     text[block_start:block_end],
                     block_start,
                     block_end,
+                    False,
+                    block.kind,
+                    block.heading_level,
+                    block.heading_text,
                 )
             )
     return spans
+
+
+def split_paragraph_spans(
+    text: str,
+    *,
+    structure: MarkdownStructure | None = None,
+    blocks: Sequence[MarkdownBlock] | None = None,
+    start: int = 0,
+    end: int | None = None,
+) -> list[LogicalBlockSpan]:
+    """Compatibility wrapper returning scanner-derived logical markdown blocks."""
+    return logical_blocks_from_markdown_blocks(
+        text,
+        structure=structure,
+        blocks=blocks,
+        start=start,
+        end=end,
+    )
 
 
 def first_non_empty_line(text: str) -> str:
     return next((line for line in text.splitlines() if line.strip()), "")
 
 
-def analyze_paragraph(paragraph: str) -> ParagraphInfo:
+def classify_protected_paragraph(paragraph: str) -> ParagraphKeywordInfo:
+    """Classify theorem/proof keywords for canonical paragraph blocks only."""
     first_line = first_non_empty_line(paragraph)
-    probe = normalize_fence_probe(first_line)
     keyword_match = PROTECTED_BLOCK_KEYWORD_RE.match(first_line)
     keyword = keyword_match.group("keyword").lower() if keyword_match else None
-    return ParagraphInfo(
-        keyword=keyword,
-        is_header=ATX_HEADING_RE.match(first_line) is not None,
-        is_fenced=opening_fence(probe) is not None,
-        is_thematic_break=THEMATIC_BREAK_RE.match(first_line) is not None,
-    )
+    return ParagraphKeywordInfo(keyword=keyword)
 
 
 def ends_proof(paragraph: str) -> bool:
@@ -275,7 +290,7 @@ def build_logical_block_spans(
     end: int | None = None,
     log: logging.Logger | None = None,
 ) -> list[LogicalBlockSpan]:
-    paragraphs = split_paragraph_spans(
+    paragraphs = logical_blocks_from_markdown_blocks(
         text,
         structure=structure,
         blocks=blocks,
@@ -307,7 +322,15 @@ def build_logical_block_spans(
                 len(protected_buffer),
                 end - start,
             )
-            blocks.append(LogicalBlockSpan(text[start:end], start, end, True))
+            blocks.append(
+                LogicalBlockSpan(
+                    text[start:end],
+                    start,
+                    end,
+                    True,
+                    "paragraph",
+                )
+            )
             protected_buffer, protected_start_keyword, in_proof = [], None, False
 
     def check_limits_and_flush(
@@ -341,19 +364,32 @@ def build_logical_block_spans(
         return True
 
     for paragraph in paragraphs:
-        info = analyze_paragraph(paragraph.text)
-
-        if info.is_thematic_break or info.is_header:
+        if paragraph.kind in {"heading", "thematic_break", "front_matter"}:
             flush_protected()
             blocks.append(paragraph)
             continue
 
-        if info.is_fenced:
+        if paragraph.kind == "fence":
             flush_protected()
             blocks.append(
-                LogicalBlockSpan(paragraph.text, paragraph.start, paragraph.end, True)
+                LogicalBlockSpan(
+                    paragraph.text,
+                    paragraph.start,
+                    paragraph.end,
+                    True,
+                    paragraph.kind,
+                    paragraph.heading_level,
+                    paragraph.heading_text,
+                )
             )
             continue
+
+        if paragraph.kind != "paragraph":
+            flush_protected()
+            blocks.append(paragraph)
+            continue
+
+        info = classify_protected_paragraph(paragraph.text)
 
         if info.keyword:
             can_continue = False
@@ -446,6 +482,9 @@ def split_text_with_protected_block_spans(
                 base_offset + span.start,
                 base_offset + span.end,
                 bool(block and block.is_protected and span.oversized),
+                block.kind if block else "paragraph",
+                block.heading_level if block else None,
+                block.heading_text if block else None,
             )
         )
     return chunks
@@ -473,7 +512,6 @@ def parse_markdown_structure(
         boundary_positions=collect_boundary_positions_from_scan(scan),
         protected_spans=protected_spans,
     )
-    register_section_structure_context(structure)
     return structure
 
 
@@ -764,9 +802,9 @@ __all__ = [
     "Section",
     "THEMATIC_BREAK_RE",
     "THEOREM_LIKE_KEYWORDS",
-    "analyze_paragraph",
     "build_chunk_plan",
     "build_logical_block_spans",
+    "classify_protected_paragraph",
     "collect_boundary_positions",
     "collect_fence_spans",
     "collect_markdown_blocks",
@@ -779,6 +817,7 @@ __all__ = [
     "plan_block_chunk_spans",
     "plan_chunk_spans",
     "setext_heading_level",
+    "logical_blocks_from_markdown_blocks",
     "split_paragraph_spans",
     "split_text_with_protected_block_spans",
 ]
