@@ -9,8 +9,6 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True, frozen=True)
 class UnresolvedReferenceRecord:
-    part_file: str | None
-    part_statement_index: int | None
     index: int | None
     raw: str | None
     target: str | None
@@ -23,8 +21,6 @@ class UnresolvedReferenceRecord:
         cls, statement: dict[str, Any], ref_copy: dict[str, Any]
     ) -> UnresolvedReferenceRecord:
         return cls(
-            part_file=statement.get("part_file"),
-            part_statement_index=statement.get("part_statement_index"),
             index=statement.get("index"),
             raw=ref_copy.get("raw"),
             target=ref_copy.get("target"),
@@ -35,8 +31,6 @@ class UnresolvedReferenceRecord:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "part_file": self.part_file,
-            "part_statement_index": self.part_statement_index,
             "index": self.index,
             "raw": self.raw,
             "target": self.target,

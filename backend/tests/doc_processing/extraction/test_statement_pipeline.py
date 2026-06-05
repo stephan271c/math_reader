@@ -569,8 +569,6 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     assert lemma_three["used_by"] == [
         {
             "statement_index": 1,
-            "part_file": "chunk_001.json",
-            "part_statement_index": 1,
             "references": [
                 {
                     "raw": "Lemma 3",
@@ -594,9 +592,7 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     assert theorem["references"][2]["resolution_method"] == "absolute_not_found"
 
 
-async def test_statement_pipeline_keeps_resolved_references_and_regions_without_audit_fields() -> (
-    None
-):
+async def test_statement_pipeline_keeps_resolved_references_and_regions() -> None:
     lemma_text = "Lemma 1. Every metric space is Hausdorff."
     theorem_text = "Theorem 2. By Lemma 1, the result follows."
     markdown = "\n\n".join(["# Section", lemma_text, theorem_text])
@@ -666,8 +662,6 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions_without_
     assert lemma["used_by"] == [
         {
             "statement_index": 1,
-            "part_file": "chunk_001.json",
-            "part_statement_index": 1,
             "references": [
                 {
                     "raw": "Lemma 1",
@@ -686,8 +680,8 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions_without_
         "end": markdown.index(theorem_text) + len(theorem_text),
     }
     for statement in (lemma, theorem):
-        assert "programmatic_references" not in statement
-        assert "reference_audit" not in statement
+        assert "part_file" not in statement
+        assert "part_statement_index" not in statement
 
 
 async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -> None:

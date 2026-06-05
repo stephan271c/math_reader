@@ -118,11 +118,9 @@ class ResolveReferencesTests(unittest.TestCase):
             statements = result["statements"]
 
             self.assertEqual([s["index"] for s in statements], [0, 1, 2])
-            self.assertEqual(
-                [s["part_file"] for s in statements],
-                ["paper_part_001.json", "paper_part_001.json", "paper_part_002.json"],
-            )
-            self.assertEqual([s["part_statement_index"] for s in statements], [0, 1, 0])
+            for statement in statements:
+                self.assertNotIn("part_file", statement)
+                self.assertNotIn("part_statement_index", statement)
 
     def test_basic_absolute_resolution_with_target_across_parts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,8 +196,6 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertEqual(ref["resolution_confidence"], "high")
             self.assertEqual(len(used_by), 1)
             self.assertEqual(used_by[0]["statement_index"], 1)
-            self.assertEqual(used_by[0]["part_file"], "paper_part_001.json")
-            self.assertEqual(used_by[0]["part_statement_index"], 1)
             self.assertEqual(
                 used_by[0]["references"],
                 [

@@ -25,13 +25,14 @@ def _flattened_statement(**overrides: Any) -> FlattenedStatementPayload:
     return cast(FlattenedStatementPayload, payload)
 
 
-def test_resolve_references_keeps_structured_refs_and_used_by_without_audit_fields() -> (
-    None
-):
+def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -> None:
     statements = [
         _flattened_statement(
-            programmatic_references=[{"raw": "Lemma 1"}],
-            reference_audit={"programmatic_only_total": 1},
+            markdown_start_offset=12,
+            legacy_debug_note="internal",
+            source_chunk="paper_part_001",
+            source_offsets={"start": 12, "end": 28},
+            proof_source_offsets=None,
         ),
         _flattened_statement(
             index=1,
@@ -48,8 +49,11 @@ def test_resolve_references_keeps_structured_refs_and_used_by_without_audit_fiel
                     "target": "1",
                 }
             ],
-            programmatic_references=[{"raw": "Theorem 2"}],
-            reference_audit={"exact_match_total": 1},
+            markdown_start_offset=80,
+            legacy_debug_note="internal",
+            source_chunk="paper_part_001",
+            source_offsets={"start": 80, "end": 106},
+            proof_source_offsets=None,
         ),
     ]
 
@@ -69,8 +73,6 @@ def test_resolve_references_keeps_structured_refs_and_used_by_without_audit_fiel
     assert result.statements[0]["used_by"] == [
         {
             "statement_index": 1,
-            "part_file": "paper_part_001.json",
-            "part_statement_index": 1,
             "references": [
                 {
                     "raw": "Lemma 1",
@@ -82,14 +84,161 @@ def test_resolve_references_keeps_structured_refs_and_used_by_without_audit_fiel
             ],
         }
     ]
+    assert result.statements[0]["markdown_start_offset"] == 12
     for statement in result.statements:
-        assert "programmatic_references" not in statement
-        assert "reference_audit" not in statement
+        assert "part_file" not in statement
+        assert "part_statement_index" not in statement
+        assert "legacy_debug_note" not in statement
+        assert "source_chunk" not in statement
+        assert "source_offsets" not in statement
+        assert "proof_source_offsets" not in statement
 
 
-def test_resolve_directory_does_not_emit_programmatic_audit_fields_or_summary_counts(
-    tmp_path,
-) -> None:
+def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None:
+    statements = [
+        _flattened_statement(
+            index=0, statement="Nearby lemma.", markdown_start_offset=990
+        ),
+        _flattened_statement(
+            index=1,
+            part_statement_index=1,
+            statement="Index-near but document-far lemma.",
+            markdown_start_offset=10,
+        ),
+        _flattened_statement(
+            index=2,
+            part_statement_index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            statement="The theorem uses Lemma 1.",
+            markdown_start_offset=1000,
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        {("lemma", "1"): [0, 1], ("theorem", "2"): [2]},
+        {},
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    assert result.statements[2]["references"][0]["resolved_index"] == 0
+
+
+def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() -> None:
+    statements = [
+        _flattened_statement(
+            index=0,
+            statement="Closest lemma.",
+            markdown_start_offset=900,
+        ),
+        _flattened_statement(
+            index=1,
+            part_statement_index=1,
+            statement="Nearby but farther lemma.",
+            markdown_start_offset=800,
+        ),
+        _flattened_statement(
+            index=2,
+            part_statement_index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            statement="The theorem uses Lemma 1.",
+            markdown_start_offset=1000,
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        {("lemma", "1"): [0, 1], ("theorem", "2"): [2]},
+        {},
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[2]["references"][0]
+    assert resolved_ref["resolved_index"] == 0
+    assert resolved_ref["resolution_method"] == "absolute_target_registry"
+    assert "candidate_resolutions" not in resolved_ref
+
+
+def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
+    statements = [
+        _flattened_statement(
+            index=0, statement="First lemma.", markdown_start_offset=100
+        ),
+        _flattened_statement(
+            index=1,
+            part_statement_index=1,
+            statement="Second lemma.",
+            markdown_start_offset=300,
+        ),
+        _flattened_statement(
+            index=2,
+            part_statement_index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            statement="The theorem uses Lemma 1.",
+            markdown_start_offset=200,
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        {("lemma", "1"): [0, 1], ("theorem", "2"): [2]},
+        {},
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[2]["references"][0]
+    assert resolved_ref["resolution_method"] == "absolute_ambiguous_candidates"
+    assert resolved_ref["candidate_resolutions"]
+    for candidate in resolved_ref["candidate_resolutions"]:
+        assert candidate["locality_field"] == "markdown_start_offset"
+        assert candidate["locality_distance"] == 100
+        assert "part_file" not in candidate
+        assert "same_part" not in candidate
+
+
+def test_resolve_directory_projects_shared_statement_fields(tmp_path) -> None:
     part_path = tmp_path / "paper_part_001.json"
     part_path.write_text(
         json.dumps(
@@ -120,8 +269,49 @@ def test_resolve_directory_does_not_emit_programmatic_audit_fields_or_summary_co
     statement = result["statements"][0]
     assert statement["references"] == []
     assert statement["used_by"] == []
-    assert "programmatic_references" not in statement
-    assert "reference_audit" not in statement
-    assert "programmatic_reference_total" not in result["summary"]
-    assert "structured_comparable_reference_total" not in result["summary"]
-    assert "programmatic_only_total" not in result["summary"]
+    assert "part_file" not in statement
+    assert "part_statement_index" not in statement
+
+
+def test_resolve_directory_print_unresolved_omits_part_metadata(
+    tmp_path, capsys
+) -> None:
+    part_path = tmp_path / "paper_part_001.json"
+    part_path.write_text(
+        json.dumps(
+            {
+                "source_file": "paper_part_001.md",
+                "model": "glm-5",
+                "usage": {},
+                "reasoning": [],
+                "response": [
+                    {
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "inferred": False,
+                        "statement": "Theorem statement.",
+                        "proof": None,
+                        "equations": [],
+                        "references": [
+                            {
+                                "raw": "Lemma 99",
+                                "kind": "absolute",
+                                "citation": None,
+                                "target": "99",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    resolve_directory(tmp_path, print_unresolved=True, link_equation_bboxes=False)
+
+    output = capsys.readouterr().out
+    assert "idx=0" in output
+    assert "raw='Lemma 99'" in output
+    assert "part=" not in output
+    assert "stmt_local=" not in output

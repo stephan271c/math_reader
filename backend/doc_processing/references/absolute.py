@@ -33,6 +33,13 @@ class CandidateResolutionDecision:
     candidate_resolutions: list[dict[str, Any]]
 
 
+@dataclass(frozen=True, slots=True)
+class CandidateLocality:
+    field: str
+    distance: int
+    distance_units: float
+
+
 def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | None:
     if not candidates:
         return None
@@ -65,6 +72,46 @@ def _typed_label_suffix_match(
     return False
 
 
+def _strict_int_or_none(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _candidate_locality(
+    source_statement: FlattenedStatementPayload,
+    candidate_statement: FlattenedStatementPayload,
+) -> CandidateLocality:
+    source_offset = _strict_int_or_none(source_statement.get("markdown_start_offset"))
+    candidate_offset = _strict_int_or_none(
+        candidate_statement.get("markdown_start_offset")
+    )
+    if source_offset is not None and candidate_offset is not None:
+        distance = abs(candidate_offset - source_offset)
+        return CandidateLocality(
+            field="markdown_start_offset",
+            distance=distance,
+            distance_units=distance / 100.0,
+        )
+
+    source_line = _strict_int_or_none(source_statement.get("markdown_start_line"))
+    candidate_line = _strict_int_or_none(candidate_statement.get("markdown_start_line"))
+    if source_line is not None and candidate_line is not None:
+        distance = abs(candidate_line - source_line)
+        return CandidateLocality(
+            field="markdown_start_line",
+            distance=distance,
+            distance_units=float(distance),
+        )
+
+    distance = abs(candidate_statement["index"] - source_statement["index"])
+    return CandidateLocality(
+        field="index",
+        distance=distance,
+        distance_units=float(distance),
+    )
+
+
 def _candidate_resolution_score(
     *,
     source_statement: FlattenedStatementPayload,
@@ -74,10 +121,8 @@ def _candidate_resolution_score(
     parsed_type: str | None,
 ) -> dict[str, Any]:
     candidate_labels = _statement_label_keys(candidate_statement)
-    same_part = source_statement.get("part_file") == candidate_statement.get(
-        "part_file"
-    )
-    distance = abs(candidate_statement["index"] - source_statement["index"])
+    locality = _candidate_locality(source_statement, candidate_statement)
+    index_distance = abs(candidate_statement["index"] - source_statement["index"])
     self_link = candidate_statement["index"] == source_statement["index"]
     label_match_target = bool(requested_label and requested_label in candidate_labels)
     label_match_raw = bool(parsed_label and parsed_label in candidate_labels)
@@ -92,25 +137,34 @@ def _candidate_resolution_score(
         score += 95.0 if parsed_label != requested_label else 20.0
     if typed_suffix_match:
         score += 30.0
-    if same_part:
-        score += 16.0
-    score -= min(distance, 80) * 8.0
+    score += max(16.0 - locality.distance_units, 0.0)
+    score -= min(locality.distance_units, 80.0) * 8.0
     if self_link:
         score -= 160.0
 
     return {
         "index": candidate_statement["index"],
         "type": candidate_statement.get("type"),
-        "part_file": candidate_statement.get("part_file"),
         "labels": sorted(candidate_labels),
-        "distance": distance,
-        "same_part": same_part,
+        "index_distance": index_distance,
+        "locality_field": locality.field,
+        "locality_distance": locality.distance,
+        "locality_distance_units": round(locality.distance_units, 3),
         "self_link": self_link,
         "label_match_target": label_match_target,
         "label_match_raw": label_match_raw,
         "typed_suffix_match": typed_suffix_match,
         "score": round(score, 3),
     }
+
+
+def _has_strict_locality_preference(
+    top: dict[str, Any], runner_up: dict[str, Any]
+) -> bool:
+    return (
+        top["locality_field"] == runner_up["locality_field"]
+        and top["locality_distance_units"] < runner_up["locality_distance_units"]
+    )
 
 
 def _resolve_candidate_choice(
@@ -141,7 +195,12 @@ def _resolve_candidate_choice(
             )
             for idx in candidate_indices
         ),
-        key=lambda item: (-item["score"], item["distance"], item["index"]),
+        key=lambda item: (
+            -item["score"],
+            item["locality_distance_units"],
+            item["index_distance"],
+            item["index"],
+        ),
     )
 
     top = ranked[0]
@@ -156,7 +215,12 @@ def _resolve_candidate_choice(
             candidate_resolutions=ranked[:3],
         )
 
-    if runner_up is not None and margin is not None and margin < RESOLUTION_MARGIN_MIN:
+    if (
+        runner_up is not None
+        and margin is not None
+        and margin < RESOLUTION_MARGIN_MIN
+        and not _has_strict_locality_preference(top, runner_up)
+    ):
         return CandidateResolutionDecision(
             chosen_index=None,
             reason="ambiguous_candidates",

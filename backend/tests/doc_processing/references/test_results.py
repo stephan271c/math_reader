@@ -3,7 +3,7 @@ from __future__ import annotations
 from doc_processing.references.results import UnresolvedReferenceRecord
 
 
-def test_unresolved_reference_record_from_payload_preserves_legacy_values() -> None:
+def test_unresolved_reference_record_from_payload_projects_shared_values() -> None:
     statement = {
         "part_file": "paper_part_001.json",
         "part_statement_index": 3,
@@ -20,8 +20,6 @@ def test_unresolved_reference_record_from_payload_preserves_legacy_values() -> N
 
     record = UnresolvedReferenceRecord.from_payload(statement, ref_copy)
 
-    assert record.part_file == "paper_part_001.json"
-    assert record.part_statement_index == 3
     assert record.index == 7
     assert record.raw == "Theorem 99"
     assert record.target == "99"
@@ -30,10 +28,8 @@ def test_unresolved_reference_record_from_payload_preserves_legacy_values() -> N
     assert record.candidate_resolutions is candidate_resolutions
 
 
-def test_unresolved_reference_record_as_dict_matches_legacy_shape() -> None:
+def test_unresolved_reference_record_as_dict_omits_part_metadata() -> None:
     record = UnresolvedReferenceRecord(
-        part_file="paper_part_001.json",
-        part_statement_index=3,
         index=7,
         raw="Theorem 99",
         target="99",
@@ -43,8 +39,6 @@ def test_unresolved_reference_record_as_dict_matches_legacy_shape() -> None:
     )
 
     assert record.as_dict() == {
-        "part_file": "paper_part_001.json",
-        "part_statement_index": 3,
         "index": 7,
         "raw": "Theorem 99",
         "target": "99",

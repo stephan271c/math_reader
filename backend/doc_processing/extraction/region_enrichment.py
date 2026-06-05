@@ -30,11 +30,12 @@ from .statement_spans import (
 )
 
 RegionEnrichmentStatement = MutableMapping[str, Any]
+StatementPartContext = tuple[str, ExtractionPart]
 
 
 def _flatten_extraction_parts(
     parts: list[ExtractionPart],
-) -> tuple[list[EnrichedStatementPayload], dict[str, ExtractionPart], int]:
+) -> tuple[list[EnrichedStatementPayload], dict[int, StatementPartContext], int]:
     flattened = flatten_statement_payloads(
         (part.part_name, part.payload) for part in parts
     )
@@ -44,7 +45,22 @@ def _flatten_extraction_parts(
         for part_name in flattened.valid_part_names
         if part_name in parts_by_name
     }
-    return flattened.statements, part_sources, flattened.skipped
+    statement_part_contexts: dict[int, StatementPartContext] = {}
+    for statement in flattened.statements:
+        statement_index = statement.get("index")
+        part_name = statement.get("part_file")
+        if (
+            isinstance(statement_index, int)
+            and not isinstance(statement_index, bool)
+            and isinstance(part_name, str)
+            and part_name in part_sources
+        ):
+            statement_part_contexts[statement_index] = (
+                part_name,
+                part_sources[part_name],
+            )
+
+    return flattened.statements, statement_part_contexts, flattened.skipped
 
 
 def attach_statement_location(
@@ -131,17 +147,19 @@ def _attach_statement_regions(
     statements: list[ReferenceResolverStatementPayload],
     *,
     document_markdown: str,
-    part_sources: dict[str, ExtractionPart],
+    statement_part_contexts: dict[int, StatementPartContext],
     layout_context: DocumentLayoutContext,
     config: EnrichmentConfig,
 ) -> int:
     highlighted_count = 0
 
     for statement_index, statement in enumerate(statements):
-        part_file = statement.get("part_file")
-        extraction_part = (
-            part_sources.get(part_file) if isinstance(part_file, str) else None
-        )
+        source_index = statement.get("index")
+        if not isinstance(source_index, int) or isinstance(source_index, bool):
+            source_index = statement_index
+        part_context = statement_part_contexts.get(source_index)
+        part_file = part_context[0] if part_context is not None else None
+        extraction_part = part_context[1] if part_context is not None else None
         statement_text = (
             statement.get("statement", "")
             if isinstance(statement.get("statement"), str)
@@ -242,7 +260,9 @@ def _run_enrichment(
     parts: list[ExtractionPart],
     config: EnrichmentConfig,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    statements, part_sources, parts_skipped = _flatten_extraction_parts(parts)
+    statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
+        parts
+    )
     registry = build_statement_registry(statements)
     equation_statement_registry = build_equation_statement_registry(statements)
     layout_context = build_document_layout_context(
@@ -266,7 +286,7 @@ def _run_enrichment(
     highlighted_statements = _attach_statement_regions(
         resolved_statements,
         document_markdown=markdown_text,
-        part_sources=part_sources,
+        statement_part_contexts=statement_part_contexts,
         layout_context=layout_context,
         config=config,
     )

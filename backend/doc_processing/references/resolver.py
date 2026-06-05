@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads
@@ -59,15 +59,61 @@ class UsedByReferencePayload(TypedDict, total=False):
 
 class UsedByStatementPayload(TypedDict):
     statement_index: int
-    part_file: str | None
-    part_statement_index: int | None
     references: list[UsedByReferencePayload]
 
 
-class ReferenceResolverStatementPayload(FlattenedStatementPayload, total=False):
+class ReferenceResolverStatementPayload(TypedDict, total=False):
     """Validated flattened statement after resolver-owned fields are attached."""
 
+    type: str
+    author_label: str | None
+    system_number: str | None
+    inferred: bool
+    statement: str
+    proof: str | None
+    equations: list[str]
+    references: list[Any]
+    index: int
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    pdf_regions: list[dict[str, object]]
+    line_regions: list[dict[str, object]]
+    proof_markdown_start_offset: int | None
+    proof_markdown_end_offset: int | None
+    proof_markdown_start_line: int | None
+    proof_markdown_end_line: int | None
+    proof_pdf_regions: list[dict[str, object]]
+    proof_line_regions: list[dict[str, object]]
     used_by: list[UsedByStatementPayload]
+
+
+RESOLVER_STATEMENT_FIELDS = frozenset(
+    {
+        "type",
+        "author_label",
+        "system_number",
+        "inferred",
+        "statement",
+        "proof",
+        "equations",
+        "references",
+        "index",
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "markdown_start_line",
+        "markdown_end_line",
+        "pdf_regions",
+        "line_regions",
+        "proof_markdown_start_offset",
+        "proof_markdown_end_offset",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+        "proof_pdf_regions",
+        "proof_line_regions",
+    }
+)
 
 
 def build_reference_resolver_statements(
@@ -76,11 +122,13 @@ def build_reference_resolver_statements(
     """Project validated flattened inputs into resolver-owned statement payloads."""
     resolver_statements: list[ReferenceResolverStatementPayload] = []
     for statement in statements:
-        resolver_statement: ReferenceResolverStatementPayload = {**statement}
-        resolver_statement.pop("programmatic_references", None)
-        resolver_statement.pop("reference_audit", None)
+        resolver_statement = {
+            key: value
+            for key, value in statement.items()
+            if key in RESOLVER_STATEMENT_FIELDS
+        }
         resolver_statements.append(resolver_statement)
-    return resolver_statements
+    return cast(list[ReferenceResolverStatementPayload], resolver_statements)
 
 
 def discover_part_files(input_dir: Path) -> list[Path]:
@@ -249,10 +297,6 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
             if source_entry is None:
                 source_entry = {
                     "statement_index": source_index,
-                    "part_file": source_statement.get("part_file"),
-                    "part_statement_index": source_statement.get(
-                        "part_statement_index"
-                    ),
                     "references": [],
                 }
                 target_links[source_index] = source_entry
@@ -482,8 +526,8 @@ def resolve_directory(
         print("Unresolved absolute references:")
         for item in result.unresolved:
             print(
-                f"  part={item.part_file} stmt_local={item.part_statement_index} "
-                f"idx={item.index} raw={item.raw!r} target={item.target!r}"
+                f"  idx={item.index} raw={item.raw!r} target={item.target!r} "
+                f"method={item.resolution_method!r}"
             )
 
     return {"statements": resolved_statements, "summary": summary}
