@@ -17,10 +17,11 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
     ReferenceFuzzyWeights,
 )
 from .sweep_reference_fuzzy_params import (
+    AcceptedLookup,
     LabelRecord,
     ResolvedReport,
-    build_accepted_lookup,
     evaluate_profile,
+    evaluate_profile_with_accepted_lookup,
     format_sweep_number,
     load_label_records,
     load_resolved_reports,
@@ -212,7 +213,7 @@ OUTPUT_FIELDS = [
 
 _WORKER_REPORTS: list[ResolvedReport] = []
 _WORKER_LABELS: dict[str, LabelRecord] = {}
-_WORKER_BASELINE_LOOKUP: dict[tuple[str, str, int, str, str], dict[str, Any]] = {}
+_WORKER_BASELINE_LOOKUP: AcceptedLookup = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,10 +580,31 @@ def _annotate_row(
     return row
 
 
+def _fill_baseline_review_results(
+    review_rows: list[dict[str, Any]],
+    baseline_lookup: AcceptedLookup,
+) -> None:
+    for row in review_rows:
+        structured_identity = str(row.get("structured_identity") or "")
+        programmatic_identity = str(row.get("programmatic_identity") or "")
+        if not structured_identity or not programmatic_identity:
+            continue
+        baseline_entry = baseline_lookup.get(
+            (
+                str(row.get("paper_id") or ""),
+                int(row.get("statement_index") or 0),
+                structured_identity,
+                programmatic_identity,
+            )
+        )
+        if baseline_entry is not None:
+            row["baseline_result"] = baseline_entry.get("result")
+
+
 def _init_worker(
     reports: list[ResolvedReport],
     labels: dict[str, LabelRecord],
-    baseline_lookup: dict[tuple[str, str, int, str, str], dict[str, Any]],
+    baseline_lookup: AcceptedLookup,
 ) -> None:
     global _WORKER_REPORTS, _WORKER_LABELS, _WORKER_BASELINE_LOOKUP
     _WORKER_REPORTS = reports
@@ -619,12 +641,46 @@ def _evaluate_profiles(
     rows_by_index: dict[int, dict[str, Any]] = {}
     accepted_by_config: dict[str, set[str]] = {}
     review_rows: list[dict[str, Any]] = []
-    baseline_lookup = build_accepted_lookup(
-        reports, _fixed_recommended_baseline_profile()
+    baseline_profile = _fixed_recommended_baseline_profile()
+    (
+        baseline_row,
+        baseline_review_rows,
+        baseline_case_ids,
+        baseline_lookup,
+    ) = evaluate_profile_with_accepted_lookup(
+        reports,
+        baseline_profile,
+        labels,
     )
+    _fill_baseline_review_results(baseline_review_rows, baseline_lookup)
+    baseline_index = next(
+        (
+            index
+            for index, profile in enumerate(profiles)
+            if profile.config_id == baseline_profile.config_id
+        ),
+        None,
+    )
+    profile_jobs = list(enumerate(profiles))
+    if baseline_index is not None:
+        rows_by_index[baseline_index] = _annotate_row(
+            baseline_row,
+            profiles[baseline_index],
+            split,
+            baseline_case_ids,
+            labels,
+        )
+        accepted_by_config[profiles[baseline_index].config_id] = baseline_case_ids
+        review_rows.extend(baseline_review_rows)
+        profile_jobs = [
+            (index, profile)
+            for index, profile in profile_jobs
+            if index != baseline_index
+        ]
+
     workers = max(1, workers)
-    if workers == 1 or len(profiles) <= 1:
-        for index, profile in enumerate(profiles):
+    if workers == 1 or len(profile_jobs) <= 1:
+        for index, profile in profile_jobs:
             row, profile_review_rows, accepted_case_ids = evaluate_profile(
                 reports,
                 profile,
@@ -644,7 +700,7 @@ def _evaluate_profiles(
         ) as executor:
             futures = [
                 executor.submit(_evaluate_worker, (index, profile))
-                for index, profile in enumerate(profiles)
+                for index, profile in profile_jobs
             ]
             for future in as_completed(futures):
                 index, row, accepted_case_ids, profile_review_rows = future.result()
@@ -654,14 +710,11 @@ def _evaluate_profiles(
                 review_rows.extend(profile_review_rows)
 
     rows = [rows_by_index[index] for index in sorted(rows_by_index)]
-    baseline_cases = accepted_by_config.get(
-        _fixed_recommended_baseline_profile().config_id, set()
-    )
     labeled_case_ids = set(labels)
     for row in rows:
         config_cases = accepted_by_config.get(str(row["config_id"]), set())
         row["new_unlabeled_accepted_vs_baseline"] = len(
-            (config_cases - baseline_cases) - labeled_case_ids
+            (config_cases - baseline_case_ids) - labeled_case_ids
         )
     return rows, accepted_by_config, review_rows
 

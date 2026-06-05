@@ -19,7 +19,6 @@ from .comparable_entries import (
 __all__ = [
     "LocatorCandidateEdge",
     "LocatorSimilarityScore",
-    "build_locator_candidate_edge_views",
     "build_locator_candidate_edges",
     "compatible_partition_key",
     "consume_exact_matches",
@@ -305,7 +304,7 @@ def build_locator_candidate_edges(
     return _annotate_edge_confidence(edge_drafts, fuzzy_config)
 
 
-def build_locator_candidate_edge_views(
+def _build_locator_candidate_edge_views(
     structured_entries: list[ComparableReferenceEntryPayload],
     programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
@@ -671,7 +670,7 @@ def _ordered_fuzzy_partition_match(
     return final_structured, final_programmatic, mismatches, ambiguity_records
 
 
-def ordered_fuzzy_match(
+def _ordered_fuzzy_match(
     structured_entries: list[ComparableReferenceEntryPayload],
     programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
@@ -783,6 +782,23 @@ def ordered_fuzzy_match(
         ambiguity_records.extend(partition_ambiguities)
 
     return remaining_structured, remaining_programmatic, mismatches, ambiguity_records
+
+
+def ordered_fuzzy_match(
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+) -> tuple[
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+    list[ReferenceMismatchRecordPayload],
+    list[ReferenceMismatchRecordPayload],
+]:
+    return _ordered_fuzzy_match(
+        structured_entries,
+        programmatic_entries,
+        fuzzy_config,
+    )
 
 
 def consume_exact_matches(

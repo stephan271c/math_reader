@@ -15,7 +15,7 @@ from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from doc_processing.llm_io.model_paths import sanitize_model_name
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
-    audit_prepared_comparable_reference_entries,
+    _audit_comparable_reference_entries_for_review,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     ReferenceFuzzyConfig,
@@ -27,10 +27,7 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
     LocatorCandidateEdge,
     LocatorSimilarityScore,
-    build_locator_candidate_edge_views,
-    consume_exact_matches,
     locator_segments,
-    pair_same_locator_wrong_type,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.semantic_extraction import (
     extract_programmatic_references,
@@ -466,32 +463,11 @@ def _evaluate_statement_for_review(
     profile: SweepProfile,
 ) -> StatementReferenceReviewEvaluation:
     structured_entries, programmatic_entries = _reference_entries(statement)
-    fuzzy_config = profile.fuzzy_config()
-    remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
+    reference_audit, review_edges = _audit_comparable_reference_entries_for_review(
         structured_entries,
         programmatic_entries,
-    )
-    remaining_structured, remaining_programmatic, wrong_type = (
-        pair_same_locator_wrong_type(
-            remaining_structured,
-            remaining_programmatic,
-        )
-    )
-    audit_edges, review_edges = build_locator_candidate_edge_views(
-        remaining_structured,
-        remaining_programmatic,
-        fuzzy_config,
+        profile.fuzzy_config(),
         review_score_is_eligible=_is_meaningful_score,
-    )
-    reference_audit = audit_prepared_comparable_reference_entries(
-        structured_reference_total=len(structured_entries),
-        programmatic_reference_total=len(programmatic_entries),
-        remaining_structured_entries=remaining_structured,
-        remaining_programmatic_entries=remaining_programmatic,
-        exact_match_total=exact_matches,
-        same_locator_wrong_type_mismatches=wrong_type,
-        fuzzy_config=fuzzy_config,
-        candidate_edges=audit_edges,
     )
     return StatementReferenceReviewEvaluation(
         reference_audit=reference_audit,

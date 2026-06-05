@@ -16,8 +16,10 @@ from .comparable_entries import (
 )
 from .locator_matching import (
     LocatorCandidateEdge,
+    LocatorScorePredicate,
+    _build_locator_candidate_edge_views,
+    _ordered_fuzzy_match,
     consume_exact_matches,
-    ordered_fuzzy_match,
     pair_same_locator_wrong_type,
 )
 from .semantic_extraction import (
@@ -58,7 +60,7 @@ def audit_comparable_reference_entries(
             remaining_programmatic,
         )
     )
-    return audit_prepared_comparable_reference_entries(
+    return _build_reference_audit_from_remaining_entries(
         structured_reference_total=len(structured_entries),
         programmatic_reference_total=len(programmatic_entries),
         remaining_structured_entries=remaining_structured,
@@ -69,7 +71,7 @@ def audit_comparable_reference_entries(
     )
 
 
-def audit_prepared_comparable_reference_entries(
+def _build_reference_audit_from_remaining_entries(
     *,
     structured_reference_total: int,
     programmatic_reference_total: int,
@@ -82,7 +84,7 @@ def audit_prepared_comparable_reference_entries(
 ) -> ReferenceAuditPayload:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     remaining_structured, remaining_programmatic, wrong_locator, ambiguities = (
-        ordered_fuzzy_match(
+        _ordered_fuzzy_match(
             remaining_structured_entries,
             remaining_programmatic_entries,
             fuzzy_config,
@@ -119,6 +121,43 @@ def audit_prepared_comparable_reference_entries(
         "programmatic_only_total": len(remaining_programmatic),
         "mismatches": mismatches,
     }
+
+
+def _audit_comparable_reference_entries_for_review(
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+    *,
+    review_score_is_eligible: LocatorScorePredicate,
+) -> tuple[ReferenceAuditPayload, list[LocatorCandidateEdge]]:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
+    remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
+        structured_entries,
+        programmatic_entries,
+    )
+    remaining_structured, remaining_programmatic, wrong_type = (
+        pair_same_locator_wrong_type(
+            remaining_structured,
+            remaining_programmatic,
+        )
+    )
+    audit_edges, review_edges = _build_locator_candidate_edge_views(
+        remaining_structured,
+        remaining_programmatic,
+        fuzzy_config,
+        review_score_is_eligible=review_score_is_eligible,
+    )
+    reference_audit = _build_reference_audit_from_remaining_entries(
+        structured_reference_total=len(structured_entries),
+        programmatic_reference_total=len(programmatic_entries),
+        remaining_structured_entries=remaining_structured,
+        remaining_programmatic_entries=remaining_programmatic,
+        exact_match_total=exact_matches,
+        same_locator_wrong_type_mismatches=wrong_type,
+        fuzzy_config=fuzzy_config,
+        candidate_edges=audit_edges,
+    )
+    return reference_audit, review_edges
 
 
 def audit_references_for_statement(
@@ -203,7 +242,6 @@ __all__ = [
     "ReferenceAuditPayload",
     "attach_reference_audits_to_statements",
     "audit_comparable_reference_entries",
-    "audit_prepared_comparable_reference_entries",
     "audit_references_for_statement",
     "build_reference_audit_attachment",
     "fold_reference_audit_totals",
