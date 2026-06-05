@@ -8,25 +8,35 @@ from typing import Any, cast
 from app.db.sanitization import strip_nul_chars
 
 
-# Shared production reference resolution no longer emits these audit fields.
-# Keep stripping them so older artifacts and research-pipeline payloads cannot
-# leak into app statement-index storage.
-LEGACY_STATEMENT_AUDIT_FIELDS = frozenset(
+APP_STATEMENT_FIELDS = frozenset(
     {
-        "programmatic_references",
-        "reference_audit",
-    }
-)
-LEGACY_SUMMARY_AUDIT_FIELDS = frozenset(
-    {
-        "programmatic_reference_total",
-        "structured_comparable_reference_total",
-        "exact_match_total",
-        "same_type_wrong_locator_total",
-        "same_locator_wrong_type_total",
-        "ambiguous_total",
-        "structured_only_total",
-        "programmatic_only_total",
+        "index",
+        "type",
+        "author_label",
+        "system_number",
+        "statement",
+        "proof",
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "markdown_start_line",
+        "markdown_end_line",
+        "page_start_index",
+        "page_end_index",
+        "page_indices",
+        "pdf_regions",
+        "line_regions",
+        "proof_markdown_start_offset",
+        "proof_markdown_end_offset",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+        "proof_page_start_index",
+        "proof_page_end_index",
+        "proof_page_indices",
+        "proof_pdf_regions",
+        "proof_line_regions",
+        "equations",
+        "references",
+        "used_by",
     }
 )
 
@@ -82,9 +92,7 @@ def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
 
 def _sanitize_statement(statement: dict[str, Any]) -> dict[str, Any]:
     sanitized_statement = {
-        key: value
-        for key, value in statement.items()
-        if key not in LEGACY_STATEMENT_AUDIT_FIELDS
+        key: value for key, value in statement.items() if key in APP_STATEMENT_FIELDS
     }
     if "references" in sanitized_statement:
         sanitized_statement["references"] = _reference_pointer_indices(
@@ -102,23 +110,17 @@ def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
     if not isinstance(sanitized, dict):
         raise ValueError("Resolved statements JSON must be a dictionary.")
 
-    app_payload = dict(cast(dict[str, Any], sanitized))
-    statements = app_payload.get("statements")
-    if isinstance(statements, list):
-        app_payload["statements"] = [
-            _sanitize_statement(statement) if isinstance(statement, dict) else statement
+    payload_dict = cast(dict[str, Any], sanitized)
+    statements = payload_dict.get("statements")
+    return {
+        "statements": [
+            _sanitize_statement(statement)
             for statement in statements
+            if isinstance(statement, dict)
         ]
-
-    summary = app_payload.get("summary")
-    if isinstance(summary, dict):
-        app_payload["summary"] = {
-            key: value
-            for key, value in summary.items()
-            if key not in LEGACY_SUMMARY_AUDIT_FIELDS
-        }
-
-    return app_payload
+        if isinstance(statements, list)
+        else []
+    }
 
 
 @dataclass(frozen=True, slots=True, init=False)

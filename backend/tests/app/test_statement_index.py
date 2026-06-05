@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -107,8 +109,6 @@ def _resolved_payload() -> dict:
                         "references": [{"raw": "Lemma 1", "kind": "absolute"}],
                     }
                 ],
-                "programmatic_references": [],
-                "reference_audit": {"structured_reference_total": 0},
             },
             {
                 "index": 1,
@@ -122,22 +122,17 @@ def _resolved_payload() -> dict:
                 "used_by": [],
             },
         ],
-        "summary": {
-            "statements_total": 2,
-            "programmatic_reference_total": 1,
-            "structured_comparable_reference_total": 1,
-            "exact_match_total": 0,
-            "same_type_wrong_locator_total": 0,
-            "same_locator_wrong_type_total": 0,
-            "ambiguous_total": 0,
-            "structured_only_total": 0,
-            "programmatic_only_total": 1,
-        },
+        "summary": {"statements_total": 2},
     }
 
 
 def _app_resolved(payload: dict[str, Any]) -> AppResolvedStatements:
     return AppResolvedStatements.from_pipeline_payload(payload)
+
+
+def _canonical_json_sha256(payload: Any) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 async def _seed_statement_index(
@@ -155,46 +150,145 @@ async def _seed_statement_index(
         await session.commit()
 
 
-def test_app_resolved_statements_strips_legacy_audit_artifact_fields() -> None:
+def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
     payload = {
+        "top_level_debug": "drop me",
         "statements": [
             {
                 "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
                 "statement": "A\x00 statement.",
-                "references": [{"raw": "Lemma\x00 1", "resolved_index": 2}],
-                "used_by": [{"statement_index": 2}],
+                "proof": "A\x00 proof.",
+                "references": [
+                    {"raw": "Lemma\x00 1", "resolved_index": 2},
+                    {"resolved_index": 2},
+                    {"resolved_index": True},
+                    "invalid",
+                ],
+                "used_by": [
+                    {"statement_index": 2},
+                    {"statement_index": 2},
+                    {"statement_index": True},
+                    "invalid",
+                ],
                 "equations": ["1.1"],
                 "markdown_start_offset": 10,
                 "pdf_regions": [{"page_index": 0}],
-                "programmatic_references": [{"raw": "Theorem 1"}],
-                "reference_audit": {"programmatic_only_total": 1},
+                "part_file": "part_001.json",
+                "part_statement_index": 0,
+                "source_chunk": "chunk_001",
+                "source_offsets": {"start": 0, "end": 12},
+                "proof_source_offsets": {"start": 13, "end": 20},
+                "research_debug": {"keep": False},
             }
         ],
-        "summary": {
-            "statements_total": 1,
-            "note": "keep\x00 me",
-            "programmatic_reference_total": 1,
-            "structured_comparable_reference_total": 1,
-            "exact_match_total": 0,
-            "same_type_wrong_locator_total": 0,
-            "same_locator_wrong_type_total": 0,
-            "ambiguous_total": 0,
-            "structured_only_total": 0,
-            "programmatic_only_total": 1,
-        },
+        "summary": {"statements_total": 1, "note": "drop me"},
     }
 
     sanitized = _app_resolved(payload).as_dict()
     statement = sanitized["statements"][0]
+    assert set(sanitized) == {"statements"}
     assert statement["statement"] == "A statement."
+    assert statement["proof"] == "A proof."
     assert statement["references"] == [2]
     assert statement["used_by"] == [2]
     assert statement["equations"] == ["1.1"]
     assert statement["markdown_start_offset"] == 10
     assert statement["pdf_regions"] == [{"page_index": 0}]
-    assert "programmatic_references" not in statement
-    assert "reference_audit" not in statement
-    assert sanitized["summary"] == {"statements_total": 1, "note": "keep me"}
+    assert "part_file" not in statement
+    assert "part_statement_index" not in statement
+    assert "source_chunk" not in statement
+    assert "source_offsets" not in statement
+    assert "proof_source_offsets" not in statement
+    assert "research_debug" not in statement
+
+
+async def test_statement_index_source_hash_uses_projected_app_payload(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    base_payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "references": [{"resolved_index": 1}],
+            },
+            {
+                "index": 1,
+                "type": "Theorem",
+                "author_label": "2",
+                "statement": "Theorem 2.",
+            },
+        ],
+    }
+    transient_payload = {
+        **base_payload,
+        "statements": [
+            {
+                **base_payload["statements"][0],
+                "part_file": "part_001.json",
+                "part_statement_index": 0,
+                "source_chunk": "chunk_001",
+                "source_offsets": {"start": 0, "end": 8},
+                "proof_source_offsets": {"start": 9, "end": 10},
+                "debug_note": "first",
+            },
+            {
+                **base_payload["statements"][1],
+                "debug_note": "second",
+            },
+        ],
+        "summary": {"statements_total": 2},
+    }
+    changed_transient_payload = {
+        **transient_payload,
+        "statements": [
+            {
+                **transient_payload["statements"][0],
+                "part_file": "part_999.json",
+                "source_chunk": "chunk_999",
+                "source_offsets": {"start": 100, "end": 200},
+                "debug_note": "changed",
+            },
+            {
+                **transient_payload["statements"][1],
+                "debug_note": "changed",
+            },
+        ],
+    }
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(transient_payload),
+        )
+        first_hash = await session.scalar(
+            select(DocumentStatement.source_resolved_statements_sha256).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+        await repository.replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(changed_transient_payload),
+        )
+        second_hash = await session.scalar(
+            select(DocumentStatement.source_resolved_statements_sha256).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+        await session.commit()
+
+    assert first_hash == second_hash
+    assert first_hash == _canonical_json_sha256(_app_resolved(base_payload).as_dict())
+    assert first_hash != _canonical_json_sha256(transient_payload)
 
 
 def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
@@ -420,8 +514,6 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert not hasattr(DocumentStatement, "equations_json")
         assert not hasattr(DocumentStatement, "references_json")
         assert not hasattr(DocumentStatement, "used_by_json")
-        assert not hasattr(DocumentStatement, "programmatic_references_json")
-        assert not hasattr(DocumentStatement, "reference_audit_json")
         assert payload_statement["markdown_start_offset"] == 0
         assert payload_statement["markdown_start_line"] == 1
         assert payload_statement["page_indices"] == [0]
@@ -439,8 +531,6 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert "proof_source_offsets" not in payload_statement
         assert "proof_document_offsets" not in payload_statement
         assert "proof_highlight_regions" not in payload_statement
-        assert "programmatic_references" not in payload_statement
-        assert "reference_audit" not in payload_statement
         assert payload_statement["equations"] == ["1.1"]
         assert payload_statement["references"] == []
         assert payload_statement["used_by"] == [1]
@@ -1289,14 +1379,14 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
                 "statement": "A\x00 statement.",
                 "references": [{"raw": "Bad\x00 ref"}],
                 "used_by": [{"note": "Used\x00 later"}],
-                "programmatic_references": [{"raw": "Bad\x00 programmatic"}],
-                "reference_audit": {"programmatic_only_total": 1},
+                "source_offsets": {"start": 0, "end": "bad\x00"},
+                "debug_note": "Bad\x00 debug",
             }
         ],
-        "summary": {"note": "bad\x00char", "programmatic_reference_total": 1},
+        "summary": {"note": "bad\x00char"},
     }
     app_resolved_statements = _app_resolved(payload)
-    expected_hash = "05f5e1b63da38c2373a946a341338424aedf7b3623b5b0a562ae28843ed1b61b"
+    expected_hash = _canonical_json_sha256(app_resolved_statements.as_dict())
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(

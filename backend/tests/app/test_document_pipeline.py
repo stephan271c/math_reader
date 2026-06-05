@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from uuid import uuid4
 
 import pymupdf
@@ -28,6 +30,11 @@ from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
+
+
+def _canonical_json_sha256(payload: object) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 async def _seed_document(
@@ -94,14 +101,15 @@ async def test_document_pipeline_service_stores_statement_outputs(
                         "type": "Theorem",
                         "author_label": "1",
                         "statement": "Statement text.",
-                        "programmatic_references": [{"raw": "Theorem 1"}],
-                        "reference_audit": {"programmatic_only_total": 1},
+                        "part_file": "part_001.json",
+                        "part_statement_index": 0,
+                        "source_chunk": "chunk_001",
+                        "source_offsets": {"start": 0, "end": 15},
+                        "proof_source_offsets": None,
+                        "debug_note": "drop me",
                     }
                 ],
-                "summary": {
-                    "statements_total": 1,
-                    "programmatic_reference_total": 1,
-                },
+                "summary": {"statements_total": 1},
             },
         }
 
@@ -119,11 +127,13 @@ async def test_document_pipeline_service_stores_statement_outputs(
     assert (
         result["resolved_statements"]["statements"][0]["statement"] == "Statement text."
     )
-    assert (
-        "programmatic_references" not in result["resolved_statements"]["statements"][0]
-    )
-    assert "reference_audit" not in result["resolved_statements"]["statements"][0]
-    assert result["resolved_statements"]["summary"] == {"statements_total": 1}
+    assert "part_file" not in result["resolved_statements"]["statements"][0]
+    assert "part_statement_index" not in result["resolved_statements"]["statements"][0]
+    assert "source_chunk" not in result["resolved_statements"]["statements"][0]
+    assert "source_offsets" not in result["resolved_statements"]["statements"][0]
+    assert "proof_source_offsets" not in result["resolved_statements"]["statements"][0]
+    assert "debug_note" not in result["resolved_statements"]["statements"][0]
+    assert "summary" not in result["resolved_statements"]
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -173,11 +183,11 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                         "statement": "Statement\x00 text.",
                         "references": [{"raw": "Bad\x00 ref"}],
                         "used_by": [{"note": "Used\x00 later"}],
-                        "programmatic_references": [{"raw": "Bad\x00 programmatic"}],
-                        "reference_audit": {"programmatic_only_total": 1},
+                        "source_offsets": {"start": 0, "end": "bad\x00"},
+                        "debug_note": "Bad\x00 debug",
                     }
                 ],
-                "summary": {"note": "bad\x00char", "programmatic_reference_total": 1},
+                "summary": {"note": "bad\x00char"},
             },
         }
 
@@ -198,8 +208,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert stored["statements"][0]["statement"] == "Statement text."
         assert stored["statements"][0]["references"] == []
         assert stored["statements"][0]["used_by"] == []
-        assert "programmatic_references" not in stored["statements"][0]
-        assert "reference_audit" not in stored["statements"][0]
+        assert "source_offsets" not in stored["statements"][0]
+        assert "debug_note" not in stored["statements"][0]
         statement_row = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id
@@ -208,7 +218,20 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert statement_row is not None
         assert (
             statement_row.source_resolved_statements_sha256
-            == "04a82e1d79077e8eea5e32cd143097bd0c13fe6840dea930b3815a8d4113de35"
+            == _canonical_json_sha256(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "statement": "Statement text.",
+                            "references": [],
+                            "used_by": [],
+                        }
+                    ]
+                }
+            )
         )
 
 
