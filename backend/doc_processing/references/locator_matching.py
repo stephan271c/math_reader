@@ -9,7 +9,11 @@ from doc_processing.references.audit_config import (
     ReferenceFuzzyConfig,
     ReferenceFuzzyWeights,
 )
-from doc_processing.references.comparable_entries import build_mismatch_record
+from doc_processing.references.comparable_entries import (
+    ComparableReferenceEntryPayload,
+    ReferenceMismatchRecordPayload,
+    build_mismatch_record,
+)
 
 
 __all__ = [
@@ -42,8 +46,8 @@ class LocatorSimilarityScore(TypedDict):
 class LocatorCandidateEdge(TypedDict):
     structured_index: int
     programmatic_index: int
-    structured_entry: dict[str, Any]
-    programmatic_entry: dict[str, Any]
+    structured_entry: ComparableReferenceEntryPayload
+    programmatic_entry: ComparableReferenceEntryPayload
     score: LocatorSimilarityScore
     high_confidence: bool
     structured_best_alternative_margin: float
@@ -53,8 +57,8 @@ class LocatorCandidateEdge(TypedDict):
 class _LocatorCandidateEdgeDraft(TypedDict):
     structured_index: int
     programmatic_index: int
-    structured_entry: dict[str, Any]
-    programmatic_entry: dict[str, Any]
+    structured_entry: ComparableReferenceEntryPayload
+    programmatic_entry: ComparableReferenceEntryPayload
     score: LocatorSimilarityScore
 
 
@@ -161,7 +165,9 @@ def locator_similarity(
     }
 
 
-def compatible_partition_key(entry: dict[str, Any]) -> tuple[Any, ...] | None:
+def compatible_partition_key(
+    entry: ComparableReferenceEntryPayload,
+) -> tuple[Any, ...] | None:
     category = entry.get("category")
     if category == "statement":
         return ("statement", entry.get("statement_type"))
@@ -177,7 +183,8 @@ def compatible_partition_key(entry: dict[str, Any]) -> tuple[Any, ...] | None:
 
 
 def _is_wrong_type_candidate(
-    structured_entry: dict[str, Any], programmatic_entry: dict[str, Any]
+    structured_entry: ComparableReferenceEntryPayload,
+    programmatic_entry: ComparableReferenceEntryPayload,
 ) -> bool:
     return (
         structured_entry.get("category") == "statement"
@@ -189,12 +196,16 @@ def _is_wrong_type_candidate(
 
 
 def pair_same_locator_wrong_type(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
+) -> tuple[
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+    list[ReferenceMismatchRecordPayload],
+]:
     remaining_programmatic = list(programmatic_entries)
-    remaining_structured: list[dict[str, Any]] = []
-    mismatches: list[dict[str, Any]] = []
+    remaining_structured: list[ComparableReferenceEntryPayload] = []
+    mismatches: list[ReferenceMismatchRecordPayload] = []
 
     for structured_entry in structured_entries:
         match_index = next(
@@ -224,8 +235,8 @@ def pair_same_locator_wrong_type(
 def _build_locator_edge(
     structured_index: int,
     programmatic_index: int,
-    structured_entry: dict[str, Any],
-    programmatic_entry: dict[str, Any],
+    structured_entry: ComparableReferenceEntryPayload,
+    programmatic_entry: ComparableReferenceEntryPayload,
     fuzzy_config: ReferenceFuzzyConfig,
     score_is_eligible: LocatorScorePredicate,
 ) -> _LocatorCandidateEdgeDraft | None:
@@ -264,8 +275,8 @@ def _score_meets_ambiguity_threshold(
 
 
 def build_locator_candidate_edges(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
     *,
     score_is_eligible: LocatorScorePredicate | None = None,
@@ -361,8 +372,8 @@ def _annotate_edge_confidence(
 
 
 def _run_ordered_match_dp(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     edge_lookup: dict[tuple[int, int], LocatorCandidateEdge],
 ) -> set[tuple[int, int]]:
     rows = len(structured_entries)
@@ -406,10 +417,10 @@ def _run_ordered_match_dp(
 
 
 def _ambiguity_record(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     candidate_pairs: list[dict[str, Any]],
-) -> dict[str, Any]:
+) -> ReferenceMismatchRecordPayload:
     return {
         "issue_type": "ambiguous",
         "structured_identities": [entry["signature"] for entry in structured_entries],
@@ -421,14 +432,14 @@ def _ambiguity_record(
 
 
 def _ordered_fuzzy_partition_match(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+    list[ReferenceMismatchRecordPayload],
+    list[ReferenceMismatchRecordPayload],
 ]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     edges = build_locator_candidate_edges(
@@ -517,7 +528,7 @@ def _ordered_fuzzy_partition_match(
         graph[right_node].add(left_node)
 
     visited: set[tuple[str, int]] = set()
-    ambiguity_records: list[dict[str, Any]] = []
+    ambiguity_records: list[ReferenceMismatchRecordPayload] = []
     ambiguous_structured_indices: set[int] = set()
     ambiguous_programmatic_indices: set[int] = set()
     for node in list(graph):
@@ -612,24 +623,24 @@ def _ordered_fuzzy_partition_match(
 
 
 def ordered_fuzzy_match(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+    list[ReferenceMismatchRecordPayload],
+    list[ReferenceMismatchRecordPayload],
 ]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    partitioned_structured: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(
-        list
-    )
-    partitioned_programmatic: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(
-        list
-    )
-    remaining_structured: list[dict[str, Any]] = []
-    remaining_programmatic: list[dict[str, Any]] = []
+    partitioned_structured: dict[
+        tuple[Any, ...], list[ComparableReferenceEntryPayload]
+    ] = defaultdict(list)
+    partitioned_programmatic: dict[
+        tuple[Any, ...], list[ComparableReferenceEntryPayload]
+    ] = defaultdict(list)
+    remaining_structured: list[ComparableReferenceEntryPayload] = []
+    remaining_programmatic: list[ComparableReferenceEntryPayload] = []
 
     for entry in structured_entries:
         partition_key = compatible_partition_key(entry)
@@ -645,8 +656,8 @@ def ordered_fuzzy_match(
             continue
         partitioned_programmatic[partition_key].append(entry)
 
-    mismatches: list[dict[str, Any]] = []
-    ambiguity_records: list[dict[str, Any]] = []
+    mismatches: list[ReferenceMismatchRecordPayload] = []
+    ambiguity_records: list[ReferenceMismatchRecordPayload] = []
     all_partition_keys = sorted(
         set(partitioned_structured) | set(partitioned_programmatic)
     )
@@ -677,12 +688,16 @@ def ordered_fuzzy_match(
 
 
 def consume_exact_matches(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
+) -> tuple[
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+    int,
+]:
     remaining_programmatic = list(programmatic_entries)
     exact_matches = 0
-    remaining_structured: list[dict[str, Any]] = []
+    remaining_structured: list[ComparableReferenceEntryPayload] = []
     for structured_entry in structured_entries:
         match_index = next(
             (
@@ -701,14 +716,18 @@ def consume_exact_matches(
 
 
 def _pair_statement_mismatches(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     *,
     issue_type: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+    list[ReferenceMismatchRecordPayload],
+]:
     remaining_programmatic = list(programmatic_entries)
-    remaining_structured: list[dict[str, Any]] = []
-    mismatches: list[dict[str, Any]] = []
+    remaining_structured: list[ComparableReferenceEntryPayload] = []
+    mismatches: list[ReferenceMismatchRecordPayload] = []
 
     for structured_entry in structured_entries:
         if structured_entry.get("category") != "statement":

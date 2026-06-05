@@ -16,13 +16,50 @@ def write_part_json(
     *,
     source_file: str = "dummy.md",
 ) -> Path:
+    def normalized_reference(ref: object) -> object:
+        if not isinstance(ref, dict):
+            return ref
+        if ref.get("kind") not in {"absolute", "relative", "semantic"}:
+            return ref
+        return {
+            "raw": str(ref.get("raw") or ""),
+            "kind": ref["kind"],
+            "citation": ref.get("citation")
+            if isinstance(ref.get("citation"), str)
+            else None,
+            "target": ref.get("target") if isinstance(ref.get("target"), str) else None,
+        }
+
+    def normalized_statement(statement: dict) -> dict:
+        statement_type = statement.get("type")
+        label = statement.get("author_label") or statement.get("system_number") or ""
+        references = statement.get("references")
+        return {
+            "type": statement_type if isinstance(statement_type, str) else "Theorem",
+            "author_label": statement.get("author_label"),
+            "system_number": statement.get("system_number"),
+            "inferred": bool(statement.get("inferred", False)),
+            "statement": statement.get("statement")
+            if isinstance(statement.get("statement"), str)
+            else f"{statement_type or 'Theorem'} {label}".strip(),
+            "proof": statement.get("proof")
+            if isinstance(statement.get("proof"), str)
+            else None,
+            "equations": statement.get("equations")
+            if isinstance(statement.get("equations"), list)
+            else [],
+            "references": [normalized_reference(ref) for ref in references]
+            if isinstance(references, list)
+            else [],
+        }
+
     path = base_dir / name
     payload = {
         "source_file": source_file,
         "model": "glm-5",
         "usage": {},
         "reasoning": [],
-        "response": response,
+        "response": [normalized_statement(statement) for statement in response],
     }
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
@@ -1914,7 +1951,7 @@ class ResolveReferencesTests(unittest.TestCase):
             self.assertIn("analysis_by_kind", summary)
             self.assertEqual(summary["analysis_by_kind"]["relative"]["failure"], 1)
 
-    def test_non_dict_and_unknown_kind_references_are_preserved_and_counted(
+    def test_non_dict_and_unknown_kind_references_are_rejected_at_boundary(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1935,20 +1972,8 @@ class ResolveReferencesTests(unittest.TestCase):
                 ],
             )
 
-            result = resolve_directory(input_dir)
-            refs = result["statements"][0]["references"]
-            summary = result["summary"]
-
-            self.assertEqual(refs[0], "free-form reference note")
-            self.assertEqual(refs[1]["resolution_method"], "non_absolute_unresolved")
-            self.assertEqual(refs[1]["resolution_confidence"], "low")
-            self.assertEqual(refs[1]["analysis_status"], "failure")
-            self.assertEqual(summary["references_total"], 2)
-            self.assertEqual(summary["analysis_failure_total"], 1)
-            self.assertEqual(
-                summary["resolution_method_counts"]["non_absolute_unresolved"],
-                1,
-            )
+            with self.assertRaises(ValueError):
+                resolve_directory(input_dir)
 
     def test_programmatic_references_extract_absolute_from_proof(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

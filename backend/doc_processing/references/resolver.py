@@ -6,6 +6,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -15,7 +16,7 @@ from doc_processing.latex_utils.references.parsing import parse_sub_locator
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
-from .audit import audit_references_for_statement
+from .audit import build_reference_audit_attachment
 from .classification import assign_analysis_status
 from .context import ResolutionContext
 from .equations import load_bbox_index
@@ -54,7 +55,7 @@ def discover_part_files(input_dir: Path) -> list[Path]:
 
 def load_flattened_statements(
     part_files: list[Path],
-) -> tuple[list[dict[str, Any]], int, int, list[str]]:
+) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
     skipped = 0
     payloads: list[tuple[str, dict[str, Any]]] = []
 
@@ -355,12 +356,9 @@ def _attach_statement_reference_audit(
 ) -> None:
     statement["references"] = updated_references
     structured_refs = [ref for ref in updated_references if isinstance(ref, dict)]
-    programmatic_refs, reference_audit = audit_references_for_statement(
-        statement, structured_refs
-    )
-    statement["programmatic_references"] = programmatic_refs
-    statement["reference_audit"] = reference_audit
-    stats.fold_reference_audit(reference_audit)
+    audit_attachment = build_reference_audit_attachment(statement, structured_refs)
+    statement.update(audit_attachment)
+    stats.fold_reference_audit(audit_attachment["reference_audit"])
 
 
 def resolve_references(

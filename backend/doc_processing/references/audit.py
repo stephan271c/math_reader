@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, TypedDict
 
 from doc_processing.references.audit_config import ReferenceFuzzyConfig
 from doc_processing.references.comparable_entries import (
+    ProgrammaticReferencePayload,
     ReferenceMismatchRecordPayload,
     build_mismatch_record,
     to_comparable_entries,
@@ -30,11 +32,16 @@ class ReferenceAuditPayload(TypedDict):
     mismatches: list[ReferenceMismatchRecordPayload]
 
 
+class ReferenceAuditAttachmentPayload(TypedDict):
+    programmatic_references: list[ProgrammaticReferencePayload]
+    reference_audit: ReferenceAuditPayload
+
+
 def audit_references_for_statement(
     statement: dict[str, Any],
-    structured_refs: list[dict[str, Any]],
+    structured_refs: list[Mapping[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> tuple[list[dict[str, Any]], ReferenceAuditPayload]:
+) -> tuple[list[ProgrammaticReferencePayload], ReferenceAuditPayload]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     programmatic_refs = extract_programmatic_references(statement)
     structured_entries = to_comparable_entries(structured_refs, origin="structured")
@@ -92,4 +99,26 @@ def audit_references_for_statement(
     return programmatic_refs, audit
 
 
-__all__ = ["ReferenceAuditPayload", "audit_references_for_statement"]
+def build_reference_audit_attachment(
+    statement: dict[str, Any],
+    structured_refs: list[Mapping[str, Any]],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+) -> ReferenceAuditAttachmentPayload:
+    """Build the resolver-owned payload fields attached after resolution."""
+    programmatic_refs, reference_audit = audit_references_for_statement(
+        statement,
+        structured_refs,
+        fuzzy_config,
+    )
+    return {
+        "programmatic_references": programmatic_refs,
+        "reference_audit": reference_audit,
+    }
+
+
+__all__ = [
+    "ReferenceAuditAttachmentPayload",
+    "ReferenceAuditPayload",
+    "audit_references_for_statement",
+    "build_reference_audit_attachment",
+]

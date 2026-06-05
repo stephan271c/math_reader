@@ -30,22 +30,36 @@ def attach_part_metadata(
     part_file: str,
     part_statement_index: int,
 ) -> FlattenedStatementPayload:
-    try:
-        entry: dict[str, Any] = dict(
-            as_extracted_statement_payload(
-                statement,
-                statement_index=part_statement_index,
-            )
+    entry: dict[str, Any] = dict(
+        as_extracted_statement_payload(
+            statement,
+            statement_index=part_statement_index,
         )
-    except ValueError:
-        # Fixtures and legacy tests can use intentionally partial statements; keep
-        # that path explicit while the live LLM boundary remains strict.
-        entry = dict(statement)
+    )
 
     entry["index"] = global_index
     entry["part_file"] = part_file
     entry["part_statement_index"] = part_statement_index
     return cast(FlattenedStatementPayload, entry)
+
+
+def attach_part_metadata_to_partial_fixture_payload(
+    statement: Mapping[str, Any],
+    *,
+    global_index: int,
+    part_file: str,
+    part_statement_index: int,
+) -> dict[str, Any]:
+    """Attach metadata to intentionally partial test/legacy fixture payloads.
+
+    This compatibility helper deliberately does not return
+    FlattenedStatementPayload and must not be used by production flattening.
+    """
+    entry = dict(statement)
+    entry["index"] = global_index
+    entry["part_file"] = part_file
+    entry["part_statement_index"] = part_statement_index
+    return entry
 
 
 def flatten_statement_payloads(
@@ -100,5 +114,6 @@ def flatten_statement_payloads(
 __all__ = [
     "FlattenedStatements",
     "attach_part_metadata",
+    "attach_part_metadata_to_partial_fixture_payload",
     "flatten_statement_payloads",
 ]

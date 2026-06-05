@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, cast
 
 from doc_processing.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
@@ -24,6 +25,8 @@ from doc_processing.latex_utils.references.semantics import (
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 from doc_processing.references.comparable_entries import (
+    ProgrammaticReferencePayload,
+    ReferenceIdentityPayload,
     annotate_programmatic_reference_identity,
     to_programmatic_reference_identities,
 )
@@ -52,6 +55,38 @@ LEADING_SEMANTIC_CONTEXT_RE = re.compile(
 PROGRAMMATIC_REFERENCE_POLICY = ReferencePolicy(
     profile="gold", textual_absolute_mode="guarded"
 )
+PROGRAMMATIC_REFERENCE_KINDS = {"absolute", "relative", "semantic"}
+
+
+def _as_programmatic_reference_payload(
+    ref: Mapping[str, Any],
+) -> ProgrammaticReferencePayload | None:
+    if not {"raw", "kind", "citation", "target", "source_field"} <= set(ref):
+        return None
+    if not isinstance(ref.get("raw"), str):
+        return None
+    if ref.get("kind") not in PROGRAMMATIC_REFERENCE_KINDS:
+        return None
+    if ref.get("citation") is not None and not isinstance(ref.get("citation"), str):
+        return None
+    if ref.get("target") is not None and not isinstance(ref.get("target"), str):
+        return None
+    if not isinstance(ref.get("source_field"), str):
+        return None
+
+    identities = ref.get("comparison_identities")
+    if identities is not None:
+        if not isinstance(identities, list):
+            return None
+        for identity in identities:
+            if (
+                not isinstance(identity, Mapping)
+                or not isinstance(identity.get("category"), str)
+                or not isinstance(identity.get("signature"), str)
+            ):
+                return None
+
+    return cast(ProgrammaticReferencePayload, ref)
 
 
 def _semantic_prefix_window(
@@ -171,11 +206,13 @@ def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
     return labels
 
 
-def extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str, Any]]:
+def extract_programmatic_references(
+    statement: dict[str, Any],
+) -> list[ProgrammaticReferencePayload]:
     own_type, own_labels = _statement_self_identity(statement)
     own_equations = _statement_self_equations(statement)
 
-    refs: list[dict[str, Any]] = []
+    refs: list[ProgrammaticReferencePayload] = []
     seen: set[tuple[str, str, str | None, str]] = set()
     for source_field in ("statement", "proof"):
         text = statement.get(source_field)
@@ -193,11 +230,13 @@ def extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str,
 
             ref_copy = dict(raw_ref)
             ref_copy["source_field"] = source_field
+            ref_copy.setdefault("citation", None)
+            ref_copy.setdefault("target", None)
             enrich_reference_classification(ref_copy)
             annotate_programmatic_reference_identity(ref_copy)
             identities = to_programmatic_reference_identities(ref_copy)
 
-            filtered_identities: list[dict[str, Any]] = []
+            filtered_identities: list[ReferenceIdentityPayload] = []
             for identity in identities:
                 category = identity.get("category")
                 if (
@@ -228,7 +267,9 @@ def extract_programmatic_references(statement: dict[str, Any]) -> list[dict[str,
             if dedupe_key in seen:
                 continue
             seen.add(dedupe_key)
-            refs.append(ref_copy)
+            programmatic_ref = _as_programmatic_reference_payload(ref_copy)
+            if programmatic_ref is not None:
+                refs.append(programmatic_ref)
 
     return refs
 
