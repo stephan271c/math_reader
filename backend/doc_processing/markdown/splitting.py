@@ -10,80 +10,28 @@ Limitations:
 import argparse
 from dataclasses import dataclass
 import logging
-import re
 import sys
 from pathlib import Path
-from typing import Any, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from doc_processing.markdown.planning import (
-    ATX_HEADING_RE as _ATX_HEADING_RE,
-    THEMATIC_BREAK_RE,
-    parse_atx_heading,
-    plan_block_chunk_spans,
-    setext_heading_level,
-)
-from doc_processing.markdown.parsing import (
-    FenceTracker,
-    iter_source_lines,
-    normalize_fence_probe,
-    opening_fence,
-)
-
-
-PROTECTED_BLOCK_KEYWORDS: Tuple[str, ...] = (
-    "Definition",
-    "Notation",
-    "Algorithm",
-    "Example",
-    "Remark",
-    "Assumption",
-    "Observation",
-    "Lemma",
-    "Proposition",
-    "Theorem",
-    "Corollary",
-    "Conjecture",
-    "Claim",
-    "Problem",
-    "Exercise",
-    "Proof",
-    "Case",
-)
-# Derive from PROTECTED_BLOCK_KEYWORDS for consistent casing
-THEOREM_LIKE_KEYWORDS = frozenset(
-    k.lower()
-    for k in ("Lemma", "Proposition", "Theorem", "Corollary", "Conjecture", "Claim")
-)
-# Keywords that can continue a proof block (e.g., "Case 1:", "Case 2:")
-PROOF_CONTINUATION_KEYWORDS = frozenset({"case"})
-DEFAULT_CHUNK_LIMIT: int = 30_000
-PROTECTED_BLOCK_MAX_MULTIPLIER: int = 3
-PROTECTED_BLOCK_MAX_PARAGRAPHS: int = 20
-
-_keyword_pattern = "|".join(re.escape(k) for k in PROTECTED_BLOCK_KEYWORDS)
-PROTECTED_BLOCK_KEYWORD_RE = re.compile(
-    rf"^\s*(?:[-*+]\s+)?(?:>\s*)*(?:\*\*|__)?(?:\d+(?:\.\d+)*\.?\s+)?(?P<keyword>{_keyword_pattern})\b",
-    re.IGNORECASE,
-)
-PROOF_END_RE = re.compile(
-    r"(?:\u25a1|\u220e|\\qed\b|Q\.?\s*E\.?\s*D\.?)\s*$", re.IGNORECASE
+    DEFAULT_CHUNK_LIMIT,
+    PROOF_CONTINUATION_KEYWORDS,
+    PROTECTED_BLOCK_KEYWORDS,
+    PROTECTED_BLOCK_MAX_MULTIPLIER,
+    PROTECTED_BLOCK_MAX_PARAGRAPHS,
+    THEOREM_LIKE_KEYWORDS,
+    LogicalBlockSpan as _TextSpan,
+    Section,
+    analyze_paragraph,
+    build_logical_block_spans,
+    ends_proof,
+    parse_markdown_structure,
+    split_paragraph_spans,
+    split_text_with_protected_block_spans,
 )
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class Section:
-    heading: str
-    level: int
-    text: str
-    source_start: int = 0
-    source_end: int = 0
-    heading_start: int | None = None
-    heading_end: int | None = None
-    body_start: int = 0
-    body_end: int = 0
-    source_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -94,137 +42,16 @@ class SplitChunk:
     metadata: dict[str, Any]
 
 
-@dataclass(frozen=True)
-class _TextSpan:
-    text: str
-    start: int
-    end: int
-    is_protected: bool = False
-
-
-class ParagraphInfo(NamedTuple):
-    """Pre-computed analysis of a paragraph's first line."""
-
-    keyword: Optional[str]  # Protected block keyword if any
-    is_header: bool
-    is_fenced: bool
-    is_thematic_break: bool
-
-
-def _first_non_empty_line(text: str) -> str:
-    return next((line for line in text.splitlines() if line.strip()), "")
-
-
-def _analyze_paragraph(paragraph: str) -> ParagraphInfo:
-    """Analyze a paragraph's first line for all relevant properties at once."""
-    first_line = _first_non_empty_line(paragraph)
-    probe = normalize_fence_probe(first_line)
-
-    keyword_match = PROTECTED_BLOCK_KEYWORD_RE.match(first_line)
-    keyword = keyword_match.group("keyword").lower() if keyword_match else None
-
-    return ParagraphInfo(
-        keyword=keyword,
-        is_header=_ATX_HEADING_RE.match(first_line) is not None,
-        is_fenced=opening_fence(probe) is not None,
-        is_thematic_break=THEMATIC_BREAK_RE.match(first_line) is not None,
-    )
+def _analyze_paragraph(paragraph: str):
+    return analyze_paragraph(paragraph)
 
 
 def _ends_proof(paragraph: str) -> bool:
-    last_line = next(
-        (line for line in reversed(paragraph.splitlines()) if line.strip()), ""
-    )
-    return bool(PROOF_END_RE.search(last_line))
-
-
-def _parse_atx_heading(line: str) -> Optional[Tuple[int, str]]:
-    return parse_atx_heading(line)
+    return ends_proof(paragraph)
 
 
 def parse_markdown_text(text: str) -> List[Section]:
-    sections: List[Section] = []
-    current_heading: Optional[str] = None
-    current_level = 1
-    current_source_start = 0
-    current_heading_start: int | None = None
-    current_heading_end: int | None = None
-    current_body_start = 0
-
-    def flush_section(source_end: int) -> None:
-        text_body = text[current_body_start:source_end].strip("\n")
-        if current_heading or text_body:
-            sections.append(
-                Section(
-                    heading=(current_heading or "").strip(),
-                    level=max(1, min(current_level, 6)),
-                    text=text_body,
-                    source_start=current_source_start,
-                    source_end=source_end,
-                    heading_start=current_heading_start,
-                    heading_end=current_heading_end,
-                    body_start=current_body_start,
-                    body_end=source_end,
-                    source_text=text[current_source_start:source_end],
-                )
-            )
-
-    lines = iter_source_lines(text)
-    index = 0
-
-    # Preserve YAML front matter
-    if lines and lines[0].text.strip() == "---":
-        for idx in range(1, len(lines)):
-            if lines[idx].text.strip() in ("---", "..."):
-                index = idx + 1
-                current_body_start = 0
-                break
-        else:
-            # No closing delimiter found
-            logger.warning("Unclosed YAML front matter; treating as regular content.")
-
-    fence_tracker = FenceTracker()
-
-    while index < len(lines):
-        source_line = lines[index]
-        line = source_line.text
-        line_start = source_line.start
-        line_end = source_line.end
-
-        if fence_tracker.consume(line):
-            index += 1
-            continue
-
-        atx_heading = _parse_atx_heading(line)
-        if atx_heading:
-            flush_section(line_start)
-            current_level, current_heading = atx_heading
-            current_source_start = line_start
-            current_heading_start = line_start
-            current_heading_end = line_end
-            current_body_start = line_end
-            index += 1
-            continue
-
-        # Check for setext headings
-        if index + 1 < len(lines) and line.strip():
-            next_line = lines[index + 1].text
-            setext_level = setext_heading_level(next_line) or 0
-            if setext_level:
-                flush_section(line_start)
-                current_level = setext_level
-                current_heading = line.strip()
-                current_source_start = line_start
-                current_heading_start = line_start
-                current_heading_end = lines[index + 1].end
-                current_body_start = current_heading_end
-                index += 2
-                continue
-
-        index += 1
-
-    flush_section(len(text))
-    return sections
+    return parse_markdown_structure(text).sections
 
 
 def parse_markdown(file_path: Union[str, Path]) -> List[Section]:
@@ -232,201 +59,22 @@ def parse_markdown(file_path: Union[str, Path]) -> List[Section]:
 
 
 def _split_paragraph_spans(text: str) -> list[_TextSpan]:
-    if not text.strip():
-        return []
-
-    paragraphs: list[_TextSpan] = []
-    current_start: int | None = None
-    current_end = 0
-    fence_tracker = FenceTracker()
-
-    def flush_current() -> None:
-        nonlocal current_start, current_end
-        if current_start is not None and current_end > current_start:
-            paragraphs.append(
-                _TextSpan(text[current_start:current_end], current_start, current_end)
-            )
-        current_start = None
-        current_end = 0
-
-    for source_line in iter_source_lines(text):
-        line = source_line.text
-        line_start = source_line.start
-        line_end = source_line.end
-        was_inside_fence = fence_tracker.inside_fence
-        is_fence_scoped = fence_tracker.consume(line)
-        now_inside_fence = fence_tracker.inside_fence
-
-        if is_fence_scoped:
-            if not was_inside_fence and now_inside_fence and current_start is not None:
-                flush_current()
-            if current_start is None:
-                current_start = line_start
-            current_end = line_end
-            if was_inside_fence and not now_inside_fence:
-                flush_current()
-            continue
-
-        if not line.strip():
-            flush_current()
-            continue
-
-        if current_start is None:
-            current_start = line_start
-        current_end = line_end
-
-    flush_current()
-    return paragraphs
+    return split_paragraph_spans(text)
 
 
 def _build_logical_block_spans(text: str, limit: int) -> list[_TextSpan]:
-    paragraphs = _split_paragraph_spans(text)
-    if not paragraphs:
-        return []
-
-    blocks: list[_TextSpan] = []
-    protected_buffer: list[_TextSpan] = []
-    protected_start_keyword: Optional[str] = None
-    in_proof = False
-    size_limit = limit * PROTECTED_BLOCK_MAX_MULTIPLIER
-
-    def protected_len() -> int:
-        if not protected_buffer:
-            return 0
-        return protected_buffer[-1].end - protected_buffer[0].start
-
-    def flush_protected() -> None:
-        nonlocal protected_buffer, protected_start_keyword, in_proof
-        if protected_buffer:
-            start = protected_buffer[0].start
-            end = protected_buffer[-1].end
-            logger.debug(
-                "Flushing protected buffer (%d paragraphs, %d chars).",
-                len(protected_buffer),
-                end - start,
-            )
-            blocks.append(_TextSpan(text[start:end], start, end, True))
-            protected_buffer, protected_start_keyword, in_proof = [], None, False
-
-    def check_limits_and_flush(next_paragraph: _TextSpan | None = None) -> bool:
-        if not protected_buffer:
-            return False
-
-        projected_len = protected_len()
-        projected_count = len(protected_buffer)
-        if next_paragraph is not None:
-            projected_len = next_paragraph.end - protected_buffer[0].start
-            projected_count += 1
-
-        if in_proof:
-            if projected_len <= size_limit:
-                return False
-        else:
-            if (
-                projected_len <= size_limit
-                and projected_count <= PROTECTED_BLOCK_MAX_PARAGRAPHS
-            ):
-                return False
-
-        logger.warning(
-            "Protected block starting with %r reached %d chars across %d paragraphs; flushing.",
-            protected_buffer[0].text.replace("\n", " ")[:80],
-            protected_len(),
-            len(protected_buffer),
-        )
-        flush_protected()
-        return True
-
-    for paragraph in paragraphs:
-        info = _analyze_paragraph(paragraph.text)
-
-        if info.is_thematic_break or info.is_header:
-            flush_protected()
-            blocks.append(paragraph)
-            continue
-
-        if info.is_fenced:
-            flush_protected()
-            blocks.append(
-                _TextSpan(paragraph.text, paragraph.start, paragraph.end, True)
-            )
-            continue
-
-        if info.keyword:
-            can_continue = False
-            if protected_buffer:
-                if protected_start_keyword in THEOREM_LIKE_KEYWORDS:
-                    if (
-                        info.keyword == "proof"
-                        or info.keyword in PROOF_CONTINUATION_KEYWORDS
-                    ):
-                        can_continue = True
-                if (
-                    protected_start_keyword == "proof"
-                    and info.keyword in PROOF_CONTINUATION_KEYWORDS
-                ):
-                    can_continue = True
-
-            if can_continue and not check_limits_and_flush(paragraph):
-                if info.keyword == "proof":
-                    in_proof = True
-                protected_buffer.append(paragraph)
-                if _ends_proof(paragraph.text):
-                    flush_protected()
-                continue
-
-            flush_protected()
-            protected_start_keyword = info.keyword
-            in_proof = info.keyword == "proof"
-            protected_buffer.append(paragraph)
-            if _ends_proof(paragraph.text):
-                flush_protected()
-            continue
-
-        if protected_buffer:
-            if check_limits_and_flush(paragraph):
-                blocks.append(paragraph)
-            else:
-                protected_buffer.append(paragraph)
-                if _ends_proof(paragraph.text):
-                    flush_protected()
-        else:
-            blocks.append(paragraph)
-
-    flush_protected()
-    return blocks
+    return build_logical_block_spans(text, limit=limit, log=logger)
 
 
 def _split_text_with_protected_block_spans(
     text: str, limit: int, *, base_offset: int = 0
 ) -> list[_TextSpan]:
-    if not text.strip():
-        return []
-
-    blocks = _build_logical_block_spans(text, limit)
-    for block in blocks:
-        block_len = block.end - block.start
-        if block_len > limit:
-            logger.warning(
-                "%s block (%d chars) exceeds limit (%d); emitting oversized chunk.",
-                "Protected" if block.is_protected else "Non-protected",
-                block_len,
-                limit,
-            )
-
-    block_by_range = {(block.start, block.end): block for block in blocks}
-    chunks: list[_TextSpan] = []
-    for span in plan_block_chunk_spans(blocks, max_chars=limit):
-        block = block_by_range.get((span.start, span.end))
-        chunks.append(
-            _TextSpan(
-                text[span.start : span.end],
-                base_offset + span.start,
-                base_offset + span.end,
-                bool(block and block.is_protected and span.oversized),
-            )
-        )
-    return chunks
+    return split_text_with_protected_block_spans(
+        text,
+        limit,
+        base_offset=base_offset,
+        log=logger,
+    )
 
 
 def _section_heading_prefix(section: Section) -> str:

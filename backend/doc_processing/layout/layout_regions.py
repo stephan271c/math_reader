@@ -5,6 +5,7 @@ from typing import Any
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
+from .bbox_index import block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_span_builder import (
     _build_document_fragment_spans as _build_document_fragment_spans_impl,
@@ -480,10 +481,13 @@ def match_text_to_regions(
         return []
 
     blocks: list[dict[str, Any]] = bbox_index["blocks"]
-    page_to_blocks: dict[int, list[int]] = bbox_index["page_to_blocks"]
     candidates: list[dict[str, Any]] = []
 
-    for page_index, block_indices in page_to_blocks.items():
+    page_to_blocks = bbox_index.get("page_to_blocks", {})
+    for page_index in page_to_blocks:
+        if not isinstance(page_index, int):
+            continue
+        block_indices = block_positions_for_page(bbox_index, page_index)
         size = len(block_indices)
         for start in range(size):
             for span_len in range(1, max_block_span + 1):

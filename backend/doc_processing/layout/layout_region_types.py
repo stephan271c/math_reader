@@ -1,23 +1,72 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, NamedTuple, TypedDict
 
 from .pdf_line_index import PdfLine, normalize_geometry_match_text
+from .bbox_index import IndexedOcrBlock
+
+LineMatchMode = Literal["direct", "inferred"]
+InferenceReason = Literal[
+    "anchor_closure",
+    "edge_match",
+    "fuzzy_anchor",
+    "gapped_edge",
+    "anchor_interpolation",
+]
+LineCandidateMode = Literal[
+    "full",
+    "compact_full",
+    "prefix",
+    "suffix",
+    "gapped_edge",
+]
+GeometryRelation = Literal["contained", "overlap", "line_region"]
+
+
+class BlockRegion(TypedDict, total=False):
+    page_index: int
+    block_index: int
+    global_block_index: int
+    bbox_2d: list[float] | None
+    polygon: list[list[float]]
+    text_excerpt: str
+
+
+class LineRegion(TypedDict, total=False):
+    page_index: int
+    block_index: int
+    line_index: int
+    global_line_index: int
+    bbox_2d: list[float] | None
+    polygon: list[list[float]]
+    text_excerpt: str
+    match_mode: LineMatchMode
+    inference_reason: InferenceReason | None
+    geometry_relation: GeometryRelation | str | None
+
+
+Region = BlockRegion | LineRegion
+
+
+class LineMatchKind(NamedTuple):
+    match_mode: LineMatchMode
+    inference_reason: InferenceReason | None
+    is_inferred: bool
 
 
 @dataclass(frozen=True, slots=True)
 class DocumentFragmentSpan:
     start: int
     end: int
-    block_region: dict[str, Any]
-    line_regions: tuple[dict[str, Any], ...]
+    block_region: BlockRegion
+    line_regions: tuple[LineRegion, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class MarkdownBlockSpan:
-    block: dict[str, Any]
+    block: IndexedOcrBlock
     start: int
     end: int
 
@@ -75,7 +124,37 @@ class AnchorCandidate:
     spatial_score: float
 
 
-def _region_sort_key(region: dict[str, Any]) -> tuple[int, int, int, int, int]:
+def line_match_kind_from_candidate_mode(mode: str) -> LineMatchKind:
+    if mode in {"full", "compact_full"}:
+        return LineMatchKind("direct", None, False)
+    if mode in {"prefix", "suffix"}:
+        return LineMatchKind("inferred", "edge_match", True)
+    if mode.startswith("fuzzy_"):
+        return LineMatchKind("inferred", "fuzzy_anchor", True)
+    if mode == "gapped_edge":
+        return LineMatchKind("inferred", "gapped_edge", True)
+    return LineMatchKind("inferred", "anchor_interpolation", True)
+
+
+def is_strong_line_anchor(
+    region: Mapping[str, Any],
+    *,
+    include_fuzzy: bool = False,
+) -> bool:
+    match_mode = region.get("match_mode")
+    inference_reason = region.get("inference_reason")
+    if match_mode == "direct":
+        return True
+    if inference_reason in {"edge_match", "gapped_edge"}:
+        return True
+    return include_fuzzy and inference_reason == "fuzzy_anchor"
+
+
+def is_fuzzy_line_anchor(region: Mapping[str, Any]) -> bool:
+    return region.get("inference_reason") == "fuzzy_anchor"
+
+
+def _region_sort_key(region: Mapping[str, Any]) -> tuple[int, int, int, int, int]:
     return (
         region.get("page_index", -1),
         region.get("global_block_index", -1),
@@ -85,7 +164,7 @@ def _region_sort_key(region: dict[str, Any]) -> tuple[int, int, int, int, int]:
     )
 
 
-def block_to_region(block: dict[str, Any]) -> dict[str, Any]:
+def block_to_region(block: Mapping[str, Any]) -> BlockRegion:
     return {
         "page_index": block["page_index"],
         "block_index": block["block_index"],
@@ -99,10 +178,10 @@ def block_to_region(block: dict[str, Any]) -> dict[str, Any]:
 def line_to_region(
     line: PdfLine | dict[str, Any],
     *,
-    match_mode: str | None = None,
-    inference_reason: str | None = None,
+    match_mode: LineMatchMode | None = None,
+    inference_reason: InferenceReason | None = None,
     geometry_relation: str | None = None,
-) -> dict[str, Any]:
+) -> LineRegion:
     if isinstance(line, PdfLine):
         line = line.to_dict()
     region = {
@@ -124,10 +203,10 @@ def line_to_region(
 
 
 def merge_regions(
-    region_groups: Iterable[Iterable[dict[str, Any]]],
-) -> list[dict[str, Any]]:
+    region_groups: Iterable[Iterable[Region | Mapping[str, Any]]],
+) -> list[Region]:
     seen: set[tuple[Any, ...]] = set()
-    merged: list[dict[str, Any]] = []
+    merged: list[Region] = []
 
     for region_group in region_groups:
         for region in region_group:
@@ -143,7 +222,67 @@ def merge_regions(
             if key in seen:
                 continue
             seen.add(key)
-            merged.append(region)
+            merged.append(dict(region))  # type: ignore[arg-type]
 
     merged.sort(key=_region_sort_key)
     return merged
+
+
+def block_region_to_dict(region: BlockRegion) -> dict[str, Any]:
+    return dict(region)
+
+
+def line_region_to_dict(region: LineRegion) -> dict[str, Any]:
+    return dict(region)
+
+
+def _number_list(value: Any) -> list[float] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    numbers: list[float] = []
+    for item in value:
+        if not isinstance(item, (int, float)):
+            return None
+        numbers.append(float(item))
+    return numbers
+
+
+def normalize_region_for_artifact(
+    region: Region | Mapping[str, Any],
+    *,
+    source: str,
+) -> dict[str, Any] | None:
+    page_index = region.get("page_index")
+    if not isinstance(page_index, int) or isinstance(page_index, bool):
+        return None
+
+    bbox = _number_list(region.get("bbox_2d"))
+    x0 = y0 = x1 = y1 = None
+    if bbox is not None:
+        x0, y0, x1, y1 = bbox
+
+    normalized: dict[str, Any] = {
+        "page_index": page_index,
+        "page_number": page_index + 1,
+        "bbox_2d": bbox,
+        "x0": x0,
+        "y0": y0,
+        "x1": x1,
+        "y1": y1,
+        "source": source,
+        "confidence": region.get("confidence"),
+    }
+    for key in (
+        "block_index",
+        "global_block_index",
+        "line_index",
+        "global_line_index",
+        "polygon",
+        "text_excerpt",
+        "match_mode",
+        "inference_reason",
+        "geometry_relation",
+    ):
+        if key in region:
+            normalized[key] = region.get(key)
+    return normalized

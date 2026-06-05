@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import json
 import logging
-import re
-from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
 )
-from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+from doc_processing.layout.bbox_index import (
+    BboxIndex,
+    _is_equation_like_bbox_block,
+    build_bbox_index as _build_canonical_bbox_index,
+)
 from doc_processing.statement_verifier.scoring import score_statements
 
 if TYPE_CHECKING:
@@ -19,12 +21,6 @@ if TYPE_CHECKING:
     from .stats import ResolutionStats
 
 logger = logging.getLogger(__name__)
-
-PAREN_BBOX_EQ_RE = re.compile(r"\(\s*([A-Za-z]?\d+(?:\.\d+)+)\s*\)")
-MATHY_CONTENT_RE = re.compile(
-    r"(?:\\tag\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+\-*/^_])",
-    re.IGNORECASE,
-)
 
 ANCHOR_TOKEN_SET_MIN = 88.0
 ANCHOR_PARTIAL_MIN = 92.0
@@ -64,84 +60,19 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     return None, None
 
 
-def _is_equation_like_bbox_block(raw_block: dict[str, Any], content: str) -> bool:
-    label = str(raw_block.get("label") or "").lower()
-    native_label = str(raw_block.get("native_label") or "").lower()
-    if any(token in label for token in ("formula", "equation", "math")):
-        return True
-    if any(token in native_label for token in ("formula", "equation", "math")):
-        return True
-    return bool(MATHY_CONTENT_RE.search(content))
-
-
 def build_bbox_index(
     document_id: str, payload: dict[str, Any] | list[Any]
-) -> dict[str, Any] | None:
-    if isinstance(payload, dict):
-        raw_pages = payload.get("pages")
-    else:
-        raw_pages = payload
+) -> BboxIndex | None:
+    return _build_canonical_bbox_index(
+        document_id,
+        payload,
+        mode="document",
+        norm_mode="statement",
+    )
 
-    if not isinstance(raw_pages, list):
-        logger.warning("Unexpected bbox schema for %s", document_id)
-        return None
 
-    blocks: list[dict[str, Any]] = []
-    tag_to_blocks: dict[str, list[int]] = defaultdict(list)
-    paren_eq_to_blocks: dict[str, list[int]] = defaultdict(list)
-    page_to_blocks: dict[int, list[int]] = defaultdict(list)
-    block_position_in_page: dict[int, int] = {}
-
-    for page_index, page in enumerate(raw_pages):
-        if not isinstance(page, list):
-            continue
-        for page_seq, raw_block in enumerate(page):
-            if not isinstance(raw_block, dict):
-                continue
-            content = raw_block.get("content")
-            if not isinstance(content, str) or not content.strip():
-                continue
-
-            global_block_index = len(blocks)
-            block = {
-                "paper_id": document_id,
-                "page_index": page_index,
-                "page_block_seq": page_seq,
-                "block_index": raw_block.get("index", page_seq),
-                "global_block_index": global_block_index,
-                "label": raw_block.get("label"),
-                "native_label": raw_block.get("native_label"),
-                "bbox_2d": raw_block.get("bbox_2d"),
-                "polygon": raw_block.get("polygon"),
-                "content": content,
-                "norm": normalize_statement_text(content),
-            }
-            blocks.append(block)
-            page_to_blocks[page_index].append(global_block_index)
-            block_position_in_page[global_block_index] = (
-                len(page_to_blocks[page_index]) - 1
-            )
-
-            for match in TAG_RE.finditer(content):
-                tag_label = normalize_label(match.group(1))
-                if tag_label:
-                    tag_to_blocks[tag_label].append(global_block_index)
-
-            if _is_equation_like_bbox_block(raw_block, content):
-                for match in PAREN_BBOX_EQ_RE.finditer(content):
-                    paren_label = normalize_label(match.group(1))
-                    if paren_label:
-                        paren_eq_to_blocks[paren_label].append(global_block_index)
-
-    return {
-        "paper_id": document_id,
-        "bbox_file": None,
-        "blocks": blocks,
-        "tag_to_blocks": tag_to_blocks,
-        "paren_eq_to_blocks": paren_eq_to_blocks,
-        "page_to_blocks": page_to_blocks,
-        "block_position_in_page": block_position_in_page,
-    }
+def _is_document_bbox_index(bbox_index: dict[str, Any]) -> bool:
+    return bbox_index.get("mode", "document") == "document"
 
 
 def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
@@ -191,6 +122,9 @@ def _build_anchor_candidates(
     bbox_index: dict[str, Any],
     topk: int,
 ) -> list[dict[str, Any]]:
+    if not _is_document_bbox_index(bbox_index):
+        return []
+
     statement_norm = normalize_statement_text(statement_text)
     if not statement_norm:
         return []
@@ -278,6 +212,9 @@ def _match_equation_label_to_bboxes(
     global_fallback: bool,
     excluded_positions: set[int] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
+    if not _is_document_bbox_index(bbox_index):
+        return "unmatched", []
+
     blocks = bbox_index["blocks"]
     excluded = excluded_positions or set()
 
@@ -363,6 +300,9 @@ def _associate_bbox_to_statement(
     statement_norms: dict[int, str],
     bbox_index: dict[str, Any],
 ) -> tuple[int | None, dict[str, float] | None]:
+    if not _is_document_bbox_index(bbox_index):
+        return None, None
+
     blocks = bbox_index["blocks"]
     page_to_blocks = bbox_index["page_to_blocks"]
     block_position_in_page = bbox_index["block_position_in_page"]

@@ -4,7 +4,10 @@ import pymupdf
 import pytest
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
-from doc_processing.layout.fragment_span_builder import build_document_fragment_spans
+from doc_processing.layout.fragment_span_builder import (
+    build_document_fragment_spans,
+    build_page_fragment_spans,
+)
 from doc_processing.layout.line_span_candidates import (
     gapped_edge_line_span_candidates,
     line_span_candidates_for_window,
@@ -582,3 +585,87 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
         )
     ]
     assert spanning
+
+
+def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
+    block_one = "For every $n > 0$"
+    block_two = "the sequence converges rapidly."
+    markdown = f"{block_one}\n{block_two}"
+    pdf_line = "For every n the sequence converges rapidly."
+    line_index = _build_pdf([pdf_line])
+    line = line_index["lines"][0]
+    midpoint = (line["bbox_2d"][0] + line["bbox_2d"][2]) / 2.0
+    left_bbox = [line["bbox_2d"][0], line["bbox_2d"][1], midpoint, line["bbox_2d"][3]]
+    right_bbox = [midpoint, line["bbox_2d"][1], line["bbox_2d"][2], line["bbox_2d"][3]]
+
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {"index": 20, "content": block_one, "bbox_2d": left_bbox},
+                    {"index": 21, "content": block_two, "bbox_2d": right_bbox},
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+        page_index=0,
+        start_cursor=0,
+    )
+
+    boundary = len(block_one)
+    spanning = [
+        fragment
+        for fragment in fragments
+        if fragment.start < boundary < fragment.end
+        and any(
+            region.get("global_line_index") == 0 for region in fragment.line_regions
+        )
+    ]
+    assert spanning
+    assert next_cursor == len(markdown)
+
+
+def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignment() -> (
+    None
+):
+    markdown = "Fallback theorem statement."
+    bbox_index = build_bbox_index(
+        "doc-1",
+        {
+            "pages": [
+                [
+                    {
+                        "index": 30,
+                        "content": markdown,
+                        "bbox_2d": [10.0, 20.0, 100.0, 40.0],
+                    }
+                ]
+            ]
+        },
+    )
+    assert bbox_index is not None
+    calls = []
+
+    def matcher(content, regions):
+        calls.append((content, regions))
+        return [{"match_mode": "fallback", "text_excerpt": content}]
+
+    fragments = build_document_fragment_spans(
+        markdown,
+        bbox_index,
+        None,
+        line_region_matcher=matcher,
+    )
+
+    assert len(fragments) == 1
+    assert calls == [(markdown, [fragments[0].block_region])]
+    assert fragments[0].line_regions == (
+        {"match_mode": "fallback", "text_excerpt": markdown},
+    )

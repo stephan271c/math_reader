@@ -17,6 +17,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
+from doc_processing.layout.bbox_index import (
+    build_bbox_index,
+    ocr_pages_from_payload,
+    retained_ocr_block_counts_by_page,
+)
 from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
 from doc_processing.layout.geometry import _bbox_index_with_pdf_page_bboxes
 from doc_processing.layout.layout_region_types import (
@@ -92,28 +97,11 @@ def _build_source_hashes(
 
 
 def _raw_ocr_pages(payload: dict[str, Any] | list[Any]) -> list[Any]:
-    if isinstance(payload, dict):
-        raw_pages = payload.get("pages")
-    else:
-        raw_pages = payload
-    return raw_pages if isinstance(raw_pages, list) else []
+    return ocr_pages_from_payload(payload) or []
 
 
 def _ocr_page_block_counts(raw_pages: list[Any]) -> list[int]:
-    counts: list[int] = []
-    for page in raw_pages:
-        if not isinstance(page, list):
-            counts.append(0)
-            continue
-        count = 0
-        for raw_block in page:
-            if not isinstance(raw_block, dict):
-                continue
-            content = raw_block.get("content")
-            if isinstance(content, str) and content.strip():
-                count += 1
-        counts.append(count)
-    return counts
+    return retained_ocr_block_counts_by_page(raw_pages)
 
 
 def _bbox_index_for_page(
@@ -121,62 +109,14 @@ def _bbox_index_for_page(
     document_id: str,
     raw_pages: list[Any],
     page_index: int,
-    global_block_start: int,
 ) -> dict[str, Any] | None:
-    if page_index >= len(raw_pages):
-        return {
-            "paper_id": document_id,
-            "bbox_file": None,
-            "blocks": [],
-            "tag_to_blocks": {},
-            "paren_eq_to_blocks": {},
-            "page_to_blocks": {page_index: []},
-            "block_position_in_page": {},
-        }
-
-    page = raw_pages[page_index]
-    if not isinstance(page, list):
-        return None
-
-    blocks: list[dict[str, Any]] = []
-    page_to_blocks: dict[int, list[int]] = {page_index: []}
-    block_position_in_page: dict[int, int] = {}
-    global_block_index = global_block_start
-
-    for page_seq, raw_block in enumerate(page):
-        if not isinstance(raw_block, dict):
-            continue
-        content = raw_block.get("content")
-        if not isinstance(content, str) or not content.strip():
-            continue
-
-        block = {
-            "paper_id": document_id,
-            "page_index": page_index,
-            "page_block_seq": page_seq,
-            "block_index": raw_block.get("index", page_seq),
-            "global_block_index": global_block_index,
-            "label": raw_block.get("label"),
-            "native_label": raw_block.get("native_label"),
-            "bbox_2d": raw_block.get("bbox_2d"),
-            "polygon": raw_block.get("polygon"),
-            "content": content,
-            "norm": normalize_geometry_match_text(content),
-        }
-        page_to_blocks[page_index].append(len(blocks))
-        block_position_in_page[global_block_index] = len(blocks)
-        blocks.append(block)
-        global_block_index += 1
-
-    return {
-        "paper_id": document_id,
-        "bbox_file": None,
-        "blocks": blocks,
-        "tag_to_blocks": {},
-        "paren_eq_to_blocks": {},
-        "page_to_blocks": page_to_blocks,
-        "block_position_in_page": block_position_in_page,
-    }
+    return build_bbox_index(
+        document_id,
+        raw_pages,
+        mode="page_local",
+        page_index=page_index,
+        norm_mode="geometry",
+    )
 
 
 def _markdown_line_number_for_char_offset(
@@ -728,12 +668,6 @@ def iter_selection_alignment_page_shards(
     """Yield canonical page-sharded selection alignment JSON payloads."""
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
     raw_pages = _raw_ocr_pages(ocr_blocks)
-    page_block_counts = _ocr_page_block_counts(raw_pages)
-    page_block_starts: list[int] = []
-    running_block_count = 0
-    for count in page_block_counts:
-        page_block_starts.append(running_block_count)
-        running_block_count += count
 
     pdf_page_indexes: set[int] = set()
     markdown_cursor = 0
@@ -748,9 +682,6 @@ def iter_selection_alignment_page_shards(
             document_id=document_id,
             raw_pages=raw_pages,
             page_index=page_index,
-            global_block_start=page_block_starts[page_index]
-            if page_index < len(page_block_starts)
-            else running_block_count,
         )
         bbox_index = _bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
         fragment_spans, markdown_cursor = build_page_fragment_spans(
@@ -777,7 +708,6 @@ def iter_selection_alignment_page_shards(
                 document_id=document_id,
                 raw_pages=raw_pages,
                 page_index=page_index,
-                global_block_start=page_block_starts[page_index],
             )
             fragment_spans, markdown_cursor = build_page_fragment_spans(
                 document_markdown=markdown_text,
@@ -802,7 +732,6 @@ def iter_selection_alignment_page_shards(
             document_id=document_id,
             raw_pages=raw_pages,
             page_index=page_index,
-            global_block_start=page_block_starts[page_index],
         )
         fragment_spans, markdown_cursor = build_page_fragment_spans(
             document_markdown=markdown_text,

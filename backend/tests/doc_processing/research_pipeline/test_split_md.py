@@ -401,6 +401,35 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertTrue(chunks[1].source_text.startswith("["))
         self.assertNotIn("## REFERENCES", chunks[1].source_text)
 
+    def test_split_sections_preserves_source_offsets_for_mixed_markdown(self) -> None:
+        markdown = "\n\n".join(
+            [
+                "# Section",
+                "Theorem 1. Statement with enough detail to keep it meaningful.",
+                "Proof. The proof carries several words and then closes. \u220e",
+                "```python\nprint('kept together')\n```",
+                "$$\nx^2 + y^2 = z^2\n$$",
+                "A normal paragraph follows with enough text to participate in chunking.",
+            ]
+        )
+
+        chunks = split_md.split_sections_to_chunks(
+            split_md.parse_markdown_text(markdown),
+            limit=95,
+        )
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(
+            all(
+                markdown[chunk.source_start : chunk.source_end] == chunk.source_text
+                for chunk in chunks
+            )
+        )
+        self.assertTrue(any("Theorem 1." in chunk.source_text for chunk in chunks))
+        self.assertTrue(
+            any("print('kept together')" in chunk.source_text for chunk in chunks)
+        )
+
     def test_parse_setext_heading_offsets_match_source(self) -> None:
         markdown = "Preface\n\nMain Title\n==========\nBody\n"
         sections = split_md.parse_markdown_text(markdown)

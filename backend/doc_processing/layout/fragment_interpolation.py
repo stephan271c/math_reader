@@ -8,6 +8,7 @@ from .layout_region_types import (
     LineSpanCandidate,
     MarkdownBlockSpan,
     block_to_region,
+    line_match_kind_from_candidate_mode,
     line_to_region,
 )
 from .line_candidate_selection import _select_monotonic_line_candidates
@@ -37,35 +38,11 @@ def _line_region_from_candidate(
     *,
     mode: str,
 ) -> dict[str, Any]:
-    if mode in {"full", "compact_full"}:
-        return line_to_region(
-            line.line, match_mode="direct", geometry_relation=line.geometry_relation
-        )
-    if mode in {"prefix", "suffix"}:
-        return line_to_region(
-            line.line,
-            match_mode="inferred",
-            inference_reason="edge_match",
-            geometry_relation=line.geometry_relation,
-        )
-    if mode.startswith("fuzzy_"):
-        return line_to_region(
-            line.line,
-            match_mode="inferred",
-            inference_reason="fuzzy_anchor",
-            geometry_relation=line.geometry_relation,
-        )
-    if mode == "gapped_edge":
-        return line_to_region(
-            line.line,
-            match_mode="inferred",
-            inference_reason="gapped_edge",
-            geometry_relation=line.geometry_relation,
-        )
+    match_kind = line_match_kind_from_candidate_mode(mode)
     return line_to_region(
         line.line,
-        match_mode="inferred",
-        inference_reason="anchor_interpolation",
+        match_mode=match_kind.match_mode,
+        inference_reason=match_kind.inference_reason,
         geometry_relation=line.geometry_relation,
     )
 

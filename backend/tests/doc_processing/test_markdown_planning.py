@@ -3,6 +3,7 @@ import unittest
 from doc_processing.markdown.planning import (
     ChunkSpan,
     ProtectedSpan,
+    build_logical_block_spans,
     collect_fence_spans,
     collect_math_spans,
     merge_under_minimum_spans,
@@ -181,6 +182,62 @@ class MarkdownPlanningTests(unittest.TestCase):
         )
 
         self.assertEqual(merged, [ChunkSpan(2, 9)])
+
+    def test_structure_sections_preserve_legacy_heading_offsets(self) -> None:
+        markdown = "\n".join(
+            [
+                "---",
+                "title: Test",
+                "---",
+                "# Title",
+                "Body one.",
+                "",
+                "```",
+                "# not a heading",
+                "```",
+                "",
+                "Setext Title",
+                "------------",
+                "Body two.",
+                "",
+            ]
+        )
+
+        sections = parse_markdown_structure(markdown).sections
+
+        self.assertEqual(
+            [(section.heading, section.level) for section in sections],
+            [("", 1), ("Title", 1), ("Setext Title", 2)],
+        )
+        self.assertTrue(sections[0].source_text.startswith("---\ntitle: Test\n---"))
+        self.assertIn("# not a heading", sections[1].text)
+        for section in sections:
+            self.assertEqual(
+                markdown[section.source_start : section.source_end],
+                section.source_text,
+            )
+
+    def test_logical_block_spans_group_theorem_proof_units_in_planning(self) -> None:
+        markdown = "\n\n".join(
+            [
+                "Theorem 1. Statement.",
+                "Proof. Work.\nMore work. \u220e",
+                "Unrelated paragraph.",
+            ]
+        )
+
+        blocks = build_logical_block_spans(markdown, limit=1000)
+
+        self.assertEqual(len(blocks), 2)
+        self.assertTrue(blocks[0].is_protected)
+        self.assertIn("Theorem 1. Statement.", blocks[0].text)
+        self.assertIn("Proof. Work.", blocks[0].text)
+        self.assertEqual(
+            (blocks[1].text, blocks[1].is_protected), ("Unrelated paragraph.", False)
+        )
+        self.assertTrue(
+            all(markdown[block.start : block.end] == block.text for block in blocks)
+        )
 
 
 if __name__ == "__main__":

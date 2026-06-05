@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from doc_processing.references.equations import (
+from doc_processing.layout.bbox_index import (
     build_bbox_index,
 )
 
