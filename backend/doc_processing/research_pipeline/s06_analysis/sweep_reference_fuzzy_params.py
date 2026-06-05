@@ -14,16 +14,16 @@ from typing import Any, Iterable
 from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from doc_processing.llm_io.model_paths import sanitize_model_name
-from .programmatic_reference_audit.audit import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     audit_references_for_statement,
 )
-from .programmatic_reference_audit.audit_config import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     ReferenceFuzzyConfig,
 )
-from .programmatic_reference_audit.comparable_entries import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
     expand_comparable_entries,
 )
-from .programmatic_reference_audit.locator_matching import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
     LocatorCandidateEdge,
     LocatorSimilarityScore,
     build_locator_candidate_edges,
@@ -31,7 +31,7 @@ from .programmatic_reference_audit.locator_matching import (
     locator_segments,
     pair_same_locator_wrong_type,
 )
-from .programmatic_reference_audit.semantic_extraction import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.semantic_extraction import (
     extract_programmatic_references,
 )
 

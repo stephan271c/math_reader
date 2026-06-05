@@ -1,9 +1,9 @@
 import unittest
 
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit_config import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     ReferenceFuzzyConfig,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.locator_matching import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
     build_locator_candidate_edges,
     consume_exact_matches,
     locator_similarity,

@@ -26,10 +26,10 @@ from doc_processing.references.resolver import (
     build_statement_registry,
     resolve_references,
 )
-from .programmatic_reference_audit.audit import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     audit_references_for_statement,
 )
-from .programmatic_reference_audit.comparable_entries import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
     expand_comparable_entries,
 )
 from doc_processing.statement_verifier.io import load_candidates, load_gold_paper

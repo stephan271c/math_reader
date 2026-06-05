@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
-from .programmatic_reference_audit.audit_config import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     ReferenceFuzzyConfig,
     ReferenceFuzzyWeights,
 )

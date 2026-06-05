@@ -5,11 +5,11 @@ from typing import Any
 
 import pytest
 
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     attach_reference_audits_to_statements,
     audit_references_for_statement,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
     ProgrammaticReferencePayload,
     build_mismatch_record,
     to_identity_comparable_entries,
@@ -18,7 +18,7 @@ from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.
     to_structured_comparable_entries,
     validate_programmatic_reference_payload,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.semantic_extraction import (
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.semantic_extraction import (
     extract_programmatic_references,
 )
 from doc_processing.references.resolver import (
