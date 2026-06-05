@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads
@@ -17,9 +17,7 @@ from doc_processing.latex_utils.references.parsing import parse_sub_locator
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
-from .audit import ReferenceAuditPayload, build_reference_audit_attachment
 from .classification import assign_analysis_status
-from .comparable_entries import ProgrammaticReferencePayload
 from .context import ResolutionContext
 from .equations import load_bbox_index
 from .identity import semantic_locator_parts
@@ -70,15 +68,17 @@ class ReferenceResolverStatementPayload(FlattenedStatementPayload, total=False):
     """Validated flattened statement after resolver-owned fields are attached."""
 
     used_by: list[UsedByStatementPayload]
-    programmatic_references: list[ProgrammaticReferencePayload]
-    reference_audit: ReferenceAuditPayload
 
 
-def _as_reference_resolver_statements(
-    statements: list[FlattenedStatementPayload],
+def build_reference_resolver_statements(
+    statements: Sequence[FlattenedStatementPayload],
 ) -> list[ReferenceResolverStatementPayload]:
-    """Narrowly mark validated flattened inputs as resolver-enrichable."""
-    return cast(list[ReferenceResolverStatementPayload], statements)
+    """Project validated flattened inputs into resolver-owned statement payloads."""
+    resolver_statements: list[ReferenceResolverStatementPayload] = []
+    for statement in statements:
+        resolver_statement: ReferenceResolverStatementPayload = {**statement}
+        resolver_statements.append(resolver_statement)
+    return resolver_statements
 
 
 def discover_part_files(input_dir: Path) -> list[Path]:
@@ -380,21 +380,8 @@ def _resolve_statement_references(
     return updated_references
 
 
-def _attach_statement_reference_audit(
-    statement: ReferenceResolverStatementPayload,
-    updated_references: list[Any],
-    *,
-    stats: ResolutionStats,
-) -> None:
-    statement["references"] = updated_references
-    structured_refs = [ref for ref in updated_references if isinstance(ref, dict)]
-    audit_attachment = build_reference_audit_attachment(statement, structured_refs)
-    statement.update(audit_attachment)
-    stats.fold_reference_audit(audit_attachment["reference_audit"])
-
-
 def resolve_references(
-    statements: list[FlattenedStatementPayload],
+    statements: Sequence[FlattenedStatementPayload],
     registry: dict[tuple[str, str], list[int]],
     equation_statement_registry: dict[str, list[int]],
     *,
@@ -406,7 +393,7 @@ def resolve_references(
 ) -> ReferenceResolutionResult:
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
-    resolver_statements = _as_reference_resolver_statements(statements)
+    resolver_statements = build_reference_resolver_statements(statements)
 
     context = ResolutionContext(
         statements=resolver_statements,
@@ -434,14 +421,14 @@ def resolve_references(
             bbox_global_fallback=bbox_global_fallback,
             bbox_anchor_topk=bbox_anchor_topk,
         )
-        _attach_statement_reference_audit(
-            statement,
-            updated_references,
-            stats=stats,
-        )
+        statement["references"] = updated_references
 
     attach_used_by_links(resolver_statements)
-    return ReferenceResolutionResult(stats=stats.as_raw_dict(), unresolved=unresolved)
+    return ReferenceResolutionResult(
+        stats=stats.as_raw_dict(),
+        unresolved=unresolved,
+        statements=resolver_statements,
+    )
 
 
 def resolve_directory(
@@ -476,10 +463,11 @@ def resolve_directory(
         bbox_global_fallback=bbox_global_fallback,
         bbox_anchor_topk=bbox_anchor_topk,
     )
+    resolved_statements = result.statements
 
     summary = build_reference_resolution_summary(
         stats=result.stats,
-        statements_total=len(statements),
+        statements_total=len(resolved_statements),
         bbox_index_loaded=bool(bbox_index),
         extra_fields={
             "input_dir": str(input_dir),
@@ -496,4 +484,4 @@ def resolve_directory(
                 f"idx={item.index} raw={item.raw!r} target={item.target!r}"
             )
 
-    return {"statements": statements, "summary": summary}
+    return {"statements": resolved_statements, "summary": summary}

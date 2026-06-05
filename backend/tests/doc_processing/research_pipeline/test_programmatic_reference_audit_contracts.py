@@ -5,8 +5,10 @@ from typing import Any
 
 import pytest
 
-from doc_processing.references.audit import audit_references_for_statement
-from doc_processing.references.comparable_entries import (
+from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit import (
+    audit_references_for_statement,
+)
+from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
     ProgrammaticReferencePayload,
     build_mismatch_record,
     to_identity_comparable_entries,
@@ -15,10 +17,11 @@ from doc_processing.references.comparable_entries import (
     to_structured_comparable_entries,
     validate_programmatic_reference_payload,
 )
-from doc_processing.references.semantic_extraction import (
+from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.semantic_extraction import (
     extract_programmatic_references,
 )
 from doc_processing.references.resolver import (
+    build_reference_resolver_statements,
     build_equation_statement_registry,
     build_statement_registry,
     load_flattened_statements,
@@ -695,6 +698,30 @@ def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
         load_flattened_statements([part_file])
 
 
+def test_reference_resolver_statement_projection_detaches_top_level_payloads() -> None:
+    extra_payload = {"kept": True}
+    statement: dict[str, Any] = {
+        "type": "Theorem",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "statement": "Theorem 1.",
+        "proof": None,
+        "equations": [],
+        "references": [],
+        "index": 0,
+        "part_file": "paper_part_001.json",
+        "part_statement_index": 0,
+        "extra_payload": extra_payload,
+    }
+
+    resolver_statements = build_reference_resolver_statements([statement])
+
+    assert len(resolver_statements) == 1
+    assert resolver_statements[0] is not statement
+    assert resolver_statements[0]["extra_payload"] is extra_payload
+
+
 def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
     tmp_path,
 ) -> None:
@@ -728,6 +755,7 @@ def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
     )
 
     statements, *_ = load_flattened_statements([part_file])
+    original_statement = statements[0]
     result = resolve_references(
         statements,
         build_statement_registry(statements),
@@ -739,8 +767,12 @@ def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
         bbox_anchor_topk=3,
     )
 
-    statement = statements[0]
+    statement = result.statements[0]
     assert result.stats["references_total"] == 1
+    assert statement is not original_statement
+    assert "programmatic_references" not in original_statement
+    assert "reference_audit" not in original_statement
+    assert "used_by" not in original_statement
     assert statement["type"] == "Theorem"
     assert statement["author_label"] == "1"
     assert statement["system_number"] == "1"
@@ -751,6 +783,7 @@ def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
     assert statement["index"] == 0
     assert statement["part_file"] == "paper_part_001.json"
     assert statement["part_statement_index"] == 0
-    assert "programmatic_references" in statement
-    assert "reference_audit" in statement
+    assert "references" in statement
+    assert "programmatic_references" not in statement
+    assert "reference_audit" not in statement
     assert "used_by" in statement

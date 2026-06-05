@@ -18,7 +18,6 @@ def test_resolution_stats_recording_starts_from_zero_and_leaves_absent_categorie
     assert raw["absolute_references_resolved"] == 1
     assert raw["absolute_references_unresolved"] == 0
     assert raw["equation_references_total"] == 0
-    assert raw["programmatic_reference_total"] == 0
     assert raw["resolution_method_counts"] == {}
     assert raw["analysis_by_kind"]["absolute"] == {
         "success": 0,
@@ -65,34 +64,6 @@ def test_resolution_stats_records_analysis_by_kind() -> None:
         "semantic": {"success": 0, "citation": 1, "failure": 0},
         "relative": {"success": 0, "citation": 0, "failure": 1},
     }
-
-
-def test_resolution_stats_folds_reference_audit_counts() -> None:
-    stats = ResolutionStats()
-
-    stats.fold_reference_audit(
-        {
-            "programmatic_reference_total": 2,
-            "structured_comparable_reference_total": 1,
-            "exact_match_total": 1,
-            "same_type_wrong_locator_total": 3,
-            "same_locator_wrong_type_total": 4,
-            "ambiguous_total": 5,
-            "structured_only_total": 6,
-            "programmatic_only_total": 7,
-        }
-    )
-    stats.fold_reference_audit({"programmatic_reference_total": 1})
-    raw = stats.as_raw_dict()
-
-    assert raw["programmatic_reference_total"] == 3
-    assert raw["structured_comparable_reference_total"] == 1
-    assert raw["exact_match_total"] == 1
-    assert raw["same_type_wrong_locator_total"] == 3
-    assert raw["same_locator_wrong_type_total"] == 4
-    assert raw["ambiguous_total"] == 5
-    assert raw["structured_only_total"] == 6
-    assert raw["programmatic_only_total"] == 7
 
 
 def test_resolution_stats_records_equation_counts() -> None:

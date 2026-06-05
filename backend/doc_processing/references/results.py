@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .resolver import ReferenceResolverStatementPayload
 
 
 @dataclass(slots=True, frozen=True)
@@ -47,3 +50,4 @@ class UnresolvedReferenceRecord:
 class ReferenceResolutionResult:
     stats: dict[str, Any]
     unresolved: list[UnresolvedReferenceRecord]
+    statements: list[ReferenceResolverStatementPayload]

@@ -6,16 +6,6 @@ from typing import Any
 
 
 ANALYSIS_KINDS = ("absolute", "semantic", "relative")
-AUDIT_STAT_FIELDS = (
-    "programmatic_reference_total",
-    "structured_comparable_reference_total",
-    "exact_match_total",
-    "same_type_wrong_locator_total",
-    "same_locator_wrong_type_total",
-    "ambiguous_total",
-    "structured_only_total",
-    "programmatic_only_total",
-)
 
 
 def _new_raw_stats() -> dict[str, Any]:
@@ -38,14 +28,6 @@ def _new_raw_stats() -> dict[str, Any]:
         "analysis_failure_total": 0,
         "resolution_method_counts": defaultdict(int),
         "unresolved_resolution_method_counts": defaultdict(int),
-        "programmatic_reference_total": 0,
-        "structured_comparable_reference_total": 0,
-        "exact_match_total": 0,
-        "same_type_wrong_locator_total": 0,
-        "same_locator_wrong_type_total": 0,
-        "ambiguous_total": 0,
-        "structured_only_total": 0,
-        "programmatic_only_total": 0,
     }
 
 
@@ -87,10 +69,6 @@ class ResolutionStats:
         self._raw[f"analysis_{status}_total"] += 1
         if kind_key in ANALYSIS_KINDS:
             self._analysis_by_kind[kind_key][status] += 1
-
-    def fold_reference_audit(self, reference_audit: dict[str, Any]) -> None:
-        for field_name in AUDIT_STAT_FIELDS:
-            self._raw[field_name] += int(reference_audit.get(field_name, 0))
 
     def record_equation_reference(self) -> None:
         self._raw["equation_references_total"] += 1

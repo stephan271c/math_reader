@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.references.locator_matching import locator_similarity
+from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.locator_matching import (
+    locator_similarity,
+)
 from doc_processing.research_pipeline.s05_postprocess.resolve_statement_references import (
     resolve_directory,
 )

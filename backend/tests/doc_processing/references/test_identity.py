@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from doc_processing.references.identity import (
     absolute_reference_identity,
-    comparable_reference_identities,
     equation_identities,
     parsed_statement_identity,
     reference_identity_to_dict,
@@ -71,24 +70,6 @@ def test_empty_or_malformed_reference_has_no_identity() -> None:
     assert parsed_statement_identity({"raw": "not a numbered statement"}) is None
     assert semantic_locator_identity({"citation_statement_type": "theorem"}) is None
     assert equation_identities({"equation_labels": "2.1"}) == []
-    assert comparable_reference_identities({"raw": "not a reference"}) == []
-
-
-def test_comparable_reference_identities_expand_grouped_references() -> None:
-    identities = comparable_reference_identities(
-        {
-            "raw": "Assumptions 1-3 and Theorems 2.1 and 2.2",
-            "kind": "absolute",
-        }
-    )
-
-    assert sorted(identity.signature for identity in identities) == [
-        "statement:assumption|1",
-        "statement:assumption|2",
-        "statement:assumption|3",
-        "statement:theorem|2.1",
-        "statement:theorem|2.2",
-    ]
 
 
 def test_reference_signatures_from_payload_builds_canonical_verifier_signature() -> (

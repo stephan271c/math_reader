@@ -3,12 +3,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal, Required, TypedDict, cast
 
+from doc_processing.latex_utils.references.expansion import expand_grouped_reference
+from doc_processing.latex_utils.references.normalization import (
+    normalize_reference_label_canonical as normalize_reference_label,
+    normalize_type,
+)
 from doc_processing.references.identity import (
     ReferenceIdentity,
     ReferenceIdentityCategory,
-    comparable_reference_identities,
+    equation_identities,
     parsed_statement_identity,
     reference_identity_to_dict,
+    semantic_locator_identity,
 )
 
 
@@ -116,6 +122,58 @@ def to_programmatic_reference_identities(
         cast(ReferenceIdentityPayload, reference_identity_to_dict(identity))
         for identity in comparable_reference_identities(dict(ref))
     ]
+
+
+def _statement_identity_from_comparable_ref(
+    ref: dict[str, Any],
+) -> ReferenceIdentity | None:
+    parsed = parsed_statement_identity(ref)
+    parsed_type, parsed_label = parsed if parsed is not None else (None, None)
+    statement_type = normalize_type(
+        ref.get("parsed_statement_type")
+        or ref.get("_parsed_type")
+        or parsed_type
+        or ref.get("citation_statement_type")
+    )
+    locator = normalize_reference_label(
+        ref.get("target")
+        or ref.get("parsed_statement_number")
+        or ref.get("_parsed_label")
+        or parsed_label
+    )
+    if not statement_type or not locator:
+        return None
+    return ReferenceIdentity(
+        category="statement",
+        signature=f"statement:{statement_type}|{locator}",
+        statement_type=statement_type,
+        locator=locator,
+    )
+
+
+def comparable_reference_identities(ref: dict[str, Any]) -> list[ReferenceIdentity]:
+    expanded_refs = expand_grouped_reference(ref)
+    if len(expanded_refs) > 1:
+        identities: list[ReferenceIdentity] = []
+        for atomic_ref in expanded_refs:
+            atomic_copy = dict(atomic_ref)
+            if atomic_copy.get("equation_reference") and isinstance(
+                atomic_copy.get("target"), str
+            ):
+                atomic_copy["equation_labels"] = [atomic_copy["target"]]
+            identities.extend(comparable_reference_identities(atomic_copy))
+        return identities
+
+    semantic_identity = semantic_locator_identity(ref)
+    if semantic_identity is not None:
+        return [semantic_identity]
+
+    equation_refs = equation_identities(ref)
+    if equation_refs:
+        return equation_refs
+
+    statement_identity = _statement_identity_from_comparable_ref(ref)
+    return [statement_identity] if statement_identity is not None else []
 
 
 def _required_non_empty_string(
@@ -607,6 +665,16 @@ def to_programmatic_comparable_entries(
     return to_identity_comparable_entries(carriers, origin="programmatic")
 
 
+def _expand_comparable_entries(
+    refs: list[Mapping[str, Any]], *, origin: ReferenceOrigin
+) -> list[ComparableReferenceEntryPayload]:
+    if origin == "structured":
+        return to_structured_comparable_entries(refs)
+    return to_programmatic_comparable_entries(
+        [cast(ProgrammaticReferencePayload, ref) for ref in refs]
+    )
+
+
 def build_mismatch_record(
     *,
     issue_type: str,
@@ -664,6 +732,7 @@ __all__ = [
     "ReferenceIdentityPayload",
     "ReferenceMismatchRecordPayload",
     "ReferenceOrigin",
+    "_expand_comparable_entries",
     "annotate_programmatic_reference_identity",
     "build_mismatch_record",
     "to_identity_comparable_entries",

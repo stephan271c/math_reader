@@ -13,9 +13,42 @@ import json
 import logging
 from pathlib import Path
 
-from doc_processing.references.resolver import resolve_directory
+from doc_processing.references.resolver import (
+    resolve_directory as resolve_shared_directory,
+)
+from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit import (
+    attach_reference_audits_to_statements,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_directory(
+    input_dir: Path,
+    print_unresolved: bool = False,
+    *,
+    link_equation_bboxes: bool = True,
+    bbox_near_window: int = 40,
+    bbox_global_fallback: bool = True,
+    bbox_anchor_topk: int = 3,
+) -> dict:
+    result = resolve_shared_directory(
+        input_dir,
+        print_unresolved=print_unresolved,
+        link_equation_bboxes=link_equation_bboxes,
+        bbox_near_window=bbox_near_window,
+        bbox_global_fallback=bbox_global_fallback,
+        bbox_anchor_topk=bbox_anchor_topk,
+    )
+    statements = result.get("statements")
+    if isinstance(statements, list):
+        audit_totals = attach_reference_audits_to_statements(
+            [statement for statement in statements if isinstance(statement, dict)]
+        )
+        summary = result.get("summary")
+        if isinstance(summary, dict):
+            summary.update(audit_totals)
+    return result
 
 
 def parse_args() -> argparse.Namespace:

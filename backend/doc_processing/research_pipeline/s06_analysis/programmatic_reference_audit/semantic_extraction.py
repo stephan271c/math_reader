@@ -24,7 +24,7 @@ from doc_processing.latex_utils.references.semantics import (
     parse_citation_statement_details,
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
-from doc_processing.references.comparable_entries import (
+from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
     PROGRAMMATIC_REFERENCE_KINDS,
     ProgrammaticReferencePayload,
     ReferenceIdentityPayload,

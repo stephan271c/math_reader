@@ -88,16 +88,6 @@ def build_reference_resolution_summary(
                 "equation_labels_matched_statement_fallback"
             ],
             "equation_labels_unmatched": stats["equation_labels_unmatched"],
-            "programmatic_reference_total": stats["programmatic_reference_total"],
-            "structured_comparable_reference_total": stats[
-                "structured_comparable_reference_total"
-            ],
-            "exact_match_total": stats["exact_match_total"],
-            "same_type_wrong_locator_total": stats["same_type_wrong_locator_total"],
-            "same_locator_wrong_type_total": stats["same_locator_wrong_type_total"],
-            "ambiguous_total": stats["ambiguous_total"],
-            "structured_only_total": stats["structured_only_total"],
-            "programmatic_only_total": stats["programmatic_only_total"],
             "resolution_method_counts": dict(
                 sorted(stats["resolution_method_counts"].items())
             ),
