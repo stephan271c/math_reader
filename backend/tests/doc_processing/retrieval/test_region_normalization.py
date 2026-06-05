@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from doc_processing.layout.layout_region_types import (
-    line_match_kind_from_candidate_mode,
-    line_to_region,
-)
+from doc_processing.layout.layout_region_types import line_to_region
+from doc_processing.layout.line_match_modes import line_match_kind_from_candidate_mode
 from doc_processing.retrieval.region_normalization import normalize_region
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal, cast
 
 from .layout_region_config import BLOCK_ALIGN_FUZZY_THRESHOLDS
 from .layout_region_helpers import (
@@ -9,12 +10,25 @@ from .layout_region_helpers import (
     upsert_best_line_span_candidate,
 )
 from .layout_region_types import CandidateLine, LineSpanCandidate
+from .line_match_modes import (
+    LineFuzzyCandidateMode,
+    parse_line_candidate_mode,
+)
 from doc_processing.matching.tokens import (
     NormalizedToken,
     find_token_sequence_matches,
     prefix_suffix_token_variants,
     raw_span_for_token_range,
 )
+
+LineVariantCandidateMode = Literal["full", "prefix", "suffix"]
+_FUZZY_CANDIDATE_MODE_BY_VARIANT: dict[
+    LineVariantCandidateMode, LineFuzzyCandidateMode
+] = {
+    "full": "fuzzy_full",
+    "prefix": "fuzzy_prefix",
+    "suffix": "fuzzy_suffix",
+}
 
 
 def _window_length_bounds(expected_len: int, available_len: int) -> range:
@@ -30,7 +44,7 @@ def _fuzzy_line_span_candidates(
     line: CandidateLine,
     line_offset: int,
     variant_tokens: list[str],
-    mode: str,
+    mode: LineVariantCandidateMode,
     block_tokens: list[NormalizedToken],
     block_values: list[str],
     start_token: int,
@@ -80,7 +94,7 @@ def _fuzzy_line_span_candidates(
                     raw_start=raw_span[0],
                     raw_end=raw_span[1],
                     score=score,
-                    mode=f"fuzzy_{mode}",
+                    mode=_FUZZY_CANDIDATE_MODE_BY_VARIANT[mode],
                 )
             )
     return candidates
@@ -252,7 +266,7 @@ def _variant_span_candidates(
     line: CandidateLine,
     line_offset: int,
     variant_tokens: list[str],
-    mode: str,
+    mode: LineVariantCandidateMode,
     block_tokens: list[NormalizedToken],
     block_values: list[str],
     start_token: int,
@@ -332,12 +346,18 @@ def _line_span_candidates_for_window(
 
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
 
-    for mode, variant_tokens, _token_count in variants:
+    for raw_mode, variant_tokens, _token_count in variants:
+        mode = parse_line_candidate_mode(raw_mode)
+        if mode not in {"full", "prefix", "suffix"}:
+            raise ValueError(
+                f"Unexpected prefix/suffix token variant mode: {raw_mode!r}"
+            )
+        variant_mode = cast(LineVariantCandidateMode, mode)
         for candidate in _variant_span_candidates(
             line=line,
             line_offset=line_offset,
             variant_tokens=variant_tokens,
-            mode=mode,
+            mode=variant_mode,
             block_tokens=block_tokens,
             block_values=block_values,
             start_token=start_token,

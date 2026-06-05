@@ -12,6 +12,11 @@ from doc_processing.layout.line_span_candidates import (
     gapped_edge_line_span_candidates,
     line_span_candidates_for_window,
 )
+from doc_processing.layout.line_match_modes import (
+    line_match_kind_from_candidate_mode,
+    line_match_kind_from_region_source_mode,
+    parse_line_candidate_mode,
+)
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
 )
@@ -86,6 +91,85 @@ def test_candidate_line_matches_markdown_using_normalized_pdf_text() -> None:
 
     assert candidates[0].mode == "full"
     assert markdown[candidates[0].raw_start : candidates[0].raw_end] == markdown
+
+
+def test_line_candidate_modes_are_strict_and_interpolation_is_separate() -> None:
+    valid_modes = [
+        "full",
+        "compact_full",
+        "prefix",
+        "suffix",
+        "gapped_edge",
+        "fuzzy_full",
+        "fuzzy_prefix",
+        "fuzzy_suffix",
+    ]
+    assert [parse_line_candidate_mode(mode) for mode in valid_modes] == valid_modes
+
+    for fuzzy_mode in ("fuzzy_full", "fuzzy_prefix", "fuzzy_suffix"):
+        match_kind = line_match_kind_from_candidate_mode(fuzzy_mode)
+        assert match_kind.match_mode == "inferred"
+        assert match_kind.inference_reason == "fuzzy_anchor"
+        assert match_kind.is_inferred is True
+
+    assert (
+        line_match_kind_from_candidate_mode("gapped_edge").inference_reason
+        == "gapped_edge"
+    )
+    assert (
+        line_match_kind_from_region_source_mode("interpolated").inference_reason
+        == "anchor_interpolation"
+    )
+
+    with pytest.raises(ValueError, match="surprise"):
+        parse_line_candidate_mode("surprise")
+
+    with pytest.raises(ValueError, match="bogus"):
+        line_match_kind_from_candidate_mode("bogus")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="interpolated"):
+        line_match_kind_from_candidate_mode("interpolated")  # type: ignore[arg-type]
+
+
+def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
+    markdown = "alpha beta gamma delta epsilon zeta eta theta iota"
+    candidate_line = CandidateLine(
+        line={
+            "page_index": 0,
+            "block_index": 0,
+            "line_index": 0,
+            "global_line_index": 0,
+            "text": "alpha beta gamma delta epsilon zeta eta theta kappa",
+        },
+        group_index=0,
+        line_index_in_group=0,
+        spatial_score=1.0,
+        geometry_relation="contained",
+    )
+    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
+    block_values = token_values(block_tokens)
+
+    candidates = line_span_candidates_for_window(
+        candidate_line,
+        line_offset=0,
+        block_tokens=block_tokens,
+        block_values=block_values,
+        start_token=0,
+        end_token=len(block_tokens),
+    )
+    modes = {candidate.mode for candidate in candidates}
+
+    assert "fuzzy_full" in modes
+    assert modes <= {
+        "full",
+        "compact_full",
+        "prefix",
+        "suffix",
+        "gapped_edge",
+        "fuzzy_full",
+        "fuzzy_prefix",
+        "fuzzy_suffix",
+    }
 
 
 def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:

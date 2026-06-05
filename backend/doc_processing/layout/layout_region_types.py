@@ -21,7 +21,11 @@ LineCandidateMode = Literal[
     "prefix",
     "suffix",
     "gapped_edge",
+    "fuzzy_full",
+    "fuzzy_prefix",
+    "fuzzy_suffix",
 ]
+LineRegionSourceMode = LineCandidateMode | Literal["interpolated"]
 GeometryRelation = Literal["contained", "overlap", "line_region"]
 
 
@@ -110,7 +114,7 @@ class LineSpanCandidate:
     raw_start: int
     raw_end: int
     score: float
-    mode: str
+    mode: LineCandidateMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,36 +126,6 @@ class AnchorCandidate:
     match_score: dict[str, float]
     contained_line_count: int
     spatial_score: float
-
-
-def line_match_kind_from_candidate_mode(mode: str) -> LineMatchKind:
-    if mode in {"full", "compact_full"}:
-        return LineMatchKind("direct", None, False)
-    if mode in {"prefix", "suffix"}:
-        return LineMatchKind("inferred", "edge_match", True)
-    if mode.startswith("fuzzy_"):
-        return LineMatchKind("inferred", "fuzzy_anchor", True)
-    if mode == "gapped_edge":
-        return LineMatchKind("inferred", "gapped_edge", True)
-    return LineMatchKind("inferred", "anchor_interpolation", True)
-
-
-def is_strong_line_anchor(
-    region: Mapping[str, Any],
-    *,
-    include_fuzzy: bool = False,
-) -> bool:
-    match_mode = region.get("match_mode")
-    inference_reason = region.get("inference_reason")
-    if match_mode == "direct":
-        return True
-    if inference_reason in {"edge_match", "gapped_edge"}:
-        return True
-    return include_fuzzy and inference_reason == "fuzzy_anchor"
-
-
-def is_fuzzy_line_anchor(region: Mapping[str, Any]) -> bool:
-    return region.get("inference_reason") == "fuzzy_anchor"
 
 
 def _region_sort_key(region: Mapping[str, Any]) -> tuple[int, int, int, int, int]:
@@ -226,63 +200,3 @@ def merge_regions(
 
     merged.sort(key=_region_sort_key)
     return merged
-
-
-def block_region_to_dict(region: BlockRegion) -> dict[str, Any]:
-    return dict(region)
-
-
-def line_region_to_dict(region: LineRegion) -> dict[str, Any]:
-    return dict(region)
-
-
-def _number_list(value: Any) -> list[float] | None:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        return None
-    numbers: list[float] = []
-    for item in value:
-        if not isinstance(item, (int, float)):
-            return None
-        numbers.append(float(item))
-    return numbers
-
-
-def normalize_region_for_artifact(
-    region: Region | Mapping[str, Any],
-    *,
-    source: str,
-) -> dict[str, Any] | None:
-    page_index = region.get("page_index")
-    if not isinstance(page_index, int) or isinstance(page_index, bool):
-        return None
-
-    bbox = _number_list(region.get("bbox_2d"))
-    x0 = y0 = x1 = y1 = None
-    if bbox is not None:
-        x0, y0, x1, y1 = bbox
-
-    normalized: dict[str, Any] = {
-        "page_index": page_index,
-        "page_number": page_index + 1,
-        "bbox_2d": bbox,
-        "x0": x0,
-        "y0": y0,
-        "x1": x1,
-        "y1": y1,
-        "source": source,
-        "confidence": region.get("confidence"),
-    }
-    for key in (
-        "block_index",
-        "global_block_index",
-        "line_index",
-        "global_line_index",
-        "polygon",
-        "text_excerpt",
-        "match_mode",
-        "inference_reason",
-        "geometry_relation",
-    ):
-        if key in region:
-            normalized[key] = region.get(key)
-    return normalized

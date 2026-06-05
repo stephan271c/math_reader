@@ -25,6 +25,7 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
     _build_page_shard_from_parts,
+    _bbox_index_for_page,
     _build_source_hashes,
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
@@ -427,6 +428,62 @@ class TestIterSelectionAlignmentPageShards:
             for shard in shards
             for line in shard.alignment_json["lines"]
         ] == [0, 1, 2]
+
+    def test_skipped_earlier_ocr_blocks_do_not_shift_page_local_selection_mapping(
+        self,
+    ) -> None:
+        pdf_bytes = _build_multi_page_pdf_bytes(
+            [["Earlier retained block."], ["Target page line."]]
+        )
+        pdf_line_index = build_pdf_line_index(pdf_bytes)
+        assert pdf_line_index is not None
+        md = "Earlier retained block.\nTarget page line."
+        raw_pages = [
+            [
+                {"content": ""},
+                {
+                    "index": 5,
+                    "content": "Earlier retained block.",
+                    "bbox_2d": pdf_line_index["lines"][0]["bbox_2d"],
+                },
+                {"content": "   "},
+            ],
+            [
+                {
+                    "index": 9,
+                    "content": "Target page line.",
+                    "bbox_2d": pdf_line_index["lines"][1]["bbox_2d"],
+                },
+            ],
+        ]
+        page_one_index = _bbox_index_for_page(
+            document_id="test-doc",
+            raw_pages=raw_pages,
+            page_index=1,
+        )
+
+        assert page_one_index is not None
+        assert page_one_index["mode"] == "page_local"
+        assert page_one_index["page_to_blocks"] == {1: [0]}
+        assert [block["global_block_index"] for block in page_one_index["blocks"]] == [
+            1
+        ]
+
+        shards = list(
+            iter_selection_alignment_page_shards(
+                document_id="test-doc",
+                markdown_text=md,
+                ocr_blocks={"pages": raw_pages},
+                source_pdf=pdf_bytes,
+            )
+        )
+        page_one_shard = next(shard for shard in shards if shard.page_index == 1)
+        target_line = page_one_shard.alignment_json["lines"][0]
+        offsets = target_line["markdown_fragments"][0]["markdown_offsets"]
+
+        assert target_line["text"] == "Target page line."
+        assert md[offsets["start"] : offsets["end"]] == "Target page line."
+        assert page_one_shard.mapped_line_count == 1
 
     def test_mapped_lines_contain_markdown_fragments_with_offsets(self) -> None:
         pdf_bytes = _build_pdf_bytes(["For every n the sequence converges."])

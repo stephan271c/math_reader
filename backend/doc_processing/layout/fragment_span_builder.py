@@ -15,9 +15,8 @@ from .layout_region_types import (
     DocumentFragmentSpan,
     MarkdownBlockSpan,
     block_to_region,
-    is_fuzzy_line_anchor,
-    is_strong_line_anchor,
 )
+from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import _select_monotonic_line_candidates
 from .line_span_candidates import _line_span_candidates_for_window
 from .pdf_line_index import normalize_geometry_match_text

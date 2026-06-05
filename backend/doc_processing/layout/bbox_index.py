@@ -52,6 +52,14 @@ class IndexedOcrBlock(TypedDict, total=False):
 
 
 class BboxIndex(TypedDict, total=False):
+    """OCR block lookup with mode-specific page position domains.
+
+    In document mode, ``page_to_blocks`` positions index the document-level
+    ``blocks`` list. In page-local mode, they index that page-local ``blocks``
+    list, while each block's ``global_block_index`` still identifies its
+    document-level retained OCR block position.
+    """
+
     paper_id: str
     bbox_file: str | None
     blocks: list[IndexedOcrBlock]
@@ -279,7 +287,7 @@ def build_bbox_index(
 def block_positions_for_page(
     index: BboxIndex | Mapping[str, Any], page_index: int
 ) -> list[int]:
-    """Return positions that are valid for indexing into this index's ``blocks`` list."""
+    """Return page positions valid for this index's current ``blocks`` domain."""
     page_to_blocks = index.get("page_to_blocks")
     if not isinstance(page_to_blocks, Mapping):
         return []

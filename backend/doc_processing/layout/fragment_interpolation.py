@@ -6,11 +6,12 @@ from .layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     LineSpanCandidate,
+    LineRegionSourceMode,
     MarkdownBlockSpan,
     block_to_region,
-    line_match_kind_from_candidate_mode,
     line_to_region,
 )
+from .line_match_modes import line_match_kind_from_region_source_mode
 from .line_candidate_selection import _select_monotonic_line_candidates
 from .line_span_candidates import _line_span_candidates_for_window
 from doc_processing.matching.tokens import NormalizedToken, raw_span_for_token_range
@@ -36,9 +37,9 @@ def _fragment_owner_region(
 def _line_region_from_candidate(
     line: CandidateLine,
     *,
-    mode: str,
+    mode: LineRegionSourceMode,
 ) -> dict[str, Any]:
-    match_kind = line_match_kind_from_candidate_mode(mode)
+    match_kind = line_match_kind_from_region_source_mode(mode)
     return line_to_region(
         line.line,
         match_mode=match_kind.match_mode,

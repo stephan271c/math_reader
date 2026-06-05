@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -71,8 +71,18 @@ def build_bbox_index(
     )
 
 
-def _is_document_bbox_index(bbox_index: dict[str, Any]) -> bool:
-    return bbox_index.get("mode", "document") == "document"
+def require_document_bbox_index(
+    bbox_index: BboxIndex | dict[str, Any],
+) -> BboxIndex:
+    # Legacy in-memory tests and artifact payloads predate BboxIndex.mode; treat
+    # a missing mode as document mode only at this compatibility boundary.
+    mode = bbox_index.get("mode", "document")
+    if mode == "document":
+        return cast(BboxIndex, bbox_index)
+    raise ValueError(
+        "Reference equation matching requires a document bbox index; "
+        f"got mode={mode!r}."
+    )
 
 
 def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
@@ -119,18 +129,16 @@ def _bbox_snapshot(
 
 def _build_anchor_candidates(
     statement_text: str,
-    bbox_index: dict[str, Any],
+    bbox_index: BboxIndex | dict[str, Any],
     topk: int,
 ) -> list[dict[str, Any]]:
-    if not _is_document_bbox_index(bbox_index):
-        return []
-
+    document_bbox_index = require_document_bbox_index(bbox_index)
     statement_norm = normalize_statement_text(statement_text)
     if not statement_norm:
         return []
 
-    blocks: list[dict[str, Any]] = bbox_index["blocks"]
-    page_to_blocks: dict[int, list[int]] = bbox_index["page_to_blocks"]
+    blocks = document_bbox_index["blocks"]
+    page_to_blocks = document_bbox_index["page_to_blocks"]
 
     accepted: list[dict[str, Any]] = []
     best_fallback: dict[str, Any] | None = None
@@ -206,16 +214,14 @@ def _build_anchor_candidates(
 
 def _match_equation_label_to_bboxes(
     label: str,
-    bbox_index: dict[str, Any],
+    bbox_index: BboxIndex | dict[str, Any],
     anchor_global_index: int | None,
     near_window: int,
     global_fallback: bool,
     excluded_positions: set[int] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    if not _is_document_bbox_index(bbox_index):
-        return "unmatched", []
-
-    blocks = bbox_index["blocks"]
+    document_bbox_index = require_document_bbox_index(bbox_index)
+    blocks = document_bbox_index["blocks"]
     excluded = excluded_positions or set()
 
     def _select_positions(
@@ -247,7 +253,7 @@ def _match_equation_label_to_bboxes(
 
         return source, selected_positions
 
-    tag_positions = list(bbox_index["tag_to_blocks"].get(label, []))
+    tag_positions = list(document_bbox_index["tag_to_blocks"].get(label, []))
     source, selected_positions = _select_positions(
         tag_positions,
         near_source="near_bbox_tag",
@@ -255,7 +261,9 @@ def _match_equation_label_to_bboxes(
     )
 
     if not selected_positions:
-        paren_positions = list(bbox_index.get("paren_eq_to_blocks", {}).get(label, []))
+        paren_positions = list(
+            document_bbox_index.get("paren_eq_to_blocks", {}).get(label, [])
+        )
         source, selected_positions = _select_positions(
             paren_positions,
             near_source="near_bbox_paren",
@@ -298,14 +306,12 @@ def _associate_bbox_to_statement(
     referring_statement_index: int,
     statements: list[dict[str, Any]],
     statement_norms: dict[int, str],
-    bbox_index: dict[str, Any],
+    bbox_index: BboxIndex | dict[str, Any],
 ) -> tuple[int | None, dict[str, float] | None]:
-    if not _is_document_bbox_index(bbox_index):
-        return None, None
-
-    blocks = bbox_index["blocks"]
-    page_to_blocks = bbox_index["page_to_blocks"]
-    block_position_in_page = bbox_index["block_position_in_page"]
+    document_bbox_index = require_document_bbox_index(bbox_index)
+    blocks = document_bbox_index["blocks"]
+    page_to_blocks = document_bbox_index["page_to_blocks"]
+    block_position_in_page = document_bbox_index["block_position_in_page"]
 
     global_idx = bbox_ref["global_block_index"]
     block = blocks[global_idx]
