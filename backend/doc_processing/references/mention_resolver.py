@@ -15,7 +15,6 @@ from .target_index import ReferenceTargetIndex
 class ReferenceResolutionPolicy:
     reference_scope: str = "math"
     aux_compile_available: bool = True
-    prefer_statement_targets_for_typed_refs: bool = True
     allow_non_math_targets: bool = False
 
 
@@ -272,10 +271,9 @@ def resolve_reference_mention(
     mention: ReferenceMention,
     targets: ReferenceTargetIndex,
     *,
-    source_statement_index: int | None = None,
     policy: ReferenceResolutionPolicy | None = None,
 ) -> ReferenceResolutionResult:
-    effective_policy = policy or ReferenceResolutionPolicy()
+    effective_policy = policy if policy is not None else ReferenceResolutionPolicy()
 
     if mention.kind == "semantic":
         return _resolve_semantic(mention, targets)
@@ -330,8 +328,6 @@ def resolve_reference_mention(
             targets.by_type_number.get((parsed_type, parsed_label_key), []),
             targets.by_type_label_suffix.get((parsed_type, parsed_label_key), []),
         )
-        if not effective_policy.prefer_statement_targets_for_typed_refs:
-            typed_candidate_sets = tuple(reversed(typed_candidate_sets))
         for candidates in typed_candidate_sets:
             result = _choose(mention, candidates)
             if result is not None:

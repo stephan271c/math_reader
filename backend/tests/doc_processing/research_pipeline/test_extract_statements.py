@@ -2,7 +2,12 @@ import unittest
 from importlib import import_module
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
+from doc_processing.references.contracts import ReferenceResolutionResult
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser import (
+    reference_linking,
+)
 from doc_processing.research_pipeline.s02_tex_extract.latex_parser.equation_candidates import (
     extract_equation_candidates,
 )
@@ -834,6 +839,54 @@ class ReferenceLinkingTests(unittest.TestCase):
             global_label_index=global_label_index,
         )
         return statements, ref_objects
+
+    def test_link_references_calls_resolver_without_source_statement_index(
+        self,
+    ) -> None:
+        calls = []
+
+        def fake_resolve_reference_mention(mention, targets, *, policy=None):
+            calls.append((mention, targets, policy))
+            return ReferenceResolutionResult(
+                mention=mention,
+                status="unlinked",
+                reason="not_found",
+                candidate_count=0,
+            )
+
+        statements = [
+            {
+                "index": 3,
+                "type": "remark",
+                "statement": r"See \ref{missing}.",
+                "proof": None,
+            }
+        ]
+
+        with patch.object(
+            reference_linking,
+            "resolve_reference_mention",
+            fake_resolve_reference_mention,
+        ):
+            ref_objects = reference_linking.link_references(
+                statements,
+                equation_candidates=[],
+                bibliography_registry={},
+                non_math_label_scopes={},
+                non_math_label_objects={},
+                aux_label_to_number={},
+                aux_bib_key_to_marker={},
+                aux_compile_available=True,
+                reference_policy=ReferencePolicy(),
+                global_label_index={},
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(ref_objects, [])
+        self.assertEqual(
+            statements[0]["references"][0]["resolution_status"],
+            "unlinked",
+        )
 
     def test_equation_number_in_statement_prefers_statement_link(self) -> None:
         tex = (

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Required, TypedDict
+from typing import Literal, TypedDict
 
 from project_paths import PROMPTS_ROOT
 
@@ -39,18 +39,10 @@ class SourceOffsetPayload(TypedDict):
     end: int | None
 
 
-class FlattenedStatementPayload(TypedDict, total=False):
-    type: str
-    author_label: str | None
-    system_number: str | None
-    inferred: bool
-    statement: str
-    proof: str | None
-    equations: list[str]
-    references: list[ExtractedReferencePayload]
-    index: Required[int]
-    part_file: Required[str]
-    part_statement_index: Required[int]
+class FlattenedStatementPayload(ExtractedStatementPayload):
+    index: int
+    part_file: str
+    part_statement_index: int
 
 
 class EnrichedStatementPayload(FlattenedStatementPayload, total=False):

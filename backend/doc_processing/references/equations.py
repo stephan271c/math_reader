@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
 )
@@ -304,7 +306,7 @@ def _associate_bbox_to_statement(
     bbox_ref: dict[str, Any],
     *,
     referring_statement_index: int,
-    statements: list[dict[str, Any]],
+    statements: Sequence[FlattenedStatementPayload],
     statement_norms: dict[int, str],
     bbox_index: BboxIndex | dict[str, Any],
 ) -> tuple[int | None, dict[str, float] | None]:
@@ -380,7 +382,7 @@ def _dedupe_bbox_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _link_equation_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: dict[str, Any],
+    statement: FlattenedStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     bbox_near_window: int,

@@ -518,9 +518,6 @@ def link_references(
             result = resolve_reference_mention(
                 mention,
                 targets,
-                source_statement_index=statement.get("index")
-                if isinstance(statement.get("index"), int)
-                else None,
                 policy=resolution_policy,
             )
             _apply_canonical_resolution(

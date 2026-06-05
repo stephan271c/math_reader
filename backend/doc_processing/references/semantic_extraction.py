@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
 from doc_processing.latex_utils.references.mentions import (
     TEXTUAL_LABEL_TOKEN,
@@ -29,6 +29,7 @@ from doc_processing.references.comparable_entries import (
     ReferenceIdentityPayload,
     annotate_programmatic_reference_identity,
     to_programmatic_reference_identities,
+    validate_programmatic_reference_payload,
 )
 
 TYPE_TRAILING_SEGMENT_RE = re.compile(
@@ -74,19 +75,13 @@ def _as_programmatic_reference_payload(
     if not isinstance(ref.get("source_field"), str):
         return None
 
-    identities = ref.get("comparison_identities")
-    if identities is not None:
-        if not isinstance(identities, list):
-            return None
-        for identity in identities:
-            if (
-                not isinstance(identity, Mapping)
-                or not isinstance(identity.get("category"), str)
-                or not isinstance(identity.get("signature"), str)
-            ):
-                return None
-
-    return cast(ProgrammaticReferencePayload, ref)
+    try:
+        return validate_programmatic_reference_payload(
+            ref,
+            context="programmatic reference",
+        )
+    except ValueError:
+        return None
 
 
 def _semantic_prefix_window(

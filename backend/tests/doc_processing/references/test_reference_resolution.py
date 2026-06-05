@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import fields
+from inspect import signature
+
 from doc_processing.references.contracts import ReferenceMention
 from doc_processing.references.mention_resolver import (
     ReferenceResolutionPolicy,
@@ -40,6 +43,17 @@ def _targets():
         aux_label_to_number={"thm:one": "1.1", "eq:aux": "3.14"},
         aux_bib_key_to_marker={"Aux24": "12"},
     )
+
+
+def test_resolver_signature_exposes_only_real_policy_knobs() -> None:
+    assert (
+        "source_statement_index" not in signature(resolve_reference_mention).parameters
+    )
+    assert {field.name for field in fields(ReferenceResolutionPolicy)} == {
+        "reference_scope",
+        "aux_compile_available",
+        "allow_non_math_targets",
+    }
 
 
 def test_resolver_preserves_command_target_precedence() -> None:
@@ -152,6 +166,59 @@ def test_resolver_links_typed_reference_from_statement_fact_locator() -> None:
     assert result.target is not None
     assert result.target.index == 0
     assert result.target.display_text == "2.1"
+
+
+def test_typed_reference_uses_number_before_label_suffix() -> None:
+    statements = [
+        {
+            "index": 0,
+            "type": "theorem",
+            "label": "thm:numbered",
+            "statement": "Number target.",
+        },
+        {
+            "index": 1,
+            "type": "theorem",
+            "label": "thm:1",
+            "statement": "Label suffix target.",
+        },
+    ]
+    targets = build_statement_reference_target_index_from_facts(
+        statements,
+        [
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="theorem",
+                locator="1",
+                labels=("thm:numbered",),
+            ),
+            StatementReferenceFacts(
+                statement_index=1,
+                statement_type="theorem",
+                labels=("thm:1",),
+            ),
+        ],
+        aux_label_to_number={},
+    )
+
+    assert [target.index for target in targets.by_type_number[("theorem", "1")]] == [0]
+    assert [
+        target.index for target in targets.by_type_label_suffix[("theorem", "1")]
+    ] == [1]
+
+    result = resolve_reference_mention(
+        ReferenceMention(
+            raw_text="Theorem 1",
+            kind="absolute",
+            ref_type="theorem",
+            locator="1",
+        ),
+        targets,
+    )
+
+    assert result.status == "linked"
+    assert result.target is not None
+    assert result.target.index == 0
 
 
 def test_resolver_links_semantic_source_and_aux_bibliography() -> None:

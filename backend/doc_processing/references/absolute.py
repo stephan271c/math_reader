@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -39,7 +41,7 @@ def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | 
     )
 
 
-def _statement_label_keys(statement: dict[str, Any]) -> set[str]:
+def _statement_label_keys(statement: FlattenedStatementPayload) -> set[str]:
     keys: set[str] = set()
     for label_field in ("author_label", "system_number"):
         normalized = normalize_label(statement.get(label_field))
@@ -49,7 +51,9 @@ def _statement_label_keys(statement: dict[str, Any]) -> set[str]:
 
 
 def _typed_label_suffix_match(
-    statement: dict[str, Any], parsed_type: str | None, parsed_label: str | None
+    statement: FlattenedStatementPayload,
+    parsed_type: str | None,
+    parsed_label: str | None,
 ) -> bool:
     if not parsed_type or not parsed_label:
         return False
@@ -63,8 +67,8 @@ def _typed_label_suffix_match(
 
 def _candidate_resolution_score(
     *,
-    source_statement: dict[str, Any],
-    candidate_statement: dict[str, Any],
+    source_statement: FlattenedStatementPayload,
+    candidate_statement: FlattenedStatementPayload,
     requested_label: str | None,
     parsed_label: str | None,
     parsed_type: str | None,
@@ -111,8 +115,8 @@ def _candidate_resolution_score(
 
 def _resolve_candidate_choice(
     *,
-    source_statement: dict[str, Any],
-    statements: list[dict[str, Any]],
+    source_statement: FlattenedStatementPayload,
+    statements: Sequence[FlattenedStatementPayload],
     candidate_indices: list[int],
     requested_label: str | None,
     parsed_label: str | None,
@@ -210,7 +214,7 @@ def _set_resolved_from_indices(
     indices: list[int],
     *,
     statement_index: int,
-    statements: list[dict[str, Any]],
+    statements: Sequence[FlattenedStatementPayload],
     preferred_primary: int | None = None,
 ) -> None:
     if not indices:
@@ -235,7 +239,7 @@ def _set_resolved_from_indices(
 def _resolve_primary_absolute_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: dict[str, Any],
+    statement: FlattenedStatementPayload,
     context: ResolutionContext,
 ) -> None:
     reference_identity = absolute_reference_identity(ref_copy)
@@ -343,7 +347,7 @@ def _resolve_primary_absolute_reference(
 def resolve_single_absolute_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: dict[str, Any],
+    statement: FlattenedStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     link_equation_bboxes: bool,

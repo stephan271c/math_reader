@@ -80,6 +80,20 @@ def test_flatten_statement_payloads_assigns_indices_and_part_metadata() -> None:
     assert flattened.skipped == 0
     assert flattened.source_files == ["chapter1.md", "chapter2.md"]
     assert flattened.valid_part_names == ["part_001.json", "part_002.json"]
+    required_flattened_keys = {
+        "type",
+        "author_label",
+        "system_number",
+        "inferred",
+        "statement",
+        "proof",
+        "equations",
+        "references",
+        "index",
+        "part_file",
+        "part_statement_index",
+    }
+    assert required_flattened_keys <= set(flattened.statements[0])
     assert flattened.statements == [
         {
             **statement_a,

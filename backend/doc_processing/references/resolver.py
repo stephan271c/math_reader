@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, cast
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads
@@ -16,8 +17,9 @@ from doc_processing.latex_utils.references.parsing import parse_sub_locator
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
-from .audit import build_reference_audit_attachment
+from .audit import ReferenceAuditPayload, build_reference_audit_attachment
 from .classification import assign_analysis_status
+from .comparable_entries import ProgrammaticReferencePayload
 from .context import ResolutionContext
 from .equations import load_bbox_index
 from .identity import semantic_locator_parts
@@ -47,6 +49,36 @@ RESOLVABLE_TYPE_CANONICAL = {
 }
 
 PART_PATTERN = "*_part_*.json"
+
+
+class UsedByReferencePayload(TypedDict, total=False):
+    raw: str
+    kind: str
+    resolved_type: str
+    resolution_method: str
+    resolution_confidence: str
+
+
+class UsedByStatementPayload(TypedDict):
+    statement_index: int
+    part_file: str | None
+    part_statement_index: int | None
+    references: list[UsedByReferencePayload]
+
+
+class ReferenceResolverStatementPayload(FlattenedStatementPayload, total=False):
+    """Validated flattened statement after resolver-owned fields are attached."""
+
+    used_by: list[UsedByStatementPayload]
+    programmatic_references: list[ProgrammaticReferencePayload]
+    reference_audit: ReferenceAuditPayload
+
+
+def _as_reference_resolver_statements(
+    statements: list[FlattenedStatementPayload],
+) -> list[ReferenceResolverStatementPayload]:
+    """Narrowly mark validated flattened inputs as resolver-enrichable."""
+    return cast(list[ReferenceResolverStatementPayload], statements)
 
 
 def discover_part_files(input_dir: Path) -> list[Path]:
@@ -83,7 +115,7 @@ def load_flattened_statements(
 
 
 def build_statement_registry(
-    statements: list[dict[str, Any]],
+    statements: Sequence[FlattenedStatementPayload],
 ) -> dict[tuple[str, str], list[int]]:
     registry: dict[tuple[str, str], list[int]] = defaultdict(list)
 
@@ -104,7 +136,7 @@ def build_statement_registry(
 
 
 def build_equation_statement_registry(
-    statements: list[dict[str, Any]],
+    statements: Sequence[FlattenedStatementPayload],
 ) -> dict[str, list[int]]:
     eq_registry: dict[str, list[int]] = defaultdict(list)
     for statement in statements:
@@ -142,7 +174,7 @@ def _set_resolution_metadata(
 def _resolve_semantic_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: dict[str, Any],
+    statement: ReferenceResolverStatementPayload,
     context: ResolutionContext,
 ) -> None:
     _ = (statement, context)
@@ -166,8 +198,8 @@ def _resolve_semantic_reference(
     )
 
 
-def _compact_used_by_reference(ref: dict[str, Any]) -> dict[str, Any]:
-    compact: dict[str, Any] = {}
+def _compact_used_by_reference(ref: dict[str, Any]) -> UsedByReferencePayload:
+    compact: UsedByReferencePayload = {}
     for field_name in (
         "raw",
         "kind",
@@ -181,12 +213,12 @@ def _compact_used_by_reference(ref: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
-def attach_used_by_links(statements: list[dict[str, Any]]) -> None:
+def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) -> None:
     """Attach reverse statement-use links derived from resolved references."""
     for statement in statements:
         statement["used_by"] = []
 
-    pending_by_target: dict[int, dict[int, dict[str, Any]]] = defaultdict(dict)
+    pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
     for fallback_index, source_statement in enumerate(statements):
         source_index = source_statement.get("index")
         if not isinstance(source_index, int):
@@ -234,7 +266,7 @@ def attach_used_by_links(statements: list[dict[str, Any]]) -> None:
 def _resolve_non_absolute_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: dict[str, Any],
+    statement: ReferenceResolverStatementPayload,
     context: ResolutionContext,
     kind_key: str,
 ) -> None:
@@ -253,7 +285,7 @@ def _resolve_non_absolute_reference(
 def _resolve_absolute_reference_and_record(
     ref_copy: dict[str, Any],
     *,
-    statement: dict[str, Any],
+    statement: ReferenceResolverStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     unresolved: list[UnresolvedReferenceRecord],
@@ -288,7 +320,7 @@ def _resolve_absolute_reference_and_record(
 
 
 def _resolve_statement_references(
-    statement: dict[str, Any],
+    statement: ReferenceResolverStatementPayload,
     *,
     context: ResolutionContext,
     stats: ResolutionStats,
@@ -349,7 +381,7 @@ def _resolve_statement_references(
 
 
 def _attach_statement_reference_audit(
-    statement: dict[str, Any],
+    statement: ReferenceResolverStatementPayload,
     updated_references: list[Any],
     *,
     stats: ResolutionStats,
@@ -362,7 +394,7 @@ def _attach_statement_reference_audit(
 
 
 def resolve_references(
-    statements: list[dict[str, Any]],
+    statements: list[FlattenedStatementPayload],
     registry: dict[tuple[str, str], list[int]],
     equation_statement_registry: dict[str, list[int]],
     *,
@@ -374,19 +406,20 @@ def resolve_references(
 ) -> ReferenceResolutionResult:
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
+    resolver_statements = _as_reference_resolver_statements(statements)
 
     context = ResolutionContext(
-        statements=statements,
+        statements=resolver_statements,
         registry=registry,
         equation_statement_registry=equation_statement_registry,
         bbox_index=bbox_index,
         statement_norms={
             statement["index"]: normalize_statement_text(statement.get("statement", ""))
-            for statement in statements
+            for statement in resolver_statements
         },
     )
 
-    for statement in statements:
+    for statement in resolver_statements:
         references = statement.get("references")
         if not isinstance(references, list):
             continue
@@ -407,7 +440,7 @@ def resolve_references(
             stats=stats,
         )
 
-    attach_used_by_links(statements)
+    attach_used_by_links(resolver_statements)
     return ReferenceResolutionResult(stats=stats.as_raw_dict(), unresolved=unresolved)
 
 
