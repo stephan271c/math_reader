@@ -30,6 +30,7 @@ from doc_processing.markdown.planning import (
     split_paragraph_spans,
     split_text_with_protected_block_spans,
 )
+from doc_processing.markdown.structure import get_section_structure_context
 
 logger = logging.getLogger(__name__)
 
@@ -67,12 +68,23 @@ def _build_logical_block_spans(text: str, limit: int) -> list[_TextSpan]:
 
 
 def _split_text_with_protected_block_spans(
-    text: str, limit: int, *, base_offset: int = 0
+    text: str,
+    limit: int,
+    *,
+    base_offset: int = 0,
+    structure=None,
+    blocks=None,
+    start: int = 0,
+    end: int | None = None,
 ) -> list[_TextSpan]:
     return split_text_with_protected_block_spans(
         text,
         limit,
         base_offset=base_offset,
+        structure=structure,
+        blocks=blocks,
+        start=start,
+        end=end,
         log=logger,
     )
 
@@ -234,10 +246,22 @@ def split_sections_to_chunks(
             limit,
         )
 
-        body_text = source_text[body_start - source_start : body_end - source_start]
-        body_chunks = _split_text_with_protected_block_spans(
-            body_text, limit, base_offset=body_start
-        )
+        context = get_section_structure_context(section)
+        if context is not None and context.text:
+            body_chunks = _split_text_with_protected_block_spans(
+                context.text,
+                limit,
+                blocks=context.blocks,
+                start=body_start,
+                end=body_end,
+            )
+        else:
+            # Legacy adapter path for manually constructed sections that do not
+            # carry parse_markdown_structure context.
+            body_text = source_text[body_start - source_start : body_end - source_start]
+            body_chunks = _split_text_with_protected_block_spans(
+                body_text, limit, base_offset=body_start
+            )
         if not body_chunks:
             flush_current()
             final_chunks.append(

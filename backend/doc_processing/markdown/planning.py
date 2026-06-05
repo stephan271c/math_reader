@@ -4,27 +4,40 @@ import logging
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, NamedTuple, Sequence
+from typing import Iterable, Mapping, NamedTuple, Sequence
 
 from doc_processing.markdown.parsing import (
-    FenceTracker,
-    SENTENCE_BREAK_RE,
-    SourceLine,
-    is_closing_fence,
-    iter_source_lines,
     normalize_fence_probe,
     opening_fence,
+)
+from doc_processing.markdown.scanning import (
+    ATX_HEADING_RE,
+    SETEXT_H1_RE,
+    SETEXT_H2_RE,
+    THEMATIC_BREAK_RE,
+    parse_atx_heading,
+    scan_markdown,
+    setext_heading_level,
+)
+from doc_processing.markdown.structure import (
+    MarkdownBlock,
+    MarkdownStructure,
+    ProtectedSpan,
+    Section,
+    collect_boundary_positions,
+    collect_boundary_positions_from_scan,
+    collect_fence_spans,
+    collect_fence_spans_from_scan,
+    collect_markdown_blocks,
+    collect_markdown_blocks_from_scan,
+    parse_markdown_sections,
+    parse_markdown_sections_from_scan,
+    register_section_structure_context,
 )
 from doc_processing.text_spans import TextSpan, trim_text_span
 
 logger = logging.getLogger(__name__)
 
-ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*(?:#+\s*)?$")
-SETEXT_H1_RE = re.compile(r"^=+\s*$")
-SETEXT_H2_RE = re.compile(r"^-+\s*$")
-THEMATIC_BREAK_RE = re.compile(
-    r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$"
-)
 DEFAULT_BOUNDARY_PRIORITY = ("heading", "paragraph", "line", "sentence")
 DEFAULT_CHUNK_LIMIT = 30_000
 PROTECTED_BLOCK_KEYWORDS = (
@@ -72,47 +85,6 @@ PROOF_END_RE = re.compile(
 
 
 @dataclass(frozen=True, slots=True)
-class MarkdownBlock:
-    start: int
-    end: int
-    kind: str
-    heading_level: int | None = None
-    heading_text: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ProtectedSpan:
-    start: int
-    end: int
-    kind: str
-    payload: dict[str, Any] | None = None
-
-
-@dataclass(slots=True)
-class Section:
-    heading: str
-    level: int
-    text: str
-    source_start: int = 0
-    source_end: int = 0
-    heading_start: int | None = None
-    heading_end: int | None = None
-    body_start: int = 0
-    body_end: int = 0
-    source_text: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class MarkdownStructure:
-    text: str
-    lines: list[SourceLine]
-    blocks: list[MarkdownBlock]
-    sections: list[Section]
-    boundary_positions: dict[str, list[int]]
-    protected_spans: list[ProtectedSpan]
-
-
-@dataclass(frozen=True, slots=True)
 class LogicalBlockSpan:
     text: str
     start: int
@@ -139,49 +111,6 @@ class ParagraphInfo(NamedTuple):
     is_header: bool
     is_fenced: bool
     is_thematic_break: bool
-
-
-def parse_atx_heading(line: str) -> tuple[int, str] | None:
-    match = ATX_HEADING_RE.match(line)
-    return (len(match.group(1)), match.group(2).strip()) if match else None
-
-
-def setext_heading_level(line: str) -> int | None:
-    if SETEXT_H1_RE.match(line):
-        return 1
-    if SETEXT_H2_RE.match(line):
-        return 2
-    return None
-
-
-def collect_fence_spans(text: str) -> list[ProtectedSpan]:
-    spans: list[ProtectedSpan] = []
-    marker: tuple[str, int] | None = None
-    fence_start: int | None = None
-
-    for source_line in iter_source_lines(text):
-        probe = normalize_fence_probe(source_line.text)
-        if marker is not None:
-            if is_closing_fence(probe, marker[0], marker[1]):
-                spans.append(
-                    ProtectedSpan(
-                        fence_start if fence_start is not None else source_line.start,
-                        source_line.end,
-                        "fence",
-                    )
-                )
-                marker = None
-                fence_start = None
-            continue
-
-        opening = opening_fence(probe)
-        if opening:
-            marker = opening
-            fence_start = source_line.start
-
-    if marker is not None and fence_start is not None:
-        spans.append(ProtectedSpan(fence_start, len(text), "fence"))
-    return spans
 
 
 def _is_escaped(text: str, position: int) -> bool:
@@ -276,250 +205,40 @@ def collect_math_spans(
     return spans
 
 
-def collect_markdown_blocks(text: str) -> list[MarkdownBlock]:
-    lines = iter_source_lines(text)
-    blocks: list[MarkdownBlock] = []
-    paragraph_start: int | None = None
-    paragraph_end = 0
-    index = 0
-
-    def flush_paragraph() -> None:
-        nonlocal paragraph_start, paragraph_end
-        if paragraph_start is not None and paragraph_end > paragraph_start:
-            blocks.append(MarkdownBlock(paragraph_start, paragraph_end, "paragraph"))
-        paragraph_start = None
-        paragraph_end = 0
-
-    while index < len(lines):
-        line = lines[index]
-        probe = normalize_fence_probe(line.text)
-        opening = opening_fence(probe)
-        if opening:
-            flush_paragraph()
-            marker = opening
-            fence_end = line.end
-            index += 1
-            while index < len(lines):
-                fence_line = lines[index]
-                fence_end = fence_line.end
-                fence_probe = normalize_fence_probe(fence_line.text)
-                index += 1
-                if is_closing_fence(fence_probe, marker[0], marker[1]):
-                    break
-            blocks.append(MarkdownBlock(line.start, fence_end, "fence"))
-            continue
-
-        if not line.text.strip():
-            flush_paragraph()
-            index += 1
-            continue
-
-        atx_heading = parse_atx_heading(line.text)
-        if atx_heading is not None:
-            flush_paragraph()
-            level, heading = atx_heading
-            blocks.append(
-                MarkdownBlock(
-                    line.start,
-                    line.end,
-                    "heading",
-                    heading_level=level,
-                    heading_text=heading,
-                )
-            )
-            index += 1
-            continue
-
-        if index + 1 < len(lines):
-            level = setext_heading_level(lines[index + 1].text)
-            if level is not None:
-                flush_paragraph()
-                blocks.append(
-                    MarkdownBlock(
-                        line.start,
-                        lines[index + 1].end,
-                        "heading",
-                        heading_level=level,
-                        heading_text=line.text.strip(),
-                    )
-                )
-                index += 2
-                continue
-
-        if THEMATIC_BREAK_RE.match(line.text):
-            flush_paragraph()
-            blocks.append(MarkdownBlock(line.start, line.end, "thematic_break"))
-            index += 1
-            continue
-
-        if paragraph_start is None:
-            paragraph_start = line.start
-        paragraph_end = line.end
-        index += 1
-
-    flush_paragraph()
-    return blocks
-
-
-def parse_markdown_sections(text: str) -> list[Section]:
-    sections: list[Section] = []
-    current_heading: str | None = None
-    current_level = 1
-    current_source_start = 0
-    current_heading_start: int | None = None
-    current_heading_end: int | None = None
-    current_body_start = 0
-
-    def flush_section(source_end: int) -> None:
-        text_body = text[current_body_start:source_end].strip("\n")
-        if current_heading or text_body:
-            sections.append(
-                Section(
-                    heading=(current_heading or "").strip(),
-                    level=max(1, min(current_level, 6)),
-                    text=text_body,
-                    source_start=current_source_start,
-                    source_end=source_end,
-                    heading_start=current_heading_start,
-                    heading_end=current_heading_end,
-                    body_start=current_body_start,
-                    body_end=source_end,
-                    source_text=text[current_source_start:source_end],
-                )
-            )
-
-    lines = iter_source_lines(text)
-    index = 0
-
-    if lines and lines[0].text.strip() == "---":
-        for idx in range(1, len(lines)):
-            if lines[idx].text.strip() in ("---", "..."):
-                index = idx + 1
-                current_body_start = 0
-                break
-        else:
-            logger.warning("Unclosed YAML front matter; treating as regular content.")
-
-    fence_tracker = FenceTracker()
-
-    while index < len(lines):
-        source_line = lines[index]
-        line = source_line.text
-        line_start = source_line.start
-        line_end = source_line.end
-
-        if fence_tracker.consume(line):
-            index += 1
-            continue
-
-        atx_heading = parse_atx_heading(line)
-        if atx_heading:
-            flush_section(line_start)
-            current_level, current_heading = atx_heading
-            current_source_start = line_start
-            current_heading_start = line_start
-            current_heading_end = line_end
-            current_body_start = line_end
-            index += 1
-            continue
-
-        if index + 1 < len(lines) and line.strip():
-            setext_level = setext_heading_level(lines[index + 1].text) or 0
-            if setext_level:
-                flush_section(line_start)
-                current_level = setext_level
-                current_heading = line.strip()
-                current_source_start = line_start
-                current_heading_start = line_start
-                current_heading_end = lines[index + 1].end
-                current_body_start = current_heading_end
-                index += 2
-                continue
-
-        index += 1
-
-    flush_section(len(text))
-    return sections
-
-
-def collect_boundary_positions(text: str) -> dict[str, list[int]]:
-    headings: set[int] = set()
-    paragraphs: set[int] = set()
-    lines: set[int] = set()
-
-    line_records = iter_source_lines(text)
-    fence_marker: tuple[str, int] | None = None
-    prev_blank = True
-
-    for idx, source_line in enumerate(line_records):
-        line = source_line.text
-        start = source_line.start
-        probe = normalize_fence_probe(line)
-        if fence_marker is not None:
-            if is_closing_fence(probe, fence_marker[0], fence_marker[1]):
-                fence_marker = None
-            prev_blank = False
-            continue
-
-        opening = opening_fence(probe)
-        if opening:
-            fence_marker = opening
-            prev_blank = False
-            continue
-
-        if not line.strip():
-            prev_blank = True
-            continue
-
-        if start > 0:
-            lines.add(start)
-        if prev_blank and start > 0:
-            paragraphs.add(start)
-        prev_blank = False
-
-        if parse_atx_heading(line) is not None:
-            headings.add(start)
-            continue
-
-        if idx + 1 < len(line_records):
-            next_line = line_records[idx + 1].text
-            if setext_heading_level(next_line) is not None:
-                headings.add(start)
-
-    fence_spans = collect_fence_spans(text)
-    fence_starts = [span.start for span in fence_spans]
-    sentences: set[int] = set()
-    for match in SENTENCE_BREAK_RE.finditer(text):
-        position = match.end()
-        if 0 < position < len(text) and not span_contains(
-            fence_spans, fence_starts, position
-        ):
-            sentences.add(position)
-
-    return {
-        "heading": sorted(headings),
-        "paragraph": sorted(paragraphs),
-        "line": sorted(lines),
-        "sentence": sorted(sentences),
-    }
-
-
 def split_paragraph_spans(
-    text: str, *, structure: MarkdownStructure | None = None
+    text: str,
+    *,
+    structure: MarkdownStructure | None = None,
+    blocks: Sequence[MarkdownBlock] | None = None,
+    start: int = 0,
+    end: int | None = None,
 ) -> list[LogicalBlockSpan]:
-    if not text.strip():
+    span_end = len(text) if end is None else end
+    if start < 0 or span_end < start or span_end > len(text):
+        raise ValueError("invalid paragraph span bounds")
+    if not text[start:span_end].strip():
         return []
 
-    blocks = (
-        structure.blocks
+    source_blocks = (
+        blocks
+        if blocks is not None
+        else structure.blocks
         if structure is not None and structure.text == text
         else collect_markdown_blocks(text)
     )
-    return [
-        LogicalBlockSpan(text[block.start : block.end], block.start, block.end)
-        for block in blocks
-        if block.end > block.start
-    ]
+    spans: list[LogicalBlockSpan] = []
+    for block in source_blocks:
+        block_start = max(block.start, start)
+        block_end = min(block.end, span_end)
+        if block_end > block_start:
+            spans.append(
+                LogicalBlockSpan(
+                    text[block_start:block_end],
+                    block_start,
+                    block_end,
+                )
+            )
+    return spans
 
 
 def first_non_empty_line(text: str) -> str:
@@ -551,9 +270,18 @@ def build_logical_block_spans(
     *,
     limit: int,
     structure: MarkdownStructure | None = None,
+    blocks: Sequence[MarkdownBlock] | None = None,
+    start: int = 0,
+    end: int | None = None,
     log: logging.Logger | None = None,
 ) -> list[LogicalBlockSpan]:
-    paragraphs = split_paragraph_spans(text, structure=structure)
+    paragraphs = split_paragraph_spans(
+        text,
+        structure=structure,
+        blocks=blocks,
+        start=start,
+        end=end,
+    )
     if not paragraphs:
         return []
 
@@ -677,9 +405,15 @@ def split_text_with_protected_block_spans(
     *,
     base_offset: int = 0,
     structure: MarkdownStructure | None = None,
+    blocks: Sequence[MarkdownBlock] | None = None,
+    start: int = 0,
+    end: int | None = None,
     log: logging.Logger | None = None,
 ) -> list[LogicalBlockSpan]:
-    if not text.strip():
+    span_end = len(text) if end is None else end
+    if start < 0 or span_end < start or span_end > len(text):
+        raise ValueError("invalid split span bounds")
+    if not text[start:span_end].strip():
         return []
 
     active_logger = log or logger
@@ -687,6 +421,9 @@ def split_text_with_protected_block_spans(
         text,
         limit=limit,
         structure=structure,
+        blocks=blocks,
+        start=start,
+        end=span_end,
         log=active_logger,
     )
     for block in blocks:
@@ -720,21 +457,24 @@ def parse_markdown_structure(
     extra_protected_spans: Iterable[ProtectedSpan] = (),
     include_math: bool = True,
 ) -> MarkdownStructure:
-    fence_spans = collect_fence_spans(text)
+    scan = scan_markdown(text)
+    fence_spans = collect_fence_spans_from_scan(scan)
     math_spans = collect_math_spans(text, excluded=fence_spans) if include_math else []
     protected_spans = [
         *fence_spans,
         *math_spans,
         *extra_protected_spans,
     ]
-    return MarkdownStructure(
+    structure = MarkdownStructure(
         text=text,
-        lines=iter_source_lines(text),
-        blocks=collect_markdown_blocks(text),
-        sections=parse_markdown_sections(text),
-        boundary_positions=collect_boundary_positions(text),
+        lines=scan.lines,
+        blocks=collect_markdown_blocks_from_scan(scan),
+        sections=parse_markdown_sections_from_scan(scan),
+        boundary_positions=collect_boundary_positions_from_scan(scan),
         protected_spans=protected_spans,
     )
+    register_section_structure_context(structure)
+    return structure
 
 
 def span_contains(
@@ -755,7 +495,7 @@ def merge_protected_spans(spans: Iterable[ProtectedSpan]) -> list[ProtectedSpan]
     for span in sorted(spans, key=lambda item: (item.start, item.end)):
         if span.end <= span.start:
             continue
-        if not merged or span.start > merged[-1].end:
+        if not merged or span.start >= merged[-1].end:
             merged.append(span)
             continue
         previous = merged[-1]

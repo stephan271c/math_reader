@@ -1,14 +1,19 @@
 import unittest
+from dataclasses import asdict, fields
 
+from doc_processing.markdown.splitting import parse_markdown_text
 from doc_processing.markdown.planning import (
     ChunkSpan,
     ProtectedSpan,
+    build_chunk_plan,
     build_logical_block_spans,
+    collect_markdown_blocks,
     collect_fence_spans,
     collect_math_spans,
     merge_under_minimum_spans,
     parse_markdown_structure,
     plan_chunk_spans,
+    split_text_with_protected_block_spans,
 )
 
 
@@ -75,6 +80,49 @@ class MarkdownPlanningTests(unittest.TestCase):
             "> ```python",
         )
         self.assertNotIn("not fenced", markdown[spans[0].start : spans[0].end])
+
+    def test_adjacent_fences_remain_distinct_blocks_and_chunks(self) -> None:
+        markdown = "```\n" + ("a" * 10) + "\n```\n```\n" + ("b" * 10) + "\n```"
+
+        fence_spans = collect_fence_spans(markdown)
+        fence_blocks = [
+            block
+            for block in collect_markdown_blocks(markdown)
+            if block.kind == "fence"
+        ]
+        chunks = split_text_with_protected_block_spans(
+            markdown,
+            max(block.end - block.start for block in fence_blocks),
+        )
+
+        self.assertEqual(len(fence_spans), 2)
+        self.assertEqual(len(fence_blocks), 2)
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(
+            all(markdown[chunk.start : chunk.end] == chunk.text for chunk in chunks)
+        )
+        self.assertFalse(any(chunk.is_protected for chunk in chunks))
+
+    def test_chunk_plan_can_split_adjacent_fenced_blocks(self) -> None:
+        markdown = "```\n" + ("a" * 10) + "\n```\n```\n" + ("b" * 10) + "\n```"
+
+        plan = build_chunk_plan(markdown, max_chars=19)
+
+        self.assertEqual(len(plan.spans), 2)
+        self.assertEqual([span.start for span in plan.spans], [0, 19])
+        self.assertTrue(all(not span.oversized for span in plan.spans))
+        self.assertTrue(all(span.end - span.start <= 19 for span in plan.spans))
+        self.assertIn("aaaaaaaaaa", markdown[plan.spans[0].start : plan.spans[0].end])
+        self.assertIn("bbbbbbbbbb", markdown[plan.spans[1].start : plan.spans[1].end])
+
+    def test_section_dataclass_asdict_has_no_structure_back_reference(self) -> None:
+        section = parse_markdown_text("# H\nBody\n")[0]
+
+        serialized = asdict(section)
+
+        self.assertNotIn("_structure", serialized)
+        self.assertNotIn("_structure", {field.name for field in fields(section)})
+        self.assertEqual(serialized["heading"], "H")
 
     def test_math_spans_skip_escaped_dollars_and_fenced_blocks(self) -> None:
         markdown = "\n".join(
