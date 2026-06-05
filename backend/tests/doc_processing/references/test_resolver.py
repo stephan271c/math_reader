@@ -1,26 +1,25 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
-from doc_processing.references.resolver import (
-    build_equation_statement_registry,
+from doc_processing.references.contracts import (
+    RESOLVER_STATEMENT_FIELDS,
+    ReferenceResolverStatementPayload,
     build_reference_resolver_statements,
-    build_statement_registry,
+)
+from doc_processing.references.resolver import (
     load_flattened_statements,
     resolve_directory,
     resolve_references,
 )
 
 
-def _flattened_statement(**overrides: Any) -> FlattenedStatementPayload:
+def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
     payload: dict[str, Any] = {
         "index": 0,
-        "part_file": "paper_part_001.json",
-        "part_statement_index": 0,
         "type": "Lemma",
         "author_label": "1",
         "system_number": "1",
@@ -31,7 +30,7 @@ def _flattened_statement(**overrides: Any) -> FlattenedStatementPayload:
         "references": [],
     }
     payload.update(overrides)
-    return cast(FlattenedStatementPayload, payload)
+    return payload
 
 
 def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
@@ -77,6 +76,9 @@ def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None
         "index": 0,
         "part_file": "paper_part_001.json",
         "part_statement_index": 0,
+        "source_chunk": "Theorem 1.",
+        "source_offsets": [0, 10],
+        "proof_source_offsets": [11, 20],
         "debug_payload": debug_payload,
     }
 
@@ -88,9 +90,12 @@ def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None
     assert "debug_payload" not in resolver_statements[0]
     assert "part_file" not in resolver_statements[0]
     assert "part_statement_index" not in resolver_statements[0]
+    assert "source_chunk" not in resolver_statements[0]
+    assert "source_offsets" not in resolver_statements[0]
+    assert "proof_source_offsets" not in resolver_statements[0]
 
 
-def test_resolver_preserves_validated_flattened_statement_fields(
+def test_resolver_preserves_validated_resolver_statement_fields(
     tmp_path,
 ) -> None:
     part_file = tmp_path / "paper_part_001.json"
@@ -126,8 +131,6 @@ def test_resolver_preserves_validated_flattened_statement_fields(
     original_statement = statements[0]
     result = resolve_references(
         statements,
-        build_statement_registry(statements),
-        build_equation_statement_registry(statements),
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,
@@ -153,15 +156,93 @@ def test_resolver_preserves_validated_flattened_statement_fields(
     assert "used_by" in statement
 
 
+def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> None:
+    raw_statements: list[dict[str, Any]] = [
+        {
+            "index": 0,
+            "part_file": "paper_part_001.json",
+            "part_statement_index": 0,
+            "source_chunk": "Lemma 1. Lemma statement.",
+            "source_offsets": [0, 24],
+            "proof_source_offsets": None,
+            "programmatic_references": [],
+            "reference_audit": {"status": "debug"},
+            "debug_payload": {"ignored": True},
+            "type": "Lemma",
+            "author_label": "1",
+            "system_number": "1",
+            "inferred": False,
+            "statement": "Lemma statement.",
+            "proof": None,
+            "equations": [],
+            "references": [],
+        },
+        {
+            "index": 1,
+            "part_file": "paper_part_001.json",
+            "part_statement_index": 1,
+            "source_chunk": "Theorem 2. By Lemma 1.",
+            "source_offsets": [25, 48],
+            "proof_source_offsets": [39, 48],
+            "programmatic_references": [
+                {"raw": "Lemma 1", "kind": "absolute", "target": "1"}
+            ],
+            "reference_audit": {"status": "debug"},
+            "debug_payload": {"ignored": True},
+            "type": "Theorem",
+            "author_label": "2",
+            "system_number": "2",
+            "inferred": False,
+            "statement": "Theorem statement.",
+            "proof": "By Lemma 1.",
+            "equations": [],
+            "references": [
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "1",
+                }
+            ],
+        },
+    ]
+
+    result = resolve_references(
+        raw_statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    allowed_output_fields = set(RESOLVER_STATEMENT_FIELDS) | {"used_by"}
+    forbidden_fields = {
+        "part_file",
+        "part_statement_index",
+        "source_chunk",
+        "source_offsets",
+        "proof_source_offsets",
+        "programmatic_references",
+        "reference_audit",
+        "debug_payload",
+    }
+    assert result.statements[1]["references"][0]["resolved_index"] == 0
+    for statement in result.statements:
+        assert set(statement) <= allowed_output_fields
+        assert forbidden_fields.isdisjoint(statement)
+        assert "references" in statement
+        assert "used_by" in statement
+
+
 def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -> None:
     statements = [
-        _flattened_statement(
+        _resolver_statement(
             markdown_start_offset=12,
             debug_payload={"source": "test"},
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=1,
-            part_statement_index=1,
             type="Theorem",
             author_label="2",
             system_number="2",
@@ -181,8 +262,6 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
 
     result = resolve_references(
         statements,
-        {("lemma", "1"): [0], ("theorem", "2"): [1]},
-        {},
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,
@@ -208,25 +287,21 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
     ]
     assert result.statements[0]["markdown_start_offset"] == 12
     for statement in result.statements:
-        assert "part_file" not in statement
-        assert "part_statement_index" not in statement
         assert "debug_payload" not in statement
 
 
 def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None:
     statements = [
-        _flattened_statement(
+        _resolver_statement(
             index=0, statement="Nearby lemma.", markdown_start_offset=990
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=1,
-            part_statement_index=1,
             statement="Index-near but document-far lemma.",
             markdown_start_offset=10,
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=2,
-            part_statement_index=2,
             type="Theorem",
             author_label="2",
             system_number="2",
@@ -245,8 +320,6 @@ def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None
 
     result = resolve_references(
         statements,
-        {("lemma", "1"): [0, 1], ("theorem", "2"): [2]},
-        {},
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,
@@ -259,20 +332,18 @@ def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None
 
 def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() -> None:
     statements = [
-        _flattened_statement(
+        _resolver_statement(
             index=0,
             statement="Closest lemma.",
             markdown_start_offset=900,
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=1,
-            part_statement_index=1,
             statement="Nearby but farther lemma.",
             markdown_start_offset=800,
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=2,
-            part_statement_index=2,
             type="Theorem",
             author_label="2",
             system_number="2",
@@ -291,8 +362,6 @@ def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() 
 
     result = resolve_references(
         statements,
-        {("lemma", "1"): [0, 1], ("theorem", "2"): [2]},
-        {},
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,
@@ -308,18 +377,16 @@ def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() 
 
 def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
     statements = [
-        _flattened_statement(
+        _resolver_statement(
             index=0, statement="First lemma.", markdown_start_offset=100
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=1,
-            part_statement_index=1,
             statement="Second lemma.",
             markdown_start_offset=300,
         ),
-        _flattened_statement(
+        _resolver_statement(
             index=2,
-            part_statement_index=2,
             type="Theorem",
             author_label="2",
             system_number="2",
@@ -338,8 +405,6 @@ def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
 
     result = resolve_references(
         statements,
-        {("lemma", "1"): [0, 1], ("theorem", "2"): [2]},
-        {},
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,
@@ -353,7 +418,6 @@ def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
     for candidate in resolved_ref["candidate_resolutions"]:
         assert candidate["locality_field"] == "markdown_start_offset"
         assert candidate["locality_distance"] == 100
-        assert "part_file" not in candidate
         assert "same_part" not in candidate
 
 

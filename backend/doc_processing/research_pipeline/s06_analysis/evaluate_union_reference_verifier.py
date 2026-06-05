@@ -21,11 +21,7 @@ from typing import Any
 
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
-from doc_processing.references.resolver import (
-    build_equation_statement_registry,
-    build_statement_registry,
-    resolve_references,
-)
+from doc_processing.references.resolver import resolve_references
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     audit_references_for_statement,
 )
@@ -381,8 +377,6 @@ def evaluate_reports(
 
             resolution = resolve_references(
                 statements,
-                build_statement_registry(statements),
-                build_equation_statement_registry(statements),
                 bbox_index=None,
                 link_equation_bboxes=False,
                 bbox_near_window=40,

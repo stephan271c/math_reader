@@ -4,12 +4,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
+from .contracts import ReferenceResolverStatementPayload
 
 
 @dataclass(slots=True)
 class ResolutionContext:
-    statements: Sequence[FlattenedStatementPayload]
+    statements: Sequence[ReferenceResolverStatementPayload]
     registry: dict[tuple[str, str], list[int]]
     equation_statement_registry: dict[str, list[int]]
     bbox_index: dict[str, Any] | None

@@ -3,11 +3,10 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -19,6 +18,12 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
 from .classification import assign_analysis_status
 from .context import ResolutionContext
+from .contracts import (
+    ReferenceResolverStatementPayload,
+    UsedByReferencePayload,
+    UsedByStatementPayload,
+    build_reference_resolver_statements,
+)
 from .equations import load_bbox_index
 from .identity import semantic_locator_parts
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
@@ -49,95 +54,13 @@ RESOLVABLE_TYPE_CANONICAL = {
 PART_PATTERN = "*_part_*.json"
 
 
-class UsedByReferencePayload(TypedDict, total=False):
-    raw: str
-    kind: str
-    resolved_type: str
-    resolution_method: str
-    resolution_confidence: str
-
-
-class UsedByStatementPayload(TypedDict):
-    statement_index: int
-    references: list[UsedByReferencePayload]
-
-
-class ReferenceResolverStatementPayload(TypedDict, total=False):
-    """Validated flattened statement after resolver-owned fields are attached."""
-
-    type: str
-    author_label: str | None
-    system_number: str | None
-    inferred: bool
-    statement: str
-    proof: str | None
-    equations: list[str]
-    references: list[Any]
-    index: int
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    pdf_regions: list[dict[str, object]]
-    line_regions: list[dict[str, object]]
-    proof_markdown_start_offset: int | None
-    proof_markdown_end_offset: int | None
-    proof_markdown_start_line: int | None
-    proof_markdown_end_line: int | None
-    proof_pdf_regions: list[dict[str, object]]
-    proof_line_regions: list[dict[str, object]]
-    used_by: list[UsedByStatementPayload]
-
-
-RESOLVER_STATEMENT_FIELDS = frozenset(
-    {
-        "type",
-        "author_label",
-        "system_number",
-        "inferred",
-        "statement",
-        "proof",
-        "equations",
-        "references",
-        "index",
-        "markdown_start_offset",
-        "markdown_end_offset",
-        "markdown_start_line",
-        "markdown_end_line",
-        "pdf_regions",
-        "line_regions",
-        "proof_markdown_start_offset",
-        "proof_markdown_end_offset",
-        "proof_markdown_start_line",
-        "proof_markdown_end_line",
-        "proof_pdf_regions",
-        "proof_line_regions",
-    }
-)
-
-
-def build_reference_resolver_statements(
-    statements: Sequence[FlattenedStatementPayload],
-) -> list[ReferenceResolverStatementPayload]:
-    """Project validated flattened inputs into resolver-owned statement payloads."""
-    resolver_statements: list[ReferenceResolverStatementPayload] = []
-    for statement in statements:
-        resolver_statement = {
-            key: value
-            for key, value in statement.items()
-            if key in RESOLVER_STATEMENT_FIELDS
-        }
-        resolver_statements.append(resolver_statement)
-    return cast(list[ReferenceResolverStatementPayload], resolver_statements)
-
-
 def discover_part_files(input_dir: Path) -> list[Path]:
     return sorted(path for path in input_dir.glob(PART_PATTERN) if path.is_file())
 
 
 def load_flattened_statements(
     part_files: list[Path],
-) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
+) -> tuple[list[dict[str, Any]], int, int, list[str]]:
     skipped = 0
     payloads: list[tuple[str, dict[str, Any]]] = []
 
@@ -165,7 +88,7 @@ def load_flattened_statements(
 
 
 def build_statement_registry(
-    statements: Sequence[FlattenedStatementPayload],
+    statements: Sequence[ReferenceResolverStatementPayload],
 ) -> dict[tuple[str, str], list[int]]:
     registry: dict[tuple[str, str], list[int]] = defaultdict(list)
 
@@ -179,18 +102,21 @@ def build_statement_registry(
             normalize_label(statement.get("system_number")),
         }
         for label in label_candidates:
-            if label:
-                registry[(statement_type, label)].append(statement["index"])
+            statement_index = statement.get("index")
+            if label and isinstance(statement_index, int):
+                registry[(statement_type, label)].append(statement_index)
 
     return registry
 
 
 def build_equation_statement_registry(
-    statements: Sequence[FlattenedStatementPayload],
+    statements: Sequence[ReferenceResolverStatementPayload],
 ) -> dict[str, list[int]]:
     eq_registry: dict[str, list[int]] = defaultdict(list)
     for statement in statements:
-        statement_index = statement["index"]
+        statement_index = statement.get("index")
+        if not isinstance(statement_index, int):
+            continue
         equations = statement.get("equations")
         if not isinstance(equations, list):
             continue
@@ -427,9 +353,7 @@ def _resolve_statement_references(
 
 
 def resolve_references(
-    statements: Sequence[FlattenedStatementPayload],
-    registry: dict[tuple[str, str], list[int]],
-    equation_statement_registry: dict[str, list[int]],
+    statements: Sequence[Mapping[str, Any]],
     *,
     bbox_index: dict[str, Any] | None,
     link_equation_bboxes: bool,
@@ -440,6 +364,8 @@ def resolve_references(
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
     resolver_statements = build_reference_resolver_statements(statements)
+    registry = build_statement_registry(resolver_statements)
+    equation_statement_registry = build_equation_statement_registry(resolver_statements)
 
     context = ResolutionContext(
         statements=resolver_statements,
@@ -495,14 +421,10 @@ def resolve_directory(
     statements, parts_processed, parts_skipped, source_files = (
         load_flattened_statements(part_files)
     )
-    registry = build_statement_registry(statements)
-    equation_statement_registry = build_equation_statement_registry(statements)
     bbox_index = load_bbox_index(source_files) if link_equation_bboxes else None
 
     result = resolve_references(
         statements,
-        registry,
-        equation_statement_registry,
         bbox_index=bbox_index,
         link_equation_bboxes=link_equation_bboxes,
         bbox_near_window=bbox_near_window,

@@ -5,9 +5,8 @@ from doc_processing.references.results import UnresolvedReferenceRecord
 
 def test_unresolved_reference_record_from_payload_projects_shared_values() -> None:
     statement = {
-        "part_file": "paper_part_001.json",
-        "part_statement_index": 3,
         "index": 7,
+        "unmodeled_debug_field": {"ignored": True},
     }
     candidate_resolutions = [{"index": 2, "type": "Lemma"}]
     ref_copy = {
@@ -28,7 +27,7 @@ def test_unresolved_reference_record_from_payload_projects_shared_values() -> No
     assert record.candidate_resolutions is candidate_resolutions
 
 
-def test_unresolved_reference_record_as_dict_omits_part_metadata() -> None:
+def test_unresolved_reference_record_as_dict_uses_shared_fields_only() -> None:
     record = UnresolvedReferenceRecord(
         index=7,
         raw="Theorem 99",

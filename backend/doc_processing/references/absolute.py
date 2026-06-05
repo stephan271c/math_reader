@@ -4,7 +4,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -17,6 +16,7 @@ from doc_processing.latex_utils.references.parsing import (
 from doc_processing.references.identity import absolute_reference_identity
 
 from .context import ResolutionContext
+from .contracts import ReferenceResolverStatementPayload
 from .equations import _link_equation_reference
 from .stats import ResolutionStats
 
@@ -48,7 +48,7 @@ def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | 
     )
 
 
-def _statement_label_keys(statement: FlattenedStatementPayload) -> set[str]:
+def _statement_label_keys(statement: ReferenceResolverStatementPayload) -> set[str]:
     keys: set[str] = set()
     for label_field in ("author_label", "system_number"):
         normalized = normalize_label(statement.get(label_field))
@@ -58,7 +58,7 @@ def _statement_label_keys(statement: FlattenedStatementPayload) -> set[str]:
 
 
 def _typed_label_suffix_match(
-    statement: FlattenedStatementPayload,
+    statement: ReferenceResolverStatementPayload,
     parsed_type: str | None,
     parsed_label: str | None,
 ) -> bool:
@@ -79,8 +79,8 @@ def _strict_int_or_none(value: object) -> int | None:
 
 
 def _candidate_locality(
-    source_statement: FlattenedStatementPayload,
-    candidate_statement: FlattenedStatementPayload,
+    source_statement: ReferenceResolverStatementPayload,
+    candidate_statement: ReferenceResolverStatementPayload,
 ) -> CandidateLocality:
     source_offset = _strict_int_or_none(source_statement.get("markdown_start_offset"))
     candidate_offset = _strict_int_or_none(
@@ -114,8 +114,8 @@ def _candidate_locality(
 
 def _candidate_resolution_score(
     *,
-    source_statement: FlattenedStatementPayload,
-    candidate_statement: FlattenedStatementPayload,
+    source_statement: ReferenceResolverStatementPayload,
+    candidate_statement: ReferenceResolverStatementPayload,
     requested_label: str | None,
     parsed_label: str | None,
     parsed_type: str | None,
@@ -169,8 +169,8 @@ def _has_strict_locality_preference(
 
 def _resolve_candidate_choice(
     *,
-    source_statement: FlattenedStatementPayload,
-    statements: Sequence[FlattenedStatementPayload],
+    source_statement: ReferenceResolverStatementPayload,
+    statements: Sequence[ReferenceResolverStatementPayload],
     candidate_indices: list[int],
     requested_label: str | None,
     parsed_label: str | None,
@@ -278,7 +278,7 @@ def _set_resolved_from_indices(
     indices: list[int],
     *,
     statement_index: int,
-    statements: Sequence[FlattenedStatementPayload],
+    statements: Sequence[ReferenceResolverStatementPayload],
     preferred_primary: int | None = None,
 ) -> None:
     if not indices:
@@ -303,7 +303,7 @@ def _set_resolved_from_indices(
 def _resolve_primary_absolute_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: FlattenedStatementPayload,
+    statement: ReferenceResolverStatementPayload,
     context: ResolutionContext,
 ) -> None:
     reference_identity = absolute_reference_identity(ref_copy)
@@ -411,7 +411,7 @@ def _resolve_primary_absolute_reference(
 def resolve_single_absolute_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: FlattenedStatementPayload,
+    statement: ReferenceResolverStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     link_equation_bboxes: bool,

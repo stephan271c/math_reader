@@ -8,12 +8,8 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
     resolve_span_regions,
 )
-from doc_processing.references.resolver import (
-    ReferenceResolverStatementPayload,
-    build_equation_statement_registry,
-    build_statement_registry,
-    resolve_references,
-)
+from doc_processing.references.contracts import ReferenceResolverStatementPayload
+from doc_processing.references.resolver import resolve_references
 from doc_processing.references.summary import build_reference_resolution_summary
 
 from .contracts import EnrichmentConfig, FlattenedStatementPayload
@@ -248,8 +244,6 @@ def _run_enrichment(
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
     )
-    registry = build_statement_registry(statements)
-    equation_statement_registry = build_equation_statement_registry(statements)
     layout_context = build_document_layout_context(
         document_id=document_id,
         markdown_text=markdown_text,
@@ -259,8 +253,6 @@ def _run_enrichment(
 
     resolution_result = resolve_references(
         statements,
-        registry,
-        equation_statement_registry,
         bbox_index=layout_context.bbox_index,
         link_equation_bboxes=config.link_equation_bboxes,
         bbox_near_window=config.bbox_near_window,

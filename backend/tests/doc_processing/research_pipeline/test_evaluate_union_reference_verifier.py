@@ -2,11 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from doc_processing.references.resolver import (
-    build_equation_statement_registry,
-    build_statement_registry,
-    resolve_references,
-)
+from doc_processing.references.resolver import resolve_references
 from doc_processing.research_pipeline.s06_analysis.evaluate_union_reference_verifier import (
     _build_union_statements,
     _copy_resolved_references_by_index,
@@ -72,8 +68,6 @@ def test_union_reference_verifier_uses_resolved_programmatic_references() -> Non
     statements, _stats = _build_union_statements(resolved_payload)
     resolution = resolve_references(
         statements,
-        build_statement_registry(statements),
-        build_equation_statement_registry(statements),
         bbox_index=None,
         link_equation_bboxes=False,
         bbox_near_window=40,

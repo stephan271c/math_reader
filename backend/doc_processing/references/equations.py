@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
 )
@@ -20,6 +19,7 @@ from doc_processing.statement_verifier.scoring import score_statements
 
 if TYPE_CHECKING:
     from .context import ResolutionContext
+    from .contracts import ReferenceResolverStatementPayload
     from .stats import ResolutionStats
 
 logger = logging.getLogger(__name__)
@@ -306,7 +306,7 @@ def _associate_bbox_to_statement(
     bbox_ref: dict[str, Any],
     *,
     referring_statement_index: int,
-    statements: Sequence[FlattenedStatementPayload],
+    statements: Sequence[ReferenceResolverStatementPayload],
     statement_norms: dict[int, str],
     bbox_index: BboxIndex | dict[str, Any],
 ) -> tuple[int | None, dict[str, float] | None]:
@@ -382,7 +382,7 @@ def _dedupe_bbox_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _link_equation_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: FlattenedStatementPayload,
+    statement: ReferenceResolverStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     bbox_near_window: int,

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .resolver import ReferenceResolverStatementPayload
+    from .contracts import ReferenceResolverStatementPayload
 
 
 @dataclass(slots=True, frozen=True)
