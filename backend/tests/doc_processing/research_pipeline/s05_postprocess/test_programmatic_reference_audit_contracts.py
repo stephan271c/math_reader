@@ -1027,8 +1027,9 @@ def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
         load_flattened_statements([part_file])
 
 
-def test_reference_resolver_statement_projection_detaches_top_level_payloads() -> None:
+def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None:
     extra_payload = {"kept": True}
+    references: list[dict[str, Any]] = []
     statement: dict[str, Any] = {
         "type": "Theorem",
         "author_label": "1",
@@ -1037,7 +1038,7 @@ def test_reference_resolver_statement_projection_detaches_top_level_payloads() -
         "statement": "Theorem 1.",
         "proof": None,
         "equations": [],
-        "references": [],
+        "references": references,
         "index": 0,
         "part_file": "paper_part_001.json",
         "part_statement_index": 0,
@@ -1048,7 +1049,10 @@ def test_reference_resolver_statement_projection_detaches_top_level_payloads() -
 
     assert len(resolver_statements) == 1
     assert resolver_statements[0] is not statement
-    assert resolver_statements[0]["extra_payload"] is extra_payload
+    assert resolver_statements[0]["references"] is references
+    assert "extra_payload" not in resolver_statements[0]
+    assert "part_file" not in resolver_statements[0]
+    assert "part_statement_index" not in resolver_statements[0]
 
 
 def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
@@ -1110,8 +1114,8 @@ def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
     assert statement["proof"] is None
     assert statement["equations"] == ["1.1"]
     assert statement["index"] == 0
-    assert statement["part_file"] == "paper_part_001.json"
-    assert statement["part_statement_index"] == 0
+    assert "part_file" not in statement
+    assert "part_statement_index" not in statement
     assert "references" in statement
     assert "programmatic_references" not in statement
     assert "reference_audit" not in statement
