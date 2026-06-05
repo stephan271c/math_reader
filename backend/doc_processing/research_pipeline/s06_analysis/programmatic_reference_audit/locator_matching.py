@@ -5,11 +5,11 @@ from typing import Any, Callable, TypedDict
 
 from rapidfuzz import fuzz
 
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit_config import (
+from .audit_config import (
     ReferenceFuzzyConfig,
     ReferenceFuzzyWeights,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
+from .comparable_entries import (
     ComparableReferenceEntryPayload,
     ReferenceMismatchRecordPayload,
     build_mismatch_record,

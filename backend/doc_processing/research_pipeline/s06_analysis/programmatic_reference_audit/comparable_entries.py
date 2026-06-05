@@ -665,7 +665,7 @@ def to_programmatic_comparable_entries(
     return to_identity_comparable_entries(carriers, origin="programmatic")
 
 
-def _expand_comparable_entries(
+def expand_comparable_entries(
     refs: list[Mapping[str, Any]], *, origin: ReferenceOrigin
 ) -> list[ComparableReferenceEntryPayload]:
     if origin == "structured":
@@ -715,11 +715,6 @@ def build_mismatch_record(
     return record
 
 
-_annotate_programmatic_reference_identity = annotate_programmatic_reference_identity
-_ref_programmatic_identities = to_programmatic_reference_identities
-_mismatch_record = build_mismatch_record
-
-
 __all__ = [
     "ComparableReferenceEntryPayload",
     "PROGRAMMATIC_REFERENCE_KINDS",
@@ -732,9 +727,9 @@ __all__ = [
     "ReferenceIdentityPayload",
     "ReferenceMismatchRecordPayload",
     "ReferenceOrigin",
-    "_expand_comparable_entries",
     "annotate_programmatic_reference_identity",
     "build_mismatch_record",
+    "expand_comparable_entries",
     "to_identity_comparable_entries",
     "to_programmatic_comparable_entries",
     "to_programmatic_reference_identities",

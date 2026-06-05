@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit import (
+    attach_reference_audits_to_statements,
     audit_references_for_statement,
 )
 from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
@@ -27,6 +28,29 @@ from doc_processing.references.resolver import (
     load_flattened_statements,
     resolve_references,
 )
+
+
+def _statement(**overrides: Any) -> dict[str, Any]:
+    statement: dict[str, Any] = {
+        "type": "Remark",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "statement": "Remark.",
+        "proof": None,
+        "equations": [],
+        "references": [],
+    }
+    statement.update(overrides)
+    return statement
+
+
+def _comparison_signatures(refs: list[dict[str, Any]]) -> list[str]:
+    return sorted(
+        identity["signature"]
+        for ref in refs
+        for identity in ref.get("comparison_identities", [])
+    )
 
 
 def test_public_comparable_helpers_emit_legacy_shapes() -> None:
@@ -104,6 +128,86 @@ def test_public_programmatic_reference_extraction_import_and_shape() -> None:
             "locator": "2.1",
         }
     ]
+
+
+def test_programmatic_reference_extraction_reads_absolute_refs_from_proof() -> None:
+    refs = extract_programmatic_references(
+        _statement(proof="By Theorem 1 we conclude.")
+    )
+
+    assert len(refs) == 1
+    ref = refs[0]
+    assert ref["raw"] == "Theorem 1"
+    assert ref["source_field"] == "proof"
+    assert ref["parsed_statement_type"] == "theorem"
+    assert ref["parsed_statement_number"] == "1"
+
+
+def test_programmatic_reference_extraction_reads_equations_and_suppresses_self_refs() -> (
+    None
+):
+    refs = extract_programmatic_references(
+        _statement(proof="See (2.3) for the estimate.", equations=[])
+    )
+    self_refs = extract_programmatic_references(
+        _statement(proof="By (1.1) we conclude.", equations=["1.1"])
+    )
+
+    assert refs[0]["equation_labels"] == ["2.3"]
+    assert self_refs == []
+
+
+def test_programmatic_reference_extraction_reads_semantic_locators() -> None:
+    refs = extract_programmatic_references(
+        _statement(proof="By Glim counting theorem [Fixture11, 3.6] we conclude.")
+    )
+
+    assert len(refs) == 1
+    ref = refs[0]
+    assert ref["citation_statement_type"] == "theorem"
+    assert ref["citation_statement_number"] == "3.6"
+    assert ref["citation_items"] == ["Fixture11"]
+
+
+def test_programmatic_reference_extraction_reads_grouped_assumption_ranges() -> None:
+    refs = extract_programmatic_references(
+        _statement(proof="Under Assumptions 1-3 and Theorems 2.1 and 2.2 we conclude.")
+    )
+
+    assert _comparison_signatures(refs) == [
+        "statement:assumption|1",
+        "statement:assumption|2",
+        "statement:assumption|3",
+        "statement:theorem|2.1",
+        "statement:theorem|2.2",
+    ]
+
+
+def test_programmatic_reference_extraction_reads_appendix_equation_mentions() -> None:
+    refs = extract_programmatic_references(
+        _statement(proof="System (2.1) follows from (B.6) and (B.7).")
+    )
+
+    labels = sorted({label for ref in refs for label in ref.get("equation_labels", [])})
+    assert labels == ["2.1", "b.6", "b.7"]
+
+
+def test_programmatic_reference_extraction_reads_citation_local_locator() -> None:
+    refs = extract_programmatic_references(_statement(proof="See [15, Theorem 6]."))
+
+    assert len(refs) == 1
+    ref = refs[0]
+    assert ref["citation_statement_type"] == "theorem"
+    assert ref["citation_statement_number"] == "6"
+    assert ref["citation_items"] == ["15"]
+
+
+def test_programmatic_reference_extraction_rejects_prose_polluted_locator() -> None:
+    refs = extract_programmatic_references(
+        _statement(proof="By [HK19, computation, Corollary 5.7] we conclude.")
+    )
+
+    assert refs == []
 
 
 def test_reference_audit_for_statement_returns_contract_shape() -> None:
@@ -305,6 +409,231 @@ def test_reference_audit_preserves_programmatic_citation_metadata_shape() -> Non
             ],
         }
     ]
+
+
+def test_reference_audit_reports_exact_and_mismatch_buckets() -> None:
+    exact_refs = [{"raw": "Lemma 1", "kind": "absolute", "target": "1"}]
+    _programmatic_refs, exact = audit_references_for_statement(
+        _statement(proof="By Lemma 1 we conclude.", references=exact_refs),
+        exact_refs,
+    )
+
+    wrong_locator_refs = [{"raw": "Lemma 3.21", "kind": "absolute", "target": "3.21"}]
+    _programmatic_refs, wrong_locator = audit_references_for_statement(
+        _statement(
+            proof="By Lemma 3.20 we conclude.",
+            references=wrong_locator_refs,
+        ),
+        wrong_locator_refs,
+    )
+
+    wrong_type_refs = [{"raw": "Definition 2.1", "kind": "absolute", "target": "2.1"}]
+    _programmatic_refs, wrong_type = audit_references_for_statement(
+        _statement(proof="By Lemma 2.1 we conclude.", references=wrong_type_refs),
+        wrong_type_refs,
+    )
+
+    structured_only_refs = [{"raw": "Theorem 8", "kind": "absolute", "target": "8"}]
+    _programmatic_refs, structured_only = audit_references_for_statement(
+        _statement(proof="No reference in text.", references=structured_only_refs),
+        structured_only_refs,
+    )
+
+    _programmatic_refs, programmatic_only = audit_references_for_statement(
+        _statement(proof="By Theorem 9 we conclude."),
+        [],
+    )
+
+    assert exact["exact_match_total"] == 1
+    assert wrong_locator["same_type_wrong_locator_total"] == 1
+    assert wrong_locator["mismatches"][0]["issue_type"] == "same_type_wrong_locator"
+    assert wrong_locator["mismatches"][0]["structured_identity"] == (
+        "statement:lemma|3.21"
+    )
+    assert wrong_locator["mismatches"][0]["programmatic_identity"] == (
+        "statement:lemma|3.20"
+    )
+    assert wrong_locator["mismatches"][0]["match_confidence"] == "high"
+    assert wrong_locator["mismatches"][0]["match_score"]["composite"] > 88.0
+    assert wrong_type["same_locator_wrong_type_total"] == 1
+    assert wrong_type["mismatches"][0]["issue_type"] == "same_locator_wrong_type"
+    assert wrong_type["mismatches"][0]["structured_identity"] == (
+        "statement:definition|2.1"
+    )
+    assert wrong_type["mismatches"][0]["programmatic_identity"] == (
+        "statement:lemma|2.1"
+    )
+    assert structured_only["structured_only_total"] == 1
+    assert structured_only["mismatches"][0]["issue_type"] == "structured_only"
+    assert programmatic_only["programmatic_only_total"] == 1
+    assert programmatic_only["mismatches"][0]["issue_type"] == "programmatic_only"
+
+
+def test_reference_audit_totals_fold_across_statements() -> None:
+    statements = [
+        _statement(
+            proof="By Lemma 1 we conclude.",
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+        _statement(
+            proof="By Lemma 3.20 we conclude.",
+            references=[{"raw": "Lemma 3.21", "kind": "absolute", "target": "3.21"}],
+        ),
+        _statement(proof="By Theorem 9 we conclude."),
+    ]
+
+    totals = attach_reference_audits_to_statements(statements)
+
+    assert totals == {
+        "programmatic_reference_total": 3,
+        "structured_comparable_reference_total": 2,
+        "exact_match_total": 1,
+        "same_type_wrong_locator_total": 1,
+        "same_locator_wrong_type_total": 0,
+        "ambiguous_total": 0,
+        "structured_only_total": 0,
+        "programmatic_only_total": 1,
+    }
+
+
+def test_reference_audit_reports_ambiguous_near_matches() -> None:
+    structured_refs = [
+        {"raw": "Theorem 3.21", "kind": "absolute", "target": "3.21"},
+        {"raw": "Theorem 5.20", "kind": "absolute", "target": "5.20"},
+    ]
+
+    _programmatic_refs, audit = audit_references_for_statement(
+        _statement(
+            proof="By Theorem 3.20 and Theorem 4.20 we conclude.",
+            references=structured_refs,
+        ),
+        structured_refs,
+    )
+
+    assert audit["same_type_wrong_locator_total"] == 1
+    assert audit["ambiguous_total"] == 1
+    assert audit["structured_only_total"] == 0
+    assert audit["programmatic_only_total"] == 0
+    ambiguous = [
+        item for item in audit["mismatches"] if item["issue_type"] == "ambiguous"
+    ]
+    assert len(ambiguous) == 1
+    assert ambiguous[0]["structured_identities"] == ["statement:theorem|5.20"]
+    assert ambiguous[0]["programmatic_identities"] == ["statement:theorem|4.20"]
+
+
+def test_reference_audit_semantic_locator_requires_matching_citation_items() -> None:
+    structured_refs = [
+        {
+            "raw": "Synthetic Amber-Violet counting theorem [Other24, 3.21]",
+            "kind": "semantic",
+            "citation": "[Other24]",
+            "target": None,
+            "citation_items": ["Other24"],
+            "citation_statement_type": "theorem",
+            "citation_statement_number": "3.21",
+            "citation_locator": "3.21",
+            "citation_reference": True,
+        }
+    ]
+
+    _programmatic_refs, audit = audit_references_for_statement(
+        _statement(
+            proof="By Glim counting theorem [Fixture11, 3.20] we conclude.",
+            references=structured_refs,
+        ),
+        structured_refs,
+    )
+
+    assert audit["same_type_wrong_locator_total"] == 0
+    assert audit["ambiguous_total"] == 0
+    assert audit["structured_only_total"] == 1
+    assert audit["programmatic_only_total"] == 1
+
+
+def test_reference_audit_equation_fuzzy_matching_and_ambiguity() -> None:
+    structured_refs = [
+        {
+            "raw": "(3.21)",
+            "kind": "absolute",
+            "target": None,
+            "equation_labels": ["3.21"],
+            "equation_reference": True,
+        },
+        {
+            "raw": "(5.20)",
+            "kind": "absolute",
+            "target": None,
+            "equation_labels": ["5.20"],
+            "equation_reference": True,
+        },
+    ]
+
+    _programmatic_refs, audit = audit_references_for_statement(
+        _statement(proof="See (3.20) and (4.20).", references=structured_refs),
+        structured_refs,
+    )
+
+    assert audit["same_type_wrong_locator_total"] == 1
+    assert audit["ambiguous_total"] == 1
+
+
+def test_reference_audit_structured_group_members_match_atomic_mentions() -> None:
+    structured_refs = [
+        {
+            "raw": "Proposition 4.1",
+            "kind": "absolute",
+            "target": "4.1",
+        },
+        {"raw": "Remark 4.2", "kind": "absolute", "target": "4.2"},
+    ]
+
+    _programmatic_refs, audit = audit_references_for_statement(
+        _statement(
+            proof="By Proposition 4.1 and Remark 4.2 we conclude.",
+            references=structured_refs,
+        ),
+        structured_refs,
+    )
+
+    assert audit["exact_match_total"] == 2
+    assert audit["same_type_wrong_locator_total"] == 0
+    assert audit["structured_only_total"] == 0
+    assert audit["programmatic_only_total"] == 0
+
+
+def test_reference_audit_structured_group_member_reports_wrong_member_individually() -> (
+    None
+):
+    structured_refs = [
+        {
+            "raw": "Proposition 4.1",
+            "kind": "absolute",
+            "target": "4.1",
+        },
+        {"raw": "Remark 3.21", "kind": "absolute", "target": "3.21"},
+    ]
+
+    _programmatic_refs, audit = audit_references_for_statement(
+        _statement(
+            proof="By Proposition 4.1 and Remark 3.20 we conclude.",
+            references=structured_refs,
+        ),
+        structured_refs,
+    )
+
+    assert audit["exact_match_total"] == 1
+    assert audit["same_type_wrong_locator_total"] == 1
+    assert audit["structured_only_total"] == 0
+    assert audit["programmatic_only_total"] == 0
+    wrong_locator = [
+        item
+        for item in audit["mismatches"]
+        if item["issue_type"] == "same_type_wrong_locator"
+    ]
+    assert len(wrong_locator) == 1
+    assert wrong_locator[0]["structured_identity"] == "statement:remark|3.21"
+    assert wrong_locator[0]["programmatic_identity"] == "statement:remark|3.20"
 
 
 def test_programmatic_comparable_entries_derive_missing_identities() -> None:

@@ -3,22 +3,22 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit_config import (
+from .audit_config import (
     ReferenceFuzzyConfig,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
+from .comparable_entries import (
     ProgrammaticReferencePayload,
     ReferenceMismatchRecordPayload,
     build_mismatch_record,
     to_programmatic_comparable_entries,
     to_structured_comparable_entries,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.locator_matching import (
+from .locator_matching import (
     consume_exact_matches,
     ordered_fuzzy_match,
     pair_same_locator_wrong_type,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.semantic_extraction import (
+from .semantic_extraction import (
     extract_programmatic_references,
 )
 

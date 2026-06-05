@@ -24,7 +24,7 @@ from doc_processing.latex_utils.references.semantics import (
     parse_citation_statement_details,
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.comparable_entries import (
+from .comparable_entries import (
     PROGRAMMATIC_REFERENCE_KINDS,
     ProgrammaticReferencePayload,
     ReferenceIdentityPayload,
@@ -267,9 +267,6 @@ def extract_programmatic_references(
                 refs.append(programmatic_ref)
 
     return refs
-
-
-_extract_programmatic_references = extract_programmatic_references
 
 
 __all__ = ["extract_programmatic_references"]

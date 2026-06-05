@@ -173,3 +173,20 @@ class ReferenceResolutionAuditTests(unittest.TestCase):
 
         self.assertTrue(score["single_segment_numeric_typo"])
         self.assertEqual(score["differing_segment_position"], 1)
+
+    def test_locator_similarity_scoring_orders_common_reference_typos(self) -> None:
+        exact = locator_similarity("3.20", "3.20")
+        one_digit = locator_similarity("3.21", "3.20")
+        top_level_change = locator_similarity("5.20", "4.20")
+        different_segment_count = locator_similarity("4.3", "4.10")
+        appendix = locator_similarity("A.3", "A.4")
+
+        self.assertGreater(exact["composite"], one_digit["composite"])
+        self.assertTrue(one_digit["single_segment_numeric_typo"])
+        self.assertGreaterEqual(one_digit["effective_edit_ratio"], 82.0)
+        self.assertLess(top_level_change["composite"], one_digit["composite"])
+        self.assertTrue(different_segment_count["segment_count_match"])
+        self.assertLess(
+            different_segment_count["composite"], top_level_change["composite"]
+        )
+        self.assertTrue(appendix["single_segment_numeric_typo"])

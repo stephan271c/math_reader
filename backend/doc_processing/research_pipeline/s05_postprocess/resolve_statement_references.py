@@ -16,7 +16,7 @@ from pathlib import Path
 from doc_processing.references.resolver import (
     resolve_directory as resolve_shared_directory,
 )
-from doc_processing.research_pipeline.s06_analysis.programmatic_reference_audit.audit import (
+from ..s06_analysis.programmatic_reference_audit.audit import (
     attach_reference_audits_to_statements,
 )
 
