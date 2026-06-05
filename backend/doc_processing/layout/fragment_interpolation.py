@@ -12,12 +12,12 @@ from .layout_region_types import (
     line_to_region,
 )
 from .line_match_modes import line_match_kind_from_region_source_mode
-from .line_candidate_selection import _select_monotonic_line_candidates
-from .line_span_candidates import _line_span_candidates_for_window
+from .line_candidate_selection import select_monotonic_line_candidates
+from .line_span_candidates import line_span_candidates_for_window
 from doc_processing.matching.tokens import NormalizedToken, raw_span_for_token_range
 
 
-def _fragment_owner_region(
+def fragment_owner_region(
     fragment_start: int,
     fragment_end: int,
     block_spans: list[MarkdownBlockSpan],
@@ -34,7 +34,7 @@ def _fragment_owner_region(
     return best_region
 
 
-def _line_region_from_candidate(
+def line_region_from_candidate(
     line: CandidateLine,
     *,
     mode: LineRegionSourceMode,
@@ -48,7 +48,7 @@ def _line_region_from_candidate(
     )
 
 
-def _interpolated_fragment_spans(
+def interpolated_fragment_spans(
     *,
     block_start: int,
     block_end: int,
@@ -116,9 +116,9 @@ def _interpolated_fragment_spans(
             DocumentFragmentSpan(
                 start=raw_start,
                 end=raw_end,
-                block_region=_fragment_owner_region(raw_start, raw_end, block_spans),
+                block_region=fragment_owner_region(raw_start, raw_end, block_spans),
                 line_regions=(
-                    _line_region_from_candidate(
+                    line_region_from_candidate(
                         lines[unresolved_index], mode="interpolated"
                     ),
                 ),
@@ -128,7 +128,7 @@ def _interpolated_fragment_spans(
     return fragments
 
 
-def _resolve_unanchored_segment(
+def resolve_unanchored_segment(
     *,
     lines: list[CandidateLine],
     segment_indices: list[int],
@@ -141,7 +141,7 @@ def _resolve_unanchored_segment(
         return [None] * len(segment_indices)
 
     candidates_by_line = [
-        _line_span_candidates_for_window(
+        line_span_candidates_for_window(
             lines[line_index],
             line_offset=line_index,
             block_tokens=block_tokens,
@@ -152,7 +152,4 @@ def _resolve_unanchored_segment(
         )
         for line_index in segment_indices
     ]
-    return _select_monotonic_line_candidates(candidates_by_line)
-
-
-line_region_from_candidate = _line_region_from_candidate
+    return select_monotonic_line_candidates(candidates_by_line)

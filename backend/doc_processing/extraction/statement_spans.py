@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from doc_processing.layout.document_layout import DocumentLayoutContext
-from doc_processing.layout.geometry import _line_regions_within_page_ratio
+from doc_processing.layout.geometry import line_regions_within_page_ratio
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.matching.tokens import (
     find_token_sequence_matches,
@@ -326,7 +326,7 @@ def _recover_partial_statement_span(
         anchor_end,
         fallback_text=document_markdown[start:anchor_end],
     )
-    if not _line_regions_within_page_ratio(
+    if not line_regions_within_page_ratio(
         pdf_line_index=layout_context.region_resolver.pdf_line_index,
         line_regions=candidate_line_regions,
         max_page_ratio=_MAX_STATEMENT_INFILL_PAGE_RATIO,

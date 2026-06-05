@@ -5,7 +5,7 @@ from functools import lru_cache
 from .layout_region_types import LineSpanCandidate
 
 
-def _select_monotonic_line_candidates(
+def select_monotonic_line_candidates(
     candidates_by_line: list[list[LineSpanCandidate]],
 ) -> list[LineSpanCandidate | None]:
     @lru_cache(maxsize=None)
@@ -34,6 +34,3 @@ def _select_monotonic_line_candidates(
         return best
 
     return list(solve(0, 0))
-
-
-select_monotonic_line_candidates = _select_monotonic_line_candidates

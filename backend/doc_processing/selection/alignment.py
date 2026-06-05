@@ -23,7 +23,7 @@ from doc_processing.layout.bbox_index import (
     retained_ocr_block_counts_by_page,
 )
 from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
-from doc_processing.layout.geometry import _bbox_index_with_pdf_page_bboxes
+from doc_processing.layout.geometry import bbox_index_with_pdf_page_bboxes
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
@@ -683,7 +683,7 @@ def iter_selection_alignment_page_shards(
             raw_pages=raw_pages,
             page_index=page_index,
         )
-        bbox_index = _bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
+        bbox_index = bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
         fragment_spans, markdown_cursor = build_page_fragment_spans(
             document_markdown=markdown_text,
             bbox_index=bbox_index,

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from typing import Literal, cast
 
 from .layout_region_config import BLOCK_ALIGN_FUZZY_THRESHOLDS
 from .layout_region_helpers import (
@@ -12,19 +11,16 @@ from .layout_region_helpers import (
 from .layout_region_types import CandidateLine, LineSpanCandidate
 from .line_match_modes import (
     LineFuzzyCandidateMode,
-    parse_line_candidate_mode,
 )
 from doc_processing.matching.tokens import (
     NormalizedToken,
+    TokenVariantMode,
     find_token_sequence_matches,
     prefix_suffix_token_variants,
     raw_span_for_token_range,
 )
 
-LineVariantCandidateMode = Literal["full", "prefix", "suffix"]
-_FUZZY_CANDIDATE_MODE_BY_VARIANT: dict[
-    LineVariantCandidateMode, LineFuzzyCandidateMode
-] = {
+_FUZZY_CANDIDATE_MODE_BY_VARIANT: dict[TokenVariantMode, LineFuzzyCandidateMode] = {
     "full": "fuzzy_full",
     "prefix": "fuzzy_prefix",
     "suffix": "fuzzy_suffix",
@@ -44,7 +40,7 @@ def _fuzzy_line_span_candidates(
     line: CandidateLine,
     line_offset: int,
     variant_tokens: list[str],
-    mode: LineVariantCandidateMode,
+    mode: TokenVariantMode,
     block_tokens: list[NormalizedToken],
     block_values: list[str],
     start_token: int,
@@ -100,7 +96,7 @@ def _fuzzy_line_span_candidates(
     return candidates
 
 
-def _gapped_edge_line_span_candidates(
+def gapped_edge_line_span_candidates(
     *,
     line: CandidateLine,
     line_offset: int,
@@ -182,7 +178,7 @@ def _gapped_edge_line_span_candidates(
     return sorted_top_line_span_candidates(by_span.values())
 
 
-def _compact_line_span_candidates(
+def compact_line_span_candidates(
     *,
     line: CandidateLine,
     line_offset: int,
@@ -266,7 +262,7 @@ def _variant_span_candidates(
     line: CandidateLine,
     line_offset: int,
     variant_tokens: list[str],
-    mode: LineVariantCandidateMode,
+    mode: TokenVariantMode,
     block_tokens: list[NormalizedToken],
     block_values: list[str],
     start_token: int,
@@ -327,7 +323,7 @@ def _variant_span_candidates(
     return sorted_top_line_span_candidates(by_span.values())
 
 
-def _line_span_candidates_for_window(
+def line_span_candidates_for_window(
     line: CandidateLine,
     *,
     line_offset: int,
@@ -346,18 +342,12 @@ def _line_span_candidates_for_window(
 
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
 
-    for raw_mode, variant_tokens, _token_count in variants:
-        mode = parse_line_candidate_mode(raw_mode)
-        if mode not in {"full", "prefix", "suffix"}:
-            raise ValueError(
-                f"Unexpected prefix/suffix token variant mode: {raw_mode!r}"
-            )
-        variant_mode = cast(LineVariantCandidateMode, mode)
+    for mode, variant_tokens, _token_count in variants:
         for candidate in _variant_span_candidates(
             line=line,
             line_offset=line_offset,
             variant_tokens=variant_tokens,
-            mode=variant_mode,
+            mode=mode,
             block_tokens=block_tokens,
             block_values=block_values,
             start_token=start_token,
@@ -365,7 +355,7 @@ def _line_span_candidates_for_window(
         ):
             upsert_best_line_span_candidate(by_span, candidate)
 
-    for candidate in _compact_line_span_candidates(
+    for candidate in compact_line_span_candidates(
         line=line,
         line_offset=line_offset,
         block_tokens=block_tokens,
@@ -376,7 +366,7 @@ def _line_span_candidates_for_window(
         upsert_best_line_span_candidate(by_span, candidate)
 
     if include_gapped_edge:
-        for candidate in _gapped_edge_line_span_candidates(
+        for candidate in gapped_edge_line_span_candidates(
             line=line,
             line_offset=line_offset,
             block_tokens=block_tokens,
@@ -387,8 +377,3 @@ def _line_span_candidates_for_window(
             upsert_best_line_span_candidate(by_span, candidate)
 
     return sorted_top_line_span_candidates(by_span.values())
-
-
-compact_line_span_candidates = _compact_line_span_candidates
-gapped_edge_line_span_candidates = _gapped_edge_line_span_candidates
-line_span_candidates_for_window = _line_span_candidates_for_window

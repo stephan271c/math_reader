@@ -604,6 +604,16 @@ class TestIterSelectionAlignmentPageShards:
             candidate for candidate in candidates if candidate.mode == "compact_full"
         )
 
+        assert {candidate.mode for candidate in candidates} <= {
+            "full",
+            "compact_full",
+            "prefix",
+            "suffix",
+            "gapped_edge",
+            "fuzzy_full",
+            "fuzzy_prefix",
+            "fuzzy_suffix",
+        }
         assert md[compact.raw_start : compact.raw_end].startswith(
             "every violet glim should make sure it reaches the zero shimmer error. While more"
         )

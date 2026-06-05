@@ -7,10 +7,8 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 
 from .bbox_index import block_positions_for_page
 from .candidate_lines import candidate_line_groups
-from .fragment_span_builder import (
-    _build_document_fragment_spans as _build_document_fragment_spans_impl,
-)
-from .geometry import _bbox_index_with_pdf_page_bboxes
+from .fragment_span_builder import build_document_fragment_spans
+from .geometry import bbox_index_with_pdf_page_bboxes
 from .layout_region_config import (
     HIGHLIGHT_THRESHOLDS,
     LINE_ANCHOR_CONTAINED_BONUS,
@@ -38,12 +36,12 @@ from doc_processing.markdown.parsing import (
 from .pdf_line_index import normalize_geometry_match_text
 
 
-def _build_document_fragment_spans(
+def _build_layout_document_fragment_spans(
     document_markdown: str,
     bbox_index: dict[str, Any] | None,
     pdf_line_index: dict[str, Any] | None,
 ) -> list[DocumentFragmentSpan]:
-    return _build_document_fragment_spans_impl(
+    return build_document_fragment_spans(
         document_markdown,
         bbox_index,
         pdf_line_index,
@@ -542,8 +540,8 @@ class LayoutRegionResolver:
     ) -> None:
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
-        self.bbox_index = _bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
-        self.document_fragment_spans = _build_document_fragment_spans(
+        self.bbox_index = bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
+        self.document_fragment_spans = _build_layout_document_fragment_spans(
             document_markdown,
             self.bbox_index,
             pdf_line_index,

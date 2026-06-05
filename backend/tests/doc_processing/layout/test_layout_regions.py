@@ -121,14 +121,93 @@ def test_line_candidate_modes_are_strict_and_interpolation_is_separate() -> None
         == "anchor_interpolation"
     )
 
-    with pytest.raises(ValueError, match="surprise"):
-        parse_line_candidate_mode("surprise")
+    with pytest.raises(ValueError, match="bad-mode"):
+        parse_line_candidate_mode("bad-mode")
 
     with pytest.raises(ValueError, match="bogus"):
         line_match_kind_from_candidate_mode("bogus")  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="interpolated"):
         line_match_kind_from_candidate_mode("interpolated")  # type: ignore[arg-type]
+
+
+def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
+    expected_modes = {
+        "full",
+        "compact_full",
+        "prefix",
+        "suffix",
+        "gapped_edge",
+        "fuzzy_full",
+        "fuzzy_prefix",
+        "fuzzy_suffix",
+    }
+    observed_modes: set[str] = set()
+
+    def collect_modes(
+        *,
+        line_text: str,
+        markdown: str,
+        spatial_score: float = 1.0,
+        include_gapped_edge: bool = False,
+    ) -> None:
+        candidate_line = CandidateLine(
+            line={
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "global_line_index": 0,
+                "text": line_text,
+            },
+            group_index=0,
+            line_index_in_group=0,
+            spatial_score=spatial_score,
+            geometry_relation="contained",
+        )
+        block_tokens = normalize_tokens_with_spans(
+            markdown, normalize_geometry_match_text
+        )
+        block_values = token_values(block_tokens)
+
+        observed_modes.update(
+            candidate.mode
+            for candidate in line_span_candidates_for_window(
+                candidate_line,
+                line_offset=0,
+                block_tokens=block_tokens,
+                block_values=block_values,
+                start_token=0,
+                end_token=len(block_tokens),
+                include_gapped_edge=include_gapped_edge,
+            )
+        )
+
+    line_text = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    collect_modes(
+        line_text=line_text,
+        markdown=line_text,
+        spatial_score=20.0,
+    )
+    collect_modes(
+        line_text=line_text,
+        markdown="alpha beta gamma delta x y eta theta iota kappa",
+        spatial_score=20.0,
+        include_gapped_edge=True,
+    )
+    collect_modes(
+        line_text=line_text,
+        markdown="alpha beta gamma",
+    )
+    collect_modes(
+        line_text=line_text,
+        markdown="theta iota kappa",
+    )
+    collect_modes(
+        line_text="alphabetagammadeltaepsilonzetaetatheta",
+        markdown="alpha beta gamma delta epsilon zeta eta theta",
+    )
+
+    assert observed_modes == expected_modes
 
 
 def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:

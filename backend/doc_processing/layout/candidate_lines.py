@@ -3,12 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 from .geometry import (
-    _bbox_to_tuple,
-    _containment_tolerance,
-    _expand_rect,
-    _line_spatial_score,
-    _page_meta_by_index,
-    _rect_contains,
+    bbox_to_tuple,
+    containment_tolerance,
+    expand_rect,
+    line_spatial_score,
+    page_meta_by_index,
+    rect_contains,
 )
 from .layout_region_config import LINE_REGION_MIN_OVERLAP
 from .layout_region_types import CandidateLine
@@ -25,17 +25,15 @@ def _best_geometry_relation(
     best_spatial = 0.0
     for expanded_region_bbox in expanded_region_boxes:
         best_spatial = max(
-            best_spatial, _line_spatial_score(line_bbox, expanded_region_bbox)
+            best_spatial, line_spatial_score(line_bbox, expanded_region_bbox)
         )
 
     if best_spatial < LINE_REGION_MIN_OVERLAP:
         return None, 0.0
 
-    tol_x, tol_y = _containment_tolerance(
-        page_width=page_width, page_height=page_height
-    )
+    tol_x, tol_y = containment_tolerance(page_width=page_width, page_height=page_height)
     if any(
-        _rect_contains(region_bbox, line_bbox, tolerance_x=tol_x, tolerance_y=tol_y)
+        rect_contains(region_bbox, line_bbox, tolerance_x=tol_x, tolerance_y=tol_y)
         for region_bbox in region_boxes
     ):
         return "contained", best_spatial
@@ -43,7 +41,7 @@ def _best_geometry_relation(
     return "overlap", best_spatial
 
 
-def _candidate_line_groups(
+def candidate_line_groups(
     pdf_line_index: dict[str, Any] | None,
     bbox_regions: list[dict[str, Any]],
 ) -> list[list[CandidateLine]]:
@@ -52,7 +50,7 @@ def _candidate_line_groups(
 
     lines: list[dict[str, Any]] = pdf_line_index.get("lines", [])
     page_to_lines: dict[int, list[int]] = pdf_line_index.get("page_to_lines", {})
-    page_meta = _page_meta_by_index(pdf_line_index)
+    page_meta = page_meta_by_index(pdf_line_index)
 
     region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
     expanded_region_boxes_by_page: dict[
@@ -65,7 +63,7 @@ def _candidate_line_groups(
         page = page_meta.get(page_index)
         if page is None:
             continue
-        raw_bbox = _bbox_to_tuple(
+        raw_bbox = bbox_to_tuple(
             region.get("bbox_2d"),
             page_width=page["width"],
             page_height=page["height"],
@@ -74,7 +72,7 @@ def _candidate_line_groups(
             continue
         region_boxes_by_page.setdefault(page_index, []).append(raw_bbox)
         expanded_region_boxes_by_page.setdefault(page_index, []).append(
-            _expand_rect(raw_bbox, page_width=page["width"], page_height=page["height"])
+            expand_rect(raw_bbox, page_width=page["width"], page_height=page["height"])
         )
 
     if not region_boxes_by_page:
@@ -92,7 +90,7 @@ def _candidate_line_groups(
 
         for line_id in page_line_ids:
             line = lines[line_id]
-            line_bbox = _bbox_to_tuple(line.get("bbox_2d"))
+            line_bbox = bbox_to_tuple(line.get("bbox_2d"))
             if line_bbox is None:
                 if current_group:
                     accepted_groups.append(current_group)
@@ -136,6 +134,3 @@ def _candidate_line_groups(
             accepted_groups.append(current_group)
 
     return accepted_groups
-
-
-candidate_line_groups = _candidate_line_groups

@@ -6,10 +6,10 @@ from typing import Any
 from .bbox_index import block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_interpolation import (
-    _fragment_owner_region,
-    _interpolated_fragment_spans,
-    _line_region_from_candidate,
-    _resolve_unanchored_segment,
+    fragment_owner_region,
+    interpolated_fragment_spans,
+    line_region_from_candidate,
+    resolve_unanchored_segment,
 )
 from .layout_region_types import (
     DocumentFragmentSpan,
@@ -17,8 +17,8 @@ from .layout_region_types import (
     block_to_region,
 )
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
-from .line_candidate_selection import _select_monotonic_line_candidates
-from .line_span_candidates import _line_span_candidates_for_window
+from .line_candidate_selection import select_monotonic_line_candidates
+from .line_span_candidates import line_span_candidates_for_window
 from .pdf_line_index import normalize_geometry_match_text
 from doc_processing.extraction.statement_offsets import find_statement_span_near
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
@@ -85,7 +85,7 @@ def _align_block_line_fragments(
         return []
 
     candidates_by_line = [
-        _line_span_candidates_for_window(
+        line_span_candidates_for_window(
             line,
             line_offset=line_index,
             block_tokens=block_tokens,
@@ -95,7 +95,7 @@ def _align_block_line_fragments(
         )
         for line_index, line in enumerate(lines)
     ]
-    selected = _select_monotonic_line_candidates(candidates_by_line)
+    selected = select_monotonic_line_candidates(candidates_by_line)
 
     segment_start = 0
     while segment_start < len(selected):
@@ -113,7 +113,7 @@ def _align_block_line_fragments(
         if segment_end < len(selected) and selected[segment_end] is not None:
             right_boundary = selected[segment_end].token_start
 
-        resolved_segment = _resolve_unanchored_segment(
+        resolved_segment = resolve_unanchored_segment(
             lines=lines,
             segment_indices=list(range(segment_start, segment_end)),
             block_tokens=block_tokens,
@@ -136,7 +136,7 @@ def _align_block_line_fragments(
             continue
         if unresolved:
             fragments.extend(
-                _interpolated_fragment_spans(
+                interpolated_fragment_spans(
                     block_start=window_start,
                     block_end=window_end,
                     block_spans=block_spans,
@@ -152,18 +152,18 @@ def _align_block_line_fragments(
             DocumentFragmentSpan(
                 start=window_start + candidate.raw_start,
                 end=window_start + candidate.raw_end,
-                block_region=_fragment_owner_region(
+                block_region=fragment_owner_region(
                     window_start + candidate.raw_start,
                     window_start + candidate.raw_end,
                     block_spans,
                 ),
-                line_regions=(_line_region_from_candidate(line, mode=candidate.mode),),
+                line_regions=(line_region_from_candidate(line, mode=candidate.mode),),
             )
         )
 
     if unresolved:
         fragments.extend(
-            _interpolated_fragment_spans(
+            interpolated_fragment_spans(
                 block_start=window_start,
                 block_end=window_end,
                 block_spans=block_spans,
@@ -198,7 +198,7 @@ def _window_alignment_score(
     return anchors, lines, covered_chars
 
 
-def _build_document_fragment_spans(
+def build_document_fragment_spans(
     document_markdown: str,
     bbox_index: dict[str, Any] | None,
     pdf_line_index: dict[str, Any] | None,
@@ -392,7 +392,7 @@ def align_ordered_block_spans(
     return fragments
 
 
-def build_document_fragment_spans_for_page(
+def build_page_fragment_spans(
     *,
     document_markdown: str,
     bbox_index: dict[str, Any] | None,
@@ -423,7 +423,3 @@ def build_document_fragment_spans_for_page(
         ),
         next_cursor,
     )
-
-
-build_document_fragment_spans = _build_document_fragment_spans
-build_page_fragment_spans = build_document_fragment_spans_for_page

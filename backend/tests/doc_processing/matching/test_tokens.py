@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import get_args
+
 from doc_processing.matching.tokens import (
+    TokenVariantMode,
     find_token_sequence_matches,
     normalize_tokens_with_spans,
     prefix_suffix_token_variants,
@@ -55,6 +58,12 @@ def test_prefix_suffix_token_variants_preserves_line_matching_order() -> None:
         ("prefix", ["a", "b", "c"], 3),
         ("suffix", ["h", "i", "j"], 3),
     ]
+    assert {mode for mode, _tokens, _count in variants} == {
+        "full",
+        "prefix",
+        "suffix",
+    }
+    assert set(get_args(TokenVariantMode)) == {"full", "prefix", "suffix"}
 
 
 def test_prefix_suffix_token_variants_deduplicates_short_sequences() -> None:

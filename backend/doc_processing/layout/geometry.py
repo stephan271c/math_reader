@@ -10,7 +10,7 @@ from .layout_region_config import (
 )
 
 
-def _bbox_to_tuple(
+def bbox_to_tuple(
     bbox: Any,
     *,
     page_width: float | None = None,
@@ -104,7 +104,7 @@ def _page_uses_ocr_1000_bboxes(
     )
 
 
-def _page_meta_by_index(
+def page_meta_by_index(
     pdf_line_index: dict[str, Any] | None,
 ) -> dict[int, dict[str, float]]:
     if not pdf_line_index:
@@ -122,14 +122,14 @@ def _page_meta_by_index(
     }
 
 
-def _bbox_index_with_pdf_page_bboxes(
+def bbox_index_with_pdf_page_bboxes(
     bbox_index: dict[str, Any] | None,
     pdf_line_index: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     if not bbox_index or not pdf_line_index:
         return bbox_index
 
-    page_meta = _page_meta_by_index(pdf_line_index)
+    page_meta = page_meta_by_index(pdf_line_index)
     if not page_meta:
         return bbox_index
 
@@ -172,7 +172,7 @@ def _bbox_index_with_pdf_page_bboxes(
         if page is None:
             normalized_blocks.append(block)
             continue
-        bbox = _bbox_to_tuple(
+        bbox = bbox_to_tuple(
             block.get("bbox_2d"),
             page_width=page["width"],
             page_height=page["height"],
@@ -189,7 +189,7 @@ def _bbox_index_with_pdf_page_bboxes(
     return normalized_index
 
 
-def _expand_rect(
+def expand_rect(
     rect: tuple[float, float, float, float],
     *,
     page_width: float,
@@ -206,7 +206,7 @@ def _expand_rect(
     )
 
 
-def _containment_tolerance(
+def containment_tolerance(
     *, page_width: float, page_height: float
 ) -> tuple[float, float]:
     tol_x = max(
@@ -220,7 +220,7 @@ def _containment_tolerance(
     return tol_x, tol_y
 
 
-def _rect_contains(
+def rect_contains(
     container: tuple[float, float, float, float],
     rect: tuple[float, float, float, float],
     *,
@@ -349,7 +349,7 @@ def _line_region_extent(
     return extent
 
 
-def _line_regions_within_page_ratio(
+def line_regions_within_page_ratio(
     *,
     pdf_line_index: dict[str, Any] | None,
     line_regions: list[dict[str, Any]],
@@ -367,7 +367,7 @@ def _line_regions_within_page_ratio(
     return extent <= page_height * max_page_ratio
 
 
-def _line_spatial_score(
+def line_spatial_score(
     line_bbox: tuple[float, float, float, float],
     region_bbox: tuple[float, float, float, float],
 ) -> float:

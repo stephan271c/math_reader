@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Literal
+
+TokenVariantMode = Literal["full", "prefix", "suffix"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +85,7 @@ def prefix_suffix_token_variants(
     *,
     normalizer: Callable[[str], str] | None = None,
     counts: Sequence[int] = (8, 6, 4, 3),
-) -> list[tuple[str, list[str], int]]:
+) -> list[tuple[TokenVariantMode, list[str], int]]:
     if isinstance(value, str):
         full_tokens = (normalizer(value) if normalizer is not None else value).split()
     else:
@@ -90,7 +93,7 @@ def prefix_suffix_token_variants(
     if not full_tokens:
         return []
 
-    variants: list[tuple[str, list[str], int]] = [
+    variants: list[tuple[TokenVariantMode, list[str], int]] = [
         ("full", full_tokens, len(full_tokens))
     ]
     unique: set[tuple[str, ...]] = {tuple(full_tokens)}
