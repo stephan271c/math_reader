@@ -6,7 +6,9 @@ from doc_processing.references.mention_resolver import (
     resolve_reference_mention,
 )
 from doc_processing.references.target_index import (
+    StatementReferenceFacts,
     build_statement_reference_target_index,
+    build_statement_reference_target_index_from_facts,
     enrich_tex_reference_target_index,
 )
 
@@ -117,6 +119,39 @@ def test_resolver_reports_ambiguous_and_out_of_scope() -> None:
     assert ambiguous.candidate_count == 2
     assert scoped.status == "out_of_scope"
     assert scoped.metadata["scope_reason"] == "figure"
+
+
+def test_resolver_links_typed_reference_from_statement_fact_locator() -> None:
+    statements = [
+        {"index": 0, "type": "theorem", "label": "thm:main", "statement": "A."}
+    ]
+    targets = build_statement_reference_target_index_from_facts(
+        statements,
+        [
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="theorem",
+                locator="2.1",
+                labels=("thm:main",),
+            )
+        ],
+        aux_label_to_number={},
+    )
+
+    result = resolve_reference_mention(
+        ReferenceMention(
+            raw_text="Theorem 2.1",
+            kind="absolute",
+            ref_type="theorem",
+            locator="2.1",
+        ),
+        targets,
+    )
+
+    assert result.status == "linked"
+    assert result.target is not None
+    assert result.target.index == 0
+    assert result.target.display_text == "2.1"
 
 
 def test_resolver_links_semantic_source_and_aux_bibliography() -> None:

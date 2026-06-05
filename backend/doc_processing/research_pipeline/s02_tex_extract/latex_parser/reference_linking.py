@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
-from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.mentions import extract_references_from_text
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
@@ -15,25 +15,45 @@ from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.latex_utils.syntax.environments import scan_latex_document
 from doc_processing.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from doc_processing.references.contracts import (
+    ReferenceMention,
     ReferenceResolutionResult,
+    ReferenceTarget,
     reference_mention_from_payload,
+    reference_resolution_to_legacy_payload,
 )
 from doc_processing.references.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
 from doc_processing.references.target_index import (
-    build_statement_reference_target_index,
+    StatementReferenceFacts,
+    build_statement_reference_target_index_from_facts,
     enrich_tex_reference_target_index,
 )
+
+
+def _dedupe_normalized(values: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_value in values:
+        normalized = normalize_reference_label_canonical(raw_value)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        deduped.append(normalized)
+    return deduped
+
+
+def _statement_text(statement: dict[str, Any]) -> str:
+    text_parts = [statement.get("statement") or "", statement.get("proof") or ""]
+    return "\n".join(str(part) for part in text_parts if part)
 
 
 def _extract_statement_equation_numbers(
     statement: dict[str, Any],
     aux_label_to_number: dict[str, str],
 ) -> list[str]:
-    text_parts = [statement.get("statement") or "", statement.get("proof") or ""]
-    text = "\n".join(part for part in text_parts if part)
+    text = _statement_text(statement)
 
     numbers: list[str] = []
     for raw_tag in TAG_RE.findall(text):
@@ -55,8 +75,7 @@ def _extract_statement_equation_numbers(
 
 
 def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
-    text_parts = [statement.get("statement") or "", statement.get("proof") or ""]
-    text = "\n".join(part for part in text_parts if part)
+    text = _statement_text(statement)
 
     labels: list[str] = []
     for env in scan_latex_document(text, EQUATION_ENV_NAMES).environments:
@@ -71,8 +90,50 @@ def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
     return labels
 
 
-def _typed_label_suffix(label_key: str) -> tuple[str, str] | None:
-    return parse_typed_label_suffix(label_key)
+def build_statement_reference_facts(
+    statements: list[dict[str, Any]],
+    *,
+    aux_label_to_number: dict[str, str],
+) -> list[StatementReferenceFacts]:
+    normalized_aux_map = {
+        label: number
+        for raw_label, raw_number in aux_label_to_number.items()
+        if (label := normalize_reference_label_canonical(raw_label))
+        and (number := normalize_reference_label_canonical(raw_number))
+    }
+    facts: list[StatementReferenceFacts] = []
+    for statement in statements:
+        raw_labels: list[str] = []
+        if isinstance(statement.get("label"), str):
+            raw_labels.append(statement["label"])
+        all_labels = statement.get("_all_labels")
+        if isinstance(all_labels, list):
+            raw_labels.extend(str(raw) for raw in all_labels)
+
+        labels = tuple(_dedupe_normalized(raw_labels))
+        locator = None
+        for label in labels:
+            locator = normalized_aux_map.get(label)
+            if locator:
+                break
+        if locator is None and isinstance(statement.get("label"), str):
+            locator = statement["label"].strip() or None
+
+        facts.append(
+            StatementReferenceFacts(
+                statement_index=int(statement["index"]),
+                statement_type=str(statement.get("type"))
+                if statement.get("type") is not None
+                else None,
+                locator=locator,
+                labels=labels,
+                equation_labels=tuple(_extract_statement_equation_labels(statement)),
+                equation_numbers=tuple(
+                    _extract_statement_equation_numbers(statement, normalized_aux_map)
+                ),
+            )
+        )
+    return facts
 
 
 def build_statement_registries(
@@ -85,8 +146,13 @@ def build_statement_registries(
     dict[str, list[int]],
     dict[str, list[int]],
 ]:
-    target_index = build_statement_reference_target_index(
+    facts = build_statement_reference_facts(
         statements,
+        aux_label_to_number=aux_label_to_number,
+    )
+    target_index = build_statement_reference_target_index_from_facts(
+        statements,
+        facts,
         aux_label_to_number=aux_label_to_number,
     )
     return (
@@ -111,89 +177,6 @@ def build_statement_registries(
             for key, targets in target_index.by_equation_label.items()
         },
     )
-
-
-def _mark_orphan(ref: dict[str, Any], reason: str, count: int) -> None:
-    ref["target_collection"] = None
-    ref["target_index"] = None
-    ref["orphaned"] = True
-    ref["orphan_reason"] = reason
-    ref["candidate_count"] = count
-    ref["resolution_status"] = "unlinked"
-    ref["ref_scope"] = "math"
-    ref["out_of_scope_reason"] = None
-
-
-def _mark_out_of_scope(ref: dict[str, Any], reason: str) -> None:
-    ref["target_collection"] = None
-    ref["target_index"] = None
-    ref["orphaned"] = True
-    ref["orphan_reason"] = "out_of_scope"
-    ref["candidate_count"] = 0
-    ref["resolution_status"] = "out_of_scope"
-    ref["ref_scope"] = "non_math"
-    ref["out_of_scope_reason"] = reason
-
-
-def _mark_non_math_orphan(
-    ref: dict[str, Any], reason: str, count: int, scope_reason: str
-) -> None:
-    ref["target_collection"] = None
-    ref["target_index"] = None
-    ref["orphaned"] = True
-    ref["orphan_reason"] = reason
-    ref["candidate_count"] = count
-    ref["resolution_status"] = "unlinked"
-    ref["ref_scope"] = "non_math"
-    ref["out_of_scope_reason"] = scope_reason
-
-
-def _link_statement_ref(
-    ref: dict[str, Any], statement_index: int, target_value: str | None
-) -> None:
-    ref["target_collection"] = "statements"
-    ref["target_index"] = statement_index
-    ref["target"] = target_value
-    ref["orphaned"] = False
-    ref["orphan_reason"] = None
-    ref["candidate_count"] = 1
-    ref["resolution_status"] = "linked"
-    ref["ref_scope"] = "math"
-    ref["out_of_scope_reason"] = None
-
-
-def _link_ref_object_ref(ref: dict[str, Any], ref_object_index: int) -> None:
-    ref["target_collection"] = "ref_objects"
-    ref["target_index"] = ref_object_index
-    ref["target"] = None
-    ref["orphaned"] = False
-    ref["orphan_reason"] = None
-    ref["candidate_count"] = 1
-    ref["resolution_status"] = "linked"
-    ref["ref_scope"] = "math"
-    ref["out_of_scope_reason"] = None
-
-
-def _link_non_math_ref_object_ref(
-    ref: dict[str, Any], ref_object_index: int, reason: str
-) -> None:
-    ref["target_collection"] = "ref_objects"
-    ref["target_index"] = ref_object_index
-    ref["target"] = None
-    ref["orphaned"] = False
-    ref["orphan_reason"] = None
-    ref["candidate_count"] = 1
-    ref["resolution_status"] = "linked"
-    ref["ref_scope"] = "non_math"
-    ref["out_of_scope_reason"] = reason
-
-
-def _primary_target_value(statement: dict[str, Any]) -> str | None:
-    if isinstance(statement.get("_resolved_number"), str):
-        return statement["_resolved_number"]
-    if isinstance(statement.get("label"), str) and statement["label"].strip():
-        return statement["label"].strip()
-    return None
 
 
 def _create_or_get_equation_ref_object(
@@ -337,6 +320,84 @@ def _create_or_get_label_ref_object(
     return obj_index
 
 
+def _ref_object_target(
+    target: ReferenceTarget, ref_object_index: int
+) -> ReferenceTarget:
+    return ReferenceTarget(
+        target_kind=target.target_kind,
+        index=ref_object_index,
+        statement_index=None,
+        label=target.label,
+        locator=target.locator,
+        display_text=target.display_text,
+        payload=target.payload,
+    )
+
+
+def _result_with_legacy_target(
+    result: ReferenceResolutionResult,
+    *,
+    ref_objects: list[dict[str, Any]],
+    eq_object_index: dict[tuple[str, int, str, str, str], int],
+    bib_object_index: dict[str, int],
+    non_math_object_index: dict[tuple[str, str, str, str, int], int],
+    label_object_index: dict[tuple[str, str, str, int], int],
+) -> ReferenceResolutionResult:
+    target = result.target
+    if result.status != "linked" or target is None or target.target_kind == "statement":
+        return result
+
+    if target.target_kind == "equation":
+        candidate = dict(target.payload.get("candidate") or {})
+        obj_idx = _create_or_get_equation_ref_object(
+            candidate,
+            matched_display_number=target.locator,
+            matched_latex_label=target.label,
+            ref_objects=ref_objects,
+            eq_object_index=eq_object_index,
+            provenance=str(target.payload.get("provenance") or "source_registry"),
+        )
+        return replace(result, target=_ref_object_target(target, obj_idx))
+
+    if target.target_kind == "bibliography":
+        entry = dict(target.payload.get("entry") or {})
+        obj_idx = _create_or_get_bib_ref_object(
+            entry,
+            ref_objects=ref_objects,
+            bib_object_index=bib_object_index,
+        )
+        return replace(result, target=_ref_object_target(target, obj_idx))
+
+    if target.target_kind == "non_math":
+        candidate = dict(target.payload.get("candidate") or {})
+        obj_idx = _create_or_get_non_math_ref_object(
+            candidate,
+            ref_objects=ref_objects,
+            non_math_object_index=non_math_object_index,
+        )
+        return replace(result, target=_ref_object_target(target, obj_idx))
+
+    if target.target_kind == "label":
+        candidate = dict(target.payload.get("candidate") or {})
+        obj_idx = _create_or_get_label_ref_object(
+            candidate,
+            ref_objects=ref_objects,
+            label_object_index=label_object_index,
+        )
+        return replace(result, target=_ref_object_target(target, obj_idx))
+
+    return result
+
+
+def _project_resolution_to_ref(
+    ref: dict[str, Any],
+    result: ReferenceResolutionResult,
+) -> None:
+    projected = reference_resolution_to_legacy_payload(result, base_payload=ref)
+    ref.clear()
+    ref.update(projected)
+
+
 def _apply_canonical_resolution(
     ref: dict[str, Any],
     result: ReferenceResolutionResult,
@@ -347,75 +408,17 @@ def _apply_canonical_resolution(
     non_math_object_index: dict[tuple[str, str, str, str, int], int],
     label_object_index: dict[tuple[str, str, str, int], int],
 ) -> None:
-    target = result.target
-    if result.status == "linked" and target is not None:
-        if target.target_kind == "statement":
-            _link_statement_ref(
-                ref,
-                target.statement_index
-                if target.statement_index is not None
-                else target.index,
-                target.display_text or target.locator,
-            )
-            return
-
-        if target.target_kind == "equation":
-            candidate = dict(target.payload.get("candidate") or {})
-            obj_idx = _create_or_get_equation_ref_object(
-                candidate,
-                matched_display_number=target.locator,
-                matched_latex_label=target.label,
-                ref_objects=ref_objects,
-                eq_object_index=eq_object_index,
-                provenance=str(target.payload.get("provenance") or "source_registry"),
-            )
-            _link_ref_object_ref(ref, obj_idx)
-            return
-
-        if target.target_kind == "bibliography":
-            entry = dict(target.payload.get("entry") or {})
-            obj_idx = _create_or_get_bib_ref_object(
-                entry,
-                ref_objects=ref_objects,
-                bib_object_index=bib_object_index,
-            )
-            _link_ref_object_ref(ref, obj_idx)
-            return
-
-        if target.target_kind == "non_math":
-            candidate = dict(target.payload.get("candidate") or {})
-            scope_reason = str(
-                target.payload.get("scope_reason")
-                or result.metadata.get("scope_reason")
-                or ""
-            )
-            obj_idx = _create_or_get_non_math_ref_object(
-                candidate,
-                ref_objects=ref_objects,
-                non_math_object_index=non_math_object_index,
-            )
-            _link_non_math_ref_object_ref(ref, obj_idx, scope_reason)
-            return
-
-        if target.target_kind == "label":
-            candidate = dict(target.payload.get("candidate") or {})
-            obj_idx = _create_or_get_label_ref_object(
-                candidate,
-                ref_objects=ref_objects,
-                label_object_index=label_object_index,
-            )
-            _link_ref_object_ref(ref, obj_idx)
-            return
-
-    reason = result.reason or "not_found"
-    count = result.candidate_count
-    scope_reason = result.metadata.get("scope_reason")
-    if result.status == "out_of_scope":
-        _mark_out_of_scope(ref, str(scope_reason or reason))
-    elif scope_reason:
-        _mark_non_math_orphan(ref, reason, count, str(scope_reason))
-    else:
-        _mark_orphan(ref, reason, count)
+    _project_resolution_to_ref(
+        ref,
+        _result_with_legacy_target(
+            result,
+            ref_objects=ref_objects,
+            eq_object_index=eq_object_index,
+            bib_object_index=bib_object_index,
+            non_math_object_index=non_math_object_index,
+            label_object_index=label_object_index,
+        ),
+    )
 
 
 def _should_suppress_ref(
@@ -443,9 +446,14 @@ def link_references(
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
+    statement_facts = build_statement_reference_facts(
+        statements,
+        aux_label_to_number=aux_label_to_number,
+    )
     targets = enrich_tex_reference_target_index(
-        build_statement_reference_target_index(
+        build_statement_reference_target_index_from_facts(
             statements,
+            statement_facts,
             aux_label_to_number=aux_label_to_number,
         ),
         equation_candidates=equation_candidates,
@@ -492,7 +500,18 @@ def link_references(
 
             mention = reference_mention_from_payload(ref_copy)
             if mention is None:
-                _mark_orphan(ref_copy, "parse_failure", 0)
+                _project_resolution_to_ref(
+                    ref_copy,
+                    ReferenceResolutionResult(
+                        mention=ReferenceMention(
+                            raw_text=str(ref_copy.get("raw") or ""),
+                            kind="unknown",
+                        ),
+                        status="unlinked",
+                        reason="parse_failure",
+                        candidate_count=0,
+                    ),
+                )
                 resolved_refs.append(ref_copy)
                 continue
 

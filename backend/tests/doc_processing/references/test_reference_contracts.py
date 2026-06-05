@@ -159,3 +159,30 @@ def test_resolution_result_preserves_zero_statement_index() -> None:
     )
 
     assert legacy["target_index"] == 0
+
+
+def test_resolution_result_projects_out_of_scope_payload() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": r"\ref{fig:main}", "kind": "absolute", "_ref_label": "fig:main"}
+    )
+    assert mention is not None
+    result = ReferenceResolutionResult(
+        mention=mention,
+        status="out_of_scope",
+        reason="out_of_scope",
+        candidate_count=1,
+        metadata={"scope_reason": "figure"},
+    )
+
+    legacy = reference_resolution_to_legacy_payload(
+        result,
+        base_payload={"raw": r"\ref{fig:main}", "kind": "absolute"},
+    )
+
+    assert legacy["target_collection"] is None
+    assert legacy["target_index"] is None
+    assert legacy["candidate_count"] == 0
+    assert legacy["resolution_status"] == "out_of_scope"
+    assert legacy["ref_scope"] == "non_math"
+    assert legacy["out_of_scope_reason"] == "figure"
+    assert legacy["orphan_reason"] == "out_of_scope"

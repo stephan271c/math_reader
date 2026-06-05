@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from doc_processing.references.target_index import (
+    StatementReferenceFacts,
     build_statement_reference_target_index,
+    build_statement_reference_target_index_from_facts,
     enrich_tex_reference_target_index,
 )
 
@@ -13,12 +15,22 @@ def test_statement_target_index_covers_labels_numbers_and_equations() -> None:
             "type": "theorem",
             "label": "Thm.Main",
             "_all_labels": ["Thm.Main"],
-            "statement": r"\begin{equation}\label{eq:inside}\tag{7.1}x=y\end{equation}",
+            "statement": "A statement with extracted reference facts.",
         }
     ]
 
-    index = build_statement_reference_target_index(
+    index = build_statement_reference_target_index_from_facts(
         statements,
+        [
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="theorem",
+                locator="2.1",
+                labels=("Thm.Main",),
+                equation_labels=("eq:inside",),
+                equation_numbers=("7.1",),
+            )
+        ],
         aux_label_to_number={"Thm.Main": "2.1"},
     )
 
@@ -26,6 +38,47 @@ def test_statement_target_index_covers_labels_numbers_and_equations() -> None:
     assert index.by_type_number[("theorem", "2.1")][0].index == 0
     assert index.by_equation_number["7.1"][0].index == 0
     assert index.by_equation_label["eq:inside"][0].index == 0
+
+
+def test_statement_target_index_does_not_scan_raw_latex() -> None:
+    statements = [
+        {
+            "index": 0,
+            "type": "theorem",
+            "label": "Thm.Main",
+            "statement": r"\begin{equation}\label{eq:inside}\tag{7.1}x=y\end{equation}",
+        }
+    ]
+
+    index = build_statement_reference_target_index(
+        statements,
+        aux_label_to_number={"Thm.Main": "2.1", "eq:inside": "7.1"},
+    )
+
+    assert "7.1" not in index.by_equation_number
+    assert "eq:inside" not in index.by_equation_label
+
+
+def test_statement_target_index_uses_fact_locator_for_typed_number() -> None:
+    statements = [
+        {"index": 0, "type": "theorem", "label": "thm:main", "statement": "A."}
+    ]
+
+    index = build_statement_reference_target_index_from_facts(
+        statements,
+        [
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="theorem",
+                locator="2.1",
+                labels=("thm:main",),
+            )
+        ],
+        aux_label_to_number={},
+    )
+
+    assert index.by_type_number[("theorem", "2.1")][0].index == 0
+    assert index.by_type_number[("theorem", "2.1")][0].display_text == "2.1"
 
 
 def test_tex_target_index_covers_objects_bibliography_and_aux_maps() -> None:

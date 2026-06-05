@@ -275,7 +275,6 @@ def resolve_reference_mention(
     source_statement_index: int | None = None,
     policy: ReferenceResolutionPolicy | None = None,
 ) -> ReferenceResolutionResult:
-    _ = source_statement_index
     effective_policy = policy or ReferenceResolutionPolicy()
 
     if mention.kind == "semantic":
@@ -327,10 +326,13 @@ def resolve_reference_mention(
     parsed_type = mention.ref_type
     parsed_label_key = normalize_reference_label_canonical(mention.locator)
     if parsed_type and parsed_label_key:
-        for candidates in (
+        typed_candidate_sets = (
             targets.by_type_number.get((parsed_type, parsed_label_key), []),
             targets.by_type_label_suffix.get((parsed_type, parsed_label_key), []),
-        ):
+        )
+        if not effective_policy.prefer_statement_targets_for_typed_refs:
+            typed_candidate_sets = tuple(reversed(typed_candidate_sets))
+        for candidates in typed_candidate_sets:
             result = _choose(mention, candidates)
             if result is not None:
                 return result

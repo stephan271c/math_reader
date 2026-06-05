@@ -193,7 +193,9 @@ def reference_resolution_to_legacy_payload(
     payload = dict(base_payload)
     target = result.target
 
-    payload["candidate_count"] = result.candidate_count
+    payload["candidate_count"] = (
+        0 if result.status == "out_of_scope" else result.candidate_count
+    )
     payload["resolution_status"] = result.status
 
     if result.status == "linked" and target is not None:

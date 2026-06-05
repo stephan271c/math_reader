@@ -708,9 +708,9 @@ def parse_reference_mention(
     citation: object = None,
     reference_policy: ReferencePolicy | None = None,
 ) -> ReferenceMention | None:
-    _ = reference_policy
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None
+    effective_policy = reference_policy or ReferencePolicy()
     text = raw_text.strip()
 
     ref_match = REF_COMMAND_RE.fullmatch(text)
@@ -759,20 +759,21 @@ def parse_reference_mention(
             metadata={"target": None},
         )
 
-    parsed_type, parsed_label = parse_absolute_reference(
-        text,
-        normalize_type_fn=normalize_type,
-        normalize_reference_label_fn=normalize_reference_label_verbatim,
-    )
-    if parsed_type and parsed_label:
-        return ReferenceMention(
-            raw_text=text,
-            kind="absolute",
-            ref_type=parsed_type,
-            locator=parsed_label,
-            confidence_tier=_textual_confidence_tier(text, parsed_label),
-            metadata={"target": parsed_label, "_textual_absolute": True},
+    if effective_policy.textual_absolute_mode != "off":
+        parsed_type, parsed_label = parse_absolute_reference(
+            text,
+            normalize_type_fn=normalize_type,
+            normalize_reference_label_fn=normalize_reference_label_verbatim,
         )
+        if parsed_type and parsed_label:
+            return ReferenceMention(
+                raw_text=text,
+                kind="absolute",
+                ref_type=parsed_type,
+                locator=parsed_label,
+                confidence_tier=_textual_confidence_tier(text, parsed_label),
+                metadata={"target": parsed_label, "_textual_absolute": True},
+            )
 
     return None
 
