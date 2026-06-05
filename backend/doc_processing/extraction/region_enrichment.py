@@ -16,7 +16,7 @@ from doc_processing.references.resolver import (
 )
 from doc_processing.references.summary import build_reference_resolution_summary
 
-from .contracts import EnrichedStatementPayload, EnrichmentConfig
+from .contracts import EnrichmentConfig, FlattenedStatementPayload
 from .extraction_runner import ExtractionPart
 from .parts import flatten_statement_payloads
 from .statement_spans import (
@@ -24,18 +24,15 @@ from .statement_spans import (
     _locate_proof_span,
     _locate_statement_span,
     _next_statement_boundary_after,
-    _offset_dict,
-    _optional_offset_dict,
     _recover_partial_statement_span,
 )
 
 RegionEnrichmentStatement = MutableMapping[str, Any]
-StatementPartContext = tuple[str, ExtractionPart]
 
 
 def _flatten_extraction_parts(
     parts: list[ExtractionPart],
-) -> tuple[list[EnrichedStatementPayload], dict[int, StatementPartContext], int]:
+) -> tuple[list[FlattenedStatementPayload], dict[int, ExtractionPart], int]:
     flattened = flatten_statement_payloads(
         (part.part_name, part.payload) for part in parts
     )
@@ -45,7 +42,7 @@ def _flatten_extraction_parts(
         for part_name in flattened.valid_part_names
         if part_name in parts_by_name
     }
-    statement_part_contexts: dict[int, StatementPartContext] = {}
+    statement_part_contexts: dict[int, ExtractionPart] = {}
     for statement in flattened.statements:
         statement_index = statement.get("index")
         part_name = statement.get("part_file")
@@ -55,10 +52,7 @@ def _flatten_extraction_parts(
             and isinstance(part_name, str)
             and part_name in part_sources
         ):
-            statement_part_contexts[statement_index] = (
-                part_name,
-                part_sources[part_name],
-            )
+            statement_part_contexts[statement_index] = part_sources[part_name]
 
     return flattened.statements, statement_part_contexts, flattened.skipped
 
@@ -66,15 +60,10 @@ def _flatten_extraction_parts(
 def attach_statement_location(
     statement: RegionEnrichmentStatement,
     *,
-    part_file: str | None,
     statement_span: LocatedSpan,
     pdf_regions: list[dict[str, Any]],
     line_regions: list[dict[str, Any]],
 ) -> None:
-    statement["source_chunk"] = (
-        part_file.removesuffix(".json") if isinstance(part_file, str) else None
-    )
-    statement["source_offsets"] = _offset_dict(statement_span.source_span)
     statement["markdown_start_offset"] = (
         statement_span.document_span[0]
         if statement_span.document_span is not None
@@ -96,7 +85,6 @@ def attach_proof_location(
     proof_pdf_regions: list[dict[str, Any]],
     proof_line_regions: list[dict[str, Any]],
 ) -> None:
-    statement["proof_source_offsets"] = _optional_offset_dict(proof_span.source_span)
     statement["proof_markdown_start_offset"] = (
         proof_span.document_span[0] if proof_span.document_span is not None else None
     )
@@ -147,7 +135,7 @@ def _attach_statement_regions(
     statements: list[ReferenceResolverStatementPayload],
     *,
     document_markdown: str,
-    statement_part_contexts: dict[int, StatementPartContext],
+    statement_part_contexts: dict[int, ExtractionPart],
     layout_context: DocumentLayoutContext,
     config: EnrichmentConfig,
 ) -> int:
@@ -157,9 +145,7 @@ def _attach_statement_regions(
         source_index = statement.get("index")
         if not isinstance(source_index, int) or isinstance(source_index, bool):
             source_index = statement_index
-        part_context = statement_part_contexts.get(source_index)
-        part_file = part_context[0] if part_context is not None else None
-        extraction_part = part_context[1] if part_context is not None else None
+        extraction_part = statement_part_contexts.get(source_index)
         statement_text = (
             statement.get("statement", "")
             if isinstance(statement.get("statement"), str)
@@ -221,7 +207,6 @@ def _attach_statement_regions(
 
         attach_statement_location(
             statement,
-            part_file=part_file if isinstance(part_file, str) else None,
             statement_span=statement_span,
             pdf_regions=pdf_regions,
             line_regions=line_regions,

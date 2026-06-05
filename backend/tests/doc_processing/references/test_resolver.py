@@ -3,8 +3,17 @@ from __future__ import annotations
 import json
 from typing import Any, cast
 
+import pytest
+
 from doc_processing.extraction.contracts import FlattenedStatementPayload
-from doc_processing.references.resolver import resolve_directory, resolve_references
+from doc_processing.references.resolver import (
+    build_equation_statement_registry,
+    build_reference_resolver_statements,
+    build_statement_registry,
+    load_flattened_statements,
+    resolve_directory,
+    resolve_references,
+)
 
 
 def _flattened_statement(**overrides: Any) -> FlattenedStatementPayload:
@@ -25,14 +34,130 @@ def _flattened_statement(**overrides: Any) -> FlattenedStatementPayload:
     return cast(FlattenedStatementPayload, payload)
 
 
+def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
+    tmp_path,
+) -> None:
+    part_file = tmp_path / "paper_part_001.json"
+    part_file.write_text(
+        json.dumps(
+            {
+                "source_file": "paper.md",
+                "response": [
+                    {
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": "Theorem 1. Missing inferred.",
+                        "proof": None,
+                        "equations": [],
+                        "references": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="inferred"):
+        load_flattened_statements([part_file])
+
+
+def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None:
+    debug_payload = {"kept": True}
+    references: list[dict[str, Any]] = []
+    statement: dict[str, Any] = {
+        "type": "Theorem",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "statement": "Theorem 1.",
+        "proof": None,
+        "equations": [],
+        "references": references,
+        "index": 0,
+        "part_file": "paper_part_001.json",
+        "part_statement_index": 0,
+        "debug_payload": debug_payload,
+    }
+
+    resolver_statements = build_reference_resolver_statements([statement])
+
+    assert len(resolver_statements) == 1
+    assert resolver_statements[0] is not statement
+    assert resolver_statements[0]["references"] is references
+    assert "debug_payload" not in resolver_statements[0]
+    assert "part_file" not in resolver_statements[0]
+    assert "part_statement_index" not in resolver_statements[0]
+
+
+def test_resolver_preserves_validated_flattened_statement_fields(
+    tmp_path,
+) -> None:
+    part_file = tmp_path / "paper_part_001.json"
+    part_file.write_text(
+        json.dumps(
+            {
+                "source_file": "paper.md",
+                "response": [
+                    {
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "inferred": False,
+                        "statement": "Theorem 1. By Lemma 2, the claim follows.",
+                        "proof": None,
+                        "equations": ["1.1"],
+                        "references": [
+                            {
+                                "raw": "Lemma 2",
+                                "kind": "absolute",
+                                "citation": None,
+                                "target": "2",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    statements, *_ = load_flattened_statements([part_file])
+    original_statement = statements[0]
+    result = resolve_references(
+        statements,
+        build_statement_registry(statements),
+        build_equation_statement_registry(statements),
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    statement = result.statements[0]
+    assert result.stats["references_total"] == 1
+    assert statement is not original_statement
+    assert "used_by" not in original_statement
+    assert statement["type"] == "Theorem"
+    assert statement["author_label"] == "1"
+    assert statement["system_number"] == "1"
+    assert statement["inferred"] is False
+    assert statement["statement"].startswith("Theorem 1")
+    assert statement["proof"] is None
+    assert statement["equations"] == ["1.1"]
+    assert statement["index"] == 0
+    assert "part_file" not in statement
+    assert "part_statement_index" not in statement
+    assert "references" in statement
+    assert "used_by" in statement
+
+
 def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -> None:
     statements = [
         _flattened_statement(
             markdown_start_offset=12,
-            legacy_debug_note="internal",
-            source_chunk="paper_part_001",
-            source_offsets={"start": 12, "end": 28},
-            proof_source_offsets=None,
+            debug_payload={"source": "test"},
         ),
         _flattened_statement(
             index=1,
@@ -50,10 +175,7 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
                 }
             ],
             markdown_start_offset=80,
-            legacy_debug_note="internal",
-            source_chunk="paper_part_001",
-            source_offsets={"start": 80, "end": 106},
-            proof_source_offsets=None,
+            debug_payload={"source": "test"},
         ),
     ]
 
@@ -88,10 +210,7 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
     for statement in result.statements:
         assert "part_file" not in statement
         assert "part_statement_index" not in statement
-        assert "legacy_debug_note" not in statement
-        assert "source_chunk" not in statement
-        assert "source_offsets" not in statement
-        assert "proof_source_offsets" not in statement
+        assert "debug_payload" not in statement
 
 
 def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None:

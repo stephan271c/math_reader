@@ -34,27 +34,25 @@ class ExtractedStatementPayload(TypedDict):
     references: list[ExtractedReferencePayload]
 
 
-class SourceOffsetPayload(TypedDict):
-    start: int | None
-    end: int | None
-
-
 class FlattenedStatementPayload(ExtractedStatementPayload):
     index: int
     part_file: str
     part_statement_index: int
 
 
-class EnrichedStatementPayload(FlattenedStatementPayload, total=False):
-    source_chunk: str | None
-    source_offsets: SourceOffsetPayload
+class EnrichedStatementPayload(ExtractedStatementPayload, total=False):
+    index: int
+    used_by: list[dict[str, object]]
     markdown_start_offset: int | None
     markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
     pdf_regions: list[dict[str, object]]
     line_regions: list[dict[str, object]]
-    proof_source_offsets: SourceOffsetPayload | None
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
+    proof_markdown_start_line: int | None
+    proof_markdown_end_line: int | None
     proof_pdf_regions: list[dict[str, object]]
     proof_line_regions: list[dict[str, object]]
 

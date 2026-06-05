@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -20,13 +19,6 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.semantic_extraction import (
     extract_programmatic_references,
-)
-from doc_processing.references.resolver import (
-    build_reference_resolver_statements,
-    build_equation_statement_registry,
-    build_statement_registry,
-    load_flattened_statements,
-    resolve_references,
 )
 
 
@@ -997,126 +989,3 @@ def test_programmatic_reference_payload_validator_rejects_malformed_optional_fie
             ref,
             context="programmatic reference 0",
         )
-
-
-def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
-    tmp_path,
-) -> None:
-    part_file = tmp_path / "paper_part_001.json"
-    part_file.write_text(
-        json.dumps(
-            {
-                "source_file": "paper.md",
-                "response": [
-                    {
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "statement": "Theorem 1. Missing inferred.",
-                        "proof": None,
-                        "equations": [],
-                        "references": [],
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ValueError, match="inferred"):
-        load_flattened_statements([part_file])
-
-
-def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None:
-    extra_payload = {"kept": True}
-    references: list[dict[str, Any]] = []
-    statement: dict[str, Any] = {
-        "type": "Theorem",
-        "author_label": "1",
-        "system_number": "1",
-        "inferred": False,
-        "statement": "Theorem 1.",
-        "proof": None,
-        "equations": [],
-        "references": references,
-        "index": 0,
-        "part_file": "paper_part_001.json",
-        "part_statement_index": 0,
-        "extra_payload": extra_payload,
-    }
-
-    resolver_statements = build_reference_resolver_statements([statement])
-
-    assert len(resolver_statements) == 1
-    assert resolver_statements[0] is not statement
-    assert resolver_statements[0]["references"] is references
-    assert "extra_payload" not in resolver_statements[0]
-    assert "part_file" not in resolver_statements[0]
-    assert "part_statement_index" not in resolver_statements[0]
-
-
-def test_resolver_enrichment_preserves_validated_flattened_statement_fields(
-    tmp_path,
-) -> None:
-    part_file = tmp_path / "paper_part_001.json"
-    part_file.write_text(
-        json.dumps(
-            {
-                "source_file": "paper.md",
-                "response": [
-                    {
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "inferred": False,
-                        "statement": "Theorem 1. By Lemma 2, the claim follows.",
-                        "proof": None,
-                        "equations": ["1.1"],
-                        "references": [
-                            {
-                                "raw": "Lemma 2",
-                                "kind": "absolute",
-                                "citation": None,
-                                "target": "2",
-                            }
-                        ],
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    statements, *_ = load_flattened_statements([part_file])
-    original_statement = statements[0]
-    result = resolve_references(
-        statements,
-        build_statement_registry(statements),
-        build_equation_statement_registry(statements),
-        bbox_index=None,
-        link_equation_bboxes=False,
-        bbox_near_window=40,
-        bbox_global_fallback=True,
-        bbox_anchor_topk=3,
-    )
-
-    statement = result.statements[0]
-    assert result.stats["references_total"] == 1
-    assert statement is not original_statement
-    assert "programmatic_references" not in original_statement
-    assert "reference_audit" not in original_statement
-    assert "used_by" not in original_statement
-    assert statement["type"] == "Theorem"
-    assert statement["author_label"] == "1"
-    assert statement["system_number"] == "1"
-    assert statement["inferred"] is False
-    assert statement["statement"].startswith("Theorem 1")
-    assert statement["proof"] is None
-    assert statement["equations"] == ["1.1"]
-    assert statement["index"] == 0
-    assert "part_file" not in statement
-    assert "part_statement_index" not in statement
-    assert "references" in statement
-    assert "programmatic_references" not in statement
-    assert "reference_audit" not in statement
-    assert "used_by" in statement

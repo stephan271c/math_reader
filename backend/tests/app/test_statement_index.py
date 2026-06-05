@@ -174,7 +174,44 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
                 ],
                 "equations": ["1.1"],
                 "markdown_start_offset": 10,
-                "pdf_regions": [{"page_index": 0}],
+                "pdf_regions": [
+                    {
+                        "page_index": 0,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "text_excerpt": "drop me",
+                    },
+                    {"page_index": 0, "text_excerpt": "invalid region"},
+                ],
+                "line_regions": [
+                    {
+                        "page_index": 0,
+                        "bbox_2d": [5, 6, 7, 8],
+                        "global_line_index": 3,
+                        "text_excerpt": "drop me",
+                    },
+                    {
+                        "page_index": 0,
+                        "block_index": 1,
+                        "line_index": 2,
+                        "debug_note": "drop me",
+                    },
+                ],
+                "proof_pdf_regions": [
+                    {
+                        "page_index": 1,
+                        "bbox_2d": [9, 10, 11, 12],
+                        "text_excerpt": "drop me",
+                    }
+                ],
+                "proof_line_regions": [
+                    {
+                        "page_index": 1,
+                        "bbox_2d": [13, 14, 15, 16],
+                        "block_index": 4,
+                        "line_index": 5,
+                        "debug_note": "drop me",
+                    }
+                ],
                 "part_file": "part_001.json",
                 "part_statement_index": 0,
                 "source_chunk": "chunk_001",
@@ -195,7 +232,33 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
     assert statement["used_by"] == [2]
     assert statement["equations"] == ["1.1"]
     assert statement["markdown_start_offset"] == 10
-    assert statement["pdf_regions"] == [{"page_index": 0}]
+    assert statement["pdf_regions"] == [
+        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert statement["line_regions"] == [
+        {
+            "page_index": 0,
+            "bbox_2d": [5.0, 6.0, 7.0, 8.0],
+            "global_line_index": 3,
+        },
+        {
+            "page_index": 0,
+            "bbox_2d": None,
+            "block_index": 1,
+            "line_index": 2,
+        },
+    ]
+    assert statement["proof_pdf_regions"] == [
+        {"page_index": 1, "bbox_2d": [9.0, 10.0, 11.0, 12.0]}
+    ]
+    assert statement["proof_line_regions"] == [
+        {
+            "page_index": 1,
+            "bbox_2d": [13.0, 14.0, 15.0, 16.0],
+            "block_index": 4,
+            "line_index": 5,
+        }
+    ]
     assert "part_file" not in statement
     assert "part_statement_index" not in statement
     assert "source_chunk" not in statement
@@ -217,6 +280,10 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
                 "author_label": "1",
                 "statement": "Lemma 1.",
                 "references": [{"resolved_index": 1}],
+                "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                "line_regions": [{"page_index": 0, "block_index": 0, "line_index": 1}],
+                "proof_pdf_regions": [{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
+                "proof_line_regions": [{"page_index": 1, "global_line_index": 2}],
             },
             {
                 "index": 1,
@@ -237,6 +304,30 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
                 "source_offsets": {"start": 0, "end": 8},
                 "proof_source_offsets": {"start": 9, "end": 10},
                 "debug_note": "first",
+                "pdf_regions": [
+                    {
+                        **base_payload["statements"][0]["pdf_regions"][0],
+                        "text_excerpt": "first",
+                    }
+                ],
+                "line_regions": [
+                    {
+                        **base_payload["statements"][0]["line_regions"][0],
+                        "text_excerpt": "first",
+                    }
+                ],
+                "proof_pdf_regions": [
+                    {
+                        **base_payload["statements"][0]["proof_pdf_regions"][0],
+                        "text_excerpt": "first",
+                    }
+                ],
+                "proof_line_regions": [
+                    {
+                        **base_payload["statements"][0]["proof_line_regions"][0],
+                        "text_excerpt": "first",
+                    }
+                ],
             },
             {
                 **base_payload["statements"][1],
@@ -254,6 +345,30 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
                 "source_chunk": "chunk_999",
                 "source_offsets": {"start": 100, "end": 200},
                 "debug_note": "changed",
+                "pdf_regions": [
+                    {
+                        **transient_payload["statements"][0]["pdf_regions"][0],
+                        "text_excerpt": "changed",
+                    }
+                ],
+                "line_regions": [
+                    {
+                        **transient_payload["statements"][0]["line_regions"][0],
+                        "text_excerpt": "changed",
+                    }
+                ],
+                "proof_pdf_regions": [
+                    {
+                        **transient_payload["statements"][0]["proof_pdf_regions"][0],
+                        "text_excerpt": "changed",
+                    }
+                ],
+                "proof_line_regions": [
+                    {
+                        **transient_payload["statements"][0]["proof_line_regions"][0],
+                        "text_excerpt": "changed",
+                    }
+                ],
             },
             {
                 **transient_payload["statements"][1],

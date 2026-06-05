@@ -6,6 +6,12 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from app.db.sanitization import strip_nul_chars
+from app.region_geometry import (
+    line_regions_to_payload,
+    normalize_line_regions_for_app,
+    normalize_pdf_regions_for_app,
+    pdf_regions_to_payload,
+)
 
 
 APP_STATEMENT_FIELDS = frozenset(
@@ -90,10 +96,30 @@ def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
     return ordered_unique_ints(indices)
 
 
+def _project_region_payloads(statement: dict[str, Any]) -> None:
+    if "pdf_regions" in statement:
+        statement["pdf_regions"] = pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(statement["pdf_regions"])
+        )
+    if "line_regions" in statement:
+        statement["line_regions"] = line_regions_to_payload(
+            normalize_line_regions_for_app(statement["line_regions"])
+        )
+    if "proof_pdf_regions" in statement:
+        statement["proof_pdf_regions"] = pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(statement["proof_pdf_regions"])
+        )
+    if "proof_line_regions" in statement:
+        statement["proof_line_regions"] = line_regions_to_payload(
+            normalize_line_regions_for_app(statement["proof_line_regions"])
+        )
+
+
 def _sanitize_statement(statement: dict[str, Any]) -> dict[str, Any]:
     sanitized_statement = {
         key: value for key, value in statement.items() if key in APP_STATEMENT_FIELDS
     }
+    _project_region_payloads(sanitized_statement)
     if "references" in sanitized_statement:
         sanitized_statement["references"] = _reference_pointer_indices(
             sanitized_statement["references"]

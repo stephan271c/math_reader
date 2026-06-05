@@ -103,8 +103,6 @@ def _ocr_blocks_from_lines(
 def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
     statement = {
         "index": 0,
-        "part_file": "chunk_001.json",
-        "part_statement_index": 0,
         "statement": "Theorem 1. Test.",
     }
     pdf_regions = [{"page": 1, "bbox": [1, 2, 3, 4]}]
@@ -114,7 +112,6 @@ def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
 
     attach_statement_location(
         statement,
-        part_file="chunk_001.json",
         statement_span=LocatedSpan(source_span=(3, 18), document_span=(10, 25)),
         pdf_regions=pdf_regions,
         line_regions=line_regions,
@@ -126,17 +123,17 @@ def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
         proof_line_regions=proof_line_regions,
     )
 
-    assert statement["source_chunk"] == "chunk_001"
-    assert statement["source_offsets"] == {"start": 3, "end": 18}
     assert statement["markdown_start_offset"] == 10
     assert statement["markdown_end_offset"] == 25
     assert statement["pdf_regions"] is pdf_regions
     assert statement["line_regions"] is line_regions
-    assert statement["proof_source_offsets"] == {"start": 19, "end": 32}
     assert statement["proof_markdown_start_offset"] == 26
     assert statement["proof_markdown_end_offset"] == 39
     assert statement["proof_pdf_regions"] is proof_pdf_regions
     assert statement["proof_line_regions"] is proof_line_regions
+    assert "source_chunk" not in statement
+    assert "source_offsets" not in statement
+    assert "proof_source_offsets" not in statement
 
 
 def test_build_markdown_chunks_carries_absolute_offsets() -> None:
@@ -675,13 +672,16 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
     ]
     assert theorem["pdf_regions"]
     assert theorem["line_regions"] == []
-    assert theorem["source_offsets"] == {
-        "start": markdown.index(theorem_text),
-        "end": markdown.index(theorem_text) + len(theorem_text),
-    }
+    assert theorem["markdown_start_offset"] == markdown.index(theorem_text)
+    assert theorem["markdown_end_offset"] == markdown.index(theorem_text) + len(
+        theorem_text
+    )
     for statement in (lemma, theorem):
         assert "part_file" not in statement
         assert "part_statement_index" not in statement
+        assert "source_chunk" not in statement
+        assert "source_offsets" not in statement
+        assert "proof_source_offsets" not in statement
 
 
 async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -> None:
@@ -803,21 +803,16 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     statement_start = markdown.index(statement_text)
     proof_start = markdown.index(proof_text)
 
-    assert statement["source_offsets"] == {
-        "start": statement_start,
-        "end": statement_start + len(statement_text),
-    }
     assert statement["markdown_start_offset"] == statement_start
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
-    assert statement["proof_source_offsets"] == {
-        "start": proof_start,
-        "end": proof_start + len(proof_text),
-    }
     assert statement["proof_markdown_start_offset"] == proof_start
     assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
     assert statement["pdf_regions"]
     assert statement["proof_pdf_regions"]
     assert statement["pdf_regions"] != statement["proof_pdf_regions"]
+    assert "source_chunk" not in statement
+    assert "source_offsets" not in statement
+    assert "proof_source_offsets" not in statement
 
 
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
@@ -836,11 +831,13 @@ async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> N
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["proof_source_offsets"] is None
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_pdf_regions"] == []
     assert statement["proof_line_regions"] == []
+    assert "source_chunk" not in statement
+    assert "source_offsets" not in statement
+    assert "proof_source_offsets" not in statement
 
 
 async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> None:
@@ -869,11 +866,13 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
     statement = result["resolved_statements"]["statements"][0]
 
     assert statement["markdown_start_offset"] == markdown.index(statement_text)
-    assert statement["proof_source_offsets"] is None
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_pdf_regions"] == []
     assert statement["proof_line_regions"] == []
+    assert "source_chunk" not in statement
+    assert "source_offsets" not in statement
+    assert "proof_source_offsets" not in statement
 
 
 async def test_statement_pipeline_falls_back_to_ocr_regions_for_unaligned_proof() -> (
@@ -920,11 +919,13 @@ async def test_statement_pipeline_falls_back_to_ocr_regions_for_unaligned_proof(
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["proof_source_offsets"] is None
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_pdf_regions"]
     assert statement["proof_pdf_regions"][0]["global_block_index"] == 1
+    assert "source_chunk" not in statement
+    assert "source_offsets" not in statement
+    assert "proof_source_offsets" not in statement
 
 
 async def test_statement_pipeline_resolves_proof_line_regions_separately() -> None:
