@@ -8,13 +8,16 @@ from typing import Any, cast
 from app.db.sanitization import strip_nul_chars
 
 
-STATEMENT_AUDIT_FIELDS = frozenset(
+# Shared production reference resolution no longer emits these audit fields.
+# Keep stripping them so older artifacts and research-pipeline payloads cannot
+# leak into app statement-index storage.
+LEGACY_STATEMENT_AUDIT_FIELDS = frozenset(
     {
         "programmatic_references",
         "reference_audit",
     }
 )
-SUMMARY_AUDIT_FIELDS = frozenset(
+LEGACY_SUMMARY_AUDIT_FIELDS = frozenset(
     {
         "programmatic_reference_total",
         "structured_comparable_reference_total",
@@ -81,7 +84,7 @@ def _sanitize_statement(statement: dict[str, Any]) -> dict[str, Any]:
     sanitized_statement = {
         key: value
         for key, value in statement.items()
-        if key not in STATEMENT_AUDIT_FIELDS
+        if key not in LEGACY_STATEMENT_AUDIT_FIELDS
     }
     if "references" in sanitized_statement:
         sanitized_statement["references"] = _reference_pointer_indices(
@@ -112,7 +115,7 @@ def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
         app_payload["summary"] = {
             key: value
             for key, value in summary.items()
-            if key not in SUMMARY_AUDIT_FIELDS
+            if key not in LEGACY_SUMMARY_AUDIT_FIELDS
         }
 
     return app_payload

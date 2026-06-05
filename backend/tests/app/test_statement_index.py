@@ -155,7 +155,7 @@ async def _seed_statement_index(
         await session.commit()
 
 
-def test_app_resolved_statements_from_pipeline_payload_strips_audit_fields() -> None:
+def test_app_resolved_statements_strips_legacy_audit_artifact_fields() -> None:
     payload = {
         "statements": [
             {

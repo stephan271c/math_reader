@@ -77,6 +77,8 @@ def build_reference_resolver_statements(
     resolver_statements: list[ReferenceResolverStatementPayload] = []
     for statement in statements:
         resolver_statement: ReferenceResolverStatementPayload = {**statement}
+        resolver_statement.pop("programmatic_references", None)
+        resolver_statement.pop("reference_audit", None)
         resolver_statements.append(resolver_statement)
     return resolver_statements
 
