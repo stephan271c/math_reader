@@ -27,8 +27,9 @@ from doc_processing.extraction.normalization import normalize_extraction_complet
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
-from doc_processing.llm_io.model_paths import llm_output_path_for_split
 from doc_processing.llm_io.shutdown import is_shutdown_requested
+
+from ..llm_artifacts.model_paths import llm_output_path_for_split
 from .runner_helpers import (
     PathOutputJob,
     collect_split_files,

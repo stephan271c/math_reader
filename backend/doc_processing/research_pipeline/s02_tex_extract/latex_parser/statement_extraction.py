@@ -10,24 +10,23 @@ from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_verbatim,
 )
-from doc_processing.latex_utils.statements.context import (
+from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
+from doc_processing.latex_utils.syntax.comments import is_position_commented
+
+from ..latex_utils.statements.aliases import normalize_latex_structure_aliases
+from ..latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
 )
-from doc_processing.latex_utils.statements.proof import (
+from ..latex_utils.statements.proof import (
     extract_trailing_proof_with_offset,
     split_statement_and_proof_with_offset,
 )
-from doc_processing.latex_utils.statements.aliases import (
-    normalize_latex_structure_aliases,
-)
-from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
-from doc_processing.latex_utils.syntax.comments import is_position_commented
-from doc_processing.latex_utils.syntax.environments import (
+from ..latex_utils.syntax.environments import (
     LatexEnvironmentSpan,
     scan_latex_document,
 )
-from doc_processing.latex_utils.syntax.spans import (
+from ..latex_utils.syntax.spans import (
     is_position_in_spans,
     mask_spans,
     only_whitespace_or_comments,

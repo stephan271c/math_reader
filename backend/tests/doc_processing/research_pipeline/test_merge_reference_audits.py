@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.llm_io.model_paths import llm_output_path_for_reference_audit
+from doc_processing.research_pipeline.llm_artifacts.model_paths import (
+    llm_output_path_for_reference_audit,
+)
 from doc_processing.research_pipeline.s05_postprocess.merge_reference_audits import (
     merge_part_file,
 )

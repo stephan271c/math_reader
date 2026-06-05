@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from doc_processing.llm_io.model_paths import llm_output_path_for_split
+from doc_processing.research_pipeline.llm_artifacts.model_paths import (
+    llm_output_path_for_split,
+)
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_inference import (
     process_files_async,
 )

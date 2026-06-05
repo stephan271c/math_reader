@@ -14,6 +14,32 @@ PIPELINE_ROOT = DOC_PROCESSING_ROOT / "research_pipeline"
 LATEX_UTILS_ROOT = DOC_PROCESSING_ROOT / "latex_utils"
 APP_ROOT = PROJECT_ROOT / "app"
 DOCUMENT_PIPELINE_ROOT = DOC_PROCESSING_ROOT / "document_pipeline"
+STATEMENT_VERIFIER_ROOT = DOC_PROCESSING_ROOT / "statement_verifier"
+MOVED_STATEMENT_VERIFIER_IMPORT = (
+    "doc_processing.research_pipeline.s06_analysis.statement_verifier"
+)
+REMOVED_SHARED_LLM_ARTIFACT_MODULES = {
+    "doc_processing.llm_io.discovery",
+    "doc_processing.llm_io.model_paths",
+}
+REMOVED_SHARED_TEX_SOURCE_MODULES = {
+    "doc_processing.latex_utils.references.bibliography",
+    "doc_processing.latex_utils.references.mentions",
+    "doc_processing.latex_utils.statements.aliases",
+    "doc_processing.latex_utils.statements.context",
+    "doc_processing.latex_utils.statements.discovery",
+    "doc_processing.latex_utils.statements.proof",
+    "doc_processing.latex_utils.statements.shorthand",
+    "doc_processing.latex_utils.syntax.definitions",
+    "doc_processing.latex_utils.syntax.environments",
+    "doc_processing.latex_utils.syntax.groups",
+    "doc_processing.latex_utils.syntax.math_spans",
+    "doc_processing.latex_utils.syntax.spans",
+}
+REMOVED_SHARED_REFERENCE_LINKING_MODULES = {
+    "doc_processing.references.mention_resolver",
+    "doc_processing.references.target_index",
+}
 
 
 def _iter_pipeline_python_files() -> list[Path]:
@@ -36,6 +62,15 @@ def _iter_repo_python_files() -> list[Path]:
     return sorted(
         path
         for root in (DOC_PROCESSING_ROOT, TESTS_ROOT)
+        for path in root.rglob("*.py")
+        if path.is_file()
+    )
+
+
+def _iter_repo_and_app_python_files() -> list[Path]:
+    return sorted(
+        path
+        for root in (DOC_PROCESSING_ROOT, APP_ROOT, TESTS_ROOT)
         for path in root.rglob("*.py")
         if path.is_file()
     )
@@ -80,6 +115,12 @@ def _collect_forbidden_imports(
 ) -> list[str]:
     violations: list[str] = []
 
+    def is_forbidden_import(name: str) -> bool:
+        return any(
+            name == prefix or name.startswith(prefix + ".")
+            for prefix in forbidden_prefixes
+        )
+
     for path in paths:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
@@ -89,30 +130,53 @@ def _collect_forbidden_imports(
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if any(
-                        name == prefix or name.startswith(prefix + ".")
-                        for prefix in forbidden_prefixes
-                    ) and not (
+                    if is_forbidden_import(name) and not (
                         allow_absolute_pipeline_imports
                         and _is_allowed_absolute_pipeline_import(path, name)
                     ):
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if any(
-                    module == prefix or module.startswith(prefix + ".")
-                    for prefix in forbidden_prefixes
-                ) and not (
-                    allow_absolute_pipeline_imports
-                    and _is_allowed_absolute_pipeline_import(path, module)
-                ):
-                    violations.append(f"{rel}:{node.lineno} from {module} import ...")
+                imported_names = {module}
+                if module:
+                    imported_names.update(
+                        f"{module}.{alias.name}"
+                        for alias in node.names
+                        if alias.name != "*"
+                    )
+
+                for name in sorted(imported_names):
+                    if not name:
+                        continue
+                    if is_forbidden_import(name) and not (
+                        allow_absolute_pipeline_imports
+                        and _is_allowed_absolute_pipeline_import(path, name)
+                    ):
+                        violations.append(
+                            f"{rel}:{node.lineno} from {module} import ..."
+                        )
+                        break
 
     return violations
 
 
 def test_legacy_document_pipeline_package_is_absent() -> None:
     assert not DOCUMENT_PIPELINE_ROOT.exists()
+
+
+def test_legacy_statement_verifier_package_is_absent() -> None:
+    assert not STATEMENT_VERIFIER_ROOT.exists()
+    output = run_probe(
+        """
+        import importlib.util
+
+        print(
+            "old_verifier_spec",
+            importlib.util.find_spec("doc_processing.statement_verifier"),
+        )
+        """
+    )
+    assert "old_verifier_spec None" in output
 
 
 def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
@@ -144,6 +208,30 @@ def test_app_does_not_import_research_pipeline() -> None:
     )
     assert not violations, (
         "app packages must not import research_pipeline:\n" + "\n".join(violations)
+    )
+
+
+def test_shared_doc_processing_packages_do_not_import_moved_statement_verifier() -> (
+    None
+):
+    violations = _collect_forbidden_imports(
+        _iter_non_research_doc_processing_python_files(),
+        {MOVED_STATEMENT_VERIFIER_IMPORT},
+    )
+    assert not violations, (
+        "Shared doc_processing packages must not import statement verifier research "
+        "code:\n" + "\n".join(violations)
+    )
+
+
+def test_app_does_not_import_moved_statement_verifier() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_app_python_files(),
+        {MOVED_STATEMENT_VERIFIER_IMPORT},
+    )
+    assert not violations, (
+        "app packages must not import statement verifier research code:\n"
+        + "\n".join(violations)
     )
 
 
@@ -258,12 +346,135 @@ def test_removed_latex_utils_shim_imports_are_forbidden() -> None:
     )
 
 
-def test_llm_model_paths_import_does_not_load_litellm_client_runtime() -> None:
+def test_removed_statement_verifier_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_python_files(),
+        {"doc_processing.statement_verifier"},
+    )
+
+    assert not violations, (
+        "Removed statement_verifier imports are forbidden:\n" + "\n".join(violations)
+    )
+
+
+def test_removed_shared_llm_artifact_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_python_files(),
+        REMOVED_SHARED_LLM_ARTIFACT_MODULES,
+    )
+
+    assert not violations, (
+        "Removed shared LLM artifact imports are forbidden:\n" + "\n".join(violations)
+    )
+
+    output = run_probe(
+        """
+        import importlib.util
+
+        for module_name in (
+            "doc_processing.llm_io.discovery",
+            "doc_processing.llm_io.model_paths",
+        ):
+            print(module_name, importlib.util.find_spec(module_name))
+        """
+    )
+
+    assert "doc_processing.llm_io.discovery None" in output
+    assert "doc_processing.llm_io.model_paths None" in output
+
+
+def test_removed_shared_tex_source_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_and_app_python_files(),
+        REMOVED_SHARED_TEX_SOURCE_MODULES,
+    )
+
+    assert not violations, (
+        "Removed shared TeX source helper imports are forbidden:\n"
+        + "\n".join(violations)
+    )
+
+    modules = "\n".join(sorted(REMOVED_SHARED_TEX_SOURCE_MODULES))
+    output = run_probe(
+        f"""
+        import importlib.util
+
+        for module_name in {modules.splitlines()!r}:
+            print(module_name, importlib.util.find_spec(module_name))
+        """
+    )
+
+    for module_name in REMOVED_SHARED_TEX_SOURCE_MODULES:
+        assert f"{module_name} None" in output
+
+
+def test_removed_shared_reference_linking_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_and_app_python_files(),
+        REMOVED_SHARED_REFERENCE_LINKING_MODULES,
+    )
+
+    assert not violations, (
+        "Removed shared reference-linking imports are forbidden:\n"
+        + "\n".join(violations)
+    )
+
+    modules = "\n".join(sorted(REMOVED_SHARED_REFERENCE_LINKING_MODULES))
+    output = run_probe(
+        f"""
+        import importlib.util
+
+        for module_name in {modules.splitlines()!r}:
+            print(module_name, importlib.util.find_spec(module_name))
+        """
+    )
+
+    for module_name in REMOVED_SHARED_REFERENCE_LINKING_MODULES:
+        assert f"{module_name} None" in output
+
+
+def test_shared_reference_contracts_do_not_expose_tex_linking_symbols() -> None:
+    output = run_probe(
+        """
+        from doc_processing.references import contracts
+
+        for symbol in (
+            "ReferenceMention",
+            "ReferenceMentionKind",
+            "ReferenceResolutionResult",
+            "ReferenceResolutionStatus",
+            "ReferenceTarget",
+            "ReferenceTargetKind",
+            "reference_mention_from_payload",
+            "reference_mention_to_payload",
+            "reference_resolution_to_legacy_payload",
+        ):
+            print(symbol, hasattr(contracts, symbol))
+        """
+    )
+
+    for symbol in (
+        "ReferenceMention",
+        "ReferenceMentionKind",
+        "ReferenceResolutionResult",
+        "ReferenceResolutionStatus",
+        "ReferenceTarget",
+        "ReferenceTargetKind",
+        "reference_mention_from_payload",
+        "reference_mention_to_payload",
+        "reference_resolution_to_legacy_payload",
+    ):
+        assert f"{symbol} False" in output
+
+
+def test_research_llm_artifact_import_does_not_load_litellm_client_runtime() -> None:
     output = run_probe(
         """
         import sys
 
-        from doc_processing.llm_io.model_paths import find_llm_output_dir
+        from doc_processing.research_pipeline.llm_artifacts import model_paths
+
+        find_llm_output_dir = model_paths.find_llm_output_dir
 
         print("callable", callable(find_llm_output_dir))
         print("litellm", "litellm" in sys.modules)
@@ -277,6 +488,35 @@ def test_llm_model_paths_import_does_not_load_litellm_client_runtime() -> None:
     assert "callable True" in output
     assert "litellm False" in output
     assert "litellm_client False" in output
+
+
+def test_reference_audit_default_prompt_is_research_owned() -> None:
+    output = run_probe(
+        """
+        from doc_processing.research_pipeline.s04_llm_inference import (
+            run_llm_reference_audit,
+        )
+        from project_paths import PROJECT_ROOT, PROMPTS_ROOT
+
+        default_prompt = run_llm_reference_audit.DEFAULT_PROMPT_FILE
+        expected_prompt = (
+            PROJECT_ROOT
+            / "doc_processing"
+            / "research_pipeline"
+            / "s04_llm_inference"
+            / "prompts"
+            / "extract_refs.md"
+        )
+        old_prompt = PROMPTS_ROOT / "extract_refs.md"
+
+        print("default", default_prompt)
+        print("expected", default_prompt == expected_prompt)
+        print("old", default_prompt == old_prompt)
+        """
+    )
+
+    assert "expected True" in output
+    assert "old False" in output
 
 
 def test_llm_client_config_import_does_not_load_runtime_dependencies() -> None:
@@ -297,7 +537,7 @@ def test_llm_client_config_import_does_not_load_runtime_dependencies() -> None:
     assert "dotenv False" in output
 
 
-def test_statement_normalize_import_does_not_load_verifier_engine_or_rapidfuzz() -> (
+def test_statement_normalize_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
     None
 ):
     output = run_probe(
@@ -308,37 +548,16 @@ def test_statement_normalize_import_does_not_load_verifier_engine_or_rapidfuzz()
 
         print("callable", callable(normalize_statement_text))
         print(
-            "engine",
-            "doc_processing.statement_verifier.engine" in sys.modules,
+            "matching_scoring",
+            "doc_processing.matching.scoring" in sys.modules,
         )
         print("rapidfuzz", "rapidfuzz" in sys.modules)
         """
     )
 
     assert "callable True" in output
-    assert "engine False" in output
+    assert "matching_scoring False" in output
     assert "rapidfuzz False" in output
-
-
-def test_statement_report_import_does_not_load_rapidfuzz() -> None:
-    output = run_probe(
-        """
-        import sys
-
-        from doc_processing.statement_verifier.report import resolve_report_path
-
-        print("callable", callable(resolve_report_path))
-        print("rapidfuzz", "rapidfuzz" in sys.modules)
-        print(
-            "scoring",
-            "doc_processing.statement_verifier.scoring" in sys.modules,
-        )
-        """
-    )
-
-    assert "callable True" in output
-    assert "rapidfuzz False" in output
-    assert "scoring False" in output
 
 
 def test_latex_parser_root_import_does_not_load_implementation_modules() -> None:
@@ -377,15 +596,12 @@ def test_package_roots_do_not_expose_compatibility_symbols() -> None:
         from importlib import import_module
 
         latex_utils = import_module("doc_processing.latex_utils")
-        statement_verifier = import_module("doc_processing.statement_verifier")
         latex_parser = import_module(
             "doc_processing.research_pipeline.s02_tex_extract.latex_parser"
         )
 
         print("latex_utils_all", hasattr(latex_utils, "__all__"))
         print("latex_utils_policy", hasattr(latex_utils, "ReferencePolicy"))
-        print("verifier_all", hasattr(statement_verifier, "__all__"))
-        print("verifier_entrypoint", hasattr(statement_verifier, "verify_paper"))
         print("latex_parser_all", hasattr(latex_parser, "__all__"))
         print("latex_parser_parse", hasattr(latex_parser, "parse_statements"))
         """
@@ -393,7 +609,5 @@ def test_package_roots_do_not_expose_compatibility_symbols() -> None:
 
     assert "latex_utils_all False" in output
     assert "latex_utils_policy False" in output
-    assert "verifier_all False" in output
-    assert "verifier_entrypoint False" in output
     assert "latex_parser_all False" in output
     assert "latex_parser_parse False" in output

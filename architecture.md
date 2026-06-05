@@ -24,7 +24,7 @@ The codebase has three cooperating systems:
 Shared domain libraries under `backend/doc_processing/` support both runtime and research flows:
 - `latex_utils`: label, citation, reference, bibliography, and normalization utilities.
 - `llm_io`: LiteLLM/OpenAI-compatible payload, discovery, and client helpers.
-- `statement_verifier`: statement matching, scoring, reporting, recovery, and reference-aware evaluation.
+- `matching`: shared token/span matching and fuzzy scoring primitives.
 
 ### 1.1 Recent Architectural Shifts
 
@@ -293,7 +293,8 @@ This pipeline integrates through files, not the product database.
 
 - `latex_utils`: shared parsing and normalization for labels, citations, references, environments, bibliography entries, and reference semantics.
 - `llm_io`: provider payload normalization, LiteLLM client setup, model path discovery, and inference artifact helpers.
-- `statement_verifier`: candidate-vs-gold statement matching, policy evaluation, scoring, recovery, reporting, and reference-aware analysis.
+- `matching`: shared token/span matching and fuzzy statement scoring primitives used by runtime and research code.
+- `research_pipeline/s06_analysis/statement_verifier`: research-owned candidate-vs-gold statement matching, policy evaluation, recovery, reporting, and reference-aware analysis.
 
 Tests are split by architectural layer:
 - `backend/tests/app/`: API routes, chat streaming/edit/rerun, repositories, app-domain services, OCR tasks, statement-index persistence, RAG indexing/reindexing, selection resolution, migrations, annotations, tool-call safety, and agent behavior.
@@ -420,8 +421,8 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   ├── selection/                             # PDF selection alignment/resolution
 │   │   ├── latex_utils/                           # reference/label/citation utilities
 │   │   ├── llm_io/                                # LLM client/payload/path helpers
+│   │   ├── matching/                              # shared matching/scoring primitives
 │   │   ├── research_pipeline/                     # s01-s06 offline workflow
-│   │   └── statement_verifier/                    # matching/scoring/reporting engine
 │   ├── ocr_runtime/
 │   │   └── Dockerfile                             # vLLM/GLM-OCR runtime image
 │   └── tests/
@@ -617,7 +618,7 @@ Selection path:
 3. `s03_ocr_prep` splits OCR markdown into part files.
 4. `s04_llm_inference` runs statement extraction and reference-audit jobs.
 5. `s05_postprocess` resolves references, attaches reverse `used_by` links, merges audits, and writes resolved artifacts.
-6. `s06_analysis` and `statement_verifier` compare candidate outputs against gold artifacts, tune fuzzy reference parameters, build review/eval queues, and write reports.
+6. `s06_analysis`, including its `statement_verifier` subpackage, compares candidate outputs against gold artifacts, tunes fuzzy reference parameters, builds review/eval queues, and writes reports.
 
 This branch is independent of FastAPI/Celery/Next.js runtime state.
 

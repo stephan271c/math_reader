@@ -5,10 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from doc_processing.references.contracts import ReferenceMention
-
 from ..statements.types import ABSOLUTE_TYPE_GROUP
 from .commands import CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from .mention_contracts import ReferenceMention
 from .normalization import (
     normalize_reference_label_canonical,
     normalize_reference_label_verbatim,

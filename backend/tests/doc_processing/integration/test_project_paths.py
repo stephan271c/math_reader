@@ -7,8 +7,10 @@ from project_paths import (
     REPORTS_ROOT,
     WORKSPACE_ROOT,
 )
-from doc_processing.statement_verifier.cli import build_parser as build_verifier_parser
-from doc_processing.statement_verifier.policy_eval import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.cli import (
+    build_parser as build_verifier_parser,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_eval import (
     build_parser as build_policy_eval_parser,
 )
 

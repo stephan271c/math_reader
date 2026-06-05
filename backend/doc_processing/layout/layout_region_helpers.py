@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from doc_processing.statement_verifier.scoring import score_statements
+from doc_processing.matching.scoring import score_statements
 
 from .layout_region_types import LineSpanCandidate
 

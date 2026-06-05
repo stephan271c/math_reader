@@ -4,7 +4,6 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-from doc_processing.references.contracts import ReferenceResolutionResult
 from doc_processing.research_pipeline.s02_tex_extract.latex_parser import (
     reference_linking,
 )
@@ -18,31 +17,38 @@ from doc_processing.research_pipeline.s02_tex_extract.latex_parser.non_math_labe
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
 )
+from doc_processing.research_pipeline.s02_tex_extract.reference_linking.contracts import (
+    ReferenceResolutionResult,
+)
 from doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking import (
     link_references,
 )
 from doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction import (
     parse_statements,
 )
-from doc_processing.latex_utils.references.bibliography import (
+from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.bibliography import (
     extract_bibliography_registry,
 )
-from doc_processing.latex_utils.references.mentions import extract_references_from_text
-from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.latex_utils.statements.aliases import (
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
+    extract_references_from_text,
+)
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.aliases import (
     normalize_latex_structure_aliases,
 )
-from doc_processing.latex_utils.statements.context import (
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.context import (
     line_number_from_pos,
     line_positions,
 )
-from doc_processing.latex_utils.statements.discovery import (
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.discovery import (
     discover_statement_environments,
 )
-from doc_processing.latex_utils.statements.shorthand import (
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.statements.shorthand import (
     normalize_shorthand_env_endings,
 )
-from doc_processing.latex_utils.syntax.math_spans import collect_latex_math_spans
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.syntax.math_spans import (
+    collect_latex_math_spans,
+)
 
 
 _dedupe_statement_rows = import_module(

@@ -6,30 +6,33 @@ from dataclasses import replace
 from typing import Any
 
 from doc_processing.latex_utils.references.commands import LABEL_RE
-from doc_processing.latex_utils.references.mentions import extract_references_from_text
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.latex_utils.syntax.environments import scan_latex_document
-from doc_processing.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
-from doc_processing.references.contracts import (
-    ReferenceMention,
+from doc_processing.latex_utils.references.mention_contracts import ReferenceMention
+
+from ..reference_linking.contracts import (
     ReferenceResolutionResult,
     ReferenceTarget,
+)
+from ..reference_linking.legacy_payloads import (
     reference_mention_from_payload,
     reference_resolution_to_legacy_payload,
 )
-from doc_processing.references.mention_resolver import (
+from ..reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
-from doc_processing.references.target_index import (
+from ..reference_linking.target_index import (
     StatementReferenceFacts,
     build_statement_reference_target_index_from_facts,
     enrich_tex_reference_target_index,
 )
+from ..latex_utils.references.mentions import extract_references_from_text
+from ..latex_utils.syntax.environments import scan_latex_document
+from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
 def _dedupe_normalized(values: list[str]) -> list[str]:

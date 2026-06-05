@@ -9,20 +9,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from doc_processing.latex_utils.references.bibliography import (
-    extract_bibliography_registry,
-)
 from doc_processing.latex_utils.references.policy import (
     ReferencePolicy,
     build_reference_policy,
 )
-from doc_processing.latex_utils.statements.aliases import (
-    normalize_latex_structure_aliases,
-)
-from doc_processing.latex_utils.statements.discovery import (
-    discover_statement_environments,
-)
 from project_paths import DATA_ROOT
+from .latex_utils.references.bibliography import extract_bibliography_registry
+from .latex_utils.statements.aliases import normalize_latex_structure_aliases
+from .latex_utils.statements.discovery import discover_statement_environments
 from .latex_parser.cleanup import _strip_internal_statement_fields
 from .latex_parser.equation_candidates import extract_equation_candidates
 from .latex_parser.label_index import build_global_label_index

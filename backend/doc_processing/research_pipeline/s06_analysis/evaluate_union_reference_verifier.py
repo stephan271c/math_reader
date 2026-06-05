@@ -28,9 +28,9 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
     expand_comparable_entries,
 )
-from doc_processing.statement_verifier.io import load_candidates, load_gold_paper
-from doc_processing.statement_verifier.reference_analysis import analyze_references
-from doc_processing.statement_verifier.types import (
+from .statement_verifier.io import load_candidates, load_gold_paper
+from .statement_verifier.reference_analysis import analyze_references
+from .statement_verifier.types import (
     CandidateReport,
     CoverageMetrics,
     MatchResult,

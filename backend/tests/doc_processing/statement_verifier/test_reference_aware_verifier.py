@@ -5,9 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.statement_verifier.cli import build_parser
-from doc_processing.statement_verifier.engine import verify_paper
-from doc_processing.statement_verifier.types import ThresholdConfig
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.cli import (
+    build_parser,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
+    verify_paper,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
+    ThresholdConfig,
+)
 
 
 class ReferenceAwareVerifierTests(unittest.TestCase):

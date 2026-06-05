@@ -30,15 +30,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from doc_processing.llm_io.discovery import discover_paper_ids_from_llm_parts
-from doc_processing.llm_io.model_paths import find_llm_model_dir
-from doc_processing.statement_verifier.io import (
+from ..llm_artifacts.discovery import discover_paper_ids_from_llm_parts
+from ..llm_artifacts.model_paths import find_llm_model_dir
+from .statement_verifier.io import (
     candidates_to_gold_statements,
     load_candidates,
 )
-from doc_processing.statement_verifier.match import compare_paper
-from doc_processing.statement_verifier.report import summarize_matches
-from doc_processing.statement_verifier.types import ThresholdConfig
+from .statement_verifier.match import compare_paper
+from .statement_verifier.report import summarize_matches
+from .statement_verifier.types import ThresholdConfig
 
 
 @dataclass(slots=True)

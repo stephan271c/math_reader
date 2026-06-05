@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
-from doc_processing.llm_io.model_paths import sanitize_model_name
+from ..llm_artifacts.model_paths import sanitize_model_name
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     _audit_comparable_reference_entries_for_review,
 )

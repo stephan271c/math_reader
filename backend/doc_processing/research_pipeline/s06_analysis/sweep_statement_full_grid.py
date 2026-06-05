@@ -35,14 +35,14 @@ from .sweep_statement_fuzzy_params import (
     find_llm_output_dirs,
     load_label_records,
 )
-from doc_processing.statement_verifier.io import (
+from .statement_verifier.io import (
     find_all_statements_files,
     load_candidates,
     load_gold_statements,
 )
-from doc_processing.statement_verifier.policy_eval import LoadedPaper
-from doc_processing.statement_verifier.scoring import CompositeWeights
-from doc_processing.statement_verifier.types import MatchResult
+from .statement_verifier.policy_eval import LoadedPaper
+from doc_processing.matching.scoring import CompositeWeights
+from .statement_verifier.types import MatchResult
 
 TRAIN_BUCKETS = ("1-100", "101-200", "201-300")
 EVAL_BUCKET = "301-400"

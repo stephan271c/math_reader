@@ -9,14 +9,14 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE, parse_equation_labels
-from doc_processing.latex_utils.statements.context import (
+from ..latex_utils.statements.context import (
     extract_line_context,
     line_number_from_pos,
     line_positions,
 )
-from doc_processing.latex_utils.syntax.environments import scan_latex_document
-from doc_processing.latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
-from doc_processing.latex_utils.syntax.spans import span_overlaps
+from ..latex_utils.syntax.environments import scan_latex_document
+from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
+from ..latex_utils.syntax.spans import span_overlaps
 
 
 def extract_equation_candidates(

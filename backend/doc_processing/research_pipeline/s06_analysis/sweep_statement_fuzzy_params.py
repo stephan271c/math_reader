@@ -13,20 +13,21 @@ from typing import Any, Iterable
 
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
-from doc_processing.llm_io.model_paths import find_llm_output_dir, sanitize_model_name
-from doc_processing.statement_verifier.io import (
+from ..llm_artifacts.model_paths import find_llm_output_dir, sanitize_model_name
+from .statement_verifier.io import (
     find_all_statements_files,
     load_candidates,
     load_gold_statements,
 )
-from doc_processing.statement_verifier.policy_eval import LoadedPaper
-from doc_processing.statement_verifier.report import (
+from .statement_verifier.policy_eval import LoadedPaper
+from .statement_verifier.report import (
     compute_verification_statuses,
     summarize_matches,
 )
-from doc_processing.statement_verifier.scoring import CompositeWeights, score_candidate
-from doc_processing.statement_verifier.match import compare_paper
-from doc_processing.statement_verifier.types import (
+from doc_processing.matching.scoring import CompositeWeights
+from .statement_verifier.scoring import score_candidate
+from .statement_verifier.match import compare_paper
+from .statement_verifier.types import (
     CandidateReport,
     MatchResult,
     ParseabilityError,

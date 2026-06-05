@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from doc_processing.llm_io.discovery import iter_llm_part_json_files
+from ..llm_artifacts.discovery import iter_llm_part_json_files
 from doc_processing.llm_io.payloads import parse_response_entries
 from project_paths import PROCESSED_OUTPUT_ROOT
 

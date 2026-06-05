@@ -1,42 +1,18 @@
-"""Shared utilities for LLM output paths, discovery, and payload normalization."""
+"""Shared app-facing utilities for LLM clients, jobs, and payload normalization."""
 
 __all__ = [
-    "discover_paper_ids_from_llm_parts",
-    "default_report_path",
     "extract_json_from_text",
     "extract_response_text",
-    "extract_paper_id_from_part",
-    "find_llm_model_dir",
-    "find_llm_output_dir",
     "get_client",
     "is_shutdown_requested",
-    "iter_llm_part_json_files",
-    "llm_output_path_for_reference_audit",
-    "llm_output_path_for_split",
     "normalize_llm_payload",
     "parse_response_entries",
     "reset_shutdown_requested",
-    "sanitize_model_name",
     "send_llm_request",
     "setup_signal_handlers",
 ]
 
 _LAZY_EXPORTS = {
-    "discover_paper_ids_from_llm_parts": (
-        ".discovery",
-        "discover_paper_ids_from_llm_parts",
-    ),
-    "iter_llm_part_json_files": (".discovery", "iter_llm_part_json_files"),
-    "default_report_path": (".model_paths", "default_report_path"),
-    "extract_paper_id_from_part": (".model_paths", "extract_paper_id_from_part"),
-    "find_llm_model_dir": (".model_paths", "find_llm_model_dir"),
-    "find_llm_output_dir": (".model_paths", "find_llm_output_dir"),
-    "llm_output_path_for_reference_audit": (
-        ".model_paths",
-        "llm_output_path_for_reference_audit",
-    ),
-    "llm_output_path_for_split": (".model_paths", "llm_output_path_for_split"),
-    "sanitize_model_name": (".model_paths", "sanitize_model_name"),
     "extract_json_from_text": (".payloads", "extract_json_from_text"),
     "extract_response_text": (".payloads", "extract_response_text"),
     "normalize_llm_payload": (".payloads", "normalize_llm_payload"),

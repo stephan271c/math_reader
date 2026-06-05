@@ -15,7 +15,7 @@ from doc_processing.layout.bbox_index import (
     _is_equation_like_bbox_block,
     build_bbox_index as _build_canonical_bbox_index,
 )
-from doc_processing.statement_verifier.scoring import score_statements
+from doc_processing.matching.scoring import score_statements
 
 if TYPE_CHECKING:
     from .context import ResolutionContext

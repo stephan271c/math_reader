@@ -28,8 +28,10 @@ from doc_processing.research_pipeline.s06_analysis.sweep_statement_full_grid imp
     validate_profile_count,
 )
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-from doc_processing.statement_verifier.policy_eval import LoadedPaper
-from doc_processing.statement_verifier.types import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_eval import (
+    LoadedPaper,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
     GoldStatement,
     tokenize_norm,

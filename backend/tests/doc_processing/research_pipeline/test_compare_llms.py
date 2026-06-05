@@ -7,12 +7,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.llm_io.model_paths import find_llm_model_dir
-from doc_processing.statement_verifier.io import (
+from doc_processing.research_pipeline.llm_artifacts.model_paths import (
+    find_llm_model_dir,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.io import (
     candidates_to_gold_statements,
     load_candidates,
 )
-from doc_processing.statement_verifier.types import ThresholdConfig
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
+    ThresholdConfig,
+)
 
 from doc_processing.research_pipeline.s06_analysis.compare_llm_outputs import (
     compare_llms_for_paper,

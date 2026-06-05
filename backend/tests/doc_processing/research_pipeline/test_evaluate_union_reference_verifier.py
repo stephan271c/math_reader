@@ -8,7 +8,9 @@ from doc_processing.research_pipeline.s06_analysis.evaluate_union_reference_veri
     _copy_resolved_references_by_index,
     _resolved_data_from_union_statements,
 )
-from doc_processing.statement_verifier.types import Candidate
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
+    Candidate,
+)
 
 
 def test_union_reference_verifier_uses_resolved_programmatic_references() -> None:

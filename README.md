@@ -151,7 +151,7 @@ Verify against gold set (policy settings):
 ```bash
 cd backend
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m doc_processing.statement_verifier \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m doc_processing.research_pipeline.s06_analysis.statement_verifier \
   --all \
   --data-dir ../data/1-100 \
   --processed-dir ../processed_output/1-100 \
@@ -165,7 +165,7 @@ Enable reference-aware analysis (uses `<model>/resolved_statements.json` produce
 ```bash
 cd backend
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m doc_processing.statement_verifier \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m doc_processing.research_pipeline.s06_analysis.statement_verifier \
   --all \
   --data-dir ../data/1-100 \
   --processed-dir ../processed_output/1-100 \
@@ -190,7 +190,7 @@ Generate policy evaluation report:
 ```bash
 cd backend
 source .venv/bin/activate
-UV_CACHE_DIR=/tmp/uv-cache uv run python -m doc_processing.statement_verifier.policy_eval \
+UV_CACHE_DIR=/tmp/uv-cache uv run python -m doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_eval \
   --data-dir ../data/1-100 \
   --processed-dir ../processed_output/1-100 \
   --output-json ../reports/statement_verifier/1-100/policy_evaluation.json

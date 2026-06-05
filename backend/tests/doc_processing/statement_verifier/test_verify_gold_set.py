@@ -6,29 +6,36 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-from doc_processing.statement_verifier.engine import verify_paper
-from doc_processing.statement_verifier.types import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
+    verify_paper,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     ParseabilityError,
     ThresholdConfig,
 )
-from doc_processing.statement_verifier.io import load_candidates
-from doc_processing.statement_verifier.match import compare_paper
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.io import (
+    load_candidates,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.match import (
+    compare_paper,
+)
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-from doc_processing.statement_verifier.policy_eval import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_eval import (
     LoadedPaper,
     Profile,
     evaluate_profile,
 )
-from doc_processing.statement_verifier.report import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.report import (
     compute_verification_statuses,
+    resolve_report_path,
     summarize_matches,
 )
-from doc_processing.statement_verifier.scoring import (
+from doc_processing.matching.scoring import (
     CompositeWeights,
     composite_upper_bound,
     score_statements,
 )
-from doc_processing.statement_verifier.types import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
     GoldStatement,
     MatchResult,
@@ -236,6 +243,41 @@ class VerifyGoldSetTests(unittest.TestCase):
             compute_verification_statuses(summary, accept_covered=True),
             ("pass", "pass"),
         )
+
+    def test_resolve_report_path_supports_processed_root_and_bucket_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            processed_root = root / "processed_output"
+            paper_dir = processed_root / "201-300" / "2012.40009"
+            (paper_dir / "llm_output").mkdir(parents=True, exist_ok=True)
+            bucket_dir = paper_dir.parent
+            statements_path = (
+                root / "data" / "201-300" / "2012.40009" / "statements.json"
+            )
+            statements_path.parent.mkdir(parents=True, exist_ok=True)
+            statements_path.write_text('{"statements": []}', encoding="utf-8")
+
+            expected = paper_dir / "llm_output" / "verification_report.json"
+            self.assertEqual(
+                resolve_report_path(
+                    "2012.40009",
+                    statements_path,
+                    processed_root,
+                    [],
+                    "verification_report.json",
+                ),
+                expected,
+            )
+            self.assertEqual(
+                resolve_report_path(
+                    "2012.40009",
+                    statements_path,
+                    bucket_dir,
+                    [],
+                    "verification_report.json",
+                ),
+                expected,
+            )
 
     def test_gold_statement_and_proof_schema_matches_on_statement_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
