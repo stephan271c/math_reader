@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import MutableMapping
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -16,7 +16,7 @@ from doc_processing.references.resolver import (
 )
 from doc_processing.references.summary import build_reference_resolution_summary
 
-from .contracts import EnrichedStatementPayload, EnrichmentConfig, SourceOffsetPayload
+from .contracts import EnrichedStatementPayload, EnrichmentConfig
 from .extraction_runner import ExtractionPart
 from .parts import flatten_statement_payloads
 from .statement_spans import (
@@ -29,22 +29,7 @@ from .statement_spans import (
     _recover_partial_statement_span,
 )
 
-
-class ReferenceResolvedEnrichedStatementPayload(
-    ReferenceResolverStatementPayload,
-    total=False,
-):
-    source_chunk: str | None
-    source_offsets: SourceOffsetPayload
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    pdf_regions: list[dict[str, object]]
-    line_regions: list[dict[str, object]]
-    proof_source_offsets: SourceOffsetPayload | None
-    proof_markdown_start_offset: int | None
-    proof_markdown_end_offset: int | None
-    proof_pdf_regions: list[dict[str, object]]
-    proof_line_regions: list[dict[str, object]]
+RegionEnrichmentStatement = MutableMapping[str, Any]
 
 
 def _flatten_extraction_parts(
@@ -62,18 +47,8 @@ def _flatten_extraction_parts(
     return flattened.statements, part_sources, flattened.skipped
 
 
-def _build_reference_resolved_enriched_statements(
-    statements: Sequence[ReferenceResolverStatementPayload],
-) -> list[ReferenceResolvedEnrichedStatementPayload]:
-    enriched_statements: list[ReferenceResolvedEnrichedStatementPayload] = []
-    for statement in statements:
-        enriched_statement: ReferenceResolvedEnrichedStatementPayload = {**statement}
-        enriched_statements.append(enriched_statement)
-    return enriched_statements
-
-
 def attach_statement_location(
-    statement: ReferenceResolvedEnrichedStatementPayload,
+    statement: RegionEnrichmentStatement,
     *,
     part_file: str | None,
     statement_span: LocatedSpan,
@@ -99,7 +74,7 @@ def attach_statement_location(
 
 
 def attach_proof_location(
-    statement: ReferenceResolvedEnrichedStatementPayload,
+    statement: RegionEnrichmentStatement,
     *,
     proof_span: LocatedSpan,
     proof_pdf_regions: list[dict[str, Any]],
@@ -153,7 +128,7 @@ def _text_regions(
 
 
 def _attach_statement_regions(
-    statements: list[ReferenceResolvedEnrichedStatementPayload],
+    statements: list[ReferenceResolverStatementPayload],
     *,
     document_markdown: str,
     part_sources: dict[str, ExtractionPart],
@@ -287,9 +262,7 @@ def _run_enrichment(
         bbox_global_fallback=config.bbox_global_fallback,
         bbox_anchor_topk=config.bbox_anchor_topk,
     )
-    resolved_statements = _build_reference_resolved_enriched_statements(
-        resolution_result.statements
-    )
+    resolved_statements = resolution_result.statements
     highlighted_statements = _attach_statement_regions(
         resolved_statements,
         document_markdown=markdown_text,

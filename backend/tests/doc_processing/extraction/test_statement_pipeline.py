@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
@@ -591,6 +592,157 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
         theorem["references"][0]["resolution_method"] == "absolute_ambiguous_candidates"
     )
     assert theorem["references"][2]["resolution_method"] == "absolute_not_found"
+
+
+async def test_statement_pipeline_keeps_resolved_references_and_regions_without_audit_fields() -> (
+    None
+):
+    lemma_text = "Lemma 1. Every metric space is Hausdorff."
+    theorem_text = "Theorem 2. By Lemma 1, the result follows."
+    markdown = "\n\n".join(["# Section", lemma_text, theorem_text])
+    extraction_payloads = [
+        {
+            "response": [
+                {
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "system_number": "1",
+                    "inferred": False,
+                    "statement": lemma_text,
+                    "proof": None,
+                    "references": [],
+                    "equations": [],
+                },
+                {
+                    "type": "Theorem",
+                    "author_label": "2",
+                    "system_number": "2",
+                    "inferred": False,
+                    "statement": theorem_text,
+                    "proof": None,
+                    "references": [
+                        {
+                            "raw": "Lemma 1",
+                            "kind": "absolute",
+                            "citation": None,
+                            "target": "1",
+                        }
+                    ],
+                    "equations": [],
+                },
+            ]
+        }
+    ]
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks={
+            "pages": [
+                [
+                    {
+                        "index": 1,
+                        "content": lemma_text,
+                        "bbox_2d": [10, 10, 200, 30],
+                    },
+                    {
+                        "index": 2,
+                        "content": theorem_text,
+                        "bbox_2d": [10, 40, 200, 60],
+                    },
+                ]
+            ]
+        },
+        config=StatementPipelineConfig(),
+        extraction_payloads=extraction_payloads,
+    )
+
+    lemma, theorem = result["resolved_statements"]["statements"]
+    ref = theorem["references"][0]
+
+    assert ref["resolved_index"] == 0
+    assert ref["resolution_method"] == "absolute_target_registry"
+    assert ref["resolution_confidence"] == "high"
+    assert lemma["used_by"] == [
+        {
+            "statement_index": 1,
+            "part_file": "chunk_001.json",
+            "part_statement_index": 1,
+            "references": [
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "resolved_type": "Lemma",
+                    "resolution_method": "absolute_target_registry",
+                    "resolution_confidence": "high",
+                }
+            ],
+        }
+    ]
+    assert theorem["pdf_regions"]
+    assert theorem["line_regions"] == []
+    assert theorem["source_offsets"] == {
+        "start": markdown.index(theorem_text),
+        "end": markdown.index(theorem_text) + len(theorem_text),
+    }
+    for statement in (lemma, theorem):
+        assert "programmatic_references" not in statement
+        assert "reference_audit" not in statement
+
+
+async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -> None:
+    lemma_text = "Lemma 1. Every vector space has a zero vector."
+    theorem_text = "Theorem 2. By Lemma 1, the claim follows."
+    markdown = "\n\n".join([lemma_text, theorem_text])
+    extraction_payloads = [
+        {
+            "response": [
+                {
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "system_number": "1",
+                    "inferred": False,
+                    "statement": lemma_text,
+                    "proof": None,
+                    "references": [],
+                    "equations": [],
+                },
+                {
+                    "type": "Theorem",
+                    "author_label": "2",
+                    "system_number": "2",
+                    "inferred": False,
+                    "statement": theorem_text,
+                    "proof": None,
+                    "references": [
+                        {
+                            "raw": "Lemma 1",
+                            "kind": "absolute",
+                            "citation": None,
+                            "target": "1",
+                        }
+                    ],
+                    "equations": [],
+                },
+            ]
+        }
+    ]
+    original_payloads = deepcopy(extraction_payloads)
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks={"pages": [[{"index": 1, "content": markdown}]]},
+        config=StatementPipelineConfig(),
+        extraction_payloads=extraction_payloads,
+    )
+
+    assert extraction_payloads == original_payloads
+    resolved_theorem = result["resolved_statements"]["statements"][1]
+    assert resolved_theorem["references"][0]["resolved_index"] == 0
+    assert "pdf_regions" in resolved_theorem
+    assert "programmatic_references" not in resolved_theorem
+    assert "reference_audit" not in resolved_theorem
 
 
 async def test_statement_pipeline_ignores_initial_progress_callback_failure() -> None:
