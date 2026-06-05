@@ -286,6 +286,26 @@ def _resolved_data_from_union_statements(
     }
 
 
+def _copy_resolved_references_by_index(
+    *,
+    evaluation_statements: list[dict[str, Any]],
+    resolved_statements: list[dict[str, Any]],
+) -> None:
+    resolved_references_by_index = {
+        statement["index"]: statement.get("references", [])
+        for statement in resolved_statements
+        if isinstance(statement.get("index"), int)
+    }
+
+    for statement in evaluation_statements:
+        statement_index = statement.get("index")
+        if not isinstance(statement_index, int):
+            continue
+        if statement_index not in resolved_references_by_index:
+            continue
+        statement["references"] = resolved_references_by_index[statement_index]
+
+
 def _add_metrics(target: Counter[str], metrics: dict[str, Any]) -> None:
     for key in METRIC_KEYS:
         target[key] += int(metrics.get(key, 0) or 0)
@@ -369,7 +389,10 @@ def evaluate_reports(
                 bbox_global_fallback=True,
                 bbox_anchor_topk=3,
             )
-            _ = resolution
+            _copy_resolved_references_by_index(
+                evaluation_statements=statements,
+                resolved_statements=resolution.statements,
+            )
 
             resolved_data = _resolved_data_from_union_statements(
                 statements=statements,
