@@ -3,7 +3,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import doc_processing.markdown.parsing as markdown_parsing
 import doc_processing.markdown.splitting as split_md
@@ -359,51 +358,6 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertEqual([chunk.text for chunk in chunks], [paragraph])
         self.assertIn("Non-protected block", "\n".join(cm.output))
 
-    def test_split_sections_legacy_adapter_heading_overhead_matches_rendering(
-        self,
-    ) -> None:
-        section = split_md.Section(
-            heading="Heading",
-            level=2,
-            text="\n\n".join(["aa", "bb", "cc"]),
-            body_start=0,
-            body_end=len("\n\n".join(["aa", "bb", "cc"])),
-            source_text="\n\n".join(["aa", "bb", "cc"]),
-        )
-        limit = 3
-        chunks = split_md.split_sections_to_chunks([section], limit=limit)
-        self.assertEqual(
-            [chunk.source_text for chunk in chunks],
-            ["aa\n", "bb\n", "cc"],
-        )
-        self.assertTrue(all(len(chunk.source_text) <= limit for chunk in chunks))
-        self.assertTrue(
-            all(chunk.metadata["section_heading"] == "Heading" for chunk in chunks)
-        )
-
-    def test_split_sections_legacy_adapter_uses_slice_rescan_for_manual_section(
-        self,
-    ) -> None:
-        source = "\n\n".join(["aa", "bb", "cc"])
-        section = split_md.Section(
-            heading="Heading",
-            level=2,
-            text=source,
-            body_start=0,
-            body_end=len(source),
-            source_text=source,
-        )
-
-        with patch.object(
-            split_md,
-            "_split_legacy_section_body",
-            wraps=split_md._split_legacy_section_body,
-        ) as legacy_split:
-            chunks = split_md.split_sections_to_chunks([section], limit=3)
-
-        self.assertGreater(len(chunks), 1)
-        self.assertTrue(legacy_split.called)
-
     def test_split_sections_split_body_uses_metadata_without_repeated_heading(
         self,
     ) -> None:
@@ -492,15 +446,10 @@ class SplitMarkdownTests(unittest.TestCase):
         )
         structure = split_md.parse_markdown_structure(markdown)
 
-        with patch.object(
-            split_md,
-            "_split_legacy_section_body",
-            side_effect=AssertionError("legacy fallback must not be used"),
-        ):
-            chunks = split_md.split_markdown_structure_to_chunks(
-                structure,
-                limit=85,
-            )
+        chunks = split_md.split_markdown_structure_to_chunks(
+            structure,
+            limit=85,
+        )
 
         self.assertGreater(len(chunks), 1)
         self.assertTrue(

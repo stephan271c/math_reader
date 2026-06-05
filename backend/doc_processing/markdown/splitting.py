@@ -89,14 +89,6 @@ def _split_text_with_protected_block_spans(
     )
 
 
-def _split_legacy_section_body(
-    body_text: str, limit: int, *, base_offset: int
-) -> list[_TextSpan]:
-    return _split_text_with_protected_block_spans(
-        body_text, limit, base_offset=base_offset
-    )
-
-
 def _section_heading_prefix(section: Section) -> str:
     heading = section.heading.strip()
     if not heading:
@@ -175,23 +167,6 @@ def split_markdown_structure_to_chunks(
         structure.sections,
         limit=limit,
         structure=structure,
-        allow_legacy_rescan=False,
-    )
-
-
-def split_sections_to_chunks(
-    sections: List[Section], limit: int = DEFAULT_CHUNK_LIMIT
-) -> List[SplitChunk]:
-    """Legacy adapter for manually constructed or detached markdown sections.
-
-    Parsed markdown should use split_markdown_structure_to_chunks(...) so
-    oversized section splitting can reuse the canonical MarkdownStructure.
-    """
-    return _split_sections_to_chunks(
-        sections,
-        limit=limit,
-        structure=None,
-        allow_legacy_rescan=True,
     )
 
 
@@ -199,8 +174,7 @@ def _split_sections_to_chunks(
     sections: List[Section],
     *,
     limit: int = DEFAULT_CHUNK_LIMIT,
-    structure: MarkdownStructure | None,
-    allow_legacy_rescan: bool,
+    structure: MarkdownStructure,
 ) -> List[SplitChunk]:
     if limit <= 0:
         raise ValueError("limit must be positive")
@@ -285,28 +259,13 @@ def _split_sections_to_chunks(
             limit,
         )
 
-        if structure is not None:
-            body_chunks = _split_text_with_protected_block_spans(
-                structure.text,
-                limit,
-                blocks=structure.blocks,
-                start=body_start,
-                end=body_end,
-            )
-        elif allow_legacy_rescan:
-            # Legacy adapter path for manually constructed sections that do not
-            # have an explicit MarkdownStructure. Normal parsed markdown flow
-            # uses split_markdown_structure_to_chunks(...) and cannot land here.
-            body_text = source_text[body_start - source_start : body_end - source_start]
-            body_chunks = _split_legacy_section_body(
-                body_text,
-                limit,
-                base_offset=body_start,
-            )
-        else:
-            raise ValueError(
-                "MarkdownStructure is required when legacy section rescanning is disabled."
-            )
+        body_chunks = _split_text_with_protected_block_spans(
+            structure.text,
+            limit,
+            blocks=structure.blocks,
+            start=body_start,
+            end=body_end,
+        )
         if not body_chunks:
             flush_current()
             final_chunks.append(
@@ -489,7 +448,6 @@ __all__ = [
     "parse_markdown_text",
     "split_markdown_file_to_files",
     "split_markdown_structure_to_chunks",
-    "split_sections_to_chunks",
     "write_markdown_chunks",
 ]
 

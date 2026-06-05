@@ -40,6 +40,9 @@ REMOVED_SHARED_REFERENCE_LINKING_MODULES = {
     "doc_processing.references.mention_resolver",
     "doc_processing.references.target_index",
 }
+REMOVED_SMALL_LEGACY_SHIM_MODULES = {
+    "doc_processing.references.grouped_mentions",
+}
 
 
 def _iter_pipeline_python_files() -> list[Path]:
@@ -430,6 +433,30 @@ def test_removed_shared_reference_linking_imports_are_forbidden() -> None:
     )
 
     for module_name in REMOVED_SHARED_REFERENCE_LINKING_MODULES:
+        assert f"{module_name} None" in output
+
+
+def test_removed_small_legacy_shim_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_and_app_python_files(),
+        REMOVED_SMALL_LEGACY_SHIM_MODULES,
+    )
+
+    assert not violations, (
+        "Removed small legacy shim imports are forbidden:\n" + "\n".join(violations)
+    )
+
+    modules = "\n".join(sorted(REMOVED_SMALL_LEGACY_SHIM_MODULES))
+    output = run_probe(
+        f"""
+        import importlib.util
+
+        for module_name in {modules.splitlines()!r}:
+            print(module_name, importlib.util.find_spec(module_name))
+        """
+    )
+
+    for module_name in REMOVED_SMALL_LEGACY_SHIM_MODULES:
         assert f"{module_name} None" in output
 
 

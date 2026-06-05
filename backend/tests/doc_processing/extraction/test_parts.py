@@ -6,7 +6,6 @@ import pytest
 
 from doc_processing.extraction.parts import (
     attach_part_metadata,
-    attach_part_metadata_to_partial_fixture_payload,
     flatten_statement_payloads,
 )
 
@@ -203,7 +202,7 @@ def test_production_flattening_rejects_malformed_statement_payloads(
         )
 
 
-def test_partial_fixture_metadata_helper_is_explicit_and_untyped() -> None:
+def test_production_metadata_attachment_rejects_partial_fixture_payloads() -> None:
     partial_statement = {"statement": "Fixture statement.", "type": "theorem"}
 
     with pytest.raises(ValueError):
@@ -213,16 +212,3 @@ def test_partial_fixture_metadata_helper_is_explicit_and_untyped() -> None:
             part_file="part_001.json",
             part_statement_index=0,
         )
-
-    assert attach_part_metadata_to_partial_fixture_payload(
-        partial_statement,
-        global_index=0,
-        part_file="part_001.json",
-        part_statement_index=0,
-    ) == {
-        "statement": "Fixture statement.",
-        "type": "theorem",
-        "index": 0,
-        "part_file": "part_001.json",
-        "part_statement_index": 0,
-    }
