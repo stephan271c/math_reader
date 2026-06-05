@@ -15,18 +15,19 @@ from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from doc_processing.llm_io.model_paths import sanitize_model_name
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
-    audit_references_for_statement,
+    audit_prepared_comparable_reference_entries,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     ReferenceFuzzyConfig,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
+    ComparableReferenceEntryPayload,
     expand_comparable_entries,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
     LocatorCandidateEdge,
     LocatorSimilarityScore,
-    build_locator_candidate_edges,
+    build_locator_candidate_edge_views,
     consume_exact_matches,
     locator_segments,
     pair_same_locator_wrong_type,
@@ -75,6 +76,7 @@ VALID_REVIEW_LABELS = {
 _WORKER_REPORTS: list["ResolvedReport"] = []
 _WORKER_LABELS: dict[str, "LabelRecord"] = {}
 _WORKER_BASELINE_LOOKUP: dict[tuple[str, int, str, str], dict[str, Any]] = {}
+AcceptedLookup = dict[tuple[str, int, str, str], dict[str, Any]]
 
 SUMMARY_FIELDS = [
     "config_id",
@@ -178,11 +180,11 @@ class SweepProfile:
     @property
     def config_id(self) -> str:
         return (
-            f"ac{_format_number(self.ambig_min_composite)}"
-            f"_ae{_format_number(self.ambig_min_edit)}"
-            f"_hc{_format_number(self.high_min_composite)}"
-            f"_he{_format_number(self.high_min_edit)}"
-            f"_m{_format_number(self.margin_min)}"
+            f"ac{format_sweep_number(self.ambig_min_composite)}"
+            f"_ae{format_sweep_number(self.ambig_min_edit)}"
+            f"_hc{format_sweep_number(self.high_min_composite)}"
+            f"_he{format_sweep_number(self.high_min_edit)}"
+            f"_m{format_sweep_number(self.margin_min)}"
         )
 
     def fuzzy_config(self) -> ReferenceFuzzyConfig:
@@ -242,8 +244,21 @@ class LabeledMetrics:
         }
 
 
-def _format_number(value: float) -> str:
+@dataclass(frozen=True, slots=True)
+class StatementReferenceReviewEvaluation:
+    reference_audit: dict[str, Any]
+    structured_entries: list[ComparableReferenceEntryPayload]
+    programmatic_entries: list[ComparableReferenceEntryPayload]
+    emitted_pairs: dict[tuple[str, str], dict[str, Any]]
+    candidate_edges: list[LocatorCandidateEdge]
+
+
+def format_sweep_number(value: float) -> str:
     return f"{value:g}".replace(".", "p")
+
+
+def _format_number(value: float) -> str:
+    return format_sweep_number(value)
 
 
 def build_case_id(
@@ -368,6 +383,25 @@ def _pair_key(
     return (paper_id, statement_index, structured_identity, programmatic_identity)
 
 
+def _accepted_lookup_entry(
+    *,
+    paper_id: str,
+    statement_index: int,
+    structured_identity: str,
+    programmatic_identity: str,
+    result: Any,
+) -> dict[str, Any]:
+    return {
+        "result": result,
+        "case_id": build_case_id(
+            paper_id,
+            statement_index,
+            structured_identity,
+            programmatic_identity,
+        ),
+    }
+
+
 def _statement_index(statement: dict[str, Any], fallback: int) -> int:
     value = statement.get("index")
     return value if isinstance(value, int) else fallback
@@ -405,13 +439,20 @@ def _entry_fields(prefix: str, entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _reference_entries(
-    statement: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _structured_reference_payloads(statement: dict[str, Any]) -> list[dict[str, Any]]:
     refs = statement.get("references")
-    structured_refs = (
+    return (
         [ref for ref in refs if isinstance(ref, dict)] if isinstance(refs, list) else []
     )
+
+
+def _reference_entries(
+    statement: dict[str, Any],
+) -> tuple[
+    list[ComparableReferenceEntryPayload],
+    list[ComparableReferenceEntryPayload],
+]:
+    structured_refs = _structured_reference_payloads(statement)
     programmatic_refs = extract_programmatic_references(statement)
     structured_entries = expand_comparable_entries(structured_refs, origin="structured")
     programmatic_entries = expand_comparable_entries(
@@ -420,25 +461,44 @@ def _reference_entries(
     return structured_entries, programmatic_entries
 
 
-def _candidate_edges(
-    structured_entries: list[dict[str, Any]],
-    programmatic_entries: list[dict[str, Any]],
+def _evaluate_statement_for_review(
+    statement: dict[str, Any],
     profile: SweepProfile,
-) -> list[LocatorCandidateEdge]:
-    remaining_structured, remaining_programmatic, _ = consume_exact_matches(
+) -> StatementReferenceReviewEvaluation:
+    structured_entries, programmatic_entries = _reference_entries(statement)
+    fuzzy_config = profile.fuzzy_config()
+    remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
         structured_entries,
         programmatic_entries,
     )
-    remaining_structured, remaining_programmatic, _ = pair_same_locator_wrong_type(
-        remaining_structured,
-        remaining_programmatic,
+    remaining_structured, remaining_programmatic, wrong_type = (
+        pair_same_locator_wrong_type(
+            remaining_structured,
+            remaining_programmatic,
+        )
     )
-
-    return build_locator_candidate_edges(
+    audit_edges, review_edges = build_locator_candidate_edge_views(
         remaining_structured,
         remaining_programmatic,
-        profile.fuzzy_config(),
-        score_is_eligible=_is_meaningful_score,
+        fuzzy_config,
+        review_score_is_eligible=_is_meaningful_score,
+    )
+    reference_audit = audit_prepared_comparable_reference_entries(
+        structured_reference_total=len(structured_entries),
+        programmatic_reference_total=len(programmatic_entries),
+        remaining_structured_entries=remaining_structured,
+        remaining_programmatic_entries=remaining_programmatic,
+        exact_match_total=exact_matches,
+        same_locator_wrong_type_mismatches=wrong_type,
+        fuzzy_config=fuzzy_config,
+        candidate_edges=audit_edges,
+    )
+    return StatementReferenceReviewEvaluation(
+        reference_audit=reference_audit,
+        structured_entries=structured_entries,
+        programmatic_entries=programmatic_entries,
+        emitted_pairs=_emitted_pairs_from_audit(reference_audit),
+        candidate_edges=review_edges,
     )
 
 
@@ -685,30 +745,40 @@ def _collect_statement_review_rows(
     statement: dict[str, Any],
     statement_index: int,
     profile: SweepProfile,
-    audit: dict[str, Any],
-    baseline_lookup: dict[tuple[str, int, str, str], dict[str, Any]],
-) -> tuple[list[dict[str, Any]], set[str]]:
-    structured_entries, programmatic_entries = _reference_entries(statement)
-    candidate_edges = _candidate_edges(
-        structured_entries, programmatic_entries, profile
-    )
+    statement_evaluation: StatementReferenceReviewEvaluation,
+    baseline_lookup: AcceptedLookup,
+) -> tuple[list[dict[str, Any]], set[str], AcceptedLookup]:
     edge_by_pair = {
         (
             _entry_identity(edge["structured_entry"]),
             _entry_identity(edge["programmatic_entry"]),
         ): edge
-        for edge in candidate_edges
+        for edge in statement_evaluation.candidate_edges
     }
-    emitted_pairs = _emitted_pairs_from_audit(audit)
 
     rows: list[dict[str, Any]] = []
     accepted_case_ids: set[str] = set()
-    for pair_key, emitted in emitted_pairs.items():
+    accepted_lookup: AcceptedLookup = {}
+    for pair_key, emitted in statement_evaluation.emitted_pairs.items():
         structured_identity, programmatic_identity = pair_key
         case_id = build_case_id(
             report.paper_id, statement_index, structured_identity, programmatic_identity
         )
         accepted_case_ids.add(case_id)
+        accepted_lookup[
+            _pair_key(
+                report.paper_id,
+                statement_index,
+                structured_identity,
+                programmatic_identity,
+            )
+        ] = _accepted_lookup_entry(
+            paper_id=report.paper_id,
+            statement_index=statement_index,
+            structured_identity=structured_identity,
+            programmatic_identity=programmatic_identity,
+            result=emitted.get("result"),
+        )
 
         edge = edge_by_pair.get(pair_key)
         if edge is None:
@@ -754,7 +824,7 @@ def _collect_statement_review_rows(
             )
 
     for pair_key, edge in edge_by_pair.items():
-        if pair_key in emitted_pairs:
+        if pair_key in statement_evaluation.emitted_pairs:
             continue
         structured_identity, programmatic_identity = pair_key
         baseline_entry = baseline_lookup.get(
@@ -792,72 +862,65 @@ def _collect_statement_review_rows(
             statement=statement,
             statement_index=statement_index,
             profile=profile,
-            audit=audit,
-            structured_entries=structured_entries,
-            programmatic_entries=programmatic_entries,
+            audit=statement_evaluation.reference_audit,
+            structured_entries=statement_evaluation.structured_entries,
+            programmatic_entries=statement_evaluation.programmatic_entries,
         )
     )
 
-    return rows, accepted_case_ids
+    return rows, accepted_case_ids, accepted_lookup
 
 
 def _evaluate_report(
     report: ResolvedReport,
     profile: SweepProfile,
-    baseline_lookup: dict[tuple[str, int, str, str], dict[str, Any]],
-) -> tuple[Counter[str], list[dict[str, Any]], set[str], int]:
+    baseline_lookup: AcceptedLookup,
+) -> tuple[Counter[str], list[dict[str, Any]], set[str], AcceptedLookup, int]:
     totals: Counter[str] = Counter()
     review_rows: list[dict[str, Any]] = []
     accepted_case_ids: set[str] = set()
+    accepted_lookup: AcceptedLookup = {}
 
     for fallback, statement in enumerate(report.statements):
-        refs = statement.get("references")
-        structured_refs = (
-            [ref for ref in refs if isinstance(ref, dict)]
-            if isinstance(refs, list)
-            else []
-        )
-        _, audit = audit_references_for_statement(
-            statement, structured_refs, profile.fuzzy_config()
-        )
+        statement_evaluation = _evaluate_statement_for_review(statement, profile)
+        audit = statement_evaluation.reference_audit
         for key in SUMMARY_KEYS:
             totals[key] += int(audit.get(key, 0) or 0)
         statement_index = _statement_index(statement, fallback)
-        rows, statement_cases = _collect_statement_review_rows(
+        rows, statement_cases, statement_lookup = _collect_statement_review_rows(
             report=report,
             statement=statement,
             statement_index=statement_index,
             profile=profile,
-            audit=audit,
+            statement_evaluation=statement_evaluation,
             baseline_lookup=baseline_lookup,
         )
         review_rows.extend(rows)
         accepted_case_ids.update(statement_cases)
+        accepted_lookup.update(statement_lookup)
 
-    return totals, review_rows, accepted_case_ids, len(report.statements)
+    return (
+        totals,
+        review_rows,
+        accepted_case_ids,
+        accepted_lookup,
+        len(report.statements),
+    )
 
 
 def build_accepted_lookup(
     reports: list[ResolvedReport],
     profile: SweepProfile,
-) -> dict[tuple[str, int, str, str], dict[str, Any]]:
+) -> AcceptedLookup:
     lookup: dict[tuple[str, int, str, str], dict[str, Any]] = {}
     for report in reports:
         for fallback, statement in enumerate(report.statements):
-            refs = statement.get("references")
-            structured_refs = (
-                [ref for ref in refs if isinstance(ref, dict)]
-                if isinstance(refs, list)
-                else []
-            )
-            _, audit = audit_references_for_statement(
-                statement, structured_refs, profile.fuzzy_config()
-            )
+            statement_evaluation = _evaluate_statement_for_review(statement, profile)
             statement_index = _statement_index(statement, fallback)
             for (
                 structured_identity,
                 programmatic_identity,
-            ), emitted in _emitted_pairs_from_audit(audit).items():
+            ), emitted in statement_evaluation.emitted_pairs.items():
                 lookup[
                     _pair_key(
                         report.paper_id,
@@ -865,15 +928,13 @@ def build_accepted_lookup(
                         structured_identity,
                         programmatic_identity,
                     )
-                ] = {
-                    "result": emitted.get("result"),
-                    "case_id": build_case_id(
-                        report.paper_id,
-                        statement_index,
-                        structured_identity,
-                        programmatic_identity,
-                    ),
-                }
+                ] = _accepted_lookup_entry(
+                    paper_id=report.paper_id,
+                    statement_index=statement_index,
+                    structured_identity=structured_identity,
+                    programmatic_identity=programmatic_identity,
+                    result=emitted.get("result"),
+                )
     return lookup
 
 
@@ -948,25 +1009,47 @@ def evaluate_profile(
     profile: SweepProfile,
     labels: dict[str, LabelRecord],
     *,
-    baseline_lookup: dict[tuple[str, int, str, str], dict[str, Any]] | None = None,
+    baseline_lookup: AcceptedLookup | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
+    result = evaluate_profile_with_accepted_lookup(
+        reports,
+        profile,
+        labels,
+        baseline_lookup=baseline_lookup,
+    )
+    return result[0], result[1], result[2]
+
+
+def evaluate_profile_with_accepted_lookup(
+    reports: list[ResolvedReport],
+    profile: SweepProfile,
+    labels: dict[str, LabelRecord],
+    *,
+    baseline_lookup: AcceptedLookup | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], set[str], AcceptedLookup]:
     baseline_lookup = baseline_lookup or {}
     totals: Counter[str] = Counter()
     review_rows: list[dict[str, Any]] = []
     accepted_case_ids: set[str] = set()
+    accepted_lookup: AcceptedLookup = {}
     statements_total = 0
 
     for report in reports:
-        report_totals, report_rows, report_cases, report_statement_count = (
-            _evaluate_report(
-                report,
-                profile,
-                baseline_lookup,
-            )
+        (
+            report_totals,
+            report_rows,
+            report_cases,
+            report_lookup,
+            report_statement_count,
+        ) = _evaluate_report(
+            report,
+            profile,
+            baseline_lookup,
         )
         totals.update(report_totals)
         review_rows.extend(report_rows)
         accepted_case_ids.update(report_cases)
+        accepted_lookup.update(report_lookup)
         statements_total += report_statement_count
 
     comparable_total = sum(
@@ -985,13 +1068,13 @@ def evaluate_profile(
         **labeled_metrics.to_summary_fields(),
         "is_recommended": False,
     }
-    return row, review_rows, accepted_case_ids
+    return row, review_rows, accepted_case_ids, accepted_lookup
 
 
 def _init_profile_worker(
     reports: list[ResolvedReport],
     labels: dict[str, LabelRecord],
-    baseline_lookup: dict[tuple[str, int, str, str], dict[str, Any]],
+    baseline_lookup: AcceptedLookup,
 ) -> None:
     global _WORKER_REPORTS, _WORKER_LABELS, _WORKER_BASELINE_LOOKUP
     _WORKER_REPORTS = reports
@@ -1159,8 +1242,12 @@ def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) ->
             )
 
 
-def _parse_float_values(raw: str) -> list[float]:
+def parse_float_values(raw: str) -> list[float]:
     return [float(item.strip()) for item in raw.split(",") if item.strip()]
+
+
+def _parse_float_values(raw: str) -> list[float]:
+    return parse_float_values(raw)
 
 
 def _utc_run_id() -> str:
@@ -1224,15 +1311,16 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
         reports = reports[: args.limit_reports]
 
     baseline = baseline_profile()
-    baseline_row, baseline_review_rows, _ = evaluate_profile(reports, baseline, labels)
-    baseline_lookup = build_accepted_lookup(reports, baseline)
+    baseline_row, baseline_review_rows, _, baseline_lookup = (
+        evaluate_profile_with_accepted_lookup(reports, baseline, labels)
+    )
 
     profiles = iter_sweep_profiles(
-        _parse_float_values(args.ambig_min_composite_values),
-        _parse_float_values(args.ambig_min_edit_values),
-        _parse_float_values(args.high_min_composite_values),
-        _parse_float_values(args.high_min_edit_values),
-        _parse_float_values(args.margin_min_values),
+        parse_float_values(args.ambig_min_composite_values),
+        parse_float_values(args.ambig_min_edit_values),
+        parse_float_values(args.high_min_composite_values),
+        parse_float_values(args.high_min_edit_values),
+        parse_float_values(args.margin_min_values),
         max_profiles=args.max_profiles,
     )
 

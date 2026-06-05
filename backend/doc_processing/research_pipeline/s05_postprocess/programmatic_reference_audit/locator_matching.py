@@ -19,6 +19,7 @@ from .comparable_entries import (
 __all__ = [
     "LocatorCandidateEdge",
     "LocatorSimilarityScore",
+    "build_locator_candidate_edge_views",
     "build_locator_candidate_edges",
     "compatible_partition_key",
     "consume_exact_matches",
@@ -304,6 +305,48 @@ def build_locator_candidate_edges(
     return _annotate_edge_confidence(edge_drafts, fuzzy_config)
 
 
+def build_locator_candidate_edge_views(
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+    *,
+    review_score_is_eligible: LocatorScorePredicate,
+) -> tuple[list[LocatorCandidateEdge], list[LocatorCandidateEdge]]:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
+
+    def score_is_eligible(score: LocatorSimilarityScore) -> bool:
+        return _score_meets_ambiguity_threshold(
+            score, fuzzy_config
+        ) or review_score_is_eligible(score)
+
+    edge_drafts: list[_LocatorCandidateEdgeDraft] = []
+    for structured_index, structured_entry in enumerate(structured_entries):
+        for programmatic_index, programmatic_entry in enumerate(programmatic_entries):
+            edge = _build_locator_edge(
+                structured_index,
+                programmatic_index,
+                structured_entry,
+                programmatic_entry,
+                fuzzy_config,
+                score_is_eligible,
+            )
+            if edge is not None:
+                edge_drafts.append(edge)
+
+    audit_drafts = [
+        edge
+        for edge in edge_drafts
+        if _score_meets_ambiguity_threshold(edge["score"], fuzzy_config)
+    ]
+    review_drafts = [
+        edge for edge in edge_drafts if review_score_is_eligible(edge["score"])
+    ]
+    return (
+        _annotate_edge_confidence(audit_drafts, fuzzy_config),
+        _annotate_edge_confidence(review_drafts, fuzzy_config),
+    )
+
+
 def _annotate_edge_confidence(
     edges: list[_LocatorCandidateEdgeDraft],
     fuzzy_config: ReferenceFuzzyConfig,
@@ -435,6 +478,8 @@ def _ordered_fuzzy_partition_match(
     structured_entries: list[ComparableReferenceEntryPayload],
     programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
+    *,
+    candidate_edges: list[LocatorCandidateEdge] | None = None,
 ) -> tuple[
     list[ComparableReferenceEntryPayload],
     list[ComparableReferenceEntryPayload],
@@ -442,10 +487,14 @@ def _ordered_fuzzy_partition_match(
     list[ReferenceMismatchRecordPayload],
 ]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    edges = build_locator_candidate_edges(
-        structured_entries,
-        programmatic_entries,
-        fuzzy_config,
+    edges = (
+        candidate_edges
+        if candidate_edges is not None
+        else build_locator_candidate_edges(
+            structured_entries,
+            programmatic_entries,
+            fuzzy_config,
+        )
     )
 
     if not edges:
@@ -626,6 +675,8 @@ def ordered_fuzzy_match(
     structured_entries: list[ComparableReferenceEntryPayload],
     programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
+    *,
+    candidate_edges: list[LocatorCandidateEdge] | None = None,
 ) -> tuple[
     list[ComparableReferenceEntryPayload],
     list[ComparableReferenceEntryPayload],
@@ -636,25 +687,31 @@ def ordered_fuzzy_match(
     partitioned_structured: dict[
         tuple[Any, ...], list[ComparableReferenceEntryPayload]
     ] = defaultdict(list)
+    partitioned_structured_indices: dict[tuple[Any, ...], list[int]] = defaultdict(list)
     partitioned_programmatic: dict[
         tuple[Any, ...], list[ComparableReferenceEntryPayload]
     ] = defaultdict(list)
+    partitioned_programmatic_indices: dict[tuple[Any, ...], list[int]] = defaultdict(
+        list
+    )
     remaining_structured: list[ComparableReferenceEntryPayload] = []
     remaining_programmatic: list[ComparableReferenceEntryPayload] = []
 
-    for entry in structured_entries:
+    for index, entry in enumerate(structured_entries):
         partition_key = compatible_partition_key(entry)
         if partition_key is None:
             remaining_structured.append(entry)
             continue
         partitioned_structured[partition_key].append(entry)
+        partitioned_structured_indices[partition_key].append(index)
 
-    for entry in programmatic_entries:
+    for index, entry in enumerate(programmatic_entries):
         partition_key = compatible_partition_key(entry)
         if partition_key is None:
             remaining_programmatic.append(entry)
             continue
         partitioned_programmatic[partition_key].append(entry)
+        partitioned_programmatic_indices[partition_key].append(index)
 
     mismatches: list[ReferenceMismatchRecordPayload] = []
     ambiguity_records: list[ReferenceMismatchRecordPayload] = []
@@ -671,13 +728,54 @@ def ordered_fuzzy_match(
             remaining_structured.extend(partition_structured)
             continue
 
+        partition_candidate_edges: list[LocatorCandidateEdge] | None = None
+        if candidate_edges is not None:
+            structured_index_map = {
+                global_index: local_index
+                for local_index, global_index in enumerate(
+                    partitioned_structured_indices.get(partition_key, [])
+                )
+            }
+            programmatic_index_map = {
+                global_index: local_index
+                for local_index, global_index in enumerate(
+                    partitioned_programmatic_indices.get(partition_key, [])
+                )
+            }
+            partition_candidate_edges = []
+            for edge in candidate_edges:
+                structured_local_index = structured_index_map.get(
+                    edge["structured_index"]
+                )
+                programmatic_local_index = programmatic_index_map.get(
+                    edge["programmatic_index"]
+                )
+                if structured_local_index is None or programmatic_local_index is None:
+                    continue
+                partition_candidate_edges.append(
+                    {
+                        **edge,
+                        "structured_index": structured_local_index,
+                        "programmatic_index": programmatic_local_index,
+                        "structured_entry": partition_structured[
+                            structured_local_index
+                        ],
+                        "programmatic_entry": partition_programmatic[
+                            programmatic_local_index
+                        ],
+                    }
+                )
+
         (
             leftover_structured,
             leftover_programmatic,
             partition_mismatches,
             partition_ambiguities,
         ) = _ordered_fuzzy_partition_match(
-            partition_structured, partition_programmatic, fuzzy_config
+            partition_structured,
+            partition_programmatic,
+            fuzzy_config,
+            candidate_edges=partition_candidate_edges,
         )
         remaining_structured.extend(leftover_structured)
         remaining_programmatic.extend(leftover_programmatic)

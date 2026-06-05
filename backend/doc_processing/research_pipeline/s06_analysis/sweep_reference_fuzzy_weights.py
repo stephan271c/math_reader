@@ -19,12 +19,12 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
 from .sweep_reference_fuzzy_params import (
     LabelRecord,
     ResolvedReport,
-    _format_number,
-    _parse_float_values,
     build_accepted_lookup,
     evaluate_profile,
+    format_sweep_number,
     load_label_records,
     load_resolved_reports,
+    parse_float_values,
 )
 
 TRAIN_BUCKETS = ("1-100", "101-200", "201-300")
@@ -228,19 +228,19 @@ class WeightedReferenceProfile:
     @property
     def threshold_id(self) -> str:
         return (
-            f"ac{_format_number(self.ambig_min_composite)}"
-            f"_ae{_format_number(self.ambig_min_edit)}"
-            f"_hc{_format_number(self.high_min_composite)}"
-            f"_he{_format_number(self.high_min_edit)}"
-            f"_m{_format_number(self.margin_min)}"
+            f"ac{format_sweep_number(self.ambig_min_composite)}"
+            f"_ae{format_sweep_number(self.ambig_min_edit)}"
+            f"_hc{format_sweep_number(self.high_min_composite)}"
+            f"_he{format_sweep_number(self.high_min_edit)}"
+            f"_m{format_sweep_number(self.margin_min)}"
         )
 
     @property
     def config_id(self) -> str:
         return (
-            f"we{_format_number(self.weights.edit)}"
-            f"_wp{_format_number(self.weights.partial)}"
-            f"_wx{_format_number(self.weights.prefix)}"
+            f"we{format_sweep_number(self.weights.edit)}"
+            f"_wp{format_sweep_number(self.weights.partial)}"
+            f"_wx{format_sweep_number(self.weights.prefix)}"
             f"_{self.threshold_id}"
         )
 
@@ -400,9 +400,9 @@ def _load_reports_for_buckets(
 
 def _weight_profile_name(weights: ReferenceFuzzyWeights) -> str:
     return (
-        f"we{_format_number(weights.edit)}"
-        f"_wp{_format_number(weights.partial)}"
-        f"_wx{_format_number(weights.prefix)}"
+        f"we{format_sweep_number(weights.edit)}"
+        f"_wp{format_sweep_number(weights.partial)}"
+        f"_wx{format_sweep_number(weights.prefix)}"
     )
 
 
@@ -1437,11 +1437,11 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     grid = {
-        "ambig_min_composite": _parse_float_values(args.ambig_min_composite_values),
-        "ambig_min_edit": _parse_float_values(args.ambig_min_edit_values),
-        "high_min_composite": _parse_float_values(args.high_min_composite_values),
-        "high_min_edit": _parse_float_values(args.high_min_edit_values),
-        "margin_min": _parse_float_values(args.margin_min_values),
+        "ambig_min_composite": parse_float_values(args.ambig_min_composite_values),
+        "ambig_min_edit": parse_float_values(args.ambig_min_edit_values),
+        "high_min_composite": parse_float_values(args.high_min_composite_values),
+        "high_min_edit": parse_float_values(args.high_min_edit_values),
+        "margin_min": parse_float_values(args.margin_min_values),
     }
     if args.weight_mode == "named":
         weights = [weights for _, weights in NAMED_WEIGHT_PROFILES]

@@ -7,6 +7,7 @@ from .audit_config import (
     ReferenceFuzzyConfig,
 )
 from .comparable_entries import (
+    ComparableReferenceEntryPayload,
     ProgrammaticReferencePayload,
     ReferenceMismatchRecordPayload,
     build_mismatch_record,
@@ -14,6 +15,7 @@ from .comparable_entries import (
     to_structured_comparable_entries,
 )
 from .locator_matching import (
+    LocatorCandidateEdge,
     consume_exact_matches,
     ordered_fuzzy_match,
     pair_same_locator_wrong_type,
@@ -40,16 +42,12 @@ class ReferenceAuditAttachmentPayload(TypedDict):
     reference_audit: ReferenceAuditPayload
 
 
-def audit_references_for_statement(
-    statement: dict[str, Any],
-    structured_refs: list[Mapping[str, Any]],
+def audit_comparable_reference_entries(
+    structured_entries: list[ComparableReferenceEntryPayload],
+    programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> tuple[list[ProgrammaticReferencePayload], ReferenceAuditPayload]:
+) -> ReferenceAuditPayload:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    programmatic_refs = extract_programmatic_references(statement)
-    structured_entries = to_structured_comparable_entries(structured_refs)
-    programmatic_entries = to_programmatic_comparable_entries(programmatic_refs)
-
     remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
         structured_entries,
         programmatic_entries,
@@ -60,15 +58,39 @@ def audit_references_for_statement(
             remaining_programmatic,
         )
     )
+    return audit_prepared_comparable_reference_entries(
+        structured_reference_total=len(structured_entries),
+        programmatic_reference_total=len(programmatic_entries),
+        remaining_structured_entries=remaining_structured,
+        remaining_programmatic_entries=remaining_programmatic,
+        exact_match_total=exact_matches,
+        same_locator_wrong_type_mismatches=wrong_type,
+        fuzzy_config=fuzzy_config,
+    )
+
+
+def audit_prepared_comparable_reference_entries(
+    *,
+    structured_reference_total: int,
+    programmatic_reference_total: int,
+    remaining_structured_entries: list[ComparableReferenceEntryPayload],
+    remaining_programmatic_entries: list[ComparableReferenceEntryPayload],
+    exact_match_total: int,
+    same_locator_wrong_type_mismatches: list[ReferenceMismatchRecordPayload],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+    candidate_edges: list[LocatorCandidateEdge] | None = None,
+) -> ReferenceAuditPayload:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     remaining_structured, remaining_programmatic, wrong_locator, ambiguities = (
         ordered_fuzzy_match(
-            remaining_structured,
-            remaining_programmatic,
+            remaining_structured_entries,
+            remaining_programmatic_entries,
             fuzzy_config,
+            candidate_edges=candidate_edges,
         )
     )
 
-    mismatches = wrong_type + wrong_locator + ambiguities
+    mismatches = list(same_locator_wrong_type_mismatches) + wrong_locator + ambiguities
     mismatches.extend(
         build_mismatch_record(
             issue_type="structured_only",
@@ -86,17 +108,33 @@ def audit_references_for_statement(
         for entry in remaining_programmatic
     )
 
-    audit: ReferenceAuditPayload = {
-        "structured_comparable_reference_total": len(structured_entries),
-        "programmatic_reference_total": len(programmatic_entries),
-        "exact_match_total": exact_matches,
+    return {
+        "structured_comparable_reference_total": structured_reference_total,
+        "programmatic_reference_total": programmatic_reference_total,
+        "exact_match_total": exact_match_total,
         "same_type_wrong_locator_total": len(wrong_locator),
-        "same_locator_wrong_type_total": len(wrong_type),
+        "same_locator_wrong_type_total": len(same_locator_wrong_type_mismatches),
         "ambiguous_total": len(ambiguities),
         "structured_only_total": len(remaining_structured),
         "programmatic_only_total": len(remaining_programmatic),
         "mismatches": mismatches,
     }
+
+
+def audit_references_for_statement(
+    statement: dict[str, Any],
+    structured_refs: list[Mapping[str, Any]],
+    fuzzy_config: ReferenceFuzzyConfig | None = None,
+) -> tuple[list[ProgrammaticReferencePayload], ReferenceAuditPayload]:
+    fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
+    programmatic_refs = extract_programmatic_references(statement)
+    structured_entries = to_structured_comparable_entries(structured_refs)
+    programmatic_entries = to_programmatic_comparable_entries(programmatic_refs)
+    audit = audit_comparable_reference_entries(
+        structured_entries,
+        programmatic_entries,
+        fuzzy_config,
+    )
     return programmatic_refs, audit
 
 
@@ -164,6 +202,8 @@ __all__ = [
     "ReferenceAuditAttachmentPayload",
     "ReferenceAuditPayload",
     "attach_reference_audits_to_statements",
+    "audit_comparable_reference_entries",
+    "audit_prepared_comparable_reference_entries",
     "audit_references_for_statement",
     "build_reference_audit_attachment",
     "fold_reference_audit_totals",
