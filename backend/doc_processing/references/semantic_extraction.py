@@ -25,6 +25,7 @@ from doc_processing.latex_utils.references.semantics import (
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 from doc_processing.references.comparable_entries import (
+    PROGRAMMATIC_REFERENCE_KINDS,
     ProgrammaticReferencePayload,
     ReferenceIdentityPayload,
     annotate_programmatic_reference_identity,
@@ -56,7 +57,6 @@ LEADING_SEMANTIC_CONTEXT_RE = re.compile(
 PROGRAMMATIC_REFERENCE_POLICY = ReferencePolicy(
     profile="gold", textual_absolute_mode="guarded"
 )
-PROGRAMMATIC_REFERENCE_KINDS = {"absolute", "relative", "semantic"}
 
 
 def _as_programmatic_reference_payload(

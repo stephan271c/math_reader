@@ -8,7 +8,8 @@ from doc_processing.references.comparable_entries import (
     ProgrammaticReferencePayload,
     ReferenceMismatchRecordPayload,
     build_mismatch_record,
-    to_comparable_entries,
+    to_programmatic_comparable_entries,
+    to_structured_comparable_entries,
 )
 from doc_processing.references.locator_matching import (
     consume_exact_matches,
@@ -44,10 +45,8 @@ def audit_references_for_statement(
 ) -> tuple[list[ProgrammaticReferencePayload], ReferenceAuditPayload]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     programmatic_refs = extract_programmatic_references(statement)
-    structured_entries = to_comparable_entries(structured_refs, origin="structured")
-    programmatic_entries = to_comparable_entries(
-        programmatic_refs, origin="programmatic"
-    )
+    structured_entries = to_structured_comparable_entries(structured_refs)
+    programmatic_entries = to_programmatic_comparable_entries(programmatic_refs)
 
     remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
         structured_entries,

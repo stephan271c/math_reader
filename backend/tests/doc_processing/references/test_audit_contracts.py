@@ -7,10 +7,12 @@ import pytest
 
 from doc_processing.references.audit import audit_references_for_statement
 from doc_processing.references.comparable_entries import (
+    ProgrammaticReferencePayload,
     build_mismatch_record,
-    to_comparable_entries,
+    to_identity_comparable_entries,
     to_programmatic_comparable_entries,
     to_programmatic_reference_identities,
+    to_structured_comparable_entries,
     validate_programmatic_reference_payload,
 )
 from doc_processing.references.semantic_extraction import (
@@ -37,7 +39,7 @@ def test_public_comparable_helpers_emit_legacy_shapes() -> None:
         }
     ]
 
-    entries = to_comparable_entries([ref], origin="structured")
+    entries = to_structured_comparable_entries([ref])
     assert entries == [
         {
             "origin": "structured",
@@ -175,6 +177,90 @@ def test_reference_audit_for_statement_returns_contract_shape() -> None:
         assert isinstance(programmatic_entries[0][key], str)
 
 
+def test_reference_audit_uses_explicit_comparable_entry_semantics() -> None:
+    statement: dict[str, Any] = {
+        "type": "Theorem",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "equations": [],
+        "statement": "Theorem 1. By Lemma 2.1, the claim follows.",
+        "proof": None,
+        "references": [
+            {
+                "raw": "Lemma 2.1",
+                "kind": "absolute",
+                "citation": None,
+                "target": "2.1",
+            }
+        ],
+    }
+    structured_refs = statement["references"]
+
+    programmatic_refs, audit = audit_references_for_statement(
+        statement,
+        structured_refs,
+    )
+
+    assert programmatic_refs == [
+        {
+            "raw": "Lemma 2.1",
+            "kind": "absolute",
+            "citation": None,
+            "target": "2.1",
+            "source_field": "statement",
+            "_confidence_tier": "high",
+            "_parsed_label": "2.1",
+            "_parsed_type": "lemma",
+            "_textual_absolute": True,
+            "parsed_statement_type": "lemma",
+            "parsed_statement_number": "2.1",
+            "comparison_identities": [
+                {
+                    "category": "statement",
+                    "signature": "statement:lemma|2.1",
+                    "statement_type": "lemma",
+                    "locator": "2.1",
+                }
+            ],
+        }
+    ]
+    assert to_structured_comparable_entries(structured_refs) == [
+        {
+            "origin": "structured",
+            "raw": "Lemma 2.1",
+            "category": "statement",
+            "signature": "statement:lemma|2.1",
+            "normalized_identity": "lemma|2.1",
+            "statement_type": "lemma",
+            "locator": "2.1",
+        }
+    ]
+    assert to_programmatic_comparable_entries(programmatic_refs) == [
+        {
+            "origin": "programmatic",
+            "raw": "Lemma 2.1",
+            "category": "statement",
+            "signature": "statement:lemma|2.1",
+            "normalized_identity": "lemma|2.1",
+            "statement_type": "lemma",
+            "locator": "2.1",
+            "source_field": "statement",
+        }
+    ]
+    assert audit == {
+        "structured_comparable_reference_total": 1,
+        "programmatic_reference_total": 1,
+        "exact_match_total": 1,
+        "same_type_wrong_locator_total": 0,
+        "same_locator_wrong_type_total": 0,
+        "ambiguous_total": 0,
+        "structured_only_total": 0,
+        "programmatic_only_total": 0,
+        "mismatches": [],
+    }
+
+
 def test_reference_audit_preserves_programmatic_citation_metadata_shape() -> None:
     statement: dict[str, Any] = {
         "type": "Theorem",
@@ -218,9 +304,35 @@ def test_reference_audit_preserves_programmatic_citation_metadata_shape() -> Non
     ]
 
 
+def test_programmatic_comparable_entries_derive_missing_identities() -> None:
+    programmatic_refs: list[ProgrammaticReferencePayload] = [
+        {
+            "raw": "Lemma 2.1",
+            "kind": "absolute",
+            "citation": None,
+            "target": "2.1",
+            "source_field": "statement",
+        }
+    ]
+
+    assert to_programmatic_comparable_entries(programmatic_refs) == [
+        {
+            "origin": "programmatic",
+            "raw": "Lemma 2.1",
+            "category": "statement",
+            "signature": "statement:lemma|2.1",
+            "normalized_identity": "lemma|2.1",
+            "statement_type": "lemma",
+            "locator": "2.1",
+            "source_field": "statement",
+        }
+    ]
+    assert "comparison_identities" not in programmatic_refs[0]
+
+
 def test_malformed_comparison_identity_fails_at_comparable_boundary() -> None:
     with pytest.raises(ValueError, match="signature"):
-        to_comparable_entries(
+        to_programmatic_comparable_entries(
             [
                 {
                     "raw": "Lemma 2.1",
@@ -235,8 +347,166 @@ def test_malformed_comparison_identity_fails_at_comparable_boundary() -> None:
                         }
                     ],
                 }
+            ]
+        )
+
+
+def test_unknown_identity_category_fails_at_comparable_boundary() -> None:
+    with pytest.raises(ValueError, match="category"):
+        to_programmatic_comparable_entries(
+            [
+                {
+                    "raw": "Bogus",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                    "source_field": "statement",
+                    "comparison_identities": [
+                        {"category": "bogus", "signature": "bogus:x"},
+                    ],
+                }
+            ]
+        )
+
+
+def test_identity_category_signature_mismatch_fails_at_comparable_boundary() -> None:
+    with pytest.raises(ValueError, match="signature"):
+        to_programmatic_comparable_entries(
+            [
+                {
+                    "raw": "Lemma 2.1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "2.1",
+                    "source_field": "statement",
+                    "comparison_identities": [
+                        {
+                            "category": "statement",
+                            "signature": "equation:eq1",
+                            "statement_type": "lemma",
+                            "locator": "2.1",
+                        },
+                    ],
+                }
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    ("identity", "message"),
+    [
+        (
+            {
+                "category": "statement",
+                "signature": "statement:lemma|2.1",
+                "locator": "2.1",
+            },
+            "statement_type",
+        ),
+        (
+            {
+                "category": "statement",
+                "signature": "statement:lemma|2.1",
+                "statement_type": "   ",
+                "locator": "2.1",
+            },
+            "statement_type",
+        ),
+        (
+            {
+                "category": "equation",
+                "signature": "equation:eq1",
+            },
+            "locator",
+        ),
+        (
+            {
+                "category": "equation",
+                "signature": "equation:eq1",
+                "locator": "eq1",
+                "statement_type": "lemma",
+            },
+            "statement_type",
+        ),
+        (
+            {
+                "category": "semantic_locator",
+                "signature": "semantic_locator:theorem|2.1|AB16",
+                "statement_type": "theorem",
+                "locator": "2.1",
+            },
+            "citation_items",
+        ),
+        (
+            {
+                "category": "semantic_locator",
+                "signature": "semantic_locator:theorem|2.1|AB16",
+                "statement_type": "theorem",
+                "locator": "2.1",
+                "citation_items": [],
+            },
+            "citation_items",
+        ),
+        (
+            {
+                "category": "semantic_locator",
+                "signature": "semantic_locator:theorem|2.1|AB16",
+                "statement_type": "theorem",
+                "locator": "2.1",
+                "citation_items": ["AB16", "   "],
+            },
+            "citation_items",
+        ),
+    ],
+)
+def test_identity_category_required_fields_are_enforced(
+    identity: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        to_programmatic_comparable_entries(
+            [
+                {
+                    "raw": "Reference",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                    "source_field": "statement",
+                    "comparison_identities": [identity],
+                }
+            ]
+        )
+
+
+def test_identity_comparable_entries_validate_exported_carrier_payloads() -> None:
+    with pytest.raises(ValueError, match="category"):
+        to_identity_comparable_entries(
+            [
+                {
+                    "raw": "Bogus",
+                    "source_field": "statement",
+                    "comparison_identities": [
+                        {"category": "bogus", "signature": "bogus:x"},
+                    ],
+                }
             ],
             origin="programmatic",
+        )
+
+
+def test_none_comparison_identities_fail_at_comparable_boundary() -> None:
+    with pytest.raises(ValueError, match="comparison_identities must be a list"):
+        to_programmatic_comparable_entries(
+            [
+                {
+                    "raw": "Lemma 2.1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "2.1",
+                    "source_field": "statement",
+                    "comparison_identities": None,
+                }
+            ]
         )
 
 
@@ -306,6 +576,53 @@ def test_programmatic_reference_payload_validator_projects_clean_typed_payload()
     }
 
 
+def test_programmatic_reference_payload_validator_accepts_relative_kind() -> None:
+    assert validate_programmatic_reference_payload(
+        {
+            "raw": "above",
+            "kind": "relative",
+            "citation": None,
+            "target": None,
+            "source_field": "proof",
+        },
+        context="programmatic reference 0",
+    ) == {
+        "raw": "above",
+        "kind": "relative",
+        "citation": None,
+        "target": None,
+        "source_field": "proof",
+    }
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "message"),
+    [
+        ("kind", "citation", "kind"),
+        ("source_field", "title", "source_field"),
+    ],
+)
+def test_programmatic_reference_payload_kind_and_source_field_are_narrow(
+    field_name: str,
+    value: object,
+    message: str,
+) -> None:
+    ref: dict[str, Any] = {
+        "raw": "Lemma 2.1",
+        "kind": "absolute",
+        "citation": None,
+        "target": "2.1",
+        "source_field": "statement",
+        field_name: value,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        validate_programmatic_reference_payload(
+            ref,
+            context="programmatic reference 0",
+        )
+
+
 @pytest.mark.parametrize(
     ("field_name", "value", "message"),
     [
@@ -314,13 +631,18 @@ def test_programmatic_reference_payload_validator_projects_clean_typed_payload()
         ("_ref_label", 2, "_ref_label"),
         ("_textual_absolute", "yes", "_textual_absolute"),
         ("_citation_item", 2, "_citation_item"),
+        ("_citation_item", "   ", "_citation_item"),
         ("_citation_items", ["AB16", 2], "_citation_items"),
+        ("_citation_items", ["AB16", "   "], "_citation_items"),
         ("citation_items", [1], "citation_items"),
+        ("citation_items", ["AB16", ""], "citation_items"),
         ("citation_locator", 2, "citation_locator"),
         ("citation_statement_name", 2, "citation_statement_name"),
         ("citation_reference", "true", "citation_reference"),
         ("_equation_labels", ["E1", 2], "_equation_labels"),
+        ("_equation_labels", ["eq:main", "   "], "_equation_labels"),
         ("equation_labels", ["E1", 2], "equation_labels"),
+        ("equation_labels", [""], "equation_labels"),
         ("equation_reference", "false", "equation_reference"),
     ],
 )

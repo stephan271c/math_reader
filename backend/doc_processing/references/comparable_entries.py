@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from typing import Any, Literal, Required, TypedDict, cast
 
 from doc_processing.references.identity import (
+    ReferenceIdentity,
+    ReferenceIdentityCategory,
     comparable_reference_identities,
     parsed_statement_identity,
     reference_identity_to_dict,
@@ -11,10 +13,27 @@ from doc_processing.references.identity import (
 
 
 ReferenceOrigin = Literal["structured", "programmatic"]
+ProgrammaticReferenceKind = Literal["absolute", "relative", "semantic"]
+ProgrammaticReferenceSourceField = Literal["statement", "proof"]
+
+REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
+    "statement",
+    "equation",
+    "semantic_locator",
+}
+PROGRAMMATIC_REFERENCE_KINDS: set[ProgrammaticReferenceKind] = {
+    "absolute",
+    "relative",
+    "semantic",
+}
+PROGRAMMATIC_REFERENCE_SOURCE_FIELDS: set[ProgrammaticReferenceSourceField] = {
+    "statement",
+    "proof",
+}
 
 
 class ReferenceIdentityPayload(TypedDict, total=False):
-    category: Required[str]
+    category: Required[ReferenceIdentityCategory]
     signature: Required[str]
     statement_type: str
     locator: str
@@ -23,10 +42,10 @@ class ReferenceIdentityPayload(TypedDict, total=False):
 
 class ProgrammaticReferencePayload(TypedDict, total=False):
     raw: Required[str]
-    kind: Required[str]
+    kind: Required[ProgrammaticReferenceKind]
     citation: Required[str | None]
     target: Required[str | None]
-    source_field: Required[str]
+    source_field: Required[ProgrammaticReferenceSourceField]
     _citation_item: str
     _citation_items: list[str]
     _confidence_tier: str
@@ -94,9 +113,80 @@ def to_programmatic_reference_identities(
     ref: Mapping[str, Any],
 ) -> list[ReferenceIdentityPayload]:
     return [
-        reference_identity_to_dict(identity)
+        cast(ReferenceIdentityPayload, reference_identity_to_dict(identity))
         for identity in comparable_reference_identities(dict(ref))
     ]
+
+
+def _required_non_empty_string(
+    payload: Mapping[str, Any],
+    key: str,
+    *,
+    context: str,
+) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{context} {key} must be a non-empty string")
+    return value.strip()
+
+
+def _absent(payload: Mapping[str, Any], key: str, *, context: str) -> None:
+    if key in payload:
+        raise ValueError(f"{context} {key} must be absent")
+
+
+def _required_non_empty_string_list(
+    payload: Mapping[str, Any],
+    key: str,
+    *,
+    context: str,
+) -> list[str]:
+    value = payload.get(key)
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{context} {key} must be a non-empty string list")
+
+    items: list[str] = []
+    for item_index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                f"{context} {key}[{item_index}] must be a non-empty string"
+            )
+        items.append(item.strip())
+    return items
+
+
+def _signature_with_prefix(
+    identity: Mapping[str, Any],
+    *,
+    category: ReferenceIdentityCategory,
+    context: str,
+) -> str:
+    signature = identity.get("signature")
+    prefix = f"{category}:"
+    if (
+        not isinstance(signature, str)
+        or not signature
+        or not signature.startswith(prefix)
+        or not signature.removeprefix(prefix)
+    ):
+        raise ValueError(
+            f"{context} signature must be a non-empty string with {prefix!r} prefix"
+        )
+    return signature
+
+
+def _validated_identity_dict(
+    identity_obj: ReferenceIdentity,
+    *,
+    supplied_signature: str,
+    context: str,
+) -> ReferenceIdentityPayload:
+    expected_signature = identity_obj.signature
+    if supplied_signature != expected_signature:
+        raise ValueError(
+            f"{context} signature must match canonical identity {expected_signature!r}"
+        )
+    return cast(ReferenceIdentityPayload, reference_identity_to_dict(identity_obj))
 
 
 def validate_reference_identity_payload(
@@ -118,45 +208,66 @@ def validate_reference_identity_payload(
         )
 
     category = identity.get("category")
-    if not isinstance(category, str) or not category:
-        raise ValueError(f"{context} category must be a non-empty string")
-
-    signature = identity.get("signature")
-    if (
-        not isinstance(signature, str)
-        or ":" not in signature
-        or not signature.split(":", 1)[1]
-    ):
+    if not isinstance(category, str) or category not in REFERENCE_IDENTITY_CATEGORIES:
         raise ValueError(
-            f"{context} signature must be a string containing a normalized identity"
+            f"{context} category must be one of {sorted(REFERENCE_IDENTITY_CATEGORIES)}"
+        )
+    category = cast(ReferenceIdentityCategory, category)
+
+    signature = _signature_with_prefix(identity, category=category, context=context)
+
+    if category == "statement":
+        statement_type = _required_non_empty_string(
+            identity, "statement_type", context=context
+        )
+        locator = _required_non_empty_string(identity, "locator", context=context)
+        _absent(identity, "citation_items", context=context)
+        return _validated_identity_dict(
+            ReferenceIdentity(
+                category=category,
+                signature=f"statement:{statement_type}|{locator}",
+                statement_type=statement_type,
+                locator=locator,
+            ),
+            supplied_signature=signature,
+            context=context,
         )
 
-    validated: ReferenceIdentityPayload = {
-        "category": category,
-        "signature": signature,
-    }
+    if category == "equation":
+        locator = _required_non_empty_string(identity, "locator", context=context)
+        _absent(identity, "statement_type", context=context)
+        _absent(identity, "citation_items", context=context)
+        return _validated_identity_dict(
+            ReferenceIdentity(
+                category=category,
+                signature=f"equation:{locator}",
+                locator=locator,
+            ),
+            supplied_signature=signature,
+            context=context,
+        )
 
-    statement_type = identity.get("statement_type")
-    if statement_type is not None:
-        if not isinstance(statement_type, str):
-            raise ValueError(f"{context} statement_type must be a string")
-        validated["statement_type"] = statement_type
-
-    locator = identity.get("locator")
-    if locator is not None:
-        if not isinstance(locator, str):
-            raise ValueError(f"{context} locator must be a string")
-        validated["locator"] = locator
-
-    citation_items = identity.get("citation_items")
-    if citation_items is not None:
-        if not isinstance(citation_items, list) or not all(
-            isinstance(item, str) for item in citation_items
-        ):
-            raise ValueError(f"{context} citation_items must be a string list")
-        validated["citation_items"] = list(citation_items)
-
-    return validated
+    statement_type = _required_non_empty_string(
+        identity, "statement_type", context=context
+    )
+    locator = _required_non_empty_string(identity, "locator", context=context)
+    citation_items = _required_non_empty_string_list(
+        identity, "citation_items", context=context
+    )
+    return _validated_identity_dict(
+        ReferenceIdentity(
+            category=category,
+            signature=(
+                f"semantic_locator:{statement_type}|{locator}|"
+                f"{','.join(citation_items)}"
+            ),
+            statement_type=statement_type,
+            locator=locator,
+            citation_items=tuple(citation_items),
+        ),
+        supplied_signature=signature,
+        context=context,
+    )
 
 
 def validate_reference_identity_payloads(
@@ -218,9 +329,28 @@ def _optional_string_list_field(
     value = ref.get(field_name)
     if value is None:
         return None
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    if not isinstance(value, list):
         raise ValueError(f"{context} {field_name} must be a string list")
+    for item_index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                f"{context} {field_name}[{item_index}] must be a non-empty string"
+            )
     return list(value)
+
+
+def _optional_non_empty_string_field(
+    ref: Mapping[str, Any],
+    field_name: str,
+    *,
+    context: str,
+) -> str | None:
+    value = ref.get(field_name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{context} {field_name} must be a non-empty string")
+    return value
 
 
 def validate_programmatic_reference_payload(
@@ -233,8 +363,11 @@ def validate_programmatic_reference_payload(
         raise ValueError(f"{context} raw must be a string")
 
     kind = ref.get("kind")
-    if not isinstance(kind, str):
-        raise ValueError(f"{context} kind must be a string")
+    if not isinstance(kind, str) or kind not in PROGRAMMATIC_REFERENCE_KINDS:
+        raise ValueError(
+            f"{context} kind must be one of {sorted(PROGRAMMATIC_REFERENCE_KINDS)}"
+        )
+    kind = cast(ProgrammaticReferenceKind, kind)
 
     citation = ref.get("citation")
     if citation is not None and not isinstance(citation, str):
@@ -245,8 +378,15 @@ def validate_programmatic_reference_payload(
         raise ValueError(f"{context} target must be string|null")
 
     source_field = ref.get("source_field")
-    if not isinstance(source_field, str):
-        raise ValueError(f"{context} source_field must be a string")
+    if (
+        not isinstance(source_field, str)
+        or source_field not in PROGRAMMATIC_REFERENCE_SOURCE_FIELDS
+    ):
+        raise ValueError(
+            f"{context} source_field must be one of "
+            f"{sorted(PROGRAMMATIC_REFERENCE_SOURCE_FIELDS)}"
+        )
+    source_field = cast(ProgrammaticReferenceSourceField, source_field)
 
     validated: ProgrammaticReferencePayload = {
         "raw": raw,
@@ -292,7 +432,9 @@ def validate_programmatic_reference_payload(
     if parsed_statement_number is not None:
         validated["parsed_statement_number"] = parsed_statement_number
 
-    citation_item = _optional_string_field(ref, "_citation_item", context=context)
+    citation_item = _optional_non_empty_string_field(
+        ref, "_citation_item", context=context
+    )
     if citation_item is not None:
         validated["_citation_item"] = citation_item
 
@@ -352,8 +494,8 @@ def validate_programmatic_reference_payload(
     if equation_reference is not None:
         validated["equation_reference"] = equation_reference
 
-    identities = ref.get("comparison_identities")
-    if identities is not None:
+    if "comparison_identities" in ref:
+        identities = ref["comparison_identities"]
         validated["comparison_identities"] = validate_reference_identity_payloads(
             identities,
             context=context,
@@ -397,22 +539,16 @@ def _comparison_entry(
     return entry
 
 
-def to_comparable_entries(
-    refs: list[Mapping[str, Any]], *, origin: ReferenceOrigin
-) -> list[ComparableReferenceEntryPayload]:
-    if origin == "structured":
-        return to_structured_comparable_entries(refs)
-    return to_programmatic_comparable_entries(
-        cast(list[ProgrammaticReferencePayload], refs)
-    )
-
-
 def to_identity_comparable_entries(
     refs: list[ReferenceIdentityCarrierPayload], *, origin: ReferenceOrigin
 ) -> list[ComparableReferenceEntryPayload]:
     entries: list[ComparableReferenceEntryPayload] = []
-    for ref in refs:
-        for identity in ref["comparison_identities"]:
+    for ref_index, ref in enumerate(refs):
+        identities = validate_reference_identity_payloads(
+            ref["comparison_identities"],
+            context=f"{origin} reference {ref_index}",
+        )
+        for identity in identities:
             entries.append(_comparison_entry(ref=ref, identity=identity, origin=origin))
     entries.sort(
         key=lambda item: (
@@ -458,16 +594,14 @@ def to_programmatic_comparable_entries(
         )
         identities = ref_payload.get("comparison_identities")
         if identities is None:
-            continue
+            identity_ref = dict(ref_payload)
+            annotate_programmatic_reference_identity(identity_ref)
+            identities = to_programmatic_reference_identities(identity_ref)
         carriers.append(
             {
                 "raw": ref_payload["raw"],
-                "comparison_identities": ref_payload["comparison_identities"],
-                **(
-                    {"source_field": ref_payload["source_field"]}
-                    if isinstance(ref_payload.get("source_field"), str)
-                    else {}
-                ),
+                "comparison_identities": identities,
+                "source_field": ref_payload["source_field"],
             }
         )
     return to_identity_comparable_entries(carriers, origin="programmatic")
@@ -515,20 +649,23 @@ def build_mismatch_record(
 
 _annotate_programmatic_reference_identity = annotate_programmatic_reference_identity
 _ref_programmatic_identities = to_programmatic_reference_identities
-_expand_comparable_entries = to_comparable_entries
 _mismatch_record = build_mismatch_record
 
 
 __all__ = [
     "ComparableReferenceEntryPayload",
+    "PROGRAMMATIC_REFERENCE_KINDS",
+    "PROGRAMMATIC_REFERENCE_SOURCE_FIELDS",
     "ProgrammaticReferencePayload",
+    "ProgrammaticReferenceKind",
+    "ProgrammaticReferenceSourceField",
+    "REFERENCE_IDENTITY_CATEGORIES",
     "ReferenceIdentityCarrierPayload",
     "ReferenceIdentityPayload",
     "ReferenceMismatchRecordPayload",
     "ReferenceOrigin",
     "annotate_programmatic_reference_identity",
     "build_mismatch_record",
-    "to_comparable_entries",
     "to_identity_comparable_entries",
     "to_programmatic_comparable_entries",
     "to_programmatic_reference_identities",
