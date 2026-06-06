@@ -49,6 +49,7 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
 )
+from tests.app.factories import AppTestFactory
 
 
 class _FakeCheckpointHistory:
@@ -639,9 +640,10 @@ async def _fail_list_messages(
 
 async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
     base_time = datetime(2026, 1, 1, tzinfo=UTC)
     human_1_id = UUID("00000000-0000-0000-0000-000000000001")
     assistant_id = UUID("00000000-0000-0000-0000-000000000002")
@@ -722,12 +724,10 @@ async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_con
 
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(
-        session_factory,
-        project_id=project_id,
-    )
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
@@ -808,8 +808,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
 async def test_prepare_new_run_for_streaming_leaves_session_open(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -821,9 +822,10 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
 
 async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
 
     async def fail_context_replacement(*args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -853,13 +855,11 @@ async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
 
 async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(
-        session_factory,
-        project_id=project_id,
-    )
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     message_id = uuid4()
     selection = {
         "document_id": str(document_id),
@@ -932,10 +932,11 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
 
 async def test_prepare_new_run_does_not_load_full_message_list(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
 
     async with session_factory() as session:

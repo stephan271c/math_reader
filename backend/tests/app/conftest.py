@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import get_engine, get_session_factory
 from app.main import create_app
+from tests.app.factories import AppTestFactory
 
 
 @pytest_asyncio.fixture
@@ -75,6 +76,13 @@ async def client(app) -> AsyncIterator[AsyncClient]:
         base_url="http://testserver",
     ) as http_client:
         yield http_client
+
+
+@pytest.fixture
+def app_factory(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AppTestFactory:
+    return AppTestFactory(session_factory)
 
 
 @pytest.fixture
