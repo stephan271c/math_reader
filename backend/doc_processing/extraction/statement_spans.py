@@ -211,7 +211,7 @@ def _suffix_anchor_span(
     return None
 
 
-def _locate_statement_span(
+def locate_statement_span(
     *,
     extraction_part: ExtractionPart | None,
     document_markdown: str,
@@ -224,7 +224,7 @@ def _locate_statement_span(
     )
 
 
-def _next_statement_boundary_after(
+def next_statement_boundary_after(
     *,
     statements: list[dict],
     current_index: int,
@@ -256,7 +256,7 @@ def _next_statement_boundary_after(
     return _NextStatementBoundary(has_later_statement=False, start=None)
 
 
-def _recover_partial_statement_span(
+def recover_partial_statement_span(
     *,
     extraction_part: ExtractionPart | None,
     document_markdown: str,
@@ -336,7 +336,7 @@ def _recover_partial_statement_span(
     return _located_span_from_document_span(extraction_part, candidate_span)
 
 
-def _locate_proof_span(
+def locate_proof_span(
     *,
     extraction_part: ExtractionPart | None,
     document_markdown: str,

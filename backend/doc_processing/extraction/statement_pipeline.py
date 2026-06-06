@@ -12,7 +12,7 @@ from .extraction_runner import (
     StatementExtractionCache,
     _run_extraction_async,
 )
-from .region_enrichment import _run_enrichment
+from .region_enrichment import run_enrichment
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ async def run_statement_pipeline_async(
         force_refresh=force_refresh,
         progress_callback=progress_callback,
     )
-    resolved_statements, enrichment = _run_enrichment(
+    resolved_statements, enrichment = run_enrichment(
         document_id=document_id,
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,

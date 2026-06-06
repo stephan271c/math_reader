@@ -17,10 +17,10 @@ from .extraction_runner import ExtractionPart
 from .parts import flatten_statement_payloads
 from .statement_spans import (
     LocatedSpan,
-    _locate_proof_span,
-    _locate_statement_span,
-    _next_statement_boundary_after,
-    _recover_partial_statement_span,
+    locate_proof_span,
+    locate_statement_span,
+    next_statement_boundary_after,
+    recover_partial_statement_span,
 )
 
 RegionEnrichmentStatement = MutableMapping[str, Any]
@@ -148,12 +148,12 @@ def _attach_statement_regions(
             else ""
         )
 
-        statement_span = _locate_statement_span(
+        statement_span = locate_statement_span(
             extraction_part=extraction_part,
             document_markdown=document_markdown,
             statement_text=statement_text,
         )
-        next_statement_boundary = _next_statement_boundary_after(
+        next_statement_boundary = next_statement_boundary_after(
             statements=statements,
             current_index=statement_index,
             document_markdown=document_markdown,
@@ -166,7 +166,7 @@ def _attach_statement_regions(
 
         proof_text = statement.get("proof")
         proof_span = (
-            _locate_proof_span(
+            locate_proof_span(
                 extraction_part=extraction_part,
                 document_markdown=document_markdown,
                 proof_text=proof_text,
@@ -176,7 +176,7 @@ def _attach_statement_regions(
             else LocatedSpan(source_span=None, document_span=None)
         )
 
-        statement_span = _recover_partial_statement_span(
+        statement_span = recover_partial_statement_span(
             extraction_part=extraction_part,
             document_markdown=document_markdown,
             statement_text=statement_text,
@@ -187,7 +187,7 @@ def _attach_statement_regions(
         )
 
         if isinstance(proof_text, str) and proof_text.strip():
-            proof_span = _locate_proof_span(
+            proof_span = locate_proof_span(
                 extraction_part=extraction_part,
                 document_markdown=document_markdown,
                 proof_text=proof_text,
@@ -232,7 +232,7 @@ def _attach_statement_regions(
     return highlighted_count
 
 
-def _run_enrichment(
+def run_enrichment(
     *,
     document_id: str,
     markdown_text: str,
