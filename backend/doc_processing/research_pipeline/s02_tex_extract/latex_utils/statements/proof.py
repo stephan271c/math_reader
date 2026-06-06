@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from doc_processing.latex_utils.statements.types import STATEMENT_DELIMITER_RE
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from ..syntax.comments import is_position_commented
 
 from ..syntax.spans import mask_spans, only_whitespace_or_comments
 

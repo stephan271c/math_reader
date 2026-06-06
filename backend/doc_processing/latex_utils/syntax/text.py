@@ -7,8 +7,6 @@ import unicodedata
 from collections.abc import Callable
 from typing import Any
 
-from .comments import has_unescaped_comment, is_position_commented
-
 LATEX_COMMAND_TOKEN_MAP: dict[str, str] = {
     "alpha": "alpha",
     "beta": "beta",
@@ -61,6 +59,20 @@ RE = {
     ),
     "generic_cmd": re.compile(r"\\([a-zA-Z]+)\*?"),
 }
+
+
+def has_unescaped_comment(text: str) -> bool:
+    for idx, ch in enumerate(text):
+        if ch != "%":
+            continue
+        backslashes = 0
+        scan = idx - 1
+        while scan >= 0 and text[scan] == "\\":
+            backslashes += 1
+            scan -= 1
+        if backslashes % 2 == 0:
+            return True
+    return False
 
 
 def replace_latex_command(match: re.Match[str]) -> str:
@@ -149,7 +161,6 @@ __all__ = [
     "LATEX_COMMAND_TOKEN_MAP",
     "RE",
     "has_unescaped_comment",
-    "is_position_commented",
     "join_spaced_letters",
     "normalize_latex_text",
     "normalize_operators",

@@ -4,12 +4,9 @@ __all__ = [
     "extract_json_from_text",
     "extract_response_text",
     "get_client",
-    "is_shutdown_requested",
     "normalize_llm_payload",
     "parse_response_entries",
-    "reset_shutdown_requested",
     "send_llm_request",
-    "setup_signal_handlers",
 ]
 
 _LAZY_EXPORTS = {
@@ -18,10 +15,7 @@ _LAZY_EXPORTS = {
     "normalize_llm_payload": (".payloads", "normalize_llm_payload"),
     "parse_response_entries": (".payloads", "parse_response_entries"),
     "get_client": (".client_config", "get_client"),
-    "is_shutdown_requested": (".shutdown", "is_shutdown_requested"),
-    "reset_shutdown_requested": (".shutdown", "reset_shutdown_requested"),
     "send_llm_request": (".litellm_client", "send_llm_request"),
-    "setup_signal_handlers": (".shutdown", "setup_signal_handlers"),
 }
 
 

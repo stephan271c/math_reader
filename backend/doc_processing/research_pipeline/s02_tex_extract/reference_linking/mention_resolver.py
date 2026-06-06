@@ -7,7 +7,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
 
-from ....latex_utils.references.mention_contracts import ReferenceMention
+from .mention_contracts import ReferenceMention
 from .contracts import ReferenceResolutionResult, ReferenceTarget
 from .target_index import ReferenceTargetIndex
 

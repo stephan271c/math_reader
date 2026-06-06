@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import logging
+import signal
 from pathlib import Path
 
+from doc_processing.research_pipeline.s04_llm_inference import shutdown as llm_shutdown
 from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
     collect_source_part_files,
     collect_split_files,
     collect_unique_paths,
     partition_existing_outputs,
     print_dry_run_report,
+    setup_runner_signal_handlers,
 )
 
 
@@ -29,6 +32,34 @@ def test_collect_unique_paths_dedupes_overlapping_roots(tmp_path: Path) -> None:
     collected = collect_unique_paths([tmp_path, part_1, split_dir], find_markdown)
 
     assert collected == [part_1, part_2]
+
+
+def test_setup_runner_signal_handlers_installs_handlers_and_resets_state(
+    monkeypatch,
+) -> None:
+    installed: dict[int, object] = {}
+
+    def fake_signal(signum: int, handler: object) -> None:
+        installed[signum] = handler
+
+    monkeypatch.setattr(signal, "signal", fake_signal)
+
+    try:
+        llm_shutdown.reset_shutdown_requested()
+        assert not llm_shutdown.is_shutdown_requested()
+
+        setup_runner_signal_handlers(logging.getLogger(__name__))
+
+        assert set(installed) == {signal.SIGINT, signal.SIGTERM}
+        assert not llm_shutdown.is_shutdown_requested()
+
+        installed[signal.SIGINT](signal.SIGINT, None)
+        assert llm_shutdown.is_shutdown_requested()
+
+        setup_runner_signal_handlers(logging.getLogger(__name__))
+        assert not llm_shutdown.is_shutdown_requested()
+    finally:
+        llm_shutdown.reset_shutdown_requested()
 
 
 def test_collect_split_files_discovers_explicit_and_recursive_inputs(

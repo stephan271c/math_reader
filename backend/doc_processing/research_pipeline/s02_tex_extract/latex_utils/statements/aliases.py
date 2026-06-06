@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from ..syntax.comments import is_position_commented
 
 from ..syntax.definitions import LatexDefinition, collect_latex_definitions
 from ..syntax.groups import read_command_name

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from ..syntax.comments import is_position_commented
 
 from ..syntax.definitions import LatexDefinition, collect_latex_definitions
 from ..syntax.math_spans import collect_latex_math_spans

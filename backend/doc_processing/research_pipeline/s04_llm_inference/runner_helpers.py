@@ -8,10 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TypeVar
 
-from doc_processing.llm_io.shutdown import (
-    reset_shutdown_requested,
-    setup_signal_handlers,
-)
+from .shutdown import reset_shutdown_requested, setup_signal_handlers
 
 PART_FILE_RE = re.compile(r".+_part_\d+\.json$", re.IGNORECASE)
 

@@ -4,11 +4,6 @@ import asyncio
 import logging
 
 from .client_config import LiteLLMClientConfig, get_client
-from .shutdown import (
-    is_shutdown_requested,
-    reset_shutdown_requested,
-    setup_signal_handlers,
-)
 
 MAX_RETRIES = 5
 INITIAL_RETRY_DELAY = 10.0
@@ -129,8 +124,5 @@ __all__ = [
     "LiteLLMClientConfig",
     "MAX_RETRIES",
     "get_client",
-    "is_shutdown_requested",
-    "reset_shutdown_requested",
     "send_llm_request",
-    "setup_signal_handlers",
 ]

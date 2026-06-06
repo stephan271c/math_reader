@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from doc_processing.latex_utils.references.parsing import (
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
     extract_reference_mentions_from_text,
 )
 from doc_processing.latex_utils.references.policy import ReferencePolicy

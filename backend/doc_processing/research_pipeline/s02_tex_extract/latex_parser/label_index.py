@@ -10,7 +10,7 @@ from doc_processing.latex_utils.references.commands import LABEL_RE
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from ..latex_utils.syntax.comments import is_position_commented
 
 from ..latex_utils.statements.context import (
     extract_line_context,

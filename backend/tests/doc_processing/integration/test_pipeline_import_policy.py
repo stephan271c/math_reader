@@ -22,6 +22,9 @@ REMOVED_SHARED_LLM_ARTIFACT_MODULES = {
     "doc_processing.llm_io.discovery",
     "doc_processing.llm_io.model_paths",
 }
+REMOVED_SHARED_LLM_RUNTIME_MODULES = {
+    "doc_processing.llm_io.shutdown",
+}
 REMOVED_SHARED_TEX_SOURCE_MODULES = {
     "doc_processing.latex_utils.references.bibliography",
     "doc_processing.latex_utils.references.mentions",
@@ -30,11 +33,15 @@ REMOVED_SHARED_TEX_SOURCE_MODULES = {
     "doc_processing.latex_utils.statements.discovery",
     "doc_processing.latex_utils.statements.proof",
     "doc_processing.latex_utils.statements.shorthand",
+    "doc_processing.latex_utils.syntax.comments",
     "doc_processing.latex_utils.syntax.definitions",
     "doc_processing.latex_utils.syntax.environments",
     "doc_processing.latex_utils.syntax.groups",
     "doc_processing.latex_utils.syntax.math_spans",
     "doc_processing.latex_utils.syntax.spans",
+}
+REMOVED_SHARED_REFERENCE_MENTION_MODULES = {
+    "doc_processing.latex_utils.references.mention_contracts",
 }
 REMOVED_SHARED_REFERENCE_LINKING_MODULES = {
     "doc_processing.references.mention_resolver",
@@ -488,6 +495,58 @@ def test_removed_shared_llm_artifact_imports_are_forbidden() -> None:
     assert "doc_processing.llm_io.discovery None" in output
     assert "doc_processing.llm_io.model_paths None" in output
 
+    output = run_probe(
+        """
+        import doc_processing.llm_io as llm_io
+
+        for symbol in (
+            "extract_paper_id_from_part",
+            "find_llm_model_dir",
+            "find_llm_output_dir",
+            "iter_model_part_files",
+            "llm_output_path_for_reference_audit",
+            "llm_output_path_for_split",
+            "sanitize_model_name",
+        ):
+            print(symbol, hasattr(llm_io, symbol))
+        """
+    )
+
+    for symbol in (
+        "extract_paper_id_from_part",
+        "find_llm_model_dir",
+        "find_llm_output_dir",
+        "iter_model_part_files",
+        "llm_output_path_for_reference_audit",
+        "llm_output_path_for_split",
+        "sanitize_model_name",
+    ):
+        assert f"{symbol} False" in output
+
+
+def test_removed_shared_llm_runtime_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_and_app_python_files(),
+        REMOVED_SHARED_LLM_RUNTIME_MODULES,
+    )
+
+    assert not violations, (
+        "Removed shared LLM runtime imports are forbidden:\n" + "\n".join(violations)
+    )
+
+    output = run_probe(
+        """
+        import importlib.util
+
+        print(
+            "doc_processing.llm_io.shutdown",
+            importlib.util.find_spec("doc_processing.llm_io.shutdown"),
+        )
+        """
+    )
+
+    assert "doc_processing.llm_io.shutdown None" in output
+
 
 def test_removed_shared_tex_source_imports_are_forbidden() -> None:
     violations = _collect_forbidden_imports(
@@ -537,6 +596,57 @@ def test_removed_shared_reference_linking_imports_are_forbidden() -> None:
 
     for module_name in REMOVED_SHARED_REFERENCE_LINKING_MODULES:
         assert f"{module_name} None" in output
+
+
+def test_removed_shared_reference_mention_imports_are_forbidden() -> None:
+    violations = _collect_forbidden_imports(
+        _iter_repo_and_app_python_files(),
+        REMOVED_SHARED_REFERENCE_MENTION_MODULES,
+    )
+
+    assert not violations, (
+        "Removed shared reference mention imports are forbidden:\n"
+        + "\n".join(violations)
+    )
+
+    modules = "\n".join(sorted(REMOVED_SHARED_REFERENCE_MENTION_MODULES))
+    output = run_probe(
+        f"""
+        import importlib.util
+
+        for module_name in {modules.splitlines()!r}:
+            print(module_name, importlib.util.find_spec(module_name))
+        """
+    )
+
+    for module_name in REMOVED_SHARED_REFERENCE_MENTION_MODULES:
+        assert f"{module_name} None" in output
+
+
+def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
+    output = run_probe(
+        """
+        from doc_processing.latex_utils.references import parsing
+
+        for symbol in (
+            "parse_reference_mention",
+            "extract_reference_mentions_from_text",
+            "TEXTUAL_LABEL_TOKEN",
+            "ReferenceMention",
+            "ReferenceMentionKind",
+        ):
+            print(symbol, hasattr(parsing, symbol))
+        """
+    )
+
+    for symbol in (
+        "parse_reference_mention",
+        "extract_reference_mentions_from_text",
+        "TEXTUAL_LABEL_TOKEN",
+        "ReferenceMention",
+        "ReferenceMentionKind",
+    ):
+        assert f"{symbol} False" in output
 
 
 def test_removed_small_legacy_shim_imports_are_forbidden() -> None:

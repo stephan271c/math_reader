@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ....latex_utils.references.mention_contracts import ReferenceMention
+from .mention_contracts import ReferenceMention
 
 
 ReferenceTargetKind = Literal[

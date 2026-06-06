@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from doc_processing.latex_utils.references.parsing import parse_reference_mention
+from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
+    parse_reference_mention,
+)
 
 
 def test_parse_reference_mention_returns_object_for_representative_refs() -> None:

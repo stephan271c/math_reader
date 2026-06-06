@@ -21,7 +21,6 @@ from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
-from doc_processing.llm_io.shutdown import is_shutdown_requested
 
 from ..llm_artifacts.model_paths import (
     extract_paper_id_from_part,
@@ -38,6 +37,7 @@ from .runner_helpers import (
     setup_runner_signal_handlers,
     validate_input_paths,
 )
+from .shutdown import is_shutdown_requested
 
 DEFAULT_MODEL = "GLM-5"
 DEFAULT_SOURCE_MODEL = "GLM-5"  # where to read the parts jsons

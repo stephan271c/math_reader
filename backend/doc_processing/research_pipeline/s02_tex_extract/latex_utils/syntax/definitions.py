@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from .comments import is_position_commented
 
 from .groups import (
     is_escaped,

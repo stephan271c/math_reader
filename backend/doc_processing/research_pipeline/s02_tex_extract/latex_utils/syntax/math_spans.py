@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from .comments import is_position_commented
 
 from .definitions import collect_latex_definition_spans
 from .groups import is_escaped

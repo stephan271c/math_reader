@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from .comments import is_position_commented
 
 from ..statements.proof import PROOF_MARKERS
 from .definitions import collect_latex_definition_spans

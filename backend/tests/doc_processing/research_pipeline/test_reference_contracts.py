@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from doc_processing.latex_utils.references.mention_contracts import ReferenceMention
+from doc_processing.research_pipeline.s02_tex_extract.reference_linking.mention_contracts import (
+    ReferenceMention,
+)
 from doc_processing.research_pipeline.s02_tex_extract.reference_linking.contracts import (
     ReferenceResolutionResult,
     ReferenceTarget,

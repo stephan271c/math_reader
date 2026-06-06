@@ -11,7 +11,7 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from doc_processing.latex_utils.references.mention_contracts import ReferenceMention
+from ..reference_linking.mention_contracts import ReferenceMention
 
 from ..reference_linking.contracts import (
     ReferenceResolutionResult,

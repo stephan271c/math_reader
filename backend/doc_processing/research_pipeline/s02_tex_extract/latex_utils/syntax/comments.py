@@ -1,4 +1,4 @@
-"""Comment detection helpers for LaTeX source."""
+"""Comment detection helpers for LaTeX source scanners."""
 
 from __future__ import annotations
 

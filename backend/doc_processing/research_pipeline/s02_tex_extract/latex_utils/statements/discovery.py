@@ -6,7 +6,7 @@ import re
 
 from doc_processing.latex_utils.references.normalization import normalize_type
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from ..syntax.comments import is_position_commented
 
 NEWTHEOREM_RE = re.compile(
     r"\\newtheorem\*?\{(?P<env>[^}]+)\}"

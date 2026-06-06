@@ -11,7 +11,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_verbatim,
 )
 from doc_processing.latex_utils.statements.types import ALL_ENV_NAMES, ENV_TO_TYPE
-from doc_processing.latex_utils.syntax.comments import is_position_commented
+from ..latex_utils.syntax.comments import is_position_commented
 
 from ..latex_utils.statements.aliases import normalize_latex_structure_aliases
 from ..latex_utils.statements.context import (
