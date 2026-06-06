@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+import threading
 
 import pytest
 import pytest_asyncio
@@ -15,6 +16,7 @@ from app.db.base import Base
 from app.db.session import get_engine, get_session_factory
 from app.main import create_app
 from tests.app.factories import AppTestFactory
+from tests.app.task_captures import CapturedDocumentTasks
 
 
 @pytest_asyncio.fixture
@@ -44,15 +46,51 @@ async def session_factory(
         get_session_factory.cache_clear()
 
 
+@pytest.fixture
+def captured_document_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> CapturedDocumentTasks:
+    captures = CapturedDocumentTasks()
+
+    def enqueue_ocr(document_id, extraction_config=None) -> None:
+        captures.record_ocr(
+            document_id,
+            extraction_config,
+            thread_id=threading.get_ident(),
+        )
+
+    def enqueue_statements(
+        document_id,
+        extraction_config=None,
+        force_refresh=False,
+    ) -> None:
+        captures.record_statements(
+            document_id,
+            extraction_config,
+            force_refresh=force_refresh,
+            thread_id=threading.get_ident(),
+        )
+
+    monkeypatch.setattr(
+        "app.ingestion.ingest.enqueue_document_ocr",
+        enqueue_ocr,
+    )
+    monkeypatch.setattr(
+        "app.ingestion.ingest.enqueue_document_statements",
+        enqueue_statements,
+    )
+    return captures
+
+
 @pytest_asyncio.fixture
-async def app(session_factory: async_sessionmaker[AsyncSession], monkeypatch):
+async def app(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    captured_document_tasks: CapturedDocumentTasks,
+):
     monkeypatch.setenv("OCR_ENABLED", "false")
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
     monkeypatch.setenv("PDF_CHAT_TEST_MODE", "echo")
-    monkeypatch.setattr(
-        "app.ingestion.ingest.enqueue_document_ocr",
-        lambda document_id, extraction_config=None: None,
-    )
     get_settings.cache_clear()
     test_app = create_app()
 

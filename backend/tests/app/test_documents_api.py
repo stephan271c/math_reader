@@ -25,82 +25,61 @@ from tests.ocr_fixtures import canonical_ocr_payload
 
 
 async def test_upload_persists_document_and_artifact(
-    client, session_factory, pdf_bytes: bytes
+    client, session_factory, pdf_bytes: bytes, captured_document_tasks
 ) -> None:
-    enqueued: list[tuple[str, dict | None]] = []
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "title": "Paper Title",
-                "extraction_api_key": "test-key",
-                "extraction_model": "openrouter/owl-alpha",
-                "extraction_provider": "openrouter",
-                "extraction_base_url": "https://openrouter.ai/api/v1",
-                "extraction_chunk_limit": "10000",
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "title": "Paper Title",
+            "extraction_api_key": "test-key",
+            "extraction_model": "openrouter/owl-alpha",
+            "extraction_provider": "openrouter",
+            "extraction_base_url": "https://openrouter.ai/api/v1",
+            "extraction_chunk_limit": "10000",
+        },
+    )
+    assert response.status_code == 201
+    document = response.json()
+    assert document["title"] == "Paper Title"
+    assert document["status"] == "ocr_pending"
+    assert project["id"] in document["project_ids"]
+    assert captured_document_tasks.ocr_payloads() == [
+        (
+            document["id"],
+            {
+                "api_key": "test-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 10000,
             },
         )
-        assert response.status_code == 201
-        document = response.json()
-        assert document["title"] == "Paper Title"
-        assert document["status"] == "ocr_pending"
-        assert project["id"] in document["project_ids"]
-        assert enqueued == [
-            (
-                document["id"],
-                {
-                    "api_key": "test-key",
-                    "model": "openrouter/owl-alpha",
-                    "provider": "openrouter",
-                    "base_url": "https://openrouter.ai/api/v1",
-                    "chunk_limit": 10000,
-                },
-            )
-        ]
+    ]
 
-        async with session_factory() as session:
-            artifact = await session.scalar(
-                select(DocumentArtifact).where(
-                    DocumentArtifact.document_id == UUID(document["id"])
-                )
+    async with session_factory() as session:
+        artifact = await session.scalar(
+            select(DocumentArtifact).where(
+                DocumentArtifact.document_id == UUID(document["id"])
             )
-            assert artifact is not None
-            assert artifact.source_pdf == pdf_bytes
-            assert artifact.annotated_pdf is None
-            assert artifact.annotated_pdf_sha256 is None
-            assert artifact.annotation_revision == 0
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+        )
+        assert artifact is not None
+        assert artifact.source_pdf == pdf_bytes
+        assert artifact.annotated_pdf is None
+        assert artifact.annotated_pdf_sha256 is None
+        assert artifact.annotation_revision == 0
 
 
 async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
-    client, pdf_bytes: bytes, monkeypatch
+    client, pdf_bytes: bytes, monkeypatch, captured_document_tasks
 ) -> None:
-    enqueued: list[tuple[str, dict | None]] = []
-    import app.ingestion.ingest as document_ingest_module
-
     monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
     monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
     monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
     get_settings.cache_clear()
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
     try:
@@ -110,7 +89,7 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
         )
         assert response.status_code == 201
         document = response.json()
-        assert enqueued == [
+        assert captured_document_tasks.ocr_payloads() == [
             (
                 document["id"],
                 {
@@ -123,7 +102,6 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
             )
         ]
     finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
         get_settings.cache_clear()
 
 
@@ -175,592 +153,437 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
 
 
 async def test_upload_without_extraction_settings_enqueues_ocr_only(
-    client, pdf_bytes: bytes
+    client, pdf_bytes: bytes, captured_document_tasks
 ) -> None:
-    enqueued: list[tuple[str, dict | None]] = []
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "title": "Paper Title",
-                "extraction_api_key": " ",
-                "extraction_model": "",
-                "extraction_base_url": "",
-            },
-        )
-        assert response.status_code == 201
-        document = response.json()
-        assert document["status"] == "ocr_pending"
-        assert enqueued == [(document["id"], None)]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "title": "Paper Title",
+            "extraction_api_key": " ",
+            "extraction_model": "",
+            "extraction_base_url": "",
+        },
+    )
+    assert response.status_code == 201
+    document = response.json()
+    assert document["status"] == "ocr_pending"
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], None)]
 
 
 async def test_upload_extraction_settings_without_provider_defaults_openai(
-    client, pdf_bytes: bytes
+    client, pdf_bytes: bytes, captured_document_tasks
 ) -> None:
-    enqueued: list[tuple[str, dict | None]] = []
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "extraction_api_key": "test-key",
-                "extraction_model": "openrouter/owl-alpha",
-                "extraction_base_url": "https://openrouter.ai/api/v1",
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "extraction_api_key": "test-key",
+            "extraction_model": "openrouter/owl-alpha",
+            "extraction_base_url": "https://openrouter.ai/api/v1",
+        },
+    )
+
+    assert response.status_code == 201
+    document = response.json()
+    assert captured_document_tasks.ocr_payloads() == [
+        (
+            document["id"],
+            {
+                "api_key": "test-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openai",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 30000,
             },
         )
-
-        assert response.status_code == 201
-        document = response.json()
-        assert enqueued == [
-            (
-                document["id"],
-                {
-                    "api_key": "test-key",
-                    "model": "openrouter/owl-alpha",
-                    "provider": "openai",
-                    "base_url": "https://openrouter.ai/api/v1",
-                    "chunk_limit": 30000,
-                },
-            )
-        ]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    ]
 
 
 async def test_upload_extraction_settings_with_blank_provider_defaults_openai(
-    client, pdf_bytes: bytes
+    client, pdf_bytes: bytes, captured_document_tasks
 ) -> None:
-    enqueued: list[tuple[str, dict | None]] = []
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "extraction_api_key": "test-key",
-                "extraction_model": "openrouter/owl-alpha",
-                "extraction_provider": "",
-                "extraction_base_url": "https://openrouter.ai/api/v1",
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "extraction_api_key": "test-key",
+            "extraction_model": "openrouter/owl-alpha",
+            "extraction_provider": "",
+            "extraction_base_url": "https://openrouter.ai/api/v1",
+        },
+    )
+
+    assert response.status_code == 201
+    document = response.json()
+    assert captured_document_tasks.ocr_payloads() == [
+        (
+            document["id"],
+            {
+                "api_key": "test-key",
+                "model": "openrouter/owl-alpha",
+                "provider": "openai",
+                "base_url": "https://openrouter.ai/api/v1",
+                "chunk_limit": 30000,
             },
         )
-
-        assert response.status_code == 201
-        document = response.json()
-        assert enqueued == [
-            (
-                document["id"],
-                {
-                    "api_key": "test-key",
-                    "model": "openrouter/owl-alpha",
-                    "provider": "openai",
-                    "base_url": "https://openrouter.ai/api/v1",
-                    "chunk_limit": 30000,
-                },
-            )
-        ]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    ]
 
 
 async def test_upload_with_partial_extraction_settings_returns_422(
-    client, pdf_bytes: bytes
+    client, pdf_bytes: bytes, captured_document_tasks
 ) -> None:
-    enqueued: list[tuple[str, dict | None]] = []
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "extraction_api_key": "test-key",
-                "extraction_model": "test-model",
-                "extraction_base_url": "",
-                "extraction_chunk_limit": "10000",
-            },
-        )
-        assert response.status_code == 422
-        assert "base_url" in response.text
-        assert enqueued == []
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "extraction_api_key": "test-key",
+            "extraction_model": "test-model",
+            "extraction_base_url": "",
+            "extraction_chunk_limit": "10000",
+        },
+    )
+    assert response.status_code == 422
+    assert "base_url" in response.text
+    assert captured_document_tasks.ocr_calls == []
 
 
 async def test_upload_reports_enqueue_failure_after_saving_document(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-
-    def fail_enqueue(document_id, extraction_config=None) -> None:
-        raise ConnectionError("Redis is unavailable.")
-
-    document_ingest_module.enqueue_document_ocr = fail_enqueue
+    captured_document_tasks.fail_ocr_with(ConnectionError("Redis is unavailable."))
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert response.status_code == 201
-        uploaded_document = response.json()
-        assert uploaded_document["status"] == "failed"
-        assert project["id"] in uploaded_document["project_ids"]
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 201
+    uploaded_document = response.json()
+    assert uploaded_document["status"] == "failed"
+    assert project["id"] in uploaded_document["project_ids"]
 
-        async with session_factory() as session:
-            document = await session.scalar(
-                select(Document).where(Document.original_filename == "paper.pdf")
-            )
-            assert document is not None
-            assert document.status == DocumentStatus.failed
-            artifact = await session.scalar(
-                select(DocumentArtifact).where(
-                    DocumentArtifact.document_id == document.id
-                )
-            )
-            assert artifact is not None
-            assert artifact.source_pdf == pdf_bytes
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    async with session_factory() as session:
+        document = await session.scalar(
+            select(Document).where(Document.original_filename == "paper.pdf")
+        )
+        assert document is not None
+        assert document.status == DocumentStatus.failed
+        artifact = await session.scalar(
+            select(DocumentArtifact).where(DocumentArtifact.document_id == document.id)
+        )
+        assert artifact is not None
+        assert artifact.source_pdf == pdf_bytes
 
 
 async def test_retry_document_ocr_reports_enqueue_failure(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
+    captured_document_tasks.fail_ocr_with(ConnectionError("Redis is unavailable."))
 
-        def fail_enqueue(document_id, extraction_config=None) -> None:
-            raise ConnectionError("Redis is unavailable.")
+    response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "ocr_enqueue_unavailable"
+    assert error["message"] == "OCR could not be queued. Try again later."
+    assert error["details"] == {"document_id": document["id"]}
+    assert "Redis" not in response.text
 
-        document_ingest_module.enqueue_document_ocr = fail_enqueue
-
-        response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
-        assert response.status_code == 503
-        error = response.json()["error"]
-        assert error["code"] == "ocr_enqueue_unavailable"
-        assert error["message"] == "OCR could not be queued. Try again later."
-        assert error["details"] == {"document_id": document["id"]}
-        assert "Redis" not in response.text
-
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            assert stored.status == DocumentStatus.failed
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        assert stored.status == DocumentStatus.failed
 
 
 async def test_retry_document_ocr_requeues_failed_document(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    enqueued: list[tuple[str, dict | None]] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
-        enqueued.clear()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            stored.status = DocumentStatus.failed
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        stored.status = DocumentStatus.failed
+        await session.commit()
 
-        extraction_config = {
-            "api_key": "retry-key",
-            "model": "openrouter/owl-alpha",
-            "provider": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "chunk_limit": 10000,
-        }
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/ocr/retry",
-            json=extraction_config,
-        )
-        assert response.status_code == 200
-        assert response.json()["status"] == "ocr_pending"
-        assert enqueued == [(document["id"], extraction_config)]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    extraction_config = {
+        "api_key": "retry-key",
+        "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
+    }
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/ocr/retry",
+        json=extraction_config,
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "ocr_pending"
+    assert captured_document_tasks.ocr_payloads() == [
+        (document["id"], extraction_config)
+    ]
 
 
 async def test_resume_document_statements_enqueues_without_ocr(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
-    original_enqueue_statements = document_ingest_module.enqueue_document_statements
-    enqueued_ocr: list[str] = []
-    enqueued_statements: list[tuple[str, dict | None, bool]] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued_ocr.append(
-            str(document_id)
-        )
-    )
-    document_ingest_module.enqueue_document_statements = (
-        lambda document_id, extraction_config=None, force_refresh=False: (
-            enqueued_statements.append(
-                (str(document_id), extraction_config, force_refresh)
-            )
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
-        enqueued_ocr.clear()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-            assert artifact is not None
-            stored.status = DocumentStatus.statement_failed
-            artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.statement_failed
+        artifact.ocr_markdown = "# OCR\n\nStatement text."
+        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
+        await session.commit()
 
-        extraction_config = {
-            "api_key": "resume-key",
-            "model": "openrouter/owl-alpha",
-            "provider": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "chunk_limit": 10000,
-        }
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/statements/resume",
-            json=extraction_config,
-        )
+    extraction_config = {
+        "api_key": "resume-key",
+        "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
+    }
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/statements/resume",
+        json=extraction_config,
+    )
 
-        assert response.status_code == 200
-        assert response.json()["status"] == "statements_pending"
-        assert enqueued_ocr == []
-        assert enqueued_statements == [(document["id"], extraction_config, False)]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
-        document_ingest_module.enqueue_document_statements = original_enqueue_statements
+    assert response.status_code == 200
+    assert response.json()["status"] == "statements_pending"
+    assert captured_document_tasks.ocr_calls == []
+    assert captured_document_tasks.statement_payloads() == [
+        (document["id"], extraction_config, False)
+    ]
 
 
 async def test_resume_document_statements_reports_enqueue_failure(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
-    original_enqueue = document_ingest_module.enqueue_document_statements
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-            assert artifact is not None
-            stored.status = DocumentStatus.statement_failed
-            artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.statement_failed
+        artifact.ocr_markdown = "# OCR\n\nStatement text."
+        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
+        await session.commit()
 
-        def fail_enqueue(
-            document_id,
-            extraction_config=None,
-            force_refresh=False,
-        ) -> None:
-            del document_id, extraction_config, force_refresh
-            raise ConnectionError("Redis is unavailable.")
+    captured_document_tasks.fail_statements_with(
+        ConnectionError("Redis is unavailable.")
+    )
 
-        document_ingest_module.enqueue_document_statements = fail_enqueue
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/statements/resume",
+        json={
+            "api_key": "resume-key",
+            "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "chunk_limit": 10000,
+        },
+    )
 
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/statements/resume",
-            json={
-                "api_key": "resume-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 10000,
-            },
-        )
-
-        assert response.status_code == 503
-        error = response.json()["error"]
-        assert error["code"] == "statement_extraction_enqueue_unavailable"
-        assert error["details"] == {"document_id": document["id"]}
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            assert stored.status == DocumentStatus.statement_failed
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
-        document_ingest_module.enqueue_document_statements = original_enqueue
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "statement_extraction_enqueue_unavailable"
+    assert error["details"] == {"document_id": document["id"]}
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        assert stored.status == DocumentStatus.statement_failed
 
 
 async def test_resume_document_statements_is_idempotent_when_already_pending(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
-    original_enqueue = document_ingest_module.enqueue_document_statements
-    enqueued: list[str] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
-    document_ingest_module.enqueue_document_statements = (
-        lambda document_id, extraction_config=None, force_refresh=False: (
-            enqueued.append(str(document_id))
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-            assert artifact is not None
-            stored.status = DocumentStatus.statements_pending
-            artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.statements_pending
+        artifact.ocr_markdown = "# OCR\n\nStatement text."
+        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
+        await session.commit()
 
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/statements/resume",
-            json={
-                "api_key": "resume-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 10000,
-            },
-        )
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/statements/resume",
+        json={
+            "api_key": "resume-key",
+            "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "chunk_limit": 10000,
+        },
+    )
 
-        assert response.status_code == 200
-        assert response.json()["status"] == "statements_pending"
-        assert enqueued == []
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
-        document_ingest_module.enqueue_document_statements = original_enqueue
+    assert response.status_code == 200
+    assert response.json()["status"] == "statements_pending"
+    assert captured_document_tasks.statement_calls == []
 
 
 async def test_resume_document_statements_rejects_non_resumable_status(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
-    original_enqueue = document_ingest_module.enqueue_document_statements
-    enqueued: list[str] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
-    document_ingest_module.enqueue_document_statements = (
-        lambda document_id, extraction_config=None, force_refresh=False: (
-            enqueued.append(str(document_id))
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-            assert artifact is not None
-            stored.status = DocumentStatus.indexed
-            artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.indexed
+        artifact.ocr_markdown = "# OCR\n\nStatement text."
+        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
+        await session.commit()
 
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/statements/resume",
-            json={
-                "api_key": "resume-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 10000,
-            },
-        )
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/statements/resume",
+        json={
+            "api_key": "resume-key",
+            "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "chunk_limit": 10000,
+        },
+    )
 
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == (
-            "document_statement_extraction_not_resumable"
-        )
-        assert enqueued == []
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
-        document_ingest_module.enqueue_document_statements = original_enqueue
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == (
+        "document_statement_extraction_not_resumable"
+    )
+    assert captured_document_tasks.statement_calls == []
 
 
 async def test_resume_document_statements_passes_force_refresh(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue_ocr = document_ingest_module.enqueue_document_ocr
-    original_enqueue = document_ingest_module.enqueue_document_statements
-    enqueued: list[tuple[str, bool]] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
-    document_ingest_module.enqueue_document_statements = (
-        lambda document_id, extraction_config=None, force_refresh=False: (
-            enqueued.append((str(document_id), force_refresh))
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-            assert artifact is not None
-            stored.status = DocumentStatus.statement_failed
-            artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.statement_failed
+        artifact.ocr_markdown = "# OCR\n\nStatement text."
+        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
+        await session.commit()
 
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/statements/resume",
-            params={"force_refresh": "true"},
-            json={
-                "api_key": "resume-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 10000,
-            },
-        )
+    extraction_config = {
+        "api_key": "resume-key",
+        "model": "openrouter/owl-alpha",
+        "provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "chunk_limit": 10000,
+    }
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/statements/resume",
+        params={"force_refresh": "true"},
+        json=extraction_config,
+    )
 
-        assert response.status_code == 200
-        assert enqueued == [(document["id"], True)]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue_ocr
-        document_ingest_module.enqueue_document_statements = original_enqueue
+    assert response.status_code == 200
+    assert captured_document_tasks.statement_payloads() == [
+        (document["id"], extraction_config, True)
+    ]
 
 
 async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
@@ -768,21 +591,13 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
     session_factory,
     pdf_bytes: bytes,
     monkeypatch,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
     monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
     monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
     monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
     get_settings.cache_clear()
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    enqueued: list[tuple[str, dict | None]] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
     try:
@@ -792,7 +607,7 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
         )
         assert upload.status_code == 201
         document = upload.json()
-        enqueued.clear()
+        captured_document_tasks.clear()
 
         async with session_factory() as session:
             stored = await session.get(Document, UUID(document["id"]))
@@ -803,7 +618,7 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
         response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
 
         assert response.status_code == 200
-        assert enqueued == [
+        assert captured_document_tasks.ocr_payloads() == [
             (
                 document["id"],
                 {
@@ -816,7 +631,6 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
             )
         ]
     finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
         get_settings.cache_clear()
 
 
@@ -824,92 +638,69 @@ async def test_retry_document_ocr_with_partial_extraction_settings_returns_422(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    enqueued: list[tuple[str, dict | None]] = []
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: enqueued.append(
-            (str(document_id), extraction_config)
-        )
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
-        enqueued.clear()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            stored.status = DocumentStatus.failed
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        stored.status = DocumentStatus.failed
+        await session.commit()
 
-        response = await client.post(
-            f"/api/v1/documents/{document['id']}/ocr/retry",
-            json={
-                "api_key": "retry-key",
-                "model": "openrouter/owl-alpha",
-            },
-        )
-        assert response.status_code == 422
-        assert "base_url" in response.text
-        assert enqueued == []
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/ocr/retry",
+        json={
+            "api_key": "retry-key",
+            "model": "openrouter/owl-alpha",
+        },
+    )
+    assert response.status_code == 422
+    assert "base_url" in response.text
+    assert captured_document_tasks.ocr_calls == []
 
 
 async def test_retry_document_ocr_enqueues_off_event_loop_thread(
     client,
     session_factory,
     pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    enqueued: list[str] = []
-    enqueue_thread_ids: list[int] = []
     event_loop_thread_id = threading.get_ident()
-
-    def record_enqueue(document_id, extraction_config=None) -> None:
-        enqueue_thread_ids.append(threading.get_ident())
-        enqueued.append(str(document_id))
-
-    document_ingest_module.enqueue_document_ocr = record_enqueue
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        assert upload.status_code == 201
-        document = upload.json()
-        enqueued.clear()
-        enqueue_thread_ids.clear()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
 
-        async with session_factory() as session:
-            stored = await session.get(Document, UUID(document["id"]))
-            assert stored is not None
-            stored.status = DocumentStatus.failed
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        stored.status = DocumentStatus.failed
+        await session.commit()
 
-        response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
-        assert response.status_code == 200
-        assert response.json()["status"] == "ocr_pending"
-        assert enqueued == [document["id"]]
-        assert enqueue_thread_ids
-        assert all(
-            thread_id != event_loop_thread_id for thread_id in enqueue_thread_ids
-        )
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ocr_pending"
+    assert [call.document_id for call in captured_document_tasks.ocr_calls] == [
+        document["id"]
+    ]
+    assert all(
+        call.thread_id != event_loop_thread_id
+        for call in captured_document_tasks.ocr_calls
+    )
 
 
 async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
@@ -1208,36 +999,27 @@ async def test_get_document_statement_detail_returns_404_for_missing_statement(
 async def test_link_existing_document_into_new_project(
     client, pdf_bytes: bytes
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     first_project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
     second_project = (await client.post("/api/v1/projects", json={"name": "P2"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{first_project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{first_project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
 
-        link_response = await client.post(
-            f"/api/v1/projects/{second_project['id']}/documents/link-existing",
-            json={"document_ids": [document["id"]]},
-        )
-        assert link_response.status_code == 200
-        assert link_response.json()[0]["id"] == document["id"]
+    link_response = await client.post(
+        f"/api/v1/projects/{second_project['id']}/documents/link-existing",
+        json={"document_ids": [document["id"]]},
+    )
+    assert link_response.status_code == 200
+    assert link_response.json()[0]["id"] == document["id"]
 
-        second_project_docs = await client.get(
-            f"/api/v1/projects/{second_project['id']}/documents"
-        )
-        assert second_project_docs.status_code == 200
-        assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    second_project_docs = await client.get(
+        f"/api/v1/projects/{second_project['id']}/documents"
+    )
+    assert second_project_docs.status_code == 200
+    assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
 
 
 async def test_link_existing_documents_service_does_not_commit_caller_session(
@@ -1321,46 +1103,37 @@ async def test_project_document_listing_includes_processing_progress(
 async def test_remove_project_document_unlinks_only_from_target_project(
     client, pdf_bytes: bytes
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     first_project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
     second_project = (await client.post("/api/v1/projects", json={"name": "P2"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{first_project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{first_project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
 
-        link_response = await client.post(
-            f"/api/v1/projects/{second_project['id']}/documents/link-existing",
-            json={"document_ids": [document["id"]]},
-        )
-        assert link_response.status_code == 200
+    link_response = await client.post(
+        f"/api/v1/projects/{second_project['id']}/documents/link-existing",
+        json={"document_ids": [document["id"]]},
+    )
+    assert link_response.status_code == 200
 
-        remove_response = await client.delete(
-            f"/api/v1/projects/{first_project['id']}/documents/{document['id']}"
-        )
-        assert remove_response.status_code == 204
+    remove_response = await client.delete(
+        f"/api/v1/projects/{first_project['id']}/documents/{document['id']}"
+    )
+    assert remove_response.status_code == 204
 
-        first_project_docs = await client.get(
-            f"/api/v1/projects/{first_project['id']}/documents"
-        )
-        assert first_project_docs.status_code == 200
-        assert first_project_docs.json() == []
+    first_project_docs = await client.get(
+        f"/api/v1/projects/{first_project['id']}/documents"
+    )
+    assert first_project_docs.status_code == 200
+    assert first_project_docs.json() == []
 
-        second_project_docs = await client.get(
-            f"/api/v1/projects/{second_project['id']}/documents"
-        )
-        assert second_project_docs.status_code == 200
-        assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    second_project_docs = await client.get(
+        f"/api/v1/projects/{second_project['id']}/documents"
+    )
+    assert second_project_docs.status_code == 200
+    assert [item["id"] for item in second_project_docs.json()] == [document["id"]]
 
 
 async def test_document_chat_anchor_create_list_delete_validates_scope(
@@ -1368,210 +1141,178 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     first_project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
     second_project = (await client.post("/api/v1/projects", json={"name": "P2"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{first_project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    upload = await client.post(
+        f"/api/v1/projects/{first_project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{first_project['id']}/chat/threads",
+            json={"title": "First project chat"},
         )
-        document = upload.json()
-        thread = (
-            await client.post(
-                f"/api/v1/projects/{first_project['id']}/chat/threads",
-                json={"title": "First project chat"},
+    ).json()
+    other_thread = (
+        await client.post(
+            f"/api/v1/projects/{second_project['id']}/chat/threads",
+            json={"title": "Second project chat"},
+        )
+    ).json()
+    message_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                id=message_id,
+                thread_id=UUID(thread["id"]),
+                role=ChatMessageRole.human,
+                content="Explain this",
             )
-        ).json()
-        other_thread = (
-            await client.post(
-                f"/api/v1/projects/{second_project['id']}/chat/threads",
-                json={"title": "Second project chat"},
-            )
-        ).json()
-        message_id = uuid4()
-        async with session_factory() as session:
-            session.add(
-                ChatMessage(
-                    id=message_id,
-                    thread_id=UUID(thread["id"]),
-                    role=ChatMessageRole.human,
-                    content="Explain this",
-                )
-            )
-            await session.commit()
+        )
+        await session.commit()
 
-        body = {
-            "thread_id": thread["id"],
-            "message_id": str(message_id),
-            "selected_text": "selected integral",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ],
-            "source_offsets": {"start": 10, "end": 20},
-            "sentence_indices": [2, 3],
-        }
-        create = await client.post(
-            f"/api/v1/documents/{document['id']}/chat-anchors",
-            json=body,
-        )
-        assert create.status_code == 201
-        anchor = create.json()
-        assert "project_id" not in anchor
-        assert anchor["document_id"] == document["id"]
-        assert anchor["thread_id"] == thread["id"]
-        assert anchor["message_id"] == str(message_id)
-        assert anchor["selected_text"] == "selected integral"
-        assert anchor["pages"] == body["pages"]
-        assert anchor["source_offsets"] == {"start": 10, "end": 20}
-        assert anchor["sentence_indices"] == [2, 3]
+    body = {
+        "thread_id": thread["id"],
+        "message_id": str(message_id),
+        "selected_text": "selected integral",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+        "source_offsets": {"start": 10, "end": 20},
+        "sentence_indices": [2, 3],
+    }
+    create = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json=body,
+    )
+    assert create.status_code == 201
+    anchor = create.json()
+    assert "project_id" not in anchor
+    assert anchor["document_id"] == document["id"]
+    assert anchor["thread_id"] == thread["id"]
+    assert anchor["message_id"] == str(message_id)
+    assert anchor["selected_text"] == "selected integral"
+    assert anchor["pages"] == body["pages"]
+    assert anchor["source_offsets"] == {"start": 10, "end": 20}
+    assert anchor["sentence_indices"] == [2, 3]
 
-        listed = await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
-        assert listed.status_code == 200
-        assert [item["id"] for item in listed.json()] == [anchor["id"]]
-        assert "project_id" not in listed.json()[0]
+    listed = await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()] == [anchor["id"]]
+    assert "project_id" not in listed.json()[0]
 
-        link_response = await client.post(
-            f"/api/v1/projects/{second_project['id']}/documents/link-existing",
-            json={"document_ids": [document["id"]]},
-        )
-        assert link_response.status_code == 200
+    link_response = await client.post(
+        f"/api/v1/projects/{second_project['id']}/documents/link-existing",
+        json={"document_ids": [document["id"]]},
+    )
+    assert link_response.status_code == 200
 
-        listed_after_link = await client.get(
-            f"/api/v1/documents/{document['id']}/chat-anchors"
-        )
-        assert listed_after_link.status_code == 200
-        assert [item["id"] for item in listed_after_link.json()] == [anchor["id"]]
+    listed_after_link = await client.get(
+        f"/api/v1/documents/{document['id']}/chat-anchors"
+    )
+    assert listed_after_link.status_code == 200
+    assert [item["id"] for item in listed_after_link.json()] == [anchor["id"]]
 
-        wrong_thread = await client.post(
-            f"/api/v1/documents/{document['id']}/chat-anchors",
-            json={**body, "thread_id": str(uuid4()), "message_id": None},
-        )
-        assert wrong_thread.status_code == 422
-        assert (
-            wrong_thread.json()["error"]["code"] == "chat_thread_not_found_for_anchor"
-        )
+    wrong_thread = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={**body, "thread_id": str(uuid4()), "message_id": None},
+    )
+    assert wrong_thread.status_code == 422
+    assert wrong_thread.json()["error"]["code"] == "chat_thread_not_found_for_anchor"
 
-        wrong_message_thread = await client.post(
-            f"/api/v1/documents/{document['id']}/chat-anchors",
-            json={**body, "thread_id": other_thread["id"]},
-        )
-        assert wrong_message_thread.status_code == 422
-        assert (
-            wrong_message_thread.json()["error"]["code"]
-            == "chat_message_thread_mismatch"
-        )
+    wrong_message_thread = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={**body, "thread_id": other_thread["id"]},
+    )
+    assert wrong_message_thread.status_code == 422
+    assert (
+        wrong_message_thread.json()["error"]["code"] == "chat_message_thread_mismatch"
+    )
 
-        delete = await client.delete(
-            f"/api/v1/documents/{document['id']}/chat-anchors/{anchor['id']}"
-        )
-        assert delete.status_code == 204
-        listed_after_delete = await client.get(
-            f"/api/v1/documents/{document['id']}/chat-anchors"
-        )
-        assert listed_after_delete.json() == []
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    delete = await client.delete(
+        f"/api/v1/documents/{document['id']}/chat-anchors/{anchor['id']}"
+    )
+    assert delete.status_code == 204
+    listed_after_delete = await client.get(
+        f"/api/v1/documents/{document['id']}/chat-anchors"
+    )
+    assert listed_after_delete.json() == []
 
 
 async def test_document_chat_anchor_delete_requires_matching_document(
     client,
     pdf_bytes: bytes,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
 
-    try:
-        first_upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper-a.pdf", pdf_bytes, "application/pdf")},
+    first_upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper-a.pdf", pdf_bytes, "application/pdf")},
+    )
+    first_document = first_upload.json()
+    second_upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper-b.pdf", pdf_bytes, "application/pdf")},
+    )
+    second_document = second_upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "Document chat"},
         )
-        first_document = first_upload.json()
-        second_upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper-b.pdf", pdf_bytes, "application/pdf")},
-        )
-        second_document = second_upload.json()
-        thread = (
-            await client.post(
-                f"/api/v1/projects/{project['id']}/chat/threads",
-                json={"title": "Document chat"},
-            )
-        ).json()
+    ).json()
 
-        body = {
-            "thread_id": thread["id"],
-            "message_id": None,
-            "selected_text": "selected text",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ],
-            "source_offsets": None,
-            "sentence_indices": None,
-        }
-        create = await client.post(
-            f"/api/v1/documents/{first_document['id']}/chat-anchors",
-            json=body,
-        )
-        assert create.status_code == 201
-        anchor = create.json()
+    body = {
+        "thread_id": thread["id"],
+        "message_id": None,
+        "selected_text": "selected text",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+        "source_offsets": None,
+        "sentence_indices": None,
+    }
+    create = await client.post(
+        f"/api/v1/documents/{first_document['id']}/chat-anchors",
+        json=body,
+    )
+    assert create.status_code == 201
+    anchor = create.json()
 
-        wrong_document_delete = await client.delete(
-            f"/api/v1/documents/{second_document['id']}/chat-anchors/{anchor['id']}"
-        )
-        assert wrong_document_delete.status_code == 404
+    wrong_document_delete = await client.delete(
+        f"/api/v1/documents/{second_document['id']}/chat-anchors/{anchor['id']}"
+    )
+    assert wrong_document_delete.status_code == 404
 
-        listed_after_failed_delete = await client.get(
-            f"/api/v1/documents/{first_document['id']}/chat-anchors"
-        )
-        assert listed_after_failed_delete.status_code == 200
-        assert [item["id"] for item in listed_after_failed_delete.json()] == [
-            anchor["id"]
-        ]
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    listed_after_failed_delete = await client.get(
+        f"/api/v1/documents/{first_document['id']}/chat-anchors"
+    )
+    assert listed_after_failed_delete.status_code == 200
+    assert [item["id"] for item in listed_after_failed_delete.json()] == [anchor["id"]]
 
 
 async def test_get_document_pdf_returns_source_bytes(client, pdf_bytes: bytes) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
 
-        response = await client.get(f"/api/v1/documents/{document['id']}/pdf")
-        assert response.status_code == 200
-        assert response.headers["content-type"] == "application/pdf"
-        assert "inline; filename=" in response.headers["content-disposition"]
-        assert response.content == pdf_bytes
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    response = await client.get(f"/api/v1/documents/{document['id']}/pdf")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    assert "inline; filename=" in response.headers["content-disposition"]
+    assert response.content == pdf_bytes
 
 
 async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
@@ -1579,112 +1320,94 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
     annotated_pdf = b"%PDF-1.4 annotated display copy"
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        document = upload.json()
-        document_id = UUID(document["id"])
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
+    document_id = UUID(document["id"])
 
-        async with session_factory() as session:
-            stored = await session.get(Document, document_id)
-            artifact = await session.get(DocumentArtifact, document_id)
-            assert stored is not None
-            assert artifact is not None
-            stored.status = DocumentStatus.ocr_ready
-            artifact.ocr_markdown = "ocr"
-            artifact.ocr_blocks_json = []
-            artifact.rag_manifest_json = {"chunks": 1}
-            await session.commit()
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert stored is not None
+        assert artifact is not None
+        stored.status = DocumentStatus.ocr_ready
+        artifact.ocr_markdown = "ocr"
+        artifact.ocr_blocks_json = []
+        artifact.rag_manifest_json = {"chunks": 1}
+        await session.commit()
 
-        save = await client.put(
-            f"/api/v1/documents/{document['id']}/pdf/annotated",
-            files={"file": ("paper-annotated.pdf", annotated_pdf, "application/pdf")},
-        )
-        assert save.status_code == 200
-        assert save.json() == {
-            "document_id": document["id"],
-            "annotation_revision": 1,
-            "annotated_pdf_sha256": hashlib.sha256(annotated_pdf).hexdigest(),
-            "has_annotated_pdf": True,
-        }
+    save = await client.put(
+        f"/api/v1/documents/{document['id']}/pdf/annotated",
+        files={"file": ("paper-annotated.pdf", annotated_pdf, "application/pdf")},
+    )
+    assert save.status_code == 200
+    assert save.json() == {
+        "document_id": document["id"],
+        "annotation_revision": 1,
+        "annotated_pdf_sha256": hashlib.sha256(annotated_pdf).hexdigest(),
+        "has_annotated_pdf": True,
+    }
 
-        display = await client.get(f"/api/v1/documents/{document['id']}/pdf")
-        assert display.status_code == 200
-        assert display.content == annotated_pdf
+    display = await client.get(f"/api/v1/documents/{document['id']}/pdf")
+    assert display.status_code == 200
+    assert display.content == annotated_pdf
 
-        original = await client.get(f"/api/v1/documents/{document['id']}/pdf/original")
-        assert original.status_code == 200
-        assert original.content == pdf_bytes
+    original = await client.get(f"/api/v1/documents/{document['id']}/pdf/original")
+    assert original.status_code == 200
+    assert original.content == pdf_bytes
 
-        async with session_factory() as session:
-            stored = await session.get(Document, document_id)
-            artifact = await session.get(DocumentArtifact, document_id)
-            assert stored is not None
-            assert artifact is not None
-            assert stored.status == DocumentStatus.ocr_ready
-            assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
-            assert artifact.source_pdf == pdf_bytes
-            assert artifact.annotated_pdf == annotated_pdf
-            assert artifact.ocr_markdown == "ocr"
-            assert artifact.ocr_blocks_json == []
-            assert artifact.rag_manifest_json == {"chunks": 1}
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert stored is not None
+        assert artifact is not None
+        assert stored.status == DocumentStatus.ocr_ready
+        assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
+        assert artifact.source_pdf == pdf_bytes
+        assert artifact.annotated_pdf == annotated_pdf
+        assert artifact.ocr_markdown == "ocr"
+        assert artifact.ocr_blocks_json == []
+        assert artifact.rag_manifest_json == {"chunks": 1}
 
-        reset = await client.delete(f"/api/v1/documents/{document['id']}/pdf/annotated")
-        assert reset.status_code == 200
-        assert reset.json()["annotation_revision"] == 2
-        assert reset.json()["has_annotated_pdf"] is False
+    reset = await client.delete(f"/api/v1/documents/{document['id']}/pdf/annotated")
+    assert reset.status_code == 200
+    assert reset.json()["annotation_revision"] == 2
+    assert reset.json()["has_annotated_pdf"] is False
 
-        fallback = await client.get(f"/api/v1/documents/{document['id']}/pdf")
-        assert fallback.status_code == 200
-        assert fallback.content == pdf_bytes
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    fallback = await client.get(f"/api/v1/documents/{document['id']}/pdf")
+    assert fallback.status_code == 200
+    assert fallback.content == pdf_bytes
 
 
 async def test_annotated_pdf_save_rejects_non_pdf(client, pdf_bytes: bytes) -> None:
-    import app.ingestion.ingest as document_ingest_module
-
-    original_enqueue = document_ingest_module.enqueue_document_ocr
-    document_ingest_module.enqueue_document_ocr = (
-        lambda document_id, extraction_config=None: None
-    )
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
-    try:
-        upload = await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        document = upload.json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
 
-        response = await client.put(
-            f"/api/v1/documents/{document['id']}/pdf/annotated",
-            files={"file": ("paper.pdf", b"not a pdf", "application/pdf")},
-        )
-        assert response.status_code == 422
-        assert response.json()["error"]["code"] == "invalid_pdf_upload"
+    response = await client.put(
+        f"/api/v1/documents/{document['id']}/pdf/annotated",
+        files={"file": ("paper.pdf", b"not a pdf", "application/pdf")},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_pdf_upload"
 
-        unsupported = await client.put(
-            f"/api/v1/documents/{document['id']}/pdf/annotated",
-            files={"file": ("paper.txt", b"%PDF-1.4", "text/plain")},
-        )
-        assert unsupported.status_code == 415
-        unsupported_error = unsupported.json()["error"]
-        assert unsupported_error["code"] == "invalid_pdf_upload"
-        assert unsupported_error["details"]["reason"] == "unsupported_media_type"
-    finally:
-        document_ingest_module.enqueue_document_ocr = original_enqueue
+    unsupported = await client.put(
+        f"/api/v1/documents/{document['id']}/pdf/annotated",
+        files={"file": ("paper.txt", b"%PDF-1.4", "text/plain")},
+    )
+    assert unsupported.status_code == 415
+    unsupported_error = unsupported.json()["error"]
+    assert unsupported_error["code"] == "invalid_pdf_upload"
+    assert unsupported_error["details"]["reason"] == "unsupported_media_type"
 
 
 async def test_get_document_pdf_returns_404_when_artifact_is_missing(
