@@ -9,7 +9,9 @@ import pytest
 from doc_processing.layout.bbox_index import (
     build_bbox_index,
     iter_ocr_page_blocks,
+    iter_ocr_page_blocks_for_page,
     parse_glm_ocr_blocks_payload,
+    retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.references.equations import (
@@ -108,6 +110,22 @@ def test_canonical_bbox_index_page_local_empty_for_out_of_range_page() -> None:
     assert empty_index["mode"] == "page_local"
 
 
+def test_canonical_bbox_index_page_local_empty_for_negative_page() -> None:
+    payload = [[_block(index=0, content="retained")]]
+
+    empty_index = build_bbox_index(
+        "doc-1",
+        payload,
+        mode="page_local",
+        page_index=-1,
+        norm_mode="geometry",
+    )
+
+    assert empty_index["blocks"] == []
+    assert empty_index["page_to_blocks"] == {-1: []}
+    assert empty_index["mode"] == "page_local"
+
+
 def test_iter_ocr_page_blocks_exposes_canonical_payload_assumptions() -> None:
     payload = [
         [
@@ -126,6 +144,44 @@ def test_iter_ocr_page_blocks_exposes_canonical_payload_assumptions() -> None:
     ]
     assert [item.block_index for item in page_blocks] == [12, 13]
     assert [item.content for item in page_blocks] == ["kept", "fallback"]
+
+
+def test_page_scoped_ocr_iterator_preserves_document_page_index() -> None:
+    page = [
+        _block(index=11, content=""),
+        _block(index=12, content="kept"),
+        _block(index=13, label="image", native_label="figure", content=None),
+        _block(index=14, content="  "),
+        _block(index=15, content="also kept"),
+    ]
+
+    page_blocks = list(iter_ocr_page_blocks_for_page(page, page_index=4))
+
+    assert [(item.page_index, item.page_block_seq) for item in page_blocks] == [
+        (4, 1),
+        (4, 4),
+    ]
+    assert [item.block_index for item in page_blocks] == [12, 15]
+
+
+def test_retained_ocr_block_starts_ignore_image_and_blank_blocks() -> None:
+    payload = [
+        [
+            _block(index=0, content=""),
+            _block(index=1, content="page zero"),
+            _block(index=2, label="image", native_label="figure", content=None),
+        ],
+        [
+            _block(index=3, content="   "),
+            _block(index=4, label="formula", content="x = y"),
+            _block(index=5, content="page one"),
+        ],
+        [
+            _block(index=6, label="image", native_label="figure", content=None),
+        ],
+    ]
+
+    assert retained_ocr_block_starts_by_page(payload) == [0, 1, 3]
 
 
 def test_reference_and_selection_builders_delegate_to_canonical_builder() -> None:

@@ -264,22 +264,31 @@ def is_textual_ocr_block(block: GlmOcrBlock) -> TypeGuard[GlmOcrTextBlock]:
     return block["label"] != "image"
 
 
+def iter_ocr_page_blocks_for_page(
+    page: OcrPageBlocks,
+    *,
+    page_index: int,
+) -> Iterator[OcrPageBlock]:
+    """Yield usable OCR blocks from one canonical OCR payload page."""
+    for page_block_seq, raw_block in enumerate(page):
+        if not is_textual_ocr_block(raw_block):
+            continue
+        content = raw_block["content"]
+        if not content.strip():
+            continue
+        yield OcrPageBlock(
+            page_index=page_index,
+            page_block_seq=page_block_seq,
+            raw_block=raw_block,
+            content=content,
+            block_index=raw_block["index"],
+        )
+
+
 def iter_ocr_page_blocks(payload: OcrBlocksPayload) -> Iterator[OcrPageBlock]:
     """Yield usable OCR blocks from the canonical Math Reader OCR payload shape."""
     for page_index, page in enumerate(payload):
-        for page_block_seq, raw_block in enumerate(page):
-            if not is_textual_ocr_block(raw_block):
-                continue
-            content = raw_block["content"]
-            if not content.strip():
-                continue
-            yield OcrPageBlock(
-                page_index=page_index,
-                page_block_seq=page_block_seq,
-                raw_block=raw_block,
-                content=content,
-                block_index=raw_block["index"],
-            )
+        yield from iter_ocr_page_blocks_for_page(page, page_index=page_index)
 
 
 def retained_ocr_block_counts_by_page(payload: OcrBlocksPayload) -> list[int]:
@@ -287,6 +296,32 @@ def retained_ocr_block_counts_by_page(payload: OcrBlocksPayload) -> list[int]:
     for page_block in iter_ocr_page_blocks(payload):
         counts[page_block.page_index] += 1
     return counts
+
+
+def retained_ocr_block_starts_by_page(payload: OcrBlocksPayload) -> list[int]:
+    starts: list[int] = []
+    retained_start = 0
+    for count in retained_ocr_block_counts_by_page(payload):
+        starts.append(retained_start)
+        retained_start += count
+    return starts
+
+
+def _retained_ocr_block_start_for_page(
+    payload: OcrBlocksPayload,
+    *,
+    page_index: int,
+) -> int:
+    retained_start = 0
+    for previous_page_index, previous_page in enumerate(payload[:page_index]):
+        retained_start += sum(
+            1
+            for _page_block in iter_ocr_page_blocks_for_page(
+                previous_page,
+                page_index=previous_page_index,
+            )
+        )
+    return retained_start
 
 
 def _is_equation_like_bbox_block(raw_block: GlmOcrTextBlock, content: str) -> bool:
@@ -393,21 +428,28 @@ def _build_page_local_bbox_index(
     *,
     page_index: int,
     norm_mode: BboxNormMode,
+    global_block_start: int | None = None,
 ) -> BboxIndex:
     index = _empty_index(document_id, mode="page_local")
     index["page_to_blocks"] = {page_index: []}
 
-    if page_index >= len(payload):
+    if page_index < 0 or page_index >= len(payload):
         return index
 
-    global_block_start = sum(retained_ocr_block_counts_by_page(payload)[:page_index])
+    if global_block_start is None:
+        global_block_start = _retained_ocr_block_start_for_page(
+            payload,
+            page_index=page_index,
+        )
+
     local_position = 0
     blocks: list[IndexedOcrBlock] = []
     block_position_in_page: dict[int, int] = {}
 
-    for page_block in iter_ocr_page_blocks(payload):
-        if page_block.page_index != page_index:
-            continue
+    for page_block in iter_ocr_page_blocks_for_page(
+        payload[page_index],
+        page_index=page_index,
+    ):
         global_block_index = global_block_start + local_position
         block = _indexed_block(
             document_id=document_id,
@@ -432,6 +474,7 @@ def build_bbox_index(
     mode: BboxIndexMode = "document",
     page_index: int | None = None,
     norm_mode: BboxNormMode = "statement",
+    global_block_start: int | None = None,
 ) -> BboxIndex:
     if mode == "page_local":
         if page_index is None:
@@ -441,6 +484,7 @@ def build_bbox_index(
             payload,
             page_index=page_index,
             norm_mode=norm_mode,
+            global_block_start=global_block_start,
         )
 
     return _build_document_bbox_index(document_id, payload, norm_mode=norm_mode)

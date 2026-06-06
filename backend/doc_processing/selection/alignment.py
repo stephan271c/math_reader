@@ -21,6 +21,7 @@ from doc_processing.layout.bbox_index import (
     BboxIndex,
     OcrBlocksPayload,
     build_bbox_index,
+    retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
 from doc_processing.layout.geometry import bbox_index_with_pdf_page_bboxes
@@ -101,6 +102,7 @@ def _bbox_index_for_page(
     document_id: str,
     ocr_blocks: OcrBlocksPayload,
     page_index: int,
+    global_block_start: int | None = None,
 ) -> BboxIndex:
     return build_bbox_index(
         document_id,
@@ -108,6 +110,7 @@ def _bbox_index_for_page(
         mode="page_local",
         page_index=page_index,
         norm_mode="geometry",
+        global_block_start=global_block_start,
     )
 
 
@@ -650,6 +653,15 @@ def line_span_matcher(
     )
 
 
+def _global_block_start_for_page(
+    retained_block_starts: list[int],
+    page_index: int,
+) -> int | None:
+    if page_index < 0 or page_index >= len(retained_block_starts):
+        return None
+    return retained_block_starts[page_index]
+
+
 def iter_selection_alignment_page_shards(
     *,
     document_id: str,
@@ -659,6 +671,7 @@ def iter_selection_alignment_page_shards(
 ) -> Iterator[SelectionAlignmentPageShard]:
     """Yield canonical page-sharded selection alignment JSON payloads."""
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
+    retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
 
     pdf_page_indexes: set[int] = set()
     markdown_cursor = 0
@@ -673,6 +686,10 @@ def iter_selection_alignment_page_shards(
             document_id=document_id,
             ocr_blocks=ocr_blocks,
             page_index=page_index,
+            global_block_start=_global_block_start_for_page(
+                retained_block_starts,
+                page_index,
+            ),
         )
         bbox_index = bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
         fragment_spans, markdown_cursor = build_page_fragment_spans(
@@ -699,6 +716,7 @@ def iter_selection_alignment_page_shards(
                 document_id=document_id,
                 ocr_blocks=ocr_blocks,
                 page_index=page_index,
+                global_block_start=retained_block_starts[page_index],
             )
             fragment_spans, markdown_cursor = build_page_fragment_spans(
                 document_markdown=markdown_text,
@@ -723,6 +741,7 @@ def iter_selection_alignment_page_shards(
             document_id=document_id,
             ocr_blocks=ocr_blocks,
             page_index=page_index,
+            global_block_start=retained_block_starts[page_index],
         )
         fragment_spans, markdown_cursor = build_page_fragment_spans(
             document_markdown=markdown_text,

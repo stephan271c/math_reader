@@ -466,6 +466,28 @@ class TestIterSelectionAlignmentPageShards:
             for line in shard.alignment_json["lines"]
         ] == [0, 1, 2]
 
+    def test_pdf_page_without_ocr_page_keeps_empty_page_local_index(self) -> None:
+        pdf_bytes = _build_multi_page_pdf_bytes(
+            [["OCR-backed page."], ["PDF-only page."]]
+        )
+        md = "OCR-backed page."
+        blocks = [[_ocr_block(index=0, content="OCR-backed page.")]]
+
+        shards = list(
+            iter_selection_alignment_page_shards(
+                document_id="test-doc",
+                markdown_text=md,
+                ocr_blocks=blocks,
+                source_pdf=pdf_bytes,
+            )
+        )
+
+        assert [shard.page_index for shard in shards] == [0, 1]
+        pdf_only_shard = shards[1]
+        assert pdf_only_shard.alignment_json["lines"][0]["text"] == "PDF-only page."
+        assert pdf_only_shard.alignment_json["lines"][0]["markdown_fragments"] == []
+        assert pdf_only_shard.mapped_line_count == 0
+
     def test_skipped_earlier_ocr_blocks_do_not_shift_page_local_selection_mapping(
         self,
     ) -> None:
