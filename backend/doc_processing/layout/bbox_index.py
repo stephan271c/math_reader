@@ -26,7 +26,6 @@ MATHY_CONTENT_RE = re.compile(
 OcrBlockLabel: TypeAlias = Literal["text", "formula", "table", "image"]
 OcrTextBlockLabel: TypeAlias = Literal["text", "formula", "table"]
 OcrBBox2D: TypeAlias = list[int]
-LayoutBBox2D: TypeAlias = list[float]
 OcrPoint: TypeAlias = list[int]
 OcrPolygon: TypeAlias = list[OcrPoint]
 
@@ -105,36 +104,6 @@ class BboxIndex(TypedDict, total=False):
     tag_to_blocks: dict[str, list[int]]
     paren_eq_to_blocks: dict[str, list[int]]
     mode: BboxIndexMode
-
-
-class LayoutIndexedBlock(TypedDict):
-    paper_id: str
-    page_index: int
-    page_block_seq: int
-    block_index: int
-    global_block_index: int
-    label: OcrTextBlockLabel
-    native_label: str
-    bbox_2d: LayoutBBox2D
-    polygon: OcrPolygon
-    content: str
-    norm: str
-
-
-class LayoutBboxIndex(TypedDict, total=False):
-    """Layout lookup after optional PDF-coordinate normalization."""
-
-    paper_id: str
-    bbox_file: str | None
-    blocks: list[LayoutIndexedBlock]
-    page_to_blocks: dict[int, list[int]]
-    block_position_in_page: dict[int, int]
-    tag_to_blocks: dict[str, list[int]]
-    paren_eq_to_blocks: dict[str, list[int]]
-    mode: BboxIndexMode
-
-
-BboxIndexLike: TypeAlias = BboxIndex | LayoutBboxIndex
 
 
 def _type_name(value: object) -> str:
@@ -490,6 +459,6 @@ def build_bbox_index(
     return _build_document_bbox_index(document_id, payload, norm_mode=norm_mode)
 
 
-def block_positions_for_page(index: BboxIndexLike, page_index: int) -> list[int]:
+def block_positions_for_page(index: BboxIndex, page_index: int) -> list[int]:
     """Return page positions valid for this index's current ``blocks`` domain."""
     return list(index["page_to_blocks"].get(page_index, []))

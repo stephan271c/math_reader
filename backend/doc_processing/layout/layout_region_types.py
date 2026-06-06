@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, TypedDict
 
-from .bbox_index import IndexedOcrBlock, LayoutIndexedBlock
+from .bbox_index import IndexedOcrBlock
 from .pdf_line_index import PdfLine, normalize_geometry_match_text
 
 LineMatchMode = Literal["direct", "inferred"]
@@ -70,7 +70,7 @@ class DocumentFragmentSpan:
 
 @dataclass(frozen=True, slots=True)
 class MarkdownBlockSpan:
-    block: IndexedOcrBlock | LayoutIndexedBlock
+    block: IndexedOcrBlock
     start: int
     end: int
 
@@ -138,7 +138,7 @@ def _region_sort_key(region: Mapping[str, Any]) -> tuple[int, int, int, int, int
     )
 
 
-def block_to_region(block: IndexedOcrBlock | LayoutIndexedBlock) -> BlockRegion:
+def block_to_region(block: IndexedOcrBlock) -> BlockRegion:
     return {
         "page_index": block["page_index"],
         "block_index": block["block_index"],

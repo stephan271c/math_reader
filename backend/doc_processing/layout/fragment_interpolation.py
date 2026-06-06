@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from .bbox_index import IndexedOcrBlock
 from .layout_region_types import (
+    BlockRegion,
     CandidateLine,
     DocumentFragmentSpan,
     LineSpanCandidate,
@@ -21,8 +24,9 @@ def fragment_owner_region(
     fragment_start: int,
     fragment_end: int,
     block_spans: list[MarkdownBlockSpan],
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
 ) -> dict[str, Any]:
-    best_region = block_to_region(block_spans[0].block)
+    best_region = region_for_block(block_spans[0].block)
     best_overlap = -1
     for block_span in block_spans:
         overlap = max(
@@ -30,7 +34,7 @@ def fragment_owner_region(
         )
         if overlap > best_overlap:
             best_overlap = overlap
-            best_region = block_to_region(block_span.block)
+            best_region = region_for_block(block_span.block)
     return best_region
 
 
@@ -57,6 +61,7 @@ def interpolated_fragment_spans(
     unresolved_line_indices: list[int],
     selected: list[LineSpanCandidate | None],
     block_tokens: list[NormalizedToken],
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
 ) -> list[DocumentFragmentSpan]:
     if not unresolved_line_indices:
         return []
@@ -116,7 +121,12 @@ def interpolated_fragment_spans(
             DocumentFragmentSpan(
                 start=raw_start,
                 end=raw_end,
-                block_region=fragment_owner_region(raw_start, raw_end, block_spans),
+                block_region=fragment_owner_region(
+                    raw_start,
+                    raw_end,
+                    block_spans,
+                    region_for_block,
+                ),
                 line_regions=(
                     line_region_from_candidate(
                         lines[unresolved_index], mode="interpolated"

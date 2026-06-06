@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from statistics import median
 from typing import Any
 
-from .bbox_index import BboxIndex, LayoutBboxIndex, LayoutIndexedBlock
+from .bbox_index import BboxIndex, IndexedOcrBlock
 from .layout_region_config import (
     LINE_REGION_CONTAINMENT_TOLERANCE_MIN,
     LINE_REGION_CONTAINMENT_TOLERANCE_RATIO,
     LINE_REGION_MARGIN_RATIO,
 )
+from .layout_region_types import BlockRegion, block_to_region
 
 
 def bbox_to_tuple(
@@ -123,16 +125,16 @@ def page_meta_by_index(
     }
 
 
-def bbox_index_with_pdf_page_bboxes(
+def _pages_using_ocr_1000_units(
     bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
-) -> BboxIndex | LayoutBboxIndex | None:
+) -> frozenset[int]:
     if bbox_index is None or not pdf_line_index:
-        return bbox_index
+        return frozenset()
 
     page_meta = page_meta_by_index(pdf_line_index)
     if not page_meta:
-        return bbox_index
+        return frozenset()
 
     page_bboxes: dict[int, list[Any]] = {}
     blocks = bbox_index["blocks"]
@@ -140,7 +142,7 @@ def bbox_index_with_pdf_page_bboxes(
     for block in blocks:
         page_bboxes.setdefault(block["page_index"], []).append(block["bbox_2d"])
 
-    pages_1000 = {
+    return frozenset(
         page_index
         for page_index, bboxes in page_bboxes.items()
         if page_index in page_meta
@@ -149,56 +151,38 @@ def bbox_index_with_pdf_page_bboxes(
             page_width=page_meta[page_index]["width"],
             page_height=page_meta[page_index]["height"],
         )
-    }
-    if not pages_1000:
-        return bbox_index
+    )
 
-    normalized_index: LayoutBboxIndex = {
-        "paper_id": bbox_index["paper_id"],
-        "bbox_file": bbox_index["bbox_file"],
-        "page_to_blocks": bbox_index["page_to_blocks"],
-        "block_position_in_page": bbox_index["block_position_in_page"],
-        "tag_to_blocks": bbox_index["tag_to_blocks"],
-        "paren_eq_to_blocks": bbox_index["paren_eq_to_blocks"],
-        "mode": bbox_index["mode"],
-    }
-    normalized_blocks: list[LayoutIndexedBlock] = []
-    for block in blocks:
-        normalized_block: LayoutIndexedBlock = {
-            "paper_id": block["paper_id"],
-            "page_index": block["page_index"],
-            "page_block_seq": block["page_block_seq"],
-            "block_index": block["block_index"],
-            "global_block_index": block["global_block_index"],
-            "label": block["label"],
-            "native_label": block["native_label"],
-            "bbox_2d": [float(value) for value in block["bbox_2d"]],
-            "polygon": block["polygon"],
-            "content": block["content"],
-            "norm": block["norm"],
-        }
+
+def build_block_region_converter(
+    bbox_index: BboxIndex | None,
+    pdf_line_index: dict[str, Any] | None,
+) -> Callable[[IndexedOcrBlock], BlockRegion]:
+    page_meta = page_meta_by_index(pdf_line_index)
+    pages_1000 = _pages_using_ocr_1000_units(bbox_index, pdf_line_index)
+    if not page_meta or not pages_1000:
+        return block_to_region
+
+    def region_for_block(block: IndexedOcrBlock) -> BlockRegion:
+        region = block_to_region(block)
+        region["bbox_2d"] = [float(value) for value in block["bbox_2d"]]
         page_index = block["page_index"]
         if page_index not in pages_1000:
-            normalized_blocks.append(normalized_block)
-            continue
+            return region
         page = page_meta.get(page_index)
         if page is None:
-            normalized_blocks.append(normalized_block)
-            continue
+            return region
         bbox = bbox_to_tuple(
             block["bbox_2d"],
             page_width=page["width"],
             page_height=page["height"],
             ocr_1000_units=True,
         )
-        if bbox is None:
-            normalized_blocks.append(normalized_block)
-            continue
-        normalized_block["bbox_2d"] = list(bbox)
-        normalized_blocks.append(normalized_block)
+        if bbox is not None:
+            region["bbox_2d"] = list(bbox)
+        return region
 
-    normalized_index["blocks"] = normalized_blocks
-    return normalized_index
+    return region_for_block
 
 
 def expand_rect(

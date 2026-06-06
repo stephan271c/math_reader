@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-from .bbox_index import BboxIndex, BboxIndexLike, block_positions_for_page
+from .bbox_index import BboxIndex, IndexedOcrBlock, block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_span_builder import build_document_fragment_spans
-from .geometry import bbox_index_with_pdf_page_bboxes
+from .geometry import build_block_region_converter
 from .layout_region_config import (
     HIGHLIGHT_THRESHOLDS,
     LINE_ANCHOR_CONTAINED_BONUS,
@@ -21,6 +22,7 @@ from .layout_region_config import (
 from .layout_region_helpers import accepted_score_match
 from .layout_region_types import (
     AnchorCandidate,
+    BlockRegion,
     CandidateLine,
     DocumentFragmentSpan,
     QueryUnit,
@@ -38,13 +40,15 @@ from .pdf_line_index import normalize_geometry_match_text
 
 def _build_layout_document_fragment_spans(
     document_markdown: str,
-    bbox_index: BboxIndexLike | None,
+    bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion],
 ) -> list[DocumentFragmentSpan]:
     return build_document_fragment_spans(
         document_markdown,
         bbox_index,
         pdf_line_index,
+        region_for_block=region_for_block,
         line_region_matcher=lambda text, bbox_regions: match_text_to_line_regions(
             text,
             pdf_line_index,
@@ -466,10 +470,11 @@ def match_text_to_line_regions(
 
 def match_text_to_regions(
     text: str,
-    bbox_index: BboxIndexLike | None,
+    bbox_index: BboxIndex | None,
     *,
     max_block_span: int,
     topk: int,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
 ) -> list[dict[str, Any]]:
     if bbox_index is None:
         return []
@@ -510,7 +515,7 @@ def match_text_to_regions(
                     {
                         "page_index": page_index,
                         "match_score": match_score,
-                        "regions": [block_to_region(blocks[idx]) for idx in span],
+                        "regions": [region_for_block(blocks[idx]) for idx in span],
                     }
                 )
 
@@ -538,7 +543,8 @@ class LayoutRegionResolver:
     ) -> None:
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
-        self.bbox_index: BboxIndexLike | None = bbox_index_with_pdf_page_bboxes(
+        self.bbox_index: BboxIndex | None = bbox_index
+        self.region_for_block = build_block_region_converter(
             bbox_index,
             pdf_line_index,
         )
@@ -546,6 +552,7 @@ class LayoutRegionResolver:
             document_markdown,
             self.bbox_index,
             pdf_line_index,
+            self.region_for_block,
         )
 
     def regions_for_text(
@@ -560,6 +567,7 @@ class LayoutRegionResolver:
             self.bbox_index,
             max_block_span=max_block_span,
             topk=topk,
+            region_for_block=self.region_for_block,
         )
 
     def regions_for_span(

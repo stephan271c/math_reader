@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .bbox_index import BboxIndexLike, block_positions_for_page
+from .bbox_index import BboxIndex, IndexedOcrBlock, block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_interpolation import (
     fragment_owner_region,
@@ -12,6 +12,7 @@ from .fragment_interpolation import (
     resolve_unanchored_segment,
 )
 from .layout_region_types import (
+    BlockRegion,
     DocumentFragmentSpan,
     MarkdownBlockSpan,
     block_to_region,
@@ -24,8 +25,11 @@ from doc_processing.extraction.statement_offsets import find_statement_span_near
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 
 
-def _window_block_regions(block_spans: list[MarkdownBlockSpan]) -> list[dict[str, Any]]:
-    return [block_to_region(block_span.block) for block_span in block_spans]
+def _window_block_regions(
+    block_spans: list[MarkdownBlockSpan],
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion],
+) -> list[BlockRegion]:
+    return [region_for_block(block_span.block) for block_span in block_spans]
 
 
 def _window_markdown_text(
@@ -62,6 +66,7 @@ def _align_block_line_fragments(
     document_markdown: str,
     block_spans: list[MarkdownBlockSpan],
     pdf_line_index: dict[str, Any] | None,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion],
 ) -> list[DocumentFragmentSpan]:
     if not pdf_line_index:
         return []
@@ -71,7 +76,7 @@ def _align_block_line_fragments(
 
     window_start, window_end = _window_region_bounds(block_spans)
     block_text = _window_markdown_text(document_markdown, block_spans)
-    block_regions = _window_block_regions(block_spans)
+    block_regions = _window_block_regions(block_spans, region_for_block)
     candidate_groups = candidate_line_groups(pdf_line_index, block_regions)
     lines = [line for group in candidate_groups for line in group]
     if not lines:
@@ -144,6 +149,7 @@ def _align_block_line_fragments(
                     unresolved_line_indices=unresolved,
                     selected=selected,
                     block_tokens=block_tokens,
+                    region_for_block=region_for_block,
                 )
             )
             unresolved = []
@@ -156,6 +162,7 @@ def _align_block_line_fragments(
                     window_start + candidate.raw_start,
                     window_start + candidate.raw_end,
                     block_spans,
+                    region_for_block,
                 ),
                 line_regions=(line_region_from_candidate(line, mode=candidate.mode),),
             )
@@ -171,6 +178,7 @@ def _align_block_line_fragments(
                 unresolved_line_indices=unresolved,
                 selected=selected,
                 block_tokens=block_tokens,
+                region_for_block=region_for_block,
             )
         )
 
@@ -200,9 +208,10 @@ def _window_alignment_score(
 
 def build_document_fragment_spans(
     document_markdown: str,
-    bbox_index: BboxIndexLike | None,
+    bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
     *,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
@@ -245,6 +254,7 @@ def build_document_fragment_spans(
                 document_markdown=document_markdown,
                 block_spans=page_block_spans,
                 pdf_line_index=pdf_line_index,
+                region_for_block=region_for_block,
                 line_region_matcher=line_region_matcher,
             )
         )
@@ -255,7 +265,7 @@ def build_document_fragment_spans(
 def _block_spans_for_page(
     *,
     document_markdown: str,
-    bbox_index: BboxIndexLike,
+    bbox_index: BboxIndex,
     page_index: int,
     start_cursor: int,
 ) -> tuple[list[MarkdownBlockSpan], int]:
@@ -289,6 +299,7 @@ def align_ordered_block_spans(
     document_markdown: str,
     block_spans: list[MarkdownBlockSpan],
     pdf_line_index: dict[str, Any] | None,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
@@ -309,6 +320,7 @@ def align_ordered_block_spans(
             document_markdown=document_markdown,
             block_spans=single_window,
             pdf_line_index=pdf_line_index,
+            region_for_block=region_for_block,
         )
         best_score = _window_alignment_score(best_fragments)
         single_score = best_score
@@ -344,6 +356,7 @@ def align_ordered_block_spans(
                     document_markdown=document_markdown,
                     block_spans=candidate_window,
                     pdf_line_index=pdf_line_index,
+                    region_for_block=region_for_block,
                 )
                 candidate_score = _window_alignment_score(candidate_fragments)
                 if candidate_score > best_score:
@@ -365,7 +378,7 @@ def align_ordered_block_spans(
             continue
 
         block_span = block_spans[position]
-        block_region = block_to_region(block_span.block)
+        block_region = region_for_block(block_span.block)
         content = block_span.block["content"]
         fragments.append(
             DocumentFragmentSpan(
@@ -388,10 +401,11 @@ def align_ordered_block_spans(
 def build_page_fragment_spans(
     *,
     document_markdown: str,
-    bbox_index: BboxIndexLike | None,
+    bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
     page_index: int,
     start_cursor: int,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
@@ -412,6 +426,7 @@ def build_page_fragment_spans(
             document_markdown=document_markdown,
             block_spans=block_spans,
             pdf_line_index=pdf_line_index,
+            region_for_block=region_for_block,
             line_region_matcher=line_region_matcher,
         ),
         next_cursor,

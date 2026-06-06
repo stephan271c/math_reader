@@ -58,6 +58,17 @@ def _glm_bbox_from_pdf_bbox(bbox: list[float]) -> list[int]:
     ]
 
 
+def _bbox_as_ocr_1000_units(line_index: dict, line_position: int) -> list[int]:
+    page = line_index["pages"][0]
+    bbox = line_index["lines"][line_position]["bbox_2d"]
+    return [
+        math.floor(bbox[0] / page["width"] * 1000.0),
+        math.floor(bbox[1] / page["height"] * 1000.0),
+        math.ceil(bbox[2] / page["width"] * 1000.0),
+        math.ceil(bbox[3] / page["height"] * 1000.0),
+    ]
+
+
 def _ocr_block(
     *,
     index: int,
@@ -808,3 +819,60 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
     assert fragments[0].line_regions == (
         {"match_mode": "fallback", "text_excerpt": markdown},
     )
+
+
+def test_layout_resolver_keeps_canonical_index_while_scaling_ocr_1000_regions() -> None:
+    line_index = _build_pdf(["First line.", "Second line."])
+    markdown = "First line."
+    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
+    bbox_index = build_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
+                _ocr_block(
+                    index=1,
+                    content="Unmatched page-bottom OCR block.",
+                    bbox_2d=[850, 850, 950, 900],
+                ),
+            ]
+        ],
+    )
+
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+
+    assert resolver.bbox_index is bbox_index
+    assert resolver.bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
+
+    direct_line_regions = [
+        line_region
+        for fragment in resolver.document_fragment_spans
+        for line_region in fragment.line_regions
+        if line_region.get("global_line_index") == 0
+    ]
+    assert len(direct_line_regions) == 1
+    assert direct_line_regions[0]["match_mode"] == "direct"
+    assert direct_line_regions[0]["geometry_relation"] == "contained"
+    assert direct_line_regions[0]["bbox_2d"] == pytest.approx(
+        line_index["lines"][0]["bbox_2d"],
+        abs=0.5,
+    )
+
+    regions = resolver.regions_for_span(
+        0,
+        len(markdown),
+        fallback_text=markdown,
+        max_block_span=1,
+        topk=1,
+    )
+
+    assert regions
+    assert regions[0]["bbox_2d"] == pytest.approx(
+        line_index["lines"][0]["bbox_2d"],
+        abs=0.5,
+    )
+    assert regions[0]["bbox_2d"] != canonical_bbox
