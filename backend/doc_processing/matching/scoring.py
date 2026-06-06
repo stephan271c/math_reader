@@ -1,31 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from functools import lru_cache
 from math import isfinite
 
 from rapidfuzz import fuzz
 
-
-@dataclass(frozen=True, slots=True)
-class MatchScores:
-    token_set_ratio: float
-    token_ratio: float
-    partial_ratio: float
-    composite: float
-    len_ratio: float
-    token_recall: float
-    token_precision: float
-
-    def as_dict(self, precision: int = 4) -> dict[str, float]:
-        return {
-            field.name: round(getattr(self, field.name), precision)
-            for field in fields(self)
-        }
-
-    @staticmethod
-    def perfect() -> "MatchScores":
-        return MatchScores(100.0, 100.0, 100.0, 100.0, 1.0, 1.0, 1.0)
+from doc_processing.matching.types import MatchScores
 
 
 @dataclass(frozen=True, slots=True)

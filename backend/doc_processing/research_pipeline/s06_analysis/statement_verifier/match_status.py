@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from .types import MatchScores, ThresholdConfig
+from doc_processing.matching.types import MatchScores
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
+    ThresholdConfig,
+)
 
 
 def is_full_match(scores: MatchScores, cfg: ThresholdConfig) -> bool:

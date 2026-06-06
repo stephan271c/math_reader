@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from doc_processing.matching.scoring import (
     CompositeWeights,
-    MatchScores,
     score_statements,
 )
+from doc_processing.matching.types import MatchScores
 
 from .types import Candidate, GoldStatement
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal
 
-from doc_processing.matching.scoring import MatchScores
+from doc_processing.matching.types import MatchScores
 from doc_processing.references.signatures import ReferenceSignature
 
 TYPE_ALIASES: dict[str, str] = {

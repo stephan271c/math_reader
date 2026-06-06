@@ -96,10 +96,40 @@ def run_probe(code: str) -> str:
 S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT = (
     "doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit"
 )
+RUN_VERIFY_GOLD_SET_WRAPPER = (
+    PROJECT_ROOT
+    / "doc_processing"
+    / "research_pipeline"
+    / "s06_analysis"
+    / "run_verify_gold_set.py"
+)
+RUN_VERIFY_GOLD_SET_CLI_IMPORT = (
+    "doc_processing.research_pipeline.s06_analysis.statement_verifier.cli"
+)
+STATEMENT_VERIFIER_MATCH_STATUS = (
+    PROJECT_ROOT
+    / "doc_processing"
+    / "research_pipeline"
+    / "s06_analysis"
+    / "statement_verifier"
+    / "match_status.py"
+)
+STATEMENT_VERIFIER_TYPES_IMPORT = (
+    "doc_processing.research_pipeline.s06_analysis.statement_verifier.types"
+)
 
 
 def _is_allowed_absolute_pipeline_import(path: Path, module: str) -> bool:
     rel = path.relative_to(PROJECT_ROOT)
+    if path == RUN_VERIFY_GOLD_SET_WRAPPER and (
+        module == RUN_VERIFY_GOLD_SET_CLI_IMPORT
+        or module.startswith(RUN_VERIFY_GOLD_SET_CLI_IMPORT + ".")
+    ):
+        return True
+
+    if path == STATEMENT_VERIFIER_MATCH_STATUS:
+        return module == STATEMENT_VERIFIER_TYPES_IMPORT + ".ThresholdConfig"
+
     return rel.parts[:3] == (
         "doc_processing",
         "research_pipeline",
@@ -107,6 +137,18 @@ def _is_allowed_absolute_pipeline_import(path: Path, module: str) -> bool:
     ) and (
         module == S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT
         or module.startswith(S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT + ".")
+    )
+
+
+def _is_allowed_match_status_threshold_config_import(
+    path: Path, node: ast.ImportFrom
+) -> bool:
+    return (
+        path == STATEMENT_VERIFIER_MATCH_STATUS
+        and node.level == 0
+        and node.module == STATEMENT_VERIFIER_TYPES_IMPORT
+        and len(node.names) == 1
+        and node.names[0].name == "ThresholdConfig"
     )
 
 
@@ -140,6 +182,12 @@ def _collect_forbidden_imports(
                         violations.append(f"{rel}:{node.lineno} import {name}")
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
+                if (
+                    allow_absolute_pipeline_imports
+                    and _is_allowed_match_status_threshold_config_import(path, node)
+                ):
+                    continue
+
                 imported_names = {module}
                 if module:
                     imported_names.update(
@@ -161,6 +209,61 @@ def _collect_forbidden_imports(
                         break
 
     return violations
+
+
+def test_statement_verifier_match_status_import_allowlist_is_symbol_specific(
+    tmp_path, monkeypatch
+) -> None:
+    match_status_path = (
+        tmp_path
+        / "doc_processing"
+        / "research_pipeline"
+        / "s06_analysis"
+        / "statement_verifier"
+        / "match_status.py"
+    )
+    match_status_path.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        sys.modules[__name__], "STATEMENT_VERIFIER_MATCH_STATUS", match_status_path
+    )
+
+    def collect(source: str) -> list[str]:
+        match_status_path.write_text(source, encoding="utf-8")
+        return _collect_forbidden_imports(
+            [match_status_path],
+            {"doc_processing.research_pipeline"},
+            allow_absolute_pipeline_imports=True,
+        )
+
+    assert (
+        collect(
+            "from "
+            "doc_processing.research_pipeline.s06_analysis.statement_verifier.types "
+            "import ThresholdConfig\n"
+        )
+        == []
+    )
+
+    broad_import_violations = collect(
+        "import "
+        "doc_processing.research_pipeline.s06_analysis.statement_verifier.types\n"
+    )
+    wildcard_violations = collect(
+        "from "
+        "doc_processing.research_pipeline.s06_analysis.statement_verifier.types "
+        "import *\n"
+    )
+    extra_symbol_violations = collect(
+        "from "
+        "doc_processing.research_pipeline.s06_analysis.statement_verifier.types "
+        "import MatchResult, ThresholdConfig\n"
+    )
+
+    assert broad_import_violations
+    assert wildcard_violations
+    assert extra_symbol_violations
 
 
 def test_legacy_document_pipeline_package_is_absent() -> None:
@@ -583,6 +686,71 @@ def test_statement_normalize_import_does_not_load_matching_scoring_or_rapidfuzz(
     )
 
     assert "callable True" in output
+    assert "matching_scoring False" in output
+    assert "rapidfuzz False" in output
+
+
+def test_matching_types_import_does_not_load_matching_scoring_or_rapidfuzz() -> None:
+    output = run_probe(
+        """
+        import sys
+
+        from doc_processing.matching.types import MatchScores
+
+        print("perfect", MatchScores.perfect().composite)
+        print(
+            "matching_scoring",
+            "doc_processing.matching.scoring" in sys.modules,
+        )
+        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        """
+    )
+
+    assert "perfect 100.0" in output
+    assert "matching_scoring False" in output
+    assert "rapidfuzz False" in output
+
+
+def test_statement_verifier_report_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
+    None
+):
+    output = run_probe(
+        """
+        import sys
+
+        import doc_processing.research_pipeline.s06_analysis.statement_verifier.report
+
+        print(
+            "matching_scoring",
+            "doc_processing.matching.scoring" in sys.modules,
+        )
+        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        """
+    )
+
+    assert "matching_scoring False" in output
+    assert "rapidfuzz False" in output
+
+
+def test_statement_verifier_types_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
+    None
+):
+    output = run_probe(
+        """
+        import sys
+
+        from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import ThresholdConfig
+
+        print("min_composite", ThresholdConfig.from_preset().min_composite)
+        print(
+            "matching_scoring",
+            "doc_processing.matching.scoring" in sys.modules,
+        )
+        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        """
+    )
+
+    assert "min_composite 78.0" in output
     assert "matching_scoring False" in output
     assert "rapidfuzz False" in output
 
