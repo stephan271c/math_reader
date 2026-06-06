@@ -16,6 +16,7 @@ from app.documents.artifact_repository import (
 from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     SelectionAlignmentPageShard,
@@ -46,14 +47,15 @@ class AlignmentIndexService:
 
         set_artifact_source_hashes(artifact)
         produced_any = False
-        producer = _PageShardProducer(
-            document_id=str(document.id),
-            markdown_text=artifact.ocr_markdown,
-            ocr_blocks=artifact.ocr_blocks_json,
-            source_pdf=artifact.source_pdf,
-        )
+        producer: _PageShardProducer | None = None
 
         try:
+            producer = _PageShardProducer(
+                document_id=str(document.id),
+                markdown_text=artifact.ocr_markdown,
+                ocr_blocks=artifact.ocr_blocks_json,
+                source_pdf=artifact.source_pdf,
+            )
             async with session.begin_nested():
                 await alignment_pages.delete_alignment_pages(document_id=document.id)
                 producer.start()
@@ -78,7 +80,8 @@ class AlignmentIndexService:
                 await session.commit()
             return produced_any
         except Exception:
-            producer.stop()
+            if producer is not None:
+                producer.stop()
             logger.warning(
                 "Failed to rebuild selection alignment pages for document %s",
                 document.id,
@@ -88,8 +91,9 @@ class AlignmentIndexService:
                 await session.rollback()
             return False
         finally:
-            producer.stop()
-            await producer.join()
+            if producer is not None:
+                producer.stop()
+                await producer.join()
 
     async def get_current_page_shards(
         self,
@@ -242,7 +246,7 @@ class _PageShardProducer:
         *,
         document_id: str,
         markdown_text: str,
-        ocr_blocks: dict[str, Any] | list[Any],
+        ocr_blocks: OcrBlocksPayload,
         source_pdf: bytes | None,
     ) -> None:
         self._document_id = document_id

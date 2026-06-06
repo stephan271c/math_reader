@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-from typing import Any
 
 import pymupdf
 
@@ -22,6 +21,11 @@ from doc_processing.extraction.region_enrichment import (
 )
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.extraction.statement_spans import LocatedSpan, _suffix_anchor_span
+from doc_processing.layout.bbox_index import (
+    GlmOcrTextBlock,
+    OcrBlocksPayload,
+    OcrPageBlocks,
+)
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 
 
@@ -73,31 +77,58 @@ def _build_pdf_pages(
     return pdf_bytes
 
 
+def _ocr_block(
+    index: int,
+    content: str,
+    *,
+    bbox_2d: list[float] | None = None,
+) -> GlmOcrTextBlock:
+    bbox = (
+        [int(round(coord)) for coord in bbox_2d]
+        if bbox_2d
+        else [
+            10,
+            20 * index,
+            200,
+            20 * index + 12,
+        ]
+    )
+    x0, y0, x1, y1 = bbox
+    return {
+        "index": index,
+        "label": "text",
+        "native_label": "plain_text",
+        "bbox_2d": bbox,
+        "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        "content": content,
+    }
+
+
 def _ocr_blocks_from_lines(
     *,
     page_lines: list[list[str]],
     source_pdf: bytes,
-) -> dict[str, list[list[dict[str, Any]]]]:
+) -> OcrBlocksPayload:
     line_index = build_pdf_line_index(source_pdf)
     assert line_index is not None
 
-    pages: list[list[dict[str, Any]]] = []
+    pages: OcrBlocksPayload = []
     for page_index, lines in enumerate(page_lines):
         page_line_ids = line_index["page_to_lines"][page_index]
-        page_blocks: list[dict[str, Any]] = []
+        page_blocks: OcrPageBlocks = []
         for local_index, (line_text, line_id) in enumerate(
             zip(lines, page_line_ids, strict=True),
             start=1,
         ):
             page_blocks.append(
-                {
-                    "index": local_index,
-                    "content": line_text,
-                    "bbox_2d": line_index["lines"][line_id]["bbox_2d"],
-                }
+                _ocr_block(
+                    local_index,
+                    line_text,
+                    bbox_2d=line_index["lines"][line_id]["bbox_2d"],
+                )
             )
         pages.append(page_blocks)
-    return {"pages": pages}
+    return pages
 
 
 def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
@@ -552,7 +583,7 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={"pages": [[{"index": 1, "content": markdown}]]},
+        ocr_blocks=[[_ocr_block(1, markdown)]],
         config=StatementPipelineConfig(),
         extraction_payloads=extraction_payloads,
     )
@@ -630,22 +661,12 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={
-            "pages": [
-                [
-                    {
-                        "index": 1,
-                        "content": lemma_text,
-                        "bbox_2d": [10, 10, 200, 30],
-                    },
-                    {
-                        "index": 2,
-                        "content": theorem_text,
-                        "bbox_2d": [10, 40, 200, 60],
-                    },
-                ]
+        ocr_blocks=[
+            [
+                _ocr_block(1, lemma_text, bbox_2d=[10, 10, 200, 30]),
+                _ocr_block(2, theorem_text, bbox_2d=[10, 40, 200, 60]),
             ]
-        },
+        ],
         config=StatementPipelineConfig(),
         extraction_payloads=extraction_payloads,
     )
@@ -726,7 +747,7 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={"pages": [[{"index": 1, "content": markdown}]]},
+        ocr_blocks=[[_ocr_block(1, markdown)]],
         config=StatementPipelineConfig(),
         extraction_payloads=extraction_payloads,
     )
@@ -749,7 +770,7 @@ async def test_statement_pipeline_ignores_initial_progress_callback_failure() ->
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={"pages": [[{"index": 1, "content": statement_text}]]},
+        ocr_blocks=[[_ocr_block(1, statement_text)]],
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -773,22 +794,12 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={
-            "pages": [
-                [
-                    {
-                        "index": 1,
-                        "content": statement_text,
-                        "bbox_2d": [10, 10, 200, 30],
-                    },
-                    {
-                        "index": 2,
-                        "content": proof_text,
-                        "bbox_2d": [10, 40, 200, 60],
-                    },
-                ]
+        ocr_blocks=[
+            [
+                _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
+                _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
             ]
-        },
+        ],
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -822,7 +833,7 @@ async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> N
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={"pages": [[{"index": 1, "content": statement_text}]]},
+        ocr_blocks=[[_ocr_block(1, statement_text)]],
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {"response": [_statement_payload(statement=statement_text, proof=None)]}
@@ -848,7 +859,7 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={"pages": [[{"index": 1, "content": statement_text}]]},
+        ocr_blocks=[[_ocr_block(1, statement_text)]],
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -885,22 +896,12 @@ async def test_statement_pipeline_falls_back_to_ocr_regions_for_unaligned_proof(
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={
-            "pages": [
-                [
-                    {
-                        "index": 1,
-                        "content": statement_text,
-                        "bbox_2d": [10, 10, 200, 30],
-                    },
-                    {
-                        "index": 2,
-                        "content": proof_text,
-                        "bbox_2d": [10, 40, 200, 60],
-                    },
-                ]
+        ocr_blocks=[
+            [
+                _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
+                _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
             ]
-        },
+        ],
         config=StatementPipelineConfig(
             enrichment=EnrichmentConfig(highlight_max_block_span=1)
         ),
@@ -940,22 +941,12 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks={
-            "pages": [
-                [
-                    {
-                        "index": 1,
-                        "content": statement_text,
-                        "bbox_2d": statement_line["bbox_2d"],
-                    },
-                    {
-                        "index": 2,
-                        "content": proof_text,
-                        "bbox_2d": proof_line["bbox_2d"],
-                    },
-                ]
+        ocr_blocks=[
+            [
+                _ocr_block(1, statement_text, bbox_2d=statement_line["bbox_2d"]),
+                _ocr_block(2, proof_text, bbox_2d=proof_line["bbox_2d"]),
             ]
-        },
+        ],
         source_pdf=pdf_bytes,
         config=StatementPipelineConfig(),
         extraction_payloads=[

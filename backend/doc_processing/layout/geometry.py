@@ -3,6 +3,7 @@ from __future__ import annotations
 from statistics import median
 from typing import Any
 
+from .bbox_index import BboxIndex, LayoutBboxIndex, LayoutIndexedBlock
 from .layout_region_config import (
     LINE_REGION_CONTAINMENT_TOLERANCE_MIN,
     LINE_REGION_CONTAINMENT_TOLERANCE_RATIO,
@@ -123,10 +124,10 @@ def page_meta_by_index(
 
 
 def bbox_index_with_pdf_page_bboxes(
-    bbox_index: dict[str, Any] | None,
+    bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    if not bbox_index or not pdf_line_index:
+) -> BboxIndex | LayoutBboxIndex | None:
+    if bbox_index is None or not pdf_line_index:
         return bbox_index
 
     page_meta = page_meta_by_index(pdf_line_index)
@@ -134,16 +135,10 @@ def bbox_index_with_pdf_page_bboxes(
         return bbox_index
 
     page_bboxes: dict[int, list[Any]] = {}
-    blocks = bbox_index.get("blocks", [])
-    if not isinstance(blocks, list):
-        return bbox_index
+    blocks = bbox_index["blocks"]
 
     for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        page_index = block.get("page_index")
-        if isinstance(page_index, int):
-            page_bboxes.setdefault(page_index, []).append(block.get("bbox_2d"))
+        page_bboxes.setdefault(block["page_index"], []).append(block["bbox_2d"])
 
     pages_1000 = {
         page_index
@@ -158,30 +153,47 @@ def bbox_index_with_pdf_page_bboxes(
     if not pages_1000:
         return bbox_index
 
-    normalized_index = dict(bbox_index)
-    normalized_blocks: list[Any] = []
+    normalized_index: LayoutBboxIndex = {
+        "paper_id": bbox_index["paper_id"],
+        "bbox_file": bbox_index["bbox_file"],
+        "page_to_blocks": bbox_index["page_to_blocks"],
+        "block_position_in_page": bbox_index["block_position_in_page"],
+        "tag_to_blocks": bbox_index["tag_to_blocks"],
+        "paren_eq_to_blocks": bbox_index["paren_eq_to_blocks"],
+        "mode": bbox_index["mode"],
+    }
+    normalized_blocks: list[LayoutIndexedBlock] = []
     for block in blocks:
-        if not isinstance(block, dict):
-            normalized_blocks.append(block)
-            continue
-        page_index = block.get("page_index")
-        if not isinstance(page_index, int) or page_index not in pages_1000:
-            normalized_blocks.append(block)
+        normalized_block: LayoutIndexedBlock = {
+            "paper_id": block["paper_id"],
+            "page_index": block["page_index"],
+            "page_block_seq": block["page_block_seq"],
+            "block_index": block["block_index"],
+            "global_block_index": block["global_block_index"],
+            "label": block["label"],
+            "native_label": block["native_label"],
+            "bbox_2d": [float(value) for value in block["bbox_2d"]],
+            "polygon": block["polygon"],
+            "content": block["content"],
+            "norm": block["norm"],
+        }
+        page_index = block["page_index"]
+        if page_index not in pages_1000:
+            normalized_blocks.append(normalized_block)
             continue
         page = page_meta.get(page_index)
         if page is None:
-            normalized_blocks.append(block)
+            normalized_blocks.append(normalized_block)
             continue
         bbox = bbox_to_tuple(
-            block.get("bbox_2d"),
+            block["bbox_2d"],
             page_width=page["width"],
             page_height=page["height"],
             ocr_1000_units=True,
         )
         if bbox is None:
-            normalized_blocks.append(block)
+            normalized_blocks.append(normalized_block)
             continue
-        normalized_block = dict(block)
         normalized_block["bbox_2d"] = list(bbox)
         normalized_blocks.append(normalized_block)
 

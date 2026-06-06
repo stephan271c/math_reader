@@ -13,6 +13,7 @@ from app.db.types import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 
 if TYPE_CHECKING:
     from app.projects.models import ProjectDocument
@@ -99,7 +100,7 @@ class DocumentArtifact(TimestampMixin, Base):
     ocr_markdown_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )
-    ocr_blocks_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(
+    ocr_blocks_json: Mapped[OcrBlocksPayload | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
     )

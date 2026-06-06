@@ -5,6 +5,8 @@ import inspect
 import logging
 from typing import Any
 
+from doc_processing.layout.bbox_index import OcrBlocksPayload
+
 from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
 from .extraction_runner import (
@@ -21,7 +23,7 @@ async def run_statement_pipeline_async(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
+    ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
@@ -81,7 +83,7 @@ def run_statement_pipeline(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
+    ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None = None,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,

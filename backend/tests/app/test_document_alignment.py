@@ -32,7 +32,7 @@ async def test_rebuild_alignment_pages_stops_producer_on_cancellation(
             document_id=document.id,
             source_pdf=b"pdf",
             ocr_markdown="Mapped markdown.",
-            ocr_blocks_json={"pages": []},
+            ocr_blocks_json=[],
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)

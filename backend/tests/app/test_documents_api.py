@@ -21,6 +21,7 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
     _build_source_hashes,
 )
+from tests.ocr_fixtures import canonical_ocr_payload
 
 
 async def test_upload_persists_document_and_artifact(
@@ -145,7 +146,7 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
             document_id=document.id,
             source_pdf=b"%PDF-large",
             ocr_markdown="line 1\nline 2",
-            ocr_blocks_json={"pages": [[{"content": "line 1"}]]},
+            ocr_blocks_json=canonical_ocr_payload("line 1"),
         )
         set_artifact_source_hashes(artifact)
         session.add_all(
@@ -499,9 +500,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
             assert artifact is not None
             stored.status = DocumentStatus.statement_failed
             artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = {
-                "pages": [[{"index": 1, "content": "Statement text."}]]
-            }
+            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
             await session.commit()
 
         extraction_config = {
@@ -554,9 +553,7 @@ async def test_resume_document_statements_reports_enqueue_failure(
             assert artifact is not None
             stored.status = DocumentStatus.statement_failed
             artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = {
-                "pages": [[{"index": 1, "content": "Statement text."}]]
-            }
+            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
             await session.commit()
 
         def fail_enqueue(
@@ -628,9 +625,7 @@ async def test_resume_document_statements_is_idempotent_when_already_pending(
             assert artifact is not None
             stored.status = DocumentStatus.statements_pending
             artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = {
-                "pages": [[{"index": 1, "content": "Statement text."}]]
-            }
+            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
             await session.commit()
 
         response = await client.post(
@@ -687,9 +682,7 @@ async def test_resume_document_statements_rejects_non_resumable_status(
             assert artifact is not None
             stored.status = DocumentStatus.indexed
             artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = {
-                "pages": [[{"index": 1, "content": "Statement text."}]]
-            }
+            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
             await session.commit()
 
         response = await client.post(
@@ -748,9 +741,7 @@ async def test_resume_document_statements_passes_force_refresh(
             assert artifact is not None
             stored.status = DocumentStatus.statement_failed
             artifact.ocr_markdown = "# OCR\n\nStatement text."
-            artifact.ocr_blocks_json = {
-                "pages": [[{"index": 1, "content": "Statement text."}]]
-            }
+            artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
             await session.commit()
 
         response = await client.post(
@@ -1612,7 +1603,7 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
             assert artifact is not None
             stored.status = DocumentStatus.ocr_ready
             artifact.ocr_markdown = "ocr"
-            artifact.ocr_blocks_json = {"pages": []}
+            artifact.ocr_blocks_json = []
             artifact.rag_manifest_json = {"chunks": 1}
             await session.commit()
 
@@ -1646,7 +1637,7 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
             assert artifact.source_pdf == pdf_bytes
             assert artifact.annotated_pdf == annotated_pdf
             assert artifact.ocr_markdown == "ocr"
-            assert artifact.ocr_blocks_json == {"pages": []}
+            assert artifact.ocr_blocks_json == []
             assert artifact.rag_manifest_json == {"chunks": 1}
 
         reset = await client.delete(f"/api/v1/documents/{document['id']}/pdf/annotated")
@@ -1738,7 +1729,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             document_id=document.id,
             source_pdf=b"pdf",
             ocr_markdown="Mapped markdown.",
-            ocr_blocks_json={"pages": []},
+            ocr_blocks_json=[],
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -1753,7 +1744,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         calls.append(str(document.id))
         source_hashes = _build_source_hashes(
             "Mapped markdown.",
-            {"pages": []},
+            [],
             b"pdf",
         )
         session.add(

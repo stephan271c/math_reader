@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import re
+from copy import deepcopy
+from typing import Any
+
+import pytest
+
 from doc_processing.layout.bbox_index import (
     build_bbox_index,
     iter_ocr_page_blocks,
+    parse_glm_ocr_blocks_payload,
 )
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.references.equations import (
@@ -11,28 +18,40 @@ from doc_processing.references.equations import (
 from doc_processing.selection.alignment import _bbox_index_for_page
 
 
-def test_canonical_bbox_index_document_mode_uses_document_positions() -> None:
-    payload = {
-        "pages": [
-            [
-                {"content": ""},
-                {"index": 7, "content": "Theorem A.", "label": "text"},
-                "bad",
-            ],
-            [
-                {
-                    "content": "\\tag{2.1} x = y",
-                    "label": "equation",
-                    "bbox_2d": [1, 2, 3, 4],
-                }
-            ],
-            "not-a-page",
-        ]
+def _block(
+    *,
+    index: int = 0,
+    label: str = "text",
+    native_label: str = "paragraph",
+    content: str | None = "Block text.",
+    bbox_2d: list[int] | None = None,
+    polygon: list[list[int]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "index": index,
+        "label": label,
+        "native_label": native_label,
+        "bbox_2d": bbox_2d or [1, 2, 3, 4],
+        "polygon": polygon or [[1, 2], [3, 2], [3, 4], [1, 4]],
+        "content": content,
     }
+
+
+def test_canonical_bbox_index_document_mode_uses_document_positions() -> None:
+    payload = [
+        [
+            _block(index=0, content=""),
+            _block(index=7, content="Theorem A."),
+            _block(index=8, label="image", native_label="figure", content=None),
+        ],
+        [
+            _block(index=0, label="formula", content="\\tag{2.1} x = y"),
+        ],
+        [],
+    ]
 
     index = build_bbox_index("doc-1", payload, mode="document")
 
-    assert index is not None
     assert index["mode"] == "document"
     assert [block["global_block_index"] for block in index["blocks"]] == [0, 1]
     assert [block["block_index"] for block in index["blocks"]] == [7, 0]
@@ -43,20 +62,18 @@ def test_canonical_bbox_index_document_mode_uses_document_positions() -> None:
 
 
 def test_canonical_bbox_index_page_local_mode_keeps_local_positions() -> None:
-    payload = {
-        "pages": [
-            [
-                {"content": "first"},
-                {"content": ""},
-                {"content": "second"},
-            ],
-            [
-                {"index": 9, "content": "alpha + beta"},
-                {"content": "   "},
-                {"index": 11, "content": "gamma"},
-            ],
-        ]
-    }
+    payload = [
+        [
+            _block(index=0, content="first"),
+            _block(index=1, content=""),
+            _block(index=2, content="second"),
+        ],
+        [
+            _block(index=9, content="alpha + beta"),
+            _block(index=10, content="   "),
+            _block(index=11, content="gamma"),
+        ],
+    ]
 
     index = build_bbox_index(
         "doc-1",
@@ -66,7 +83,6 @@ def test_canonical_bbox_index_page_local_mode_keeps_local_positions() -> None:
         norm_mode="geometry",
     )
 
-    assert index is not None
     assert index["mode"] == "page_local"
     assert len(index["blocks"]) == 2
     assert [block["global_block_index"] for block in index["blocks"]] == [2, 3]
@@ -76,8 +92,8 @@ def test_canonical_bbox_index_page_local_mode_keeps_local_positions() -> None:
     assert index["blocks"][0]["norm"] == normalize_geometry_match_text("alpha + beta")
 
 
-def test_canonical_bbox_index_page_local_empty_and_invalid_pages() -> None:
-    payload = {"pages": [[{"content": "retained"}], "not-a-page"]}
+def test_canonical_bbox_index_page_local_empty_for_out_of_range_page() -> None:
+    payload = [[_block(index=0, content="retained")]]
 
     empty_index = build_bbox_index(
         "doc-1",
@@ -86,27 +102,19 @@ def test_canonical_bbox_index_page_local_empty_and_invalid_pages() -> None:
         page_index=3,
         norm_mode="geometry",
     )
-    invalid_index = build_bbox_index(
-        "doc-1",
-        payload,
-        mode="page_local",
-        page_index=1,
-        norm_mode="geometry",
-    )
 
-    assert empty_index is not None
     assert empty_index["blocks"] == []
     assert empty_index["page_to_blocks"] == {3: []}
     assert empty_index["mode"] == "page_local"
-    assert invalid_index is None
 
 
 def test_iter_ocr_page_blocks_exposes_canonical_payload_assumptions() -> None:
     payload = [
         [
-            {"content": "  "},
-            {"content": "kept", "index": 12},
-            {"content": "fallback"},
+            _block(index=11, content="  "),
+            _block(index=12, content="kept"),
+            _block(index=13, content="fallback"),
+            _block(index=14, label="image", native_label="figure", content=None),
         ]
     ]
 
@@ -116,22 +124,20 @@ def test_iter_ocr_page_blocks_exposes_canonical_payload_assumptions() -> None:
         (0, 1),
         (0, 2),
     ]
-    assert [item.block_index for item in page_blocks] == [12, 2]
+    assert [item.block_index for item in page_blocks] == [12, 13]
     assert [item.content for item in page_blocks] == ["kept", "fallback"]
 
 
 def test_reference_and_selection_builders_delegate_to_canonical_builder() -> None:
-    payload = {
-        "pages": [
-            [{"content": "page zero"}],
-            [{"index": 5, "content": "\\tag{3.4} page one", "label": "equation"}],
-        ]
-    }
+    payload = [
+        [_block(index=0, content="page zero")],
+        [_block(index=5, label="formula", content="\\tag{3.4} page one")],
+    ]
 
     reference_index = build_reference_index("doc-1", payload)
     selection_index = _bbox_index_for_page(
         document_id="doc-1",
-        raw_pages=payload["pages"],
+        ocr_blocks=payload,
         page_index=1,
     )
     canonical_selection_index = build_bbox_index(
@@ -142,8 +148,146 @@ def test_reference_and_selection_builders_delegate_to_canonical_builder() -> Non
         norm_mode="geometry",
     )
 
-    assert reference_index is not None
     assert reference_index["mode"] == "document"
     assert reference_index["page_to_blocks"] == {0: [0], 1: [1]}
     assert reference_index["tag_to_blocks"] == {"3.4": [1]}
     assert selection_index == canonical_selection_index
+
+
+def test_parse_glm_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:
+    payload = [
+        [
+            _block(index=0, label="text", content="Text."),
+            _block(index=1, label="table", content="| a |"),
+            _block(index=2, label="image", native_label="figure", content=None),
+        ]
+    ]
+
+    parsed = parse_glm_ocr_blocks_payload(payload)
+
+    assert parsed == payload
+    assert parsed is not payload
+    assert parsed[0][0] is not payload[0][0]
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"pages": []}, "OCR payload must be a list of pages; got dict"),
+        (["not-a-page"], "OCR page [0] must be a list of blocks; got str"),
+        ([[object()]], "OCR block [0][0] must be a dict; got object"),
+    ],
+)
+def test_parse_glm_ocr_blocks_payload_rejects_bad_container_shapes(
+    payload: object,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=re.escape(message)):
+        parse_glm_ocr_blocks_payload(payload)
+
+
+def test_parse_glm_ocr_blocks_payload_rejects_missing_and_extra_keys() -> None:
+    missing_polygon = _block()
+    del missing_polygon["polygon"]
+
+    with pytest.raises(
+        ValueError,
+        match=r"OCR block \[0\]\[0\] missing keys: \['polygon'\]",
+    ):
+        parse_glm_ocr_blocks_payload([[missing_polygon]])
+
+    extra_key = _block()
+    extra_key["confidence"] = 1
+
+    with pytest.raises(
+        ValueError,
+        match=r"OCR block \[0\]\[0\] has extra keys: \['confidence'\]",
+    ):
+        parse_glm_ocr_blocks_payload([[extra_key]])
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("index", True, r"OCR block \[0\]\[0\]\.index must be an integer"),
+        (
+            "label",
+            "equation",
+            r"OCR block \[0\]\[0\]\.label has unsupported value: 'equation'",
+        ),
+        (
+            "native_label",
+            None,
+            r"OCR block \[0\]\[0\]\.native_label must be a string",
+        ),
+        (
+            "content",
+            None,
+            r"OCR block \[0\]\[0\]\.content must be a string for 'text' blocks",
+        ),
+    ],
+)
+def test_parse_glm_ocr_blocks_payload_rejects_bad_scalar_fields(
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    block = _block()
+    block[field] = value
+
+    with pytest.raises(ValueError, match=message):
+        parse_glm_ocr_blocks_payload([[block]])
+
+
+def test_parse_glm_ocr_blocks_payload_rejects_image_content() -> None:
+    block = _block(label="image", native_label="figure", content="not-none")
+
+    with pytest.raises(
+        ValueError,
+        match=r"OCR block \[0\]\[0\]\.content must be None for image blocks",
+    ):
+        parse_glm_ocr_blocks_payload([[block]])
+
+
+@pytest.mark.parametrize(
+    ("bbox_2d", "message"),
+    [
+        ([1, 2, 3], r"bbox_2d must contain exactly 4 integer coordinates"),
+        ([1, 2, True, 4], r"bbox_2d must contain exactly 4 integer coordinates"),
+    ],
+)
+def test_parse_glm_ocr_blocks_payload_rejects_bad_bbox(
+    bbox_2d: object,
+    message: str,
+) -> None:
+    block = _block(bbox_2d=deepcopy(bbox_2d))
+
+    with pytest.raises(ValueError, match=message):
+        parse_glm_ocr_blocks_payload([[block]])
+
+
+@pytest.mark.parametrize(
+    ("polygon", "message"),
+    [
+        (
+            [[1, 2], [3, 4], [5, 6]],
+            r"polygon must contain at least 4 points",
+        ),
+        (
+            [[1, 2], [3, 4], [5, 6], [7]],
+            r"polygon\[3\] must contain exactly 2 integer coordinates",
+        ),
+        (
+            [[1, 2], [3, 4], [5, 6], [True, 8]],
+            r"polygon\[3\]\[0\] must be an integer",
+        ),
+    ],
+)
+def test_parse_glm_ocr_blocks_payload_rejects_bad_polygon(
+    polygon: object,
+    message: str,
+) -> None:
+    block = _block(polygon=deepcopy(polygon))
+
+    with pytest.raises(ValueError, match=message):
+        parse_glm_ocr_blocks_payload([[block]])

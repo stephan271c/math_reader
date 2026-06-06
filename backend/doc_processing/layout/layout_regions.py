@@ -5,7 +5,7 @@ from typing import Any
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-from .bbox_index import block_positions_for_page
+from .bbox_index import BboxIndex, BboxIndexLike, block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_span_builder import build_document_fragment_spans
 from .geometry import bbox_index_with_pdf_page_bboxes
@@ -38,7 +38,7 @@ from .pdf_line_index import normalize_geometry_match_text
 
 def _build_layout_document_fragment_spans(
     document_markdown: str,
-    bbox_index: dict[str, Any] | None,
+    bbox_index: BboxIndexLike | None,
     pdf_line_index: dict[str, Any] | None,
 ) -> list[DocumentFragmentSpan]:
     return build_document_fragment_spans(
@@ -466,25 +466,23 @@ def match_text_to_line_regions(
 
 def match_text_to_regions(
     text: str,
-    bbox_index: dict[str, Any] | None,
+    bbox_index: BboxIndexLike | None,
     *,
     max_block_span: int,
     topk: int,
 ) -> list[dict[str, Any]]:
-    if not bbox_index:
+    if bbox_index is None:
         return []
 
     query_norm = normalize_statement_text(text)
     if not query_norm:
         return []
 
-    blocks: list[dict[str, Any]] = bbox_index["blocks"]
+    blocks = bbox_index["blocks"]
     candidates: list[dict[str, Any]] = []
 
-    page_to_blocks = bbox_index.get("page_to_blocks", {})
+    page_to_blocks = bbox_index["page_to_blocks"]
     for page_index in page_to_blocks:
-        if not isinstance(page_index, int):
-            continue
         block_indices = block_positions_for_page(bbox_index, page_index)
         size = len(block_indices)
         for start in range(size):
@@ -535,12 +533,15 @@ class LayoutRegionResolver:
         self,
         *,
         document_markdown: str,
-        bbox_index: dict[str, Any] | None,
+        bbox_index: BboxIndex | None,
         pdf_line_index: dict[str, Any] | None = None,
     ) -> None:
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
-        self.bbox_index = bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
+        self.bbox_index: BboxIndexLike | None = bbox_index_with_pdf_page_bboxes(
+            bbox_index,
+            pdf_line_index,
+        )
         self.document_fragment_spans = _build_layout_document_fragment_spans(
             document_markdown,
             self.bbox_index,

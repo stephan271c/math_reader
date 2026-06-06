@@ -11,6 +11,7 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
     resolve_span_regions,
 )
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.layout_region_types import merge_regions
 from doc_processing.markdown.planning import (
     DEFAULT_BOUNDARY_PRIORITY,
@@ -252,7 +253,7 @@ def build_rag_chunks(
     resolved_payload: dict[str, Any],
     *,
     document_id: str | None = None,
-    ocr_blocks: dict[str, Any] | list[Any] | None = None,
+    ocr_blocks: OcrBlocksPayload | None = None,
     source_pdf: bytes | None = None,
     layout_context: DocumentLayoutContext | None = None,
     source_ocr_markdown_sha256: str | None = None,
@@ -423,7 +424,7 @@ def run_rag_chunking(
     document_id: str,
     markdown_text: str,
     resolved_payload: dict[str, Any],
-    ocr_blocks: dict[str, Any] | list[Any] | None = None,
+    ocr_blocks: OcrBlocksPayload | None = None,
     source_pdf: bytes | None = None,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,

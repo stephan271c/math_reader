@@ -18,9 +18,9 @@ from typing import Any
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
 from doc_processing.layout.bbox_index import (
+    BboxIndex,
+    OcrBlocksPayload,
     build_bbox_index,
-    ocr_pages_from_payload,
-    retained_ocr_block_counts_by_page,
 )
 from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
 from doc_processing.layout.geometry import bbox_index_with_pdf_page_bboxes
@@ -86,7 +86,7 @@ def _canonical_json_sha256(payload: Any) -> str | None:
 
 def _build_source_hashes(
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
+    ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None,
 ) -> dict[str, str | None]:
     return {
@@ -96,23 +96,15 @@ def _build_source_hashes(
     }
 
 
-def _raw_ocr_pages(payload: dict[str, Any] | list[Any]) -> list[Any]:
-    return ocr_pages_from_payload(payload) or []
-
-
-def _ocr_page_block_counts(raw_pages: list[Any]) -> list[int]:
-    return retained_ocr_block_counts_by_page(raw_pages)
-
-
 def _bbox_index_for_page(
     *,
     document_id: str,
-    raw_pages: list[Any],
+    ocr_blocks: OcrBlocksPayload,
     page_index: int,
-) -> dict[str, Any] | None:
+) -> BboxIndex:
     return build_bbox_index(
         document_id,
-        raw_pages,
+        ocr_blocks,
         mode="page_local",
         page_index=page_index,
         norm_mode="geometry",
@@ -662,12 +654,11 @@ def iter_selection_alignment_page_shards(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
+    ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None,
 ) -> Iterator[SelectionAlignmentPageShard]:
     """Yield canonical page-sharded selection alignment JSON payloads."""
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
-    raw_pages = _raw_ocr_pages(ocr_blocks)
 
     pdf_page_indexes: set[int] = set()
     markdown_cursor = 0
@@ -680,7 +671,7 @@ def iter_selection_alignment_page_shards(
         yielded_pages.add(page_index)
         bbox_index = _bbox_index_for_page(
             document_id=document_id,
-            raw_pages=raw_pages,
+            ocr_blocks=ocr_blocks,
             page_index=page_index,
         )
         bbox_index = bbox_index_with_pdf_page_bboxes(bbox_index, pdf_line_index)
@@ -701,12 +692,12 @@ def iter_selection_alignment_page_shards(
             fragment_spans=fragment_spans,
         )
 
-    if not pdf_page_indexes and raw_pages:
-        for page_index in range(len(raw_pages)):
+    if not pdf_page_indexes and ocr_blocks:
+        for page_index in range(len(ocr_blocks)):
             yielded_pages.add(page_index)
             bbox_index = _bbox_index_for_page(
                 document_id=document_id,
-                raw_pages=raw_pages,
+                ocr_blocks=ocr_blocks,
                 page_index=page_index,
             )
             fragment_spans, markdown_cursor = build_page_fragment_spans(
@@ -725,12 +716,12 @@ def iter_selection_alignment_page_shards(
                 fragment_spans=fragment_spans,
             )
 
-    for page_index in range(len(raw_pages)):
+    for page_index in range(len(ocr_blocks)):
         if page_index in yielded_pages:
             continue
         bbox_index = _bbox_index_for_page(
             document_id=document_id,
-            raw_pages=raw_pages,
+            ocr_blocks=ocr_blocks,
             page_index=page_index,
         )
         fragment_spans, markdown_cursor = build_page_fragment_spans(

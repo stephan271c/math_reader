@@ -1,4 +1,7 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from doc_processing.references.equations import (
     _associate_bbox_to_statement,
@@ -6,52 +9,109 @@ from doc_processing.references.equations import (
     _dedupe_bbox_refs,
     _link_equation_reference,
     _match_equation_label_to_bboxes,
+    load_bbox_index,
     require_document_bbox_index,
 )
 from doc_processing.references.context import ResolutionContext
 from doc_processing.references.stats import ResolutionStats
 from doc_processing.layout.bbox_index import (
+    BboxIndex,
     build_bbox_index as build_canonical_bbox_index,
 )
+from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 
-def make_bbox_index() -> dict:
-    blocks = [
-        {
-            "paper_id": "paper-1",
-            "page_index": 0,
-            "block_index": 0,
-            "global_block_index": 0,
-            "label": "paragraph",
-            "native_label": "paragraph",
-            "bbox_2d": None,
-            "polygon": None,
-            "content": "Theorem 1. Let x = y.",
-        },
-        {
-            "paper_id": "paper-1",
-            "page_index": 0,
-            "block_index": 1,
-            "global_block_index": 1,
-            "label": "equation",
-            "native_label": "equation",
-            "bbox_2d": None,
-            "polygon": None,
-            "content": "\\tag{2.1} x = y",
-        },
-    ]
-    return {
-        "paper_id": "paper-1",
-        "bbox_file": "paper-1.json",
-        "blocks": blocks,
-        "tag_to_blocks": {"2.1": [1]},
-        "paren_eq_to_blocks": {},
-        "page_to_blocks": {0: [0, 1]},
-        "block_position_in_page": {0: 0, 1: 1},
-    }
+def _write_processed_bbox_fixture(
+    tmp_path: Path,
+    payload: object,
+) -> tuple[Path, Path]:
+    paper_dir = tmp_path / "paper-1"
+    split_dir = paper_dir / "split"
+    split_dir.mkdir(parents=True)
+    source_file = split_dir / "paper-1_part_001.json"
+    source_file.write_text("{}", encoding="utf-8")
+
+    bbox_file = paper_dir / "paper-1.json"
+    bbox_file.write_text(json.dumps(payload), encoding="utf-8")
+    return source_file, bbox_file
+
+
+def make_bbox_index() -> BboxIndex:
+    return build_canonical_bbox_index(
+        "paper-1",
+        [
+            [
+                canonical_ocr_block(
+                    "Theorem 1. Let x = y.",
+                    index=0,
+                    native_label="paragraph",
+                ),
+                canonical_ocr_block(
+                    "\\tag{2.1} x = y",
+                    index=1,
+                    label="formula",
+                    native_label="equation",
+                ),
+            ]
+        ],
+    )
 
 
 class ReferenceResolutionEquationsTests(unittest.TestCase):
+    def test_load_bbox_index_accepts_canonical_processed_artifact_file(self) -> None:
+        payload = [
+            [
+                canonical_ocr_block(
+                    "Theorem 1. Let x = y.",
+                    native_label="paragraph",
+                ),
+                canonical_ocr_block(
+                    "\\tag{2.1} x = y",
+                    index=1,
+                    label="formula",
+                    native_label="equation",
+                    bbox_2d=[0, 100, 100, 200],
+                    polygon=[[0, 100], [100, 100], [100, 200], [0, 200]],
+                ),
+            ]
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_file, bbox_file = _write_processed_bbox_fixture(
+                Path(tmpdir),
+                payload,
+            )
+
+            index = load_bbox_index([str(source_file)])
+
+        self.assertIsNotNone(index)
+        assert index is not None
+        self.assertEqual(index["paper_id"], "paper-1")
+        self.assertEqual(index["bbox_file"], str(bbox_file))
+        self.assertEqual(index["mode"], "document")
+        self.assertEqual(index["tag_to_blocks"], {"2.1": [1]})
+        self.assertEqual(
+            [block["content"] for block in index["blocks"]],
+            ["Theorem 1. Let x = y.", "\\tag{2.1} x = y"],
+        )
+
+    def test_load_bbox_index_rejects_legacy_and_malformed_artifact_files(
+        self,
+    ) -> None:
+        for payload in (
+            {"pages": canonical_ocr_payload("wrapped OCR")},
+            [[{"content": "missing required GLM-OCR block fields"}]],
+        ):
+            with self.subTest(payload=payload):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    source_file, _bbox_file = _write_processed_bbox_fixture(
+                        Path(tmpdir),
+                        payload,
+                    )
+
+                    index = load_bbox_index([str(source_file)])
+
+                self.assertIsNone(index)
+
     def test_build_anchor_candidates_finds_statement_span(self) -> None:
         candidates = _build_anchor_candidates(
             "Theorem 1. Let x = y.", make_bbox_index(), topk=2
@@ -83,35 +143,36 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
         self.assertEqual(global_source, "global_bbox_tag")
         self.assertEqual(len(global_refs), 1)
 
-    def test_require_document_bbox_index_accepts_document_and_legacy_missing_mode(
-        self,
-    ) -> None:
+    def test_require_document_bbox_index_accepts_document_mode(self) -> None:
         document_index = make_bbox_index()
-        document_index["mode"] = "document"
-        legacy_index = make_bbox_index()
 
         self.assertIs(require_document_bbox_index(document_index), document_index)
-        self.assertIs(require_document_bbox_index(legacy_index), legacy_index)
 
     def test_reference_bbox_consumers_reject_page_local_indexes(self) -> None:
         bbox_index = build_canonical_bbox_index(
             "paper-1",
-            {
-                "pages": [
-                    [
-                        {
-                            "content": "Theorem 1. Let x = y.",
-                            "label": "paragraph",
-                        }
-                    ],
-                    [
-                        {
-                            "content": "\\tag{2.1} x = y",
-                            "label": "equation",
-                        }
-                    ],
-                ]
-            },
+            [
+                [
+                    {
+                        "index": 0,
+                        "label": "text",
+                        "native_label": "paragraph",
+                        "bbox_2d": [0, 0, 100, 100],
+                        "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]],
+                        "content": "Theorem 1. Let x = y.",
+                    }
+                ],
+                [
+                    {
+                        "index": 1,
+                        "label": "formula",
+                        "native_label": "equation",
+                        "bbox_2d": [0, 100, 100, 200],
+                        "polygon": [[0, 100], [100, 100], [100, 200], [0, 200]],
+                        "content": "\\tag{2.1} x = y",
+                    }
+                ],
+            ],
             mode="page_local",
             page_index=1,
         )

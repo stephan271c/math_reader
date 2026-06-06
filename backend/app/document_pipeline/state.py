@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, update
@@ -17,6 +16,7 @@ from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -122,7 +122,7 @@ class DocumentPipelineStateService:
         *,
         document_id: UUID,
         ocr_markdown: str,
-        ocr_blocks_json: dict[str, Any] | list[Any],
+        ocr_blocks_json: OcrBlocksPayload,
         status: DocumentStatus = DocumentStatus.ocr_ready,
     ) -> Document:
         document = await self.session.get(Document, document_id)

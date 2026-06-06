@@ -95,12 +95,12 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                 DocumentArtifact(
                     document_id=indexable_id,
                     ocr_markdown="markdown",
-                    ocr_blocks_json={"pages": []},
+                    ocr_blocks_json=[],
                 ),
                 DocumentArtifact(
                     document_id=stale_artifact_only_id,
                     ocr_markdown="markdown",
-                    ocr_blocks_json={"pages": []},
+                    ocr_blocks_json=[],
                 ),
             ]
         )

@@ -209,7 +209,7 @@ async def _seed_project_with_ocr_document(
         artifact = DocumentArtifact(
             document_id=document.id,
             ocr_markdown="line 1\nline 2\nline 3\nline 4\n",
-            ocr_blocks_json={"pages": []},
+            ocr_blocks_json=[],
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -246,7 +246,7 @@ async def _seed_project_document(
             artifact = DocumentArtifact(
                 document_id=document.id,
                 ocr_markdown=f"OCR text for {title}",
-                ocr_blocks_json={"pages": []},
+                ocr_blocks_json=[],
             )
             set_artifact_source_hashes(artifact)
             session.add(artifact)
@@ -273,7 +273,7 @@ async def _mark_document_ocr_ready(
             artifact = DocumentArtifact(document_id=document_id)
             session.add(artifact)
         artifact.ocr_markdown = ocr_markdown
-        artifact.ocr_blocks_json = {"pages": []}
+        artifact.ocr_blocks_json = []
         set_artifact_source_hashes(artifact)
         await session.commit()
 
@@ -357,7 +357,7 @@ async def _fake_rebuild_alignment_pages(
     del self, commit_on_rebuild
     source_hashes = _build_source_hashes(
         "line 1\nline 2\nline 3\nline 4\n",
-        {"pages": []},
+        [],
         None,
     )
     await session.execute(
@@ -1162,7 +1162,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)
     source_hashes = _build_source_hashes(
         "line 1\nline 2\nline 3\nline 4\n",
-        {"pages": []},
+        [],
         None,
     )
     async with session_factory() as session:

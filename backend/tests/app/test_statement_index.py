@@ -68,7 +68,7 @@ async def _seed_document(
         artifact = DocumentArtifact(
             document_id=document_id,
             ocr_markdown=OCR_MARKDOWN,
-            ocr_blocks_json={"pages": []},
+            ocr_blocks_json=[],
         )
         session.add(document)
         session.add(artifact)
@@ -1144,17 +1144,17 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                 DocumentArtifact(
                     document_id=first_document_id,
                     ocr_markdown="Lemma 1. Compactness.\nTheorem 2. Spectral gap.",
-                    ocr_blocks_json={"pages": []},
+                    ocr_blocks_json=[],
                 ),
                 DocumentArtifact(
                     document_id=second_document_id,
                     ocr_markdown="Theorem 2. Duplicate statement.",
-                    ocr_blocks_json={"pages": []},
+                    ocr_blocks_json=[],
                 ),
                 DocumentArtifact(
                     document_id=other_document_id,
                     ocr_markdown="Theorem 2. Cross project spectral result.",
-                    ocr_blocks_json={"pages": []},
+                    ocr_blocks_json=[],
                 ),
             ]
         )

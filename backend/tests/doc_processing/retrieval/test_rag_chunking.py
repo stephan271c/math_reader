@@ -1,12 +1,40 @@
+import math
 import unittest
 
 import pymupdf
 
+from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.rag_chunking import build_rag_chunks
 
 
 class RagChunkingTests(unittest.TestCase):
+    def _glm_bbox_from_pdf_bbox(self, bbox: list[float]) -> list[int]:
+        return [
+            math.floor(bbox[0]),
+            math.floor(bbox[1]),
+            math.ceil(bbox[2]),
+            math.ceil(bbox[3]),
+        ]
+
+    def _ocr_block(
+        self, *, index: int, content: str, bbox_2d: list[float]
+    ) -> GlmOcrTextBlock:
+        bbox = self._glm_bbox_from_pdf_bbox(bbox_2d)
+        return {
+            "index": index,
+            "label": "text",
+            "native_label": "paragraph",
+            "bbox_2d": bbox,
+            "polygon": [
+                [bbox[0], bbox[1]],
+                [bbox[2], bbox[1]],
+                [bbox[2], bbox[3]],
+                [bbox[0], bbox[3]],
+            ],
+            "content": content,
+        }
+
     def _build_pdf(self, pages: list[list[str]]) -> tuple[bytes, dict]:
         document = pymupdf.open()
         for page_lines in pages:
@@ -87,19 +115,18 @@ class RagChunkingTests(unittest.TestCase):
                 }
             ]
         }
-        ocr_blocks = {
-            "pages": [
-                [],
-                [],
-                [
-                    {
-                        "index": 4,
-                        "content": statement,
-                        "bbox_2d": statement_line["bbox_2d"],
-                    }
-                ],
-            ]
-        }
+        ocr_blocks = [
+            [],
+            [],
+            [
+                self._ocr_block(
+                    index=4,
+                    content=statement,
+                    bbox_2d=statement_line["bbox_2d"],
+                )
+            ],
+        ]
+        expected_ocr_bbox = ocr_blocks[2][0]["bbox_2d"]
 
         chunks = build_rag_chunks(
             markdown,
@@ -132,7 +159,7 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(statement_chunk["pdf_regions"][0]["page_index"], 2)
         self.assertEqual(statement_chunk["pdf_regions"][0]["page_number"], 3)
         self.assertEqual(
-            statement_chunk["pdf_regions"][0]["bbox_2d"], statement_line["bbox_2d"]
+            statement_chunk["pdf_regions"][0]["bbox_2d"], expected_ocr_bbox
         )
         self.assertEqual(statement_chunk["pdf_regions"][0]["source"], "ocr_block")
         self.assertEqual(len(statement_chunk["line_regions"]), 1)

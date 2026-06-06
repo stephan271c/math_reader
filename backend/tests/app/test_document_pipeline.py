@@ -30,6 +30,7 @@ from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
+from tests.ocr_fixtures import canonical_ocr_payload
 
 
 def _canonical_json_sha256(payload: object) -> str:
@@ -42,7 +43,7 @@ async def _seed_document(
     *,
     document_id,
     markdown: str,
-    blocks: dict,
+    blocks: object,
     resolved_statements: dict | None = None,
     source_pdf: bytes = b"%PDF-1.4 fake",
     index_resolved_statements: bool = True,
@@ -84,7 +85,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
         session_factory,
         document_id=document_id,
         markdown="# Doc\n\nStatement text.",
-        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+        blocks=canonical_ocr_payload("Statement text.", index=1),
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
@@ -166,7 +167,7 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         session_factory,
         document_id=document_id,
         markdown="# Doc\n\nStatement text.",
-        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+        blocks=canonical_ocr_payload("Statement text.", index=1),
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
@@ -244,7 +245,7 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
         session_factory,
         document_id=document_id,
         markdown="# Doc\n\nStatement text.",
-        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+        blocks=canonical_ocr_payload("Statement text.", index=1),
     )
     observed_progress: list[dict | None] = []
 
@@ -318,7 +319,7 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
         session_factory,
         document_id=document_id,
         markdown="# Doc\n\nStatement text.",
-        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+        blocks=canonical_ocr_payload("Statement text.", index=1),
     )
     cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
     chunk = MarkdownChunk(
@@ -365,7 +366,7 @@ async def test_statement_extraction_cache_ignores_stale_chunk_source(
         session_factory,
         document_id=document_id,
         markdown="# Doc\n\nStatement text.",
-        blocks={"pages": [[{"index": 1, "content": "Statement text."}]]},
+        blocks=canonical_ocr_payload("Statement text.", index=1),
     )
     cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
     original_chunk = MarkdownChunk(
@@ -413,7 +414,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         session_factory,
         document_id=document_id,
         markdown="old markdown",
-        blocks={"pages": [[{"index": 1, "content": "old"}]]},
+        blocks=canonical_ocr_payload("old", index=1),
         resolved_statements=resolved_statements,
     )
     async with session_factory() as session:
@@ -443,7 +444,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         document = await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
             ocr_markdown="new markdown",
-            ocr_blocks_json={"pages": [[{"index": 1, "content": "new"}]]},
+            ocr_blocks_json=canonical_ocr_payload("new", index=1),
         )
         await session.commit()
         assert document.status == DocumentStatus.ocr_ready
@@ -513,7 +514,7 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
         session_factory,
         document_id=document_id,
         markdown="# Doc\n\nNew statement.",
-        blocks={"pages": [[{"index": 1, "content": "New statement."}]]},
+        blocks=canonical_ocr_payload("New statement.", index=1),
         resolved_statements=old_payload,
     )
     async with session_factory() as session:
@@ -620,6 +621,9 @@ async def test_document_pipeline_service_stores_rag_chunks(
     line_index = build_pdf_line_index(source_pdf)
     assert line_index is not None
     statement_line = line_index["lines"][0]
+    statement_bbox = [int(round(value)) for value in statement_line["bbox_2d"]]
+    x0, y0, x1, y1 = statement_bbox
+    statement_polygon = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
     markdown = "\n".join(
         [
             "# Section",
@@ -651,17 +655,18 @@ async def test_document_pipeline_service_stores_rag_chunks(
         session_factory,
         document_id=document_id,
         markdown=markdown,
-        blocks={
-            "pages": [
-                [
-                    {
-                        "index": 2,
-                        "content": statement,
-                        "bbox_2d": statement_line["bbox_2d"],
-                    }
-                ]
+        blocks=[
+            [
+                {
+                    "index": 2,
+                    "label": "text",
+                    "native_label": "paragraph",
+                    "bbox_2d": statement_bbox,
+                    "polygon": statement_polygon,
+                    "content": statement,
+                }
             ]
-        },
+        ],
         resolved_statements=resolved,
         source_pdf=source_pdf,
     )
@@ -740,14 +745,15 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert intro_chunk.pdf_regions_json == []
         assert intro_chunk.line_regions_json == []
 
-        bbox = [float(value) for value in statement_line["bbox_2d"]]
+        ocr_bbox = [float(value) for value in statement_bbox]
+        pdf_bbox = [float(value) for value in statement_line["bbox_2d"]]
         expected_pdf_region = {
             "page_index": 0,
-            "bbox_2d": bbox,
+            "bbox_2d": ocr_bbox,
         }
         expected_line_region = {
             "page_index": 0,
-            "bbox_2d": bbox,
+            "bbox_2d": pdf_bbox,
             "block_index": 0,
             "line_index": 0,
             "global_line_index": 0,
@@ -774,7 +780,7 @@ async def test_rag_chunking_fails_without_statement_rows(
         session_factory,
         document_id=document_id,
         markdown=statement,
-        blocks={"pages": []},
+        blocks=[],
     )
 
     monkeypatch.setattr(
@@ -810,11 +816,12 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         ],
         "summary": {},
     }
+    ocr_blocks = canonical_ocr_payload(statement)
     await _seed_document(
         session_factory,
         document_id=document_id,
         markdown=statement,
-        blocks={"pages": [[{"index": 0, "content": statement}]]},
+        blocks=ocr_blocks,
         resolved_statements=resolved,
         source_pdf=b"%PDF-1.4 indexed input",
     )
@@ -853,7 +860,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         payload_statement = kwargs["resolved_payload"]["statements"][0]
         assert payload_statement["index"] == 0
         assert payload_statement["statement"] == statement
-        assert kwargs["ocr_blocks"] == {"pages": [[{"index": 0, "content": statement}]]}
+        assert kwargs["ocr_blocks"] == ocr_blocks
         assert kwargs["source_pdf"] == b"%PDF-1.4 indexed input"
         return {
             "chunk_count": 1,

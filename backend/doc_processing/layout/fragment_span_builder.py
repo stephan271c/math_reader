@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .bbox_index import block_positions_for_page
+from .bbox_index import BboxIndexLike, block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_interpolation import (
     fragment_owner_region,
@@ -200,23 +200,21 @@ def _window_alignment_score(
 
 def build_document_fragment_spans(
     document_markdown: str,
-    bbox_index: dict[str, Any] | None,
+    bbox_index: BboxIndexLike | None,
     pdf_line_index: dict[str, Any] | None,
     *,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
-    if not document_markdown or not bbox_index:
+    if not document_markdown or bbox_index is None:
         return []
 
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
 
-    for block in bbox_index.get("blocks", []):
-        if not isinstance(block, dict):
-            continue
-        content = block.get("content")
-        if not isinstance(content, str) or not content.strip():
+    for block in bbox_index["blocks"]:
+        content = block["content"]
+        if not content.strip():
             continue
 
         block_span = find_statement_span_near(
@@ -257,7 +255,7 @@ def build_document_fragment_spans(
 def _block_spans_for_page(
     *,
     document_markdown: str,
-    bbox_index: dict[str, Any],
+    bbox_index: BboxIndexLike,
     page_index: int,
     start_cursor: int,
 ) -> tuple[list[MarkdownBlockSpan], int]:
@@ -266,14 +264,9 @@ def _block_spans_for_page(
 
     page_block_indices = block_positions_for_page(bbox_index, page_index)
     for local_block_index in page_block_indices:
-        try:
-            block = bbox_index["blocks"][local_block_index]
-        except (IndexError, KeyError, TypeError):
-            continue
-        if not isinstance(block, dict):
-            continue
-        content = block.get("content")
-        if not isinstance(content, str) or not content.strip():
+        block = bbox_index["blocks"][local_block_index]
+        content = block["content"]
+        if not content.strip():
             continue
 
         block_span = find_statement_span_near(
@@ -373,7 +366,7 @@ def align_ordered_block_spans(
 
         block_span = block_spans[position]
         block_region = block_to_region(block_span.block)
-        content = block_span.block.get("content", "")
+        content = block_span.block["content"]
         fragments.append(
             DocumentFragmentSpan(
                 start=block_span.start,
@@ -395,14 +388,14 @@ def align_ordered_block_spans(
 def build_page_fragment_spans(
     *,
     document_markdown: str,
-    bbox_index: dict[str, Any] | None,
+    bbox_index: BboxIndexLike | None,
     pdf_line_index: dict[str, Any] | None,
     page_index: int,
     start_cursor: int,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
-    if not document_markdown or not bbox_index:
+    if not document_markdown or bbox_index is None:
         return [], start_cursor
 
     block_spans, next_cursor = _block_spans_for_page(

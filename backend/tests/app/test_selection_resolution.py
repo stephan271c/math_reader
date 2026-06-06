@@ -228,7 +228,7 @@ async def _seed_statement_document(
             DocumentArtifact(
                 document_id=document_id,
                 ocr_markdown=markdown,
-                ocr_blocks_json={"pages": []},
+                ocr_blocks_json=[],
             )
         )
         await StatementIndexRepository(session).replace_for_document(
@@ -1803,7 +1803,7 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
 @pytest.mark.asyncio
 async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_matches():
     markdown = "Markdown."
-    blocks: dict = {"pages": []}
+    blocks: list = []
     document_id = uuid4()
     document = SimpleNamespace(
         id=document_id,

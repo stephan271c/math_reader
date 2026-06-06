@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from doc_processing.layout.bbox_index import (
+    BboxIndex,
+    OcrBlocksPayload,
     build_bbox_index,
 )
 
@@ -13,7 +15,7 @@ from .pdf_line_index import build_pdf_line_index
 
 @dataclass(frozen=True, slots=True)
 class DocumentLayoutContext:
-    bbox_index: dict[str, Any] | None
+    bbox_index: BboxIndex | None
     region_resolver: LayoutRegionResolver
 
 
@@ -21,10 +23,12 @@ def build_document_layout_context(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any] | None,
+    ocr_blocks: OcrBlocksPayload | None,
     source_pdf: bytes | None,
 ) -> DocumentLayoutContext:
-    bbox_index = build_bbox_index(document_id, ocr_blocks) if ocr_blocks else None
+    bbox_index = (
+        build_bbox_index(document_id, ocr_blocks) if ocr_blocks is not None else None
+    )
     pdf_line_index = build_pdf_line_index(source_pdf)
     return DocumentLayoutContext(
         bbox_index=bbox_index,

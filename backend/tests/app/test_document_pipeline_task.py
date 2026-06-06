@@ -32,6 +32,7 @@ from app.ingestion.tasks import (
     process_document_statements,
     process_document_statements_task,
 )
+from tests.ocr_fixtures import canonical_ocr_payload
 
 
 async def _seed_document(
@@ -51,7 +52,7 @@ async def _seed_document(
             document_id=document_id,
             source_pdf=b"%PDF-1.4 fake",
             ocr_markdown="# Parsed OCR",
-            ocr_blocks_json={"pages": [[{"index": 1, "content": "Parsed OCR"}]]},
+            ocr_blocks_json=canonical_ocr_payload("Parsed OCR", index=1),
         )
         session.add(document)
         session.add(artifact)

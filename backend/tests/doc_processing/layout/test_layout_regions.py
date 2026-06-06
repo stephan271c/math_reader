@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pymupdf
 import pytest
 
@@ -8,6 +10,7 @@ from doc_processing.layout.fragment_span_builder import (
     build_document_fragment_spans,
     build_page_fragment_spans,
 )
+from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.line_span_candidates import (
     gapped_edge_line_span_candidates,
     line_span_candidates_for_window,
@@ -44,6 +47,38 @@ def _union_bbox(*bboxes: list[float] | None) -> list[float]:
         max(bbox[2] for bbox in filtered),
         max(bbox[3] for bbox in filtered),
     ]
+
+
+def _glm_bbox_from_pdf_bbox(bbox: list[float]) -> list[int]:
+    return [
+        math.floor(bbox[0]),
+        math.floor(bbox[1]),
+        math.ceil(bbox[2]),
+        math.ceil(bbox[3]),
+    ]
+
+
+def _ocr_block(
+    *,
+    index: int,
+    content: str,
+    bbox_2d: list[float],
+    native_label: str = "paragraph",
+) -> GlmOcrTextBlock:
+    bbox = _glm_bbox_from_pdf_bbox(bbox_2d)
+    return {
+        "index": index,
+        "label": "text",
+        "native_label": native_label,
+        "bbox_2d": bbox,
+        "polygon": [
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[1]],
+            [bbox[2], bbox[3]],
+            [bbox[0], bbox[3]],
+        ],
+        "content": content,
+    }
 
 
 def _build_pdf(lines: list[str]) -> dict:
@@ -263,19 +298,8 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
     target_line = line_index["lines"][2]
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 5,
-                        "content": repeated,
-                        "bbox_2d": target_line["bbox_2d"],
-                    }
-                ]
-            ]
-        },
+        [[_ocr_block(index=5, content=repeated, bbox_2d=target_line["bbox_2d"])]],
     )
-    assert bbox_index is not None
     resolver = LayoutRegionResolver(
         document_markdown=f"{repeated}\nDistractor line\n{repeated}",
         bbox_index=bbox_index,
@@ -414,21 +438,16 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 8,
-                        "content": "\n".join(query_lines),
-                        "bbox_2d": _union_bbox(
-                            first_line["bbox_2d"], last_line["bbox_2d"]
-                        ),
-                    }
-                ]
+        [
+            [
+                _ocr_block(
+                    index=8,
+                    content="\n".join(query_lines),
+                    bbox_2d=_union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                )
             ]
-        },
+        ],
     )
-    assert bbox_index is not None
     resolver = LayoutRegionResolver(
         document_markdown="\n".join(query_lines),
         bbox_index=bbox_index,
@@ -465,21 +484,16 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 9,
-                        "content": "Only matching line.",
-                        "bbox_2d": _union_bbox(
-                            first_line["bbox_2d"], last_line["bbox_2d"]
-                        ),
-                    }
-                ]
+        [
+            [
+                _ocr_block(
+                    index=9,
+                    content="Only matching line.",
+                    bbox_2d=_union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                )
             ]
-        },
+        ],
     )
-    assert bbox_index is not None
     resolver = LayoutRegionResolver(
         document_markdown="Only matching line.",
         bbox_index=bbox_index,
@@ -512,21 +526,16 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 11,
-                        "content": markdown,
-                        "bbox_2d": _union_bbox(
-                            first_line["bbox_2d"], second_line["bbox_2d"]
-                        ),
-                    }
-                ]
+        [
+            [
+                _ocr_block(
+                    index=11,
+                    content=markdown,
+                    bbox_2d=_union_bbox(first_line["bbox_2d"], second_line["bbox_2d"]),
+                )
             ]
-        },
+        ],
     )
-    assert bbox_index is not None
     resolver = LayoutRegionResolver(
         document_markdown=markdown,
         bbox_index=bbox_index,
@@ -562,21 +571,16 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 12,
-                        "content": markdown,
-                        "bbox_2d": _union_bbox(
-                            first_line["bbox_2d"], last_line["bbox_2d"]
-                        ),
-                    }
-                ]
+        [
+            [
+                _ocr_block(
+                    index=12,
+                    content=markdown,
+                    bbox_2d=_union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                )
             ]
-        },
+        ],
     )
-    assert bbox_index is not None
     resolver = LayoutRegionResolver(
         document_markdown=markdown,
         bbox_index=bbox_index,
@@ -604,19 +608,8 @@ def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 13,
-                        "content": markdown,
-                        "bbox_2d": line["bbox_2d"],
-                    }
-                ]
-            ]
-        },
+        [[_ocr_block(index=13, content=markdown, bbox_2d=line["bbox_2d"])]],
     )
-    assert bbox_index is not None
     resolver = LayoutRegionResolver(
         document_markdown=markdown,
         bbox_index=bbox_index,
@@ -725,16 +718,13 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {"index": 20, "content": block_one, "bbox_2d": left_bbox},
-                    {"index": 21, "content": block_two, "bbox_2d": right_bbox},
-                ]
+        [
+            [
+                _ocr_block(index=20, content=block_one, bbox_2d=left_bbox),
+                _ocr_block(index=21, content=block_two, bbox_2d=right_bbox),
             ]
-        },
+        ],
     )
-    assert bbox_index is not None
 
     fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
 
@@ -763,16 +753,13 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
 
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {"index": 20, "content": block_one, "bbox_2d": left_bbox},
-                    {"index": 21, "content": block_two, "bbox_2d": right_bbox},
-                ]
+        [
+            [
+                _ocr_block(index=20, content=block_one, bbox_2d=left_bbox),
+                _ocr_block(index=21, content=block_two, bbox_2d=right_bbox),
             ]
-        },
+        ],
     )
-    assert bbox_index is not None
 
     fragments, next_cursor = build_page_fragment_spans(
         document_markdown=markdown,
@@ -801,19 +788,8 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
     markdown = "Fallback theorem statement."
     bbox_index = build_bbox_index(
         "doc-1",
-        {
-            "pages": [
-                [
-                    {
-                        "index": 30,
-                        "content": markdown,
-                        "bbox_2d": [10.0, 20.0, 100.0, 40.0],
-                    }
-                ]
-            ]
-        },
+        [[_ocr_block(index=30, content=markdown, bbox_2d=[10.0, 20.0, 100.0, 40.0])]],
     )
-    assert bbox_index is not None
     calls = []
 
     def matcher(content, regions):

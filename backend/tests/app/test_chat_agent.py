@@ -94,6 +94,7 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from tests.ocr_fixtures import canonical_ocr_payload
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):
@@ -150,11 +151,7 @@ async def _seed_ready_document(
             "Selected text appears in markdown.\n"
             "This theorem statement is stored for retrieval."
         )
-        artifact.ocr_blocks_json = {
-            "pages": [
-                [{"index": 3, "bbox_2d": [0, 0, 50, 10], "content": "Selected text"}]
-            ]
-        }
+        artifact.ocr_blocks_json = canonical_ocr_payload("Selected text", index=3)
         session.add(
             DocumentChunk(
                 document_id=document.id,

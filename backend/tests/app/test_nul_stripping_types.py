@@ -54,7 +54,18 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             document_id=document_id,
             source_pdf=b"%PDF",
             ocr_markdown="OCR\x00 markdown",
-            ocr_blocks_json={"pa\x00ges": [{"content": "Block\x00 text"}]},
+            ocr_blocks_json=[
+                [
+                    {
+                        "index": 0,
+                        "label": "te\x00xt",
+                        "native_label": "te\x00xt",
+                        "bbox_2d": [0, 0, 100, 100],
+                        "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]],
+                        "content": "Block\x00 text",
+                    }
+                ]
+            ],
             rag_manifest_json={"note": "RAG\x00 manifest"},
         )
         chunk = DocumentChunk(
@@ -104,7 +115,18 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         assert document.original_filename == "doc.pdf"
         assert document.content_type == "application/pdf"
         assert artifact.ocr_markdown == "OCR markdown"
-        assert artifact.ocr_blocks_json == {"pages": [{"content": "Block text"}]}
+        assert artifact.ocr_blocks_json == [
+            [
+                {
+                    "index": 0,
+                    "label": "text",
+                    "native_label": "text",
+                    "bbox_2d": [0, 0, 100, 100],
+                    "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]],
+                    "content": "Block text",
+                }
+            ]
+        ]
         assert artifact.rag_manifest_json == {"note": "RAG manifest"}
         assert statement.statement_type == "Theorem"
         assert statement.author_label == "1"

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 from typing import Any
 
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.document_layout import (
     DocumentLayoutContext,
     build_document_layout_context,
@@ -236,7 +237,7 @@ def run_enrichment(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: dict[str, Any] | list[Any],
+    ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None,
     parts: list[ExtractionPart],
     config: EnrichmentConfig,

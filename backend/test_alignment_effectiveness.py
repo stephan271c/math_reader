@@ -1,12 +1,12 @@
 import asyncio
 import json
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.db.session import get_session_factory
-from app.models.document import Document
-from doc_processing.selection.alignment import build_selection_alignment_index
-
-from sqlalchemy.orm import selectinload
+from app.documents.models import Document
+from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
+from doc_processing.selection.alignment import iter_selection_alignment_page_shards
 
 
 async def main():
@@ -33,53 +33,60 @@ async def main():
             print("Document missing required OCR artifacts.")
             return
 
-        print("Building selection alignment index... This might take a moment.")
-        alignment_index = build_selection_alignment_index(
-            document_id=str(doc.id),
-            markdown_text=artifact.ocr_markdown,
-            ocr_blocks=artifact.ocr_blocks_json,
-            source_pdf=artifact.source_pdf,
+        print("Building selection alignment page shards... This might take a moment.")
+        ocr_blocks = parse_glm_ocr_blocks_payload(artifact.ocr_blocks_json)
+        shards = list(
+            iter_selection_alignment_page_shards(
+                document_id=str(doc.id),
+                markdown_text=artifact.ocr_markdown,
+                ocr_blocks=ocr_blocks,
+                source_pdf=artifact.source_pdf,
+            )
         )
+        lines = [
+            line
+            for shard in shards
+            for line in shard.alignment_json.get("lines", [])
+            if isinstance(line, dict)
+        ]
 
-        summary = alignment_index["build_summary"]
+        summary = {
+            "page_shard_count": len(shards),
+            "line_count": sum(
+                int(shard.alignment_json.get("build_summary", {}).get("line_count", 0))
+                for shard in shards
+            ),
+            "mapped_line_count": sum(
+                int(
+                    shard.alignment_json.get("build_summary", {}).get(
+                        "mapped_line_count", 0
+                    )
+                )
+                for shard in shards
+            ),
+        }
         print("\n--- Build Summary ---")
         print(json.dumps(summary, indent=2))
 
         print(
-            f"\nCoverage: {summary['mapped_sentence_count']} / {summary['sentence_count']} sentences mapped ({(summary['mapped_sentence_count'] / max(1, summary['sentence_count'])) * 100:.1f}%)"
-        )
-        print(
-            f"Coverage: {summary['mapped_line_count']} / {summary['line_count']} lines mapped ({(summary['mapped_line_count'] / max(1, summary['line_count'])) * 100:.1f}%)"
+            f"\nCoverage: {summary['mapped_line_count']} / {summary['line_count']} lines mapped ({(summary['mapped_line_count'] / max(1, summary['line_count'])) * 100:.1f}%)"
         )
 
-        print("\n--- Sample Sentence Mappings ---")
-        sentences = alignment_index["sentences"]
+        print("\n--- Sample Line Mappings ---")
+        mapped_lines = [line for line in lines if line.get("markdown_fragments")]
+        if mapped_lines:
+            print("\n[Example Mapped Line]")
+            sample = mapped_lines[min(10, len(mapped_lines) - 1)]
+            print(f"PDF Text: {sample.get('text', '')}")
+            print(f"Match Modes: {sample.get('match_modes', [])}")
+            print(f"Fragments Mapped: {len(sample.get('markdown_fragments', []))}")
 
-        # Show a strong match
-        mapped_sentences = [s for s in sentences if s["line_regions"]]
-        if mapped_sentences:
-            print("\n[Example Mapped Sentence]")
-            sample = mapped_sentences[min(10, len(mapped_sentences) - 1)]
-            print(f"Markdown Text: {sample['markdown_text']}")
-            print(f"Match Modes: {sample['match_modes']}")
-            print(f"Lines Mapped: {len(sample['line_regions'])}")
-
-        # Show a weak match or unmapped if any
-        unmapped_sentences = [s for s in sentences if not s["line_regions"]]
-        if unmapped_sentences:
-            print("\n[Example Unmapped Sentence]")
-            sample = unmapped_sentences[0]
-            print(f"Markdown Text: {sample['markdown_text']}")
-            print("Lines Mapped: 0")
-
-        # Show a multi-line match
-        multi_line_sentences = [s for s in sentences if len(s["line_regions"]) > 1]
-        if multi_line_sentences:
-            print("\n[Example Multi-line Mapped Sentence]")
-            sample = multi_line_sentences[0]
-            print(f"Markdown Text: {sample['markdown_text']}")
-            print(f"Match Modes: {sample['match_modes']}")
-            print(f"Lines Mapped: {len(sample['line_regions'])}")
+        unmapped_lines = [line for line in lines if not line.get("markdown_fragments")]
+        if unmapped_lines:
+            print("\n[Example Unmapped Line]")
+            sample = unmapped_lines[0]
+            print(f"PDF Text: {sample.get('text', '')}")
+            print("Fragments Mapped: 0")
 
 
 if __name__ == "__main__":

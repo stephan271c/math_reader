@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.models import DocumentArtifact
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 
 
 def _sha256(data: bytes | str | None) -> str | None:
@@ -56,7 +57,7 @@ class DocumentArtifactRepository:
         document_id: UUID,
         source_pdf: bytes | None = None,
         ocr_markdown: str | None = None,
-        ocr_blocks_json: dict[str, Any] | list[Any] | None = None,
+        ocr_blocks_json: OcrBlocksPayload | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
         artifact = DocumentArtifact(

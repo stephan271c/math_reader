@@ -22,6 +22,7 @@ from app.rag.drafts import (
 )
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
@@ -31,7 +32,7 @@ class RAGIndexingInput:
     document_id: UUID
     markdown_text: str
     resolved_payload: dict[str, Any]
-    ocr_blocks: dict[str, Any] | list[Any]
+    ocr_blocks: OcrBlocksPayload
     source_pdf: bytes | None
     source_ocr_markdown_sha256: str | None
     source_ocr_blocks_sha256: str | None

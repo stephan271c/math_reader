@@ -18,6 +18,10 @@ from app.document_pipeline.state import (
 from app.documents.alignment import AlignmentIndexService
 from app.documents.repository import DocumentsRepository
 from app.ingestion.runtime import OcrRuntimeManager
+from doc_processing.layout.bbox_index import (
+    OcrBlocksPayload,
+    parse_glm_ocr_blocks_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +66,13 @@ class DocumentOcrService:
                 )
             return document.artifact.source_pdf
 
-    def _run_ocr_with_tempfile(self, source_pdf: bytes) -> tuple[str, dict | list]:
+    def _run_ocr_with_tempfile(self, source_pdf: bytes) -> tuple[str, OcrBlocksPayload]:
         with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
             input_pdf_path = Path(temp_dir) / "source.pdf"
             input_pdf_path.write_bytes(source_pdf)
             return self._run_ocr(input_pdf_path)
 
-    def _run_ocr(self, input_pdf_path: Path) -> tuple[str, dict | list]:
+    def _run_ocr(self, input_pdf_path: Path) -> tuple[str, OcrBlocksPayload]:
         with GlmOcr(
             mode="selfhosted",
             model="glm-ocr",
@@ -84,9 +88,8 @@ class DocumentOcrService:
         if not markdown.strip():
             raise ValueError("OCR markdown output was empty.")
 
-        blocks = strip_nul_chars(result.json_result)
-        if not isinstance(blocks, (dict, list)):
-            raise ValueError("OCR JSON result must be a dict or list.")
+        raw_blocks = strip_nul_chars(result.json_result)
+        blocks = parse_glm_ocr_blocks_payload(raw_blocks)
 
         return markdown, blocks
 
@@ -94,7 +97,7 @@ class DocumentOcrService:
         self,
         document_id: UUID,
         markdown: str,
-        blocks: dict | list,
+        blocks: OcrBlocksPayload,
         source_pdf: bytes,
     ) -> None:
         async with self.session_factory() as session:

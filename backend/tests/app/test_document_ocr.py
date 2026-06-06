@@ -12,6 +12,7 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from tests.ocr_fixtures import canonical_ocr_payload
 
 
 class _FakeRuntimeManager:
@@ -23,7 +24,7 @@ class _FakeRuntimeManager:
 
 
 class _FakeParseResult:
-    def __init__(self, markdown_result: str, json_result: dict | list) -> None:
+    def __init__(self, markdown_result: str, json_result: object) -> None:
         self.markdown_result = markdown_result
         self.json_result = json_result
 
@@ -44,7 +45,7 @@ class _SuccessfulParser:
         assert save_layout_visualization is False
         return _FakeParseResult(
             markdown_result="# Parsed OCR",
-            json_result={"pages": [[{"index": 1, "content": "Parsed OCR"}]]},
+            json_result=canonical_ocr_payload("Parsed OCR", index=1),
         )
 
 
@@ -95,9 +96,7 @@ async def test_document_ocr_service_persists_results(
         assert artifact is not None
         assert document.status == DocumentStatus.ocr_ready
         assert artifact.ocr_markdown == "# Parsed OCR"
-        assert artifact.ocr_blocks_json == {
-            "pages": [[{"index": 1, "content": "Parsed OCR"}]]
-        }
+        assert artifact.ocr_blocks_json == canonical_ocr_payload("Parsed OCR", index=1)
 
     assert runtime_manager.calls == 1
 

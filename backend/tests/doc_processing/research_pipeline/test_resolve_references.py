@@ -69,13 +69,22 @@ def create_paper_with_bbox(
     paper_id: str,
     pages: list[list[dict]],
 ) -> tuple[Path, Path]:
+    def canonical_block(block: dict) -> dict:
+        result = dict(block)
+        bbox = result.get("bbox_2d")
+        if isinstance(bbox, list) and len(bbox) == 4 and not result.get("polygon"):
+            x0, y0, x1, y1 = bbox
+            result["polygon"] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        return result
+
     paper_dir = root / paper_id
     split_dir = paper_dir / "split"
     split_dir.mkdir(parents=True, exist_ok=True)
     source_path = split_dir / f"{paper_id}_part_001.md"
     source_path.write_text("dummy split content", encoding="utf-8")
     bbox_path = paper_dir / f"{paper_id}.json"
-    bbox_path.write_text(json.dumps(pages, indent=2), encoding="utf-8")
+    canonical_pages = [[canonical_block(block) for block in page] for page in pages]
+    bbox_path.write_text(json.dumps(canonical_pages, indent=2), encoding="utf-8")
     return source_path, bbox_path
 
 

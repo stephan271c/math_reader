@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -12,8 +12,11 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.layout.bbox_index import (
     BboxIndex,
+    IndexedOcrBlock,
+    OcrBlocksPayload,
     _is_equation_like_bbox_block,
     build_bbox_index as _build_canonical_bbox_index,
+    parse_glm_ocr_blocks_payload,
 )
 from doc_processing.matching.scoring import score_statements
 
@@ -62,9 +65,7 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     return None, None
 
 
-def build_bbox_index(
-    document_id: str, payload: dict[str, Any] | list[Any]
-) -> BboxIndex | None:
+def build_bbox_index(document_id: str, payload: OcrBlocksPayload) -> BboxIndex:
     return _build_canonical_bbox_index(
         document_id,
         payload,
@@ -73,41 +74,35 @@ def build_bbox_index(
     )
 
 
-def require_document_bbox_index(
-    bbox_index: BboxIndex | dict[str, Any],
-) -> BboxIndex:
-    # Legacy in-memory tests and artifact payloads predate BboxIndex.mode; treat
-    # a missing mode as document mode only at this compatibility boundary.
-    mode = bbox_index.get("mode", "document")
+def require_document_bbox_index(bbox_index: BboxIndex) -> BboxIndex:
+    mode = bbox_index["mode"]
     if mode == "document":
-        return cast(BboxIndex, bbox_index)
+        return bbox_index
     raise ValueError(
         "Reference equation matching requires a document bbox index; "
         f"got mode={mode!r}."
     )
 
 
-def load_bbox_index(source_files: list[str]) -> dict[str, Any] | None:
+def load_bbox_index(source_files: list[str]) -> BboxIndex | None:
     paper_id, bbox_file = derive_bbox_file(source_files)
     if not paper_id or not bbox_file:
         return None
 
     try:
-        payload = json.loads(bbox_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        logger.warning("Could not parse bbox file: %s", bbox_file)
+        raw_payload: object = json.loads(bbox_file.read_text(encoding="utf-8"))
+        payload = parse_glm_ocr_blocks_payload(raw_payload)
+    except (OSError, json.JSONDecodeError, ValueError):
+        logger.warning("Could not parse GLM-OCR bbox file: %s", bbox_file)
         return None
 
     index = build_bbox_index(paper_id, payload)
-    if index is None:
-        logger.warning("Unexpected bbox schema in %s", bbox_file)
-        return None
     index["bbox_file"] = str(bbox_file)
     return index
 
 
 def _bbox_snapshot(
-    block: dict[str, Any],
+    block: IndexedOcrBlock,
     *,
     matched_equation_label: str,
     distance_to_anchor: int | None,
@@ -118,11 +113,11 @@ def _bbox_snapshot(
         "page_index": block["page_index"],
         "block_index": block["block_index"],
         "global_block_index": block["global_block_index"],
-        "label": block.get("label"),
-        "native_label": block.get("native_label"),
-        "bbox_2d": block.get("bbox_2d"),
-        "polygon": block.get("polygon"),
-        "text_excerpt": block.get("content", "")[:220],
+        "label": block["label"],
+        "native_label": block["native_label"],
+        "bbox_2d": block["bbox_2d"],
+        "polygon": block["polygon"],
+        "text_excerpt": block["content"][:220],
         "matched_equation_label": matched_equation_label,
         "distance_to_anchor": distance_to_anchor,
         "match_score": match_score,
@@ -131,7 +126,7 @@ def _bbox_snapshot(
 
 def _build_anchor_candidates(
     statement_text: str,
-    bbox_index: BboxIndex | dict[str, Any],
+    bbox_index: BboxIndex,
     topk: int,
 ) -> list[dict[str, Any]]:
     document_bbox_index = require_document_bbox_index(bbox_index)
@@ -216,7 +211,7 @@ def _build_anchor_candidates(
 
 def _match_equation_label_to_bboxes(
     label: str,
-    bbox_index: BboxIndex | dict[str, Any],
+    bbox_index: BboxIndex,
     anchor_global_index: int | None,
     near_window: int,
     global_fallback: bool,
@@ -263,9 +258,7 @@ def _match_equation_label_to_bboxes(
     )
 
     if not selected_positions:
-        paren_positions = list(
-            document_bbox_index.get("paren_eq_to_blocks", {}).get(label, [])
-        )
+        paren_positions = list(document_bbox_index["paren_eq_to_blocks"].get(label, []))
         source, selected_positions = _select_positions(
             paren_positions,
             near_source="near_bbox_paren",
@@ -308,7 +301,7 @@ def _associate_bbox_to_statement(
     referring_statement_index: int,
     statements: Sequence[ReferenceResolverStatementPayload],
     statement_norms: dict[int, str],
-    bbox_index: BboxIndex | dict[str, Any],
+    bbox_index: BboxIndex,
 ) -> tuple[int | None, dict[str, float] | None]:
     document_bbox_index = require_document_bbox_index(bbox_index)
     blocks = document_bbox_index["blocks"]
@@ -318,13 +311,9 @@ def _associate_bbox_to_statement(
     global_idx = bbox_ref["global_block_index"]
     block = blocks[global_idx]
     page_index = block["page_index"]
-    page_block_indices = page_to_blocks.get(page_index, [])
-    if not page_block_indices:
-        return None, None
+    page_block_indices = page_to_blocks[page_index]
 
-    center_pos = block_position_in_page.get(global_idx)
-    if center_pos is None:
-        return None, None
+    center_pos = block_position_in_page[global_idx]
 
     left = max(0, center_pos - 2)
     right = min(len(page_block_indices), center_pos + 3)
@@ -422,7 +411,7 @@ def _link_equation_reference(
 
     statement_index = statement["index"]
     anchors: list[dict[str, Any]] = []
-    if context.bbox_index:
+    if context.bbox_index is not None:
         if statement_index not in context.anchor_cache:
             context.anchor_cache[statement_index] = _build_anchor_candidates(
                 statement.get("statement", ""),
@@ -434,7 +423,7 @@ def _link_equation_reference(
 
     primary_anchor_index = anchors[0]["anchor_global_block_index"] if anchors else None
     excluded_positions: set[int] = set()
-    if context.bbox_index and anchors:
+    if context.bbox_index is not None and anchors:
         max_index = len(context.bbox_index["blocks"]) - 1
         for anchor in anchors:
             start = int(
@@ -448,19 +437,15 @@ def _link_equation_reference(
                 continue
             for pos in range(max(0, start), min(max_index, end) + 1):
                 block = context.bbox_index["blocks"][pos]
-                if not _is_equation_like_bbox_block(block, block.get("content", "")):
+                if not _is_equation_like_bbox_block(block, block["content"]):
                     excluded_positions.add(pos)
             if start - 1 >= 0:
                 prev_block = context.bbox_index["blocks"][start - 1]
-                if not _is_equation_like_bbox_block(
-                    prev_block, prev_block.get("content", "")
-                ):
+                if not _is_equation_like_bbox_block(prev_block, prev_block["content"]):
                     excluded_positions.add(start - 1)
             if end + 1 <= max_index:
                 next_block = context.bbox_index["blocks"][end + 1]
-                if not _is_equation_like_bbox_block(
-                    next_block, next_block.get("content", "")
-                ):
+                if not _is_equation_like_bbox_block(next_block, next_block["content"]):
                     excluded_positions.add(end + 1)
 
     linked_statement_indices: set[int] = set()
@@ -476,7 +461,7 @@ def _link_equation_reference(
 
         bbox_refs: list[dict[str, Any]] = []
         source = "unmatched"
-        if context.bbox_index:
+        if context.bbox_index is not None:
             source, bbox_refs = _match_equation_label_to_bboxes(
                 label,
                 context.bbox_index,

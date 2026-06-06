@@ -293,7 +293,7 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
             source_pdf=b"%PDF-1.4 source",
             annotated_pdf=b"%PDF-1.4 annotated",
             ocr_markdown="Theorem 1. Metadata survives.",
-            ocr_blocks_json={"pages": []},
+            ocr_blocks_json=[],
             rag_manifest_json={"chunk_count": 1},
         )
     )
