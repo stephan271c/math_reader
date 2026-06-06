@@ -20,7 +20,7 @@ class MarkdownChunk:
     metadata: dict[str, Any]
 
 
-def _build_markdown_chunks(
+def build_markdown_chunks(
     markdown_text: str, *, limit: int = _DEFAULT_CHUNK_LIMIT
 ) -> list[MarkdownChunk]:
     if not markdown_text.strip():

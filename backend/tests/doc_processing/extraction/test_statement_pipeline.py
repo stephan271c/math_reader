@@ -11,7 +11,7 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
-from doc_processing.extraction.chunks import MarkdownChunk, _build_markdown_chunks
+from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.extraction_runner import (
     _run_llm_extraction,
     build_extraction_run_key,
@@ -150,7 +150,7 @@ def test_build_markdown_chunks_carries_absolute_offsets() -> None:
         ]
     )
 
-    chunks = _build_markdown_chunks(markdown, limit=40)
+    chunks = build_markdown_chunks(markdown, limit=40)
 
     assert len(chunks) == 2
     assert chunks[0].start < chunks[0].end <= chunks[1].start < chunks[1].end
@@ -164,7 +164,7 @@ def test_build_markdown_chunks_does_not_repeat_section_heading_in_source_text() 
         for idx in range(1, 8)
     )
 
-    chunks = _build_markdown_chunks(markdown, limit=100)
+    chunks = build_markdown_chunks(markdown, limit=100)
 
     assert len(chunks) > 1
     assert chunks[1].source_text.startswith("[")

@@ -5,7 +5,7 @@ import inspect
 import logging
 from typing import Any
 
-from .chunks import _build_markdown_chunks
+from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
 from .extraction_runner import (
     ProgressCallback,
@@ -29,7 +29,7 @@ async def run_statement_pipeline_async(
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    chunks = _build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
+    chunks = build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
     chunking = {
         "limit": config.extraction_chunk_limit,
         "chunk_count": len(chunks),
