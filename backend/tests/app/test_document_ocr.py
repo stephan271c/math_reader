@@ -3,10 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import select
 
-from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
@@ -52,6 +53,20 @@ class _SuccessfulParser:
 class _FailingParser(_SuccessfulParser):
     def parse(self, path: str, save_layout_visualization: bool = False):
         raise RuntimeError("ocr failed")
+
+
+def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser]:
+    class _Parser(_SuccessfulParser):
+        def parse(self, path: str, save_layout_visualization: bool = False):
+            assert Path(path).exists()
+            assert Path(path).read_bytes() == b"%PDF-1.4 fake"
+            assert save_layout_visualization is False
+            return _FakeParseResult(
+                markdown_result="# Parsed OCR",
+                json_result=json_result,
+            )
+
+    return _Parser
 
 
 async def _seed_document(session_factory, document_id: UUID) -> None:
@@ -173,3 +188,46 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.failed
+
+
+@pytest.mark.parametrize(
+    ("json_result", "message"),
+    [
+        ({"pages": []}, "OCR payload must be a list of pages"),
+        (
+            [[{"content": "missing required GLM-OCR block fields"}]],
+            "missing keys",
+        ),
+    ],
+)
+async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload(
+    session_factory,
+    monkeypatch,
+    json_result: object,
+    message: str,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr.GlmOcr",
+        _parser_returning_json_result(json_result),
+    )
+    runtime_manager = _FakeRuntimeManager()
+    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+
+    with pytest.raises(ValueError, match=message):
+        await service.process_document(document_id)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.scalar(
+            select(DocumentArtifact).where(DocumentArtifact.document_id == document_id)
+        )
+        assert document is not None
+        assert artifact is not None
+        assert document.status == DocumentStatus.failed
+        assert artifact.ocr_markdown is None
+        assert artifact.ocr_blocks_json is None
+
+    assert runtime_manager.calls == 1
