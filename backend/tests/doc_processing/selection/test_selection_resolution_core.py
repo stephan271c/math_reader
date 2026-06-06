@@ -3,8 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from doc_processing.selection.resolution import (
-    SelectionResolutionResult,
+    SelectionOffsets,
     resolve_from_alignment_index,
+)
+from tests.selection_builders import (
+    alignment_line,
+    alignment_page,
+    mapped_fragment,
 )
 
 
@@ -22,37 +27,24 @@ class PageSelection:
     rects: list[Rect]
 
 
-def _resolver_payload(result: SelectionResolutionResult) -> dict:
-    return {
-        "text": result.text,
-        "source_offsets": {
-            "start": result.source_offsets.start,
-            "end": result.source_offsets.end,
-        },
-        "resolution_method": result.resolution_method,
-    }
-
-
 def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
-    alignment = {
-        "lines": [
-            {
-                "global_line_index": 0,
-                "page_index": 0,
-                "block_index": 7,
-                "line_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-                "text": "For every n the sequence converges.",
-                "markdown_fragments": [
-                    {
-                        "text": "For every $n > 0$ the sequence converges.",
-                        "markdown_offsets": {"start": 10, "end": 53},
-                        "sentence_indices": [0],
-                    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "For every n the sequence converges.",
+                global_line_index=0,
+                block_index=7,
+                markdown_fragments=[
+                    mapped_fragment(
+                        "For every $n > 0$ the sequence converges.",
+                        start=10,
+                        end=53,
+                        sentence_indices=[0],
+                    )
                 ],
-            },
-        ],
-    }
+            ),
+        ]
+    )
 
     result = resolve_from_alignment_index(
         alignment=alignment,
@@ -61,26 +53,21 @@ def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
     )
 
     assert result is not None
-    result = _resolver_payload(result)
-    assert result["text"] == "For every $n > 0$ the sequence converges."
-    assert result["source_offsets"] == {"start": 10, "end": 53}
-    assert result["resolution_method"] == "selection_alignment"
+    assert result.text == "For every $n > 0$ the sequence converges."
+    assert result.source_offsets == SelectionOffsets(start=10, end=53)
+    assert result.resolution_method == "selection_alignment"
 
 
 def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:
-    alignment = {
-        "lines": [
-            {
-                "global_line_index": 0,
-                "page_index": 1,
-                "block_index": 0,
-                "line_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-                "text": "Raw Line",
-                "markdown_fragments": [],
-            },
-        ],
-    }
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                page_index=1,
+            ),
+        ]
+    )
 
     result = resolve_from_alignment_index(
         alignment=alignment,
@@ -89,6 +76,5 @@ def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:
     )
 
     assert result is not None
-    result = _resolver_payload(result)
-    assert result["text"] == "Raw Line"
-    assert result["resolution_method"] == "raw_pdf_text"
+    assert result.text == "Raw Line"
+    assert result.resolution_method == "raw_pdf_text"
