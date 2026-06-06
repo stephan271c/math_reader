@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
 
+import doc_processing.markdown.planning as markdown_planning
 from doc_processing.markdown.planning import (
     DEFAULT_CHUNK_LIMIT,
     PROOF_CONTINUATION_KEYWORDS,
@@ -21,15 +22,9 @@ from doc_processing.markdown.planning import (
     PROTECTED_BLOCK_MAX_MULTIPLIER,
     PROTECTED_BLOCK_MAX_PARAGRAPHS,
     THEOREM_LIKE_KEYWORDS,
-    LogicalBlockSpan as _TextSpan,
     MarkdownStructure,
     Section,
-    build_logical_block_spans,
-    classify_protected_paragraph,
-    ends_proof,
     parse_markdown_structure,
-    split_paragraph_spans,
-    split_text_with_protected_block_spans,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,50 +38,12 @@ class SplitChunk:
     metadata: dict[str, Any]
 
 
-def _classify_protected_paragraph(paragraph: str):
-    return classify_protected_paragraph(paragraph)
-
-
-def _ends_proof(paragraph: str) -> bool:
-    return ends_proof(paragraph)
-
-
 def parse_markdown_text(text: str) -> List[Section]:
     return parse_markdown_structure(text).sections
 
 
 def parse_markdown(file_path: Union[str, Path]) -> List[Section]:
     return parse_markdown_text(Path(file_path).read_text(encoding="utf-8"))
-
-
-def _split_paragraph_spans(text: str) -> list[_TextSpan]:
-    return split_paragraph_spans(text)
-
-
-def _build_logical_block_spans(text: str, limit: int) -> list[_TextSpan]:
-    return build_logical_block_spans(text, limit=limit, log=logger)
-
-
-def _split_text_with_protected_block_spans(
-    text: str,
-    limit: int,
-    *,
-    base_offset: int = 0,
-    structure=None,
-    blocks=None,
-    start: int = 0,
-    end: int | None = None,
-) -> list[_TextSpan]:
-    return split_text_with_protected_block_spans(
-        text,
-        limit,
-        base_offset=base_offset,
-        structure=structure,
-        blocks=blocks,
-        start=start,
-        end=end,
-        log=logger,
-    )
 
 
 def _section_heading_prefix(section: Section) -> str:
@@ -163,18 +120,13 @@ def _merge_chunk_metadata(
 def split_markdown_structure_to_chunks(
     structure: MarkdownStructure, limit: int = DEFAULT_CHUNK_LIMIT
 ) -> List[SplitChunk]:
-    return _split_sections_to_chunks(
-        structure.sections,
-        limit=limit,
-        structure=structure,
-    )
+    return _split_sections_to_chunks(structure, limit=limit)
 
 
 def _split_sections_to_chunks(
-    sections: List[Section],
+    structure: MarkdownStructure,
     *,
     limit: int = DEFAULT_CHUNK_LIMIT,
-    structure: MarkdownStructure,
 ) -> List[SplitChunk]:
     if limit <= 0:
         raise ValueError("limit must be positive")
@@ -207,7 +159,7 @@ def _split_sections_to_chunks(
             flush_current()
             current_chunk = chunk
 
-    for section in sections:
+    for section in structure.sections:
         source_text = _section_source_text(section)
         source_start = section.source_start
         source_end = section.source_end
@@ -259,12 +211,13 @@ def _split_sections_to_chunks(
             limit,
         )
 
-        body_chunks = _split_text_with_protected_block_spans(
+        body_chunks = markdown_planning.split_text_with_protected_block_spans(
             structure.text,
             limit,
             blocks=structure.blocks,
             start=body_start,
             end=body_end,
+            log=logger,
         )
         if not body_chunks:
             flush_current()

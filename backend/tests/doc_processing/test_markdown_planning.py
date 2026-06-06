@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import asdict, fields
 
+import doc_processing.markdown.planning as markdown_planning
 import doc_processing.markdown.structure as markdown_structure
 from doc_processing.markdown.splitting import parse_markdown_text
 from doc_processing.markdown.planning import (
@@ -8,12 +9,15 @@ from doc_processing.markdown.planning import (
     ProtectedSpan,
     build_chunk_plan,
     build_logical_block_spans,
+    classify_protected_paragraph,
     collect_markdown_blocks,
     collect_fence_spans,
     collect_math_spans,
+    ends_proof,
     merge_under_minimum_spans,
     parse_markdown_structure,
     plan_chunk_spans,
+    split_paragraph_spans,
     split_text_with_protected_block_spans,
 )
 
@@ -287,6 +291,252 @@ class MarkdownPlanningTests(unittest.TestCase):
         self.assertTrue(
             all(markdown[block.start : block.end] == block.text for block in blocks)
         )
+
+    def test_split_paragraph_spans_fence_markers_must_match(self) -> None:
+        markdown = "\n".join(
+            [
+                "```python",
+                "x = 1",
+                "",
+                "~~~",
+                "inside",
+                "~~~",
+                "```",
+                "",
+                "outside",
+            ]
+        )
+
+        paragraphs = split_paragraph_spans(markdown)
+
+        self.assertEqual(len(paragraphs), 2)
+        self.assertIn("inside", paragraphs[0].text)
+        self.assertEqual(paragraphs[1].text, "outside")
+        self.assertTrue(
+            all(markdown[span.start : span.end] == span.text for span in paragraphs)
+        )
+
+    def test_split_paragraph_spans_does_not_close_with_info_string(self) -> None:
+        markdown = "\n".join(
+            ["```", "line1", "```python", "line2", "```", "", "outside"]
+        )
+
+        paragraphs = split_paragraph_spans(markdown)
+
+        self.assertEqual(len(paragraphs), 2)
+        self.assertIn("```python", paragraphs[0].text)
+        self.assertEqual(paragraphs[1].text, "outside")
+        self.assertTrue(
+            all(markdown[span.start : span.end] == span.text for span in paragraphs)
+        )
+
+    def test_split_paragraph_spans_preserves_trailing_spaces(self) -> None:
+        markdown = "line with hard break  \nnext line"
+
+        paragraphs = split_paragraph_spans(markdown)
+
+        self.assertEqual(
+            [span.text for span in paragraphs],
+            ["line with hard break  \nnext line"],
+        )
+        self.assertTrue(
+            all(markdown[span.start : span.end] == span.text for span in paragraphs)
+        )
+
+    def test_split_paragraph_spans_splits_at_fence_without_blank_line(self) -> None:
+        markdown = "\n".join(
+            [
+                "This is a paragraph.",
+                "```python",
+                "print('x')",
+                "```",
+                "Next paragraph.",
+            ]
+        )
+
+        paragraphs = split_paragraph_spans(markdown)
+
+        self.assertEqual(len(paragraphs), 3)
+        self.assertEqual(paragraphs[0].text, "This is a paragraph.\n")
+        self.assertEqual(paragraphs[1].text, "```python\nprint('x')\n```\n")
+        self.assertEqual(paragraphs[2].text, "Next paragraph.")
+        self.assertTrue(
+            all(markdown[span.start : span.end] == span.text for span in paragraphs)
+        )
+
+    def test_build_logical_block_spans_flushes_before_thematic_break(self) -> None:
+        markdown = "\n\n".join(
+            [
+                "Lemma 1. Something.",
+                "Support paragraph.",
+                "---",
+                "Next paragraph.",
+            ]
+        )
+
+        blocks = build_logical_block_spans(markdown, limit=1000)
+
+        self.assertEqual(len(blocks), 3)
+        self.assertTrue(blocks[0].is_protected)
+        self.assertEqual(
+            (blocks[1].text.strip("\n"), blocks[1].is_protected), ("---", False)
+        )
+        self.assertEqual(
+            (blocks[2].text, blocks[2].is_protected), ("Next paragraph.", False)
+        )
+        self.assertTrue(
+            all(markdown[span.start : span.end] == span.text for span in blocks)
+        )
+
+    def test_build_logical_block_spans_flushes_stuck_protected_buffer_by_char_size(
+        self,
+    ) -> None:
+        markdown = "\n\n".join(
+            [
+                "Theorem 1. Something.",
+                "x" * 90,
+                "Tail paragraph.",
+            ]
+        )
+
+        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+            blocks = build_logical_block_spans(markdown, limit=20)
+
+        self.assertIn("flushing", "\n".join(cm.output))
+        self.assertTrue(blocks[0].is_protected)
+        self.assertNotIn("Tail paragraph.", blocks[0].text)
+        self.assertEqual(
+            (blocks[-1].text, blocks[-1].is_protected), ("Tail paragraph.", False)
+        )
+
+    def test_build_logical_block_spans_flushes_stuck_protected_buffer_by_count(
+        self,
+    ) -> None:
+        supports = [
+            f"support {i}"
+            for i in range(markdown_planning.PROTECTED_BLOCK_MAX_PARAGRAPHS + 1)
+        ]
+        markdown = "\n\n".join(["Lemma 1. Something.", *supports, "Tail paragraph."])
+
+        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+            blocks = build_logical_block_spans(markdown, limit=500)
+
+        self.assertIn("flushing", "\n".join(cm.output))
+        self.assertTrue(blocks[0].is_protected)
+        self.assertNotIn("Tail paragraph.", blocks[0].text)
+        self.assertIn(
+            ("Tail paragraph.", False),
+            [(block.text, block.is_protected) for block in blocks],
+        )
+
+    def test_build_logical_block_spans_keeps_standalone_proof_and_case_together(
+        self,
+    ) -> None:
+        markdown = "\n\n".join(
+            [
+                "Proof. First part.",
+                "Case 1: branch.",
+                "Case 2: branch.",
+                "Done. \u220e",
+                "Outside paragraph.",
+            ]
+        )
+
+        blocks = build_logical_block_spans(markdown, limit=1000)
+
+        self.assertTrue(blocks[0].is_protected)
+        self.assertIn("Case 1: branch.", blocks[0].text)
+        self.assertIn("Case 2: branch.", blocks[0].text)
+        self.assertEqual(
+            (blocks[1].text, blocks[1].is_protected), ("Outside paragraph.", False)
+        )
+
+    def test_build_logical_block_spans_proof_without_qed_can_continue_until_boundary(
+        self,
+    ) -> None:
+        markdown = "\n\n".join(
+            [
+                "Proof. First paragraph.",
+                "Continuation detail.",
+                "This should be outside proof.",
+            ]
+        )
+
+        blocks = build_logical_block_spans(markdown, limit=1000)
+
+        self.assertEqual(len(blocks), 1)
+        self.assertTrue(blocks[0].is_protected)
+        self.assertIn("Continuation detail.", blocks[0].text)
+        self.assertIn("This should be outside proof.", blocks[0].text)
+
+    def test_oversized_protected_block_logs_warning(self) -> None:
+        markdown = "Theorem 1. " + ("a" * 60)
+
+        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+            chunks = split_text_with_protected_block_spans(markdown, limit=20)
+
+        self.assertEqual([chunk.text for chunk in chunks], [markdown])
+        self.assertIn("exceeds limit", "\n".join(cm.output))
+
+    def test_theorem_and_proof_not_split_across_chunks(self) -> None:
+        theorem_and_proof = "\n\n".join(
+            [
+                "Theorem 1. " + ("a" * 30),
+                "Proof. " + ("b" * 30) + " \u220e",
+            ]
+        )
+
+        chunks = split_text_with_protected_block_spans(theorem_and_proof, limit=70)
+
+        self.assertEqual([chunk.text for chunk in chunks], [theorem_and_proof])
+
+    def test_oversized_fenced_block_not_split(self) -> None:
+        fenced = "```\n" + ("x" * 50) + "\n```"
+
+        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+            chunks = split_text_with_protected_block_spans(fenced, limit=20)
+
+        self.assertEqual([chunk.text for chunk in chunks], [fenced])
+        self.assertIn("exceeds limit", "\n".join(cm.output))
+
+    def test_blockquote_fenced_block_not_split(self) -> None:
+        fenced = "> ```\n> " + ("x" * 50) + "\n> ```"
+
+        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+            chunks = split_text_with_protected_block_spans(fenced, limit=20)
+
+        self.assertEqual([chunk.text for chunk in chunks], [fenced])
+        self.assertIn("exceeds limit", "\n".join(cm.output))
+
+    def test_oversized_non_protected_block_not_split(self) -> None:
+        paragraph = "A " + ("longword " * 20)
+        paragraph = paragraph.strip()
+
+        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+            chunks = split_text_with_protected_block_spans(paragraph, limit=20)
+
+        self.assertEqual([chunk.text for chunk in chunks], [paragraph])
+        self.assertIn("Non-protected block", "\n".join(cm.output))
+
+    def test_nested_blockquote_keyword_recognized(self) -> None:
+        text = ">> **Theorem 1.** Statement."
+
+        info = classify_protected_paragraph(text)
+
+        self.assertEqual(info.keyword, "theorem")
+
+    def test_proof_end_false_positive_avoided(self) -> None:
+        self.assertTrue(ends_proof("This completes the proof. QED"))
+        self.assertTrue(ends_proof("Done. Q.E.D."))
+        self.assertFalse(ends_proof("where QED is defined as..."))
+        self.assertFalse(ends_proof("The QED symbol means done"))
+
+    def test_split_paragraph_spans_empty_returns_empty_list(self) -> None:
+        self.assertEqual(split_paragraph_spans(""), [])
+        self.assertEqual(split_paragraph_spans("   "), [])
+
+    def test_split_text_protected_block_spans_empty_returns_empty_list(self) -> None:
+        self.assertEqual(split_text_with_protected_block_spans("", 100), [])
 
     def test_logical_block_spans_use_scan_derived_block_kinds(self) -> None:
         markdown = "\n".join(

@@ -292,6 +292,21 @@ def test_legacy_statement_verifier_package_is_absent() -> None:
     assert "old_verifier_spec None" in output
 
 
+def test_markdown_splitting_does_not_expose_legacy_section_splitter() -> None:
+    output = run_probe(
+        """
+        from doc_processing.markdown import splitting
+
+        print(
+            "split_sections_to_chunks",
+            hasattr(splitting, "split_sections_to_chunks"),
+        )
+        """
+    )
+
+    assert "split_sections_to_chunks False" in output
+
+
 def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
     violations = _collect_forbidden_imports(
         _iter_pipeline_python_files(),
