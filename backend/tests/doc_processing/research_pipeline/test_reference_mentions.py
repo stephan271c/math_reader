@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
-    extract_reference_mentions_from_text,
-)
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
+    extract_reference_mentions_from_text,
     extract_references_from_text,
 )
 
@@ -228,6 +226,48 @@ def test_extract_reference_mentions_rejects_prose_polluted_citation_locator() ->
     )
 
     assert refs == []
+
+
+def test_extract_reference_mentions_guarded_textual_ignores_cite_commands() -> None:
+    mentions = extract_reference_mentions_from_text(
+        r"\cite{thm.2.1} and Theorem 2.1",
+        reference_policy=ReferencePolicy(),
+    )
+
+    textual_mentions = [
+        mention for mention in mentions if mention.metadata.get("_textual_absolute")
+    ]
+    assert [(mention.ref_type, mention.locator) for mention in textual_mentions] == [
+        ("theorem", "2.1")
+    ]
+
+
+def test_extract_reference_mentions_guarded_textual_ignores_label_commands() -> None:
+    mentions = extract_reference_mentions_from_text(
+        r"\label{rem:3-parameter-labelings} and Remark 4",
+        reference_policy=ReferencePolicy(),
+    )
+
+    textual_mentions = [
+        mention for mention in mentions if mention.metadata.get("_textual_absolute")
+    ]
+    assert [(mention.ref_type, mention.locator) for mention in textual_mentions] == [
+        ("remark", "4")
+    ]
+
+
+def test_extract_reference_mentions_guarded_textual_rejects_truncated_tokens() -> None:
+    mentions = extract_reference_mentions_from_text(
+        "See defn:3-parameter-labelings and Definition 2",
+        reference_policy=ReferencePolicy(),
+    )
+
+    textual_mentions = [
+        mention for mention in mentions if mention.metadata.get("_textual_absolute")
+    ]
+    assert [(mention.ref_type, mention.locator) for mention in textual_mentions] == [
+        ("definition", "2")
+    ]
 
 
 def test_extract_reference_mentions_keeps_legacy_extractor_payloads() -> None:

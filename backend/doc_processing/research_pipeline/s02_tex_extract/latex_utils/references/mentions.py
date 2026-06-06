@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 from doc_processing.latex_utils.references.commands import (
     CITE_COMMAND_RE,
+    LABEL_RE,
     REF_COMMAND_RE,
 )
 from doc_processing.latex_utils.references.normalization import (
@@ -20,7 +21,6 @@ from doc_processing.latex_utils.references.parsing import (
     EQUATION_LABEL_GROUP,
     extract_citation_items,
     extract_citation_token,
-    find_absolute_references,
     parse_absolute_reference,
     parse_citation_groups,
     parse_equation_labels,
@@ -33,6 +33,9 @@ from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 
 from ...reference_linking.legacy_payloads import reference_mention_to_payload
 from ...reference_linking.mention_contracts import ReferenceMention
+
+NormalizeTypeFn = Callable[[Any], str | None]
+NormalizeReferenceLabelFn = Callable[[Any], str | None]
 
 TEXTUAL_LABEL_TOKEN = (
     r"(?:"
@@ -99,6 +102,82 @@ def _mask_textual_commands(text: str) -> str:
             for idx in range(match.start(), match.end()):
                 chars[idx] = " "
     return "".join(chars)
+
+
+def _mask_structured_reference_commands(text: str) -> str:
+    chars = list(text)
+    for pattern in (LABEL_RE, REF_COMMAND_RE, CITE_COMMAND_RE):
+        for match in pattern.finditer(text):
+            for idx in range(match.start(), match.end()):
+                chars[idx] = " "
+    return "".join(chars)
+
+
+def _has_clean_boundaries(text: str, start: int, end: int) -> bool:
+    if start > 0:
+        prev = text[start - 1]
+        if prev.isalnum() or prev in {"\\", "_"}:
+            return False
+    if end < len(text):
+        nxt = text[end]
+        if nxt.isalnum() or nxt in {"_", "-"}:
+            return False
+    return True
+
+
+def _find_absolute_references(
+    raw_text: Any,
+    *,
+    mode: str = "legacy",
+    normalize_type_fn: NormalizeTypeFn,
+    normalize_reference_label_fn: NormalizeReferenceLabelFn,
+) -> list[dict[str, str]]:
+    if not isinstance(raw_text, str):
+        return []
+    if mode not in {"legacy", "guarded", "off"}:
+        raise ValueError(f"Unsupported absolute reference mode: {mode}")
+    if mode == "off":
+        return []
+
+    scan_text = (
+        raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
+    )
+    matches: list[dict[str, str]] = []
+    for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
+        parsed_type = normalize_type_fn(match.group("type"))
+        parsed_label = normalize_reference_label_fn(match.group("label"))
+        if not parsed_type or not parsed_label:
+            continue
+
+        raw_match = raw_text[match.start() : match.end()].strip()
+        if not raw_match:
+            continue
+
+        if mode == "guarded":
+            has_decimal = "." in parsed_label
+            is_integer_like = bool(
+                re.fullmatch(r"[A-Za-z]?\d+", parsed_label, re.IGNORECASE)
+            )
+            if not has_decimal and not is_integer_like:
+                continue
+            if raw_match.endswith("]") and "[" not in raw_match:
+                continue
+            boundary_end = match.end()
+            while (
+                boundary_end > match.start() and scan_text[boundary_end - 1].isspace()
+            ):
+                boundary_end -= 1
+            if not _has_clean_boundaries(scan_text, match.start(), boundary_end):
+                continue
+
+        matches.append(
+            {
+                "raw": raw_match,
+                "parsed_type": parsed_type,
+                "parsed_label": parsed_label,
+            }
+        )
+    return matches
 
 
 def _find_grouped_textual_reference_mentions(
@@ -397,7 +476,7 @@ def extract_reference_mentions_from_text(
         )
     )
 
-    for parsed in find_absolute_references(
+    for parsed in _find_absolute_references(
         text,
         mode=reference_policy.textual_absolute_mode,
         normalize_type_fn=normalize_type,

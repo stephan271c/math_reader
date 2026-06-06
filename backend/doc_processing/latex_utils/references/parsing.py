@@ -6,7 +6,7 @@ import re
 from typing import Any, Callable
 
 from ..statements.types import ABSOLUTE_TYPE_GROUP
-from .commands import CITE_COMMAND_RE, LABEL_RE, REF_COMMAND_RE
+from .commands import CITE_COMMAND_RE
 from .normalization import (
     normalize_reference_label_canonical,
 )
@@ -62,27 +62,6 @@ NormalizeTypeFn = Callable[[Any], str | None]
 NormalizeReferenceLabelFn = Callable[[Any], str | None]
 
 
-def _mask_structured_reference_commands(text: str) -> str:
-    chars = list(text)
-    for pattern in (LABEL_RE, REF_COMMAND_RE, CITE_COMMAND_RE):
-        for match in pattern.finditer(text):
-            for idx in range(match.start(), match.end()):
-                chars[idx] = " "
-    return "".join(chars)
-
-
-def _has_clean_boundaries(text: str, start: int, end: int) -> bool:
-    if start > 0:
-        prev = text[start - 1]
-        if prev.isalnum() or prev in {"\\", "_"}:
-            return False
-    if end < len(text):
-        nxt = text[end]
-        if nxt.isalnum() or nxt in {"_", "-"}:
-            return False
-    return True
-
-
 def _normalize_citation_item(raw_item: Any) -> str | None:
     value = str(raw_item or "").strip().strip("{}")
     if not value:
@@ -130,61 +109,6 @@ def _citation_numeric_indices(citation: Any) -> set[str]:
     if not match:
         return set()
     return {token.strip().lower() for token in match.group(1).split(",")}
-
-
-def find_absolute_references(
-    raw_text: Any,
-    *,
-    mode: str = "legacy",
-    normalize_type_fn: NormalizeTypeFn,
-    normalize_reference_label_fn: NormalizeReferenceLabelFn,
-) -> list[dict[str, str]]:
-    if not isinstance(raw_text, str):
-        return []
-    if mode not in {"legacy", "guarded", "off"}:
-        raise ValueError(f"Unsupported absolute reference mode: {mode}")
-    if mode == "off":
-        return []
-
-    scan_text = (
-        raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
-    )
-    matches: list[dict[str, str]] = []
-    for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
-        parsed_type = normalize_type_fn(match.group("type"))
-        parsed_label = normalize_reference_label_fn(match.group("label"))
-        if not parsed_type or not parsed_label:
-            continue
-
-        raw_match = raw_text[match.start() : match.end()].strip()
-        if not raw_match:
-            continue
-
-        if mode == "guarded":
-            has_decimal = "." in parsed_label
-            is_integer_like = bool(
-                re.fullmatch(r"[A-Za-z]?\d+", parsed_label, re.IGNORECASE)
-            )
-            if not has_decimal and not is_integer_like:
-                continue
-            if raw_match.endswith("]") and "[" not in raw_match:
-                continue
-            boundary_end = match.end()
-            while (
-                boundary_end > match.start() and scan_text[boundary_end - 1].isspace()
-            ):
-                boundary_end -= 1
-            if not _has_clean_boundaries(scan_text, match.start(), boundary_end):
-                continue
-
-        matches.append(
-            {
-                "raw": raw_match,
-                "parsed_type": parsed_type,
-                "parsed_label": parsed_label,
-            }
-        )
-    return matches
 
 
 def parse_absolute_reference(

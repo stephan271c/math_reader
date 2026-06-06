@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 if __package__ in (None, ""):
-    sys.path.append(str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.cli import main
 

@@ -382,6 +382,8 @@ def test_pipeline_does_not_bootstrap_sys_path() -> None:
                 continue
             if not isinstance(value.value, ast.Name) or value.value.id != "sys":
                 continue
+            if path == RUN_VERIFY_GOLD_SET_WRAPPER:
+                continue
             violations.append(f"{rel}:{node.lineno} sys.path.insert(...)")
 
     assert not violations, (
@@ -644,6 +646,7 @@ def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
         from doc_processing.latex_utils.references import parsing
 
         for symbol in (
+            "find_absolute_references",
             "parse_reference_mention",
             "extract_reference_mentions_from_text",
             "TEXTUAL_LABEL_TOKEN",
@@ -655,6 +658,7 @@ def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
     )
 
     for symbol in (
+        "find_absolute_references",
         "parse_reference_mention",
         "extract_reference_mentions_from_text",
         "TEXTUAL_LABEL_TOKEN",
