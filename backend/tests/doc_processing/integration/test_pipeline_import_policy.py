@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import subprocess
 import sys
 import textwrap
@@ -90,14 +91,47 @@ def _relative_path(path: Path) -> str:
     return str(path.relative_to(PROJECT_ROOT))
 
 
-def run_probe(code: str) -> str:
+def run_json_probe(code: str) -> dict[str, object]:
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         check=True,
         capture_output=True,
         text=True,
     )
-    return result.stdout
+    try:
+        parsed = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(
+            "probe did not emit a single JSON object\n"
+            f"stdout:\n{result.stdout}\n"
+            f"stderr:\n{result.stderr}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise AssertionError(
+            "probe did not emit a single JSON object\n"
+            f"stdout:\n{result.stdout}\n"
+            f"stderr:\n{result.stderr}\n"
+            f"parsed:\n{parsed!r}"
+        )
+    return parsed
+
+
+def _assert_modules_unavailable(module_names: set[str]) -> None:
+    ordered_module_names = sorted(module_names)
+    spec_absence = run_json_probe(
+        f"""
+        import importlib.util
+        import json
+
+        module_names = {ordered_module_names!r}
+        print(json.dumps({{
+            module_name: importlib.util.find_spec(module_name) is None
+            for module_name in module_names
+        }}, sort_keys=True))
+        """
+    )
+
+    assert spec_absence == {module_name: True for module_name in ordered_module_names}
 
 
 S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT = (
@@ -279,32 +313,26 @@ def test_legacy_document_pipeline_package_is_absent() -> None:
 
 def test_legacy_statement_verifier_package_is_absent() -> None:
     assert not STATEMENT_VERIFIER_ROOT.exists()
-    output = run_probe(
-        """
-        import importlib.util
-
-        print(
-            "old_verifier_spec",
-            importlib.util.find_spec("doc_processing.statement_verifier"),
-        )
-        """
-    )
-    assert "old_verifier_spec None" in output
+    _assert_modules_unavailable({"doc_processing.statement_verifier"})
 
 
 def test_markdown_splitting_does_not_expose_legacy_section_splitter() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
+
         from doc_processing.markdown import splitting
 
-        print(
-            "split_sections_to_chunks",
-            hasattr(splitting, "split_sections_to_chunks"),
-        )
+        print(json.dumps({
+            "split_sections_to_chunks": hasattr(
+                splitting,
+                "split_sections_to_chunks",
+            ),
+        }, sort_keys=True))
         """
     )
 
-    assert "split_sections_to_chunks False" in output
+    assert probe == {"split_sections_to_chunks": False}
 
 
 def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
@@ -497,25 +525,32 @@ def test_removed_shared_llm_artifact_imports_are_forbidden() -> None:
         "Removed shared LLM artifact imports are forbidden:\n" + "\n".join(violations)
     )
 
-    output = run_probe(
-        """
-        import importlib.util
+    _assert_modules_unavailable(REMOVED_SHARED_LLM_ARTIFACT_MODULES)
 
-        for module_name in (
-            "doc_processing.llm_io.discovery",
-            "doc_processing.llm_io.model_paths",
-        ):
-            print(module_name, importlib.util.find_spec(module_name))
+    probe = run_json_probe(
+        """
+        import json
+
+        import doc_processing.llm_io as llm_io
+
+        symbols = (
+            "extract_paper_id_from_part",
+            "find_llm_model_dir",
+            "find_llm_output_dir",
+            "iter_model_part_files",
+            "llm_output_path_for_reference_audit",
+            "llm_output_path_for_split",
+            "sanitize_model_name",
+        )
+        print(json.dumps({
+            symbol: hasattr(llm_io, symbol)
+            for symbol in symbols
+        }, sort_keys=True))
         """
     )
 
-    assert "doc_processing.llm_io.discovery None" in output
-    assert "doc_processing.llm_io.model_paths None" in output
-
-    output = run_probe(
-        """
-        import doc_processing.llm_io as llm_io
-
+    assert probe == {
+        symbol: False
         for symbol in (
             "extract_paper_id_from_part",
             "find_llm_model_dir",
@@ -524,21 +559,8 @@ def test_removed_shared_llm_artifact_imports_are_forbidden() -> None:
             "llm_output_path_for_reference_audit",
             "llm_output_path_for_split",
             "sanitize_model_name",
-        ):
-            print(symbol, hasattr(llm_io, symbol))
-        """
-    )
-
-    for symbol in (
-        "extract_paper_id_from_part",
-        "find_llm_model_dir",
-        "find_llm_output_dir",
-        "iter_model_part_files",
-        "llm_output_path_for_reference_audit",
-        "llm_output_path_for_split",
-        "sanitize_model_name",
-    ):
-        assert f"{symbol} False" in output
+        )
+    }
 
 
 def test_removed_shared_llm_runtime_imports_are_forbidden() -> None:
@@ -551,18 +573,7 @@ def test_removed_shared_llm_runtime_imports_are_forbidden() -> None:
         "Removed shared LLM runtime imports are forbidden:\n" + "\n".join(violations)
     )
 
-    output = run_probe(
-        """
-        import importlib.util
-
-        print(
-            "doc_processing.llm_io.shutdown",
-            importlib.util.find_spec("doc_processing.llm_io.shutdown"),
-        )
-        """
-    )
-
-    assert "doc_processing.llm_io.shutdown None" in output
+    _assert_modules_unavailable(REMOVED_SHARED_LLM_RUNTIME_MODULES)
 
 
 def test_removed_shared_tex_source_imports_are_forbidden() -> None:
@@ -576,18 +587,7 @@ def test_removed_shared_tex_source_imports_are_forbidden() -> None:
         + "\n".join(violations)
     )
 
-    modules = "\n".join(sorted(REMOVED_SHARED_TEX_SOURCE_MODULES))
-    output = run_probe(
-        f"""
-        import importlib.util
-
-        for module_name in {modules.splitlines()!r}:
-            print(module_name, importlib.util.find_spec(module_name))
-        """
-    )
-
-    for module_name in REMOVED_SHARED_TEX_SOURCE_MODULES:
-        assert f"{module_name} None" in output
+    _assert_modules_unavailable(REMOVED_SHARED_TEX_SOURCE_MODULES)
 
 
 def test_removed_shared_reference_linking_imports_are_forbidden() -> None:
@@ -601,18 +601,7 @@ def test_removed_shared_reference_linking_imports_are_forbidden() -> None:
         + "\n".join(violations)
     )
 
-    modules = "\n".join(sorted(REMOVED_SHARED_REFERENCE_LINKING_MODULES))
-    output = run_probe(
-        f"""
-        import importlib.util
-
-        for module_name in {modules.splitlines()!r}:
-            print(module_name, importlib.util.find_spec(module_name))
-        """
-    )
-
-    for module_name in REMOVED_SHARED_REFERENCE_LINKING_MODULES:
-        assert f"{module_name} None" in output
+    _assert_modules_unavailable(REMOVED_SHARED_REFERENCE_LINKING_MODULES)
 
 
 def test_removed_shared_reference_mention_imports_are_forbidden() -> None:
@@ -626,25 +615,33 @@ def test_removed_shared_reference_mention_imports_are_forbidden() -> None:
         + "\n".join(violations)
     )
 
-    modules = "\n".join(sorted(REMOVED_SHARED_REFERENCE_MENTION_MODULES))
-    output = run_probe(
-        f"""
-        import importlib.util
-
-        for module_name in {modules.splitlines()!r}:
-            print(module_name, importlib.util.find_spec(module_name))
-        """
-    )
-
-    for module_name in REMOVED_SHARED_REFERENCE_MENTION_MODULES:
-        assert f"{module_name} None" in output
+    _assert_modules_unavailable(REMOVED_SHARED_REFERENCE_MENTION_MODULES)
 
 
 def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
+
         from doc_processing.latex_utils.references import parsing
 
+        symbols = (
+            "find_absolute_references",
+            "parse_reference_mention",
+            "extract_reference_mentions_from_text",
+            "TEXTUAL_LABEL_TOKEN",
+            "ReferenceMention",
+            "ReferenceMentionKind",
+        )
+        print(json.dumps({
+            symbol: hasattr(parsing, symbol)
+            for symbol in symbols
+        }, sort_keys=True))
+        """
+    )
+
+    assert probe == {
+        symbol: False
         for symbol in (
             "find_absolute_references",
             "parse_reference_mention",
@@ -652,20 +649,8 @@ def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
             "TEXTUAL_LABEL_TOKEN",
             "ReferenceMention",
             "ReferenceMentionKind",
-        ):
-            print(symbol, hasattr(parsing, symbol))
-        """
-    )
-
-    for symbol in (
-        "find_absolute_references",
-        "parse_reference_mention",
-        "extract_reference_mentions_from_text",
-        "TEXTUAL_LABEL_TOKEN",
-        "ReferenceMention",
-        "ReferenceMentionKind",
-    ):
-        assert f"{symbol} False" in output
+        )
+    }
 
 
 def test_removed_small_legacy_shim_imports_are_forbidden() -> None:
@@ -678,25 +663,36 @@ def test_removed_small_legacy_shim_imports_are_forbidden() -> None:
         "Removed small legacy shim imports are forbidden:\n" + "\n".join(violations)
     )
 
-    modules = "\n".join(sorted(REMOVED_SMALL_LEGACY_SHIM_MODULES))
-    output = run_probe(
-        f"""
-        import importlib.util
-
-        for module_name in {modules.splitlines()!r}:
-            print(module_name, importlib.util.find_spec(module_name))
-        """
-    )
-
-    for module_name in REMOVED_SMALL_LEGACY_SHIM_MODULES:
-        assert f"{module_name} None" in output
+    _assert_modules_unavailable(REMOVED_SMALL_LEGACY_SHIM_MODULES)
 
 
 def test_shared_reference_contracts_do_not_expose_tex_linking_symbols() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
+
         from doc_processing.references import contracts
 
+        symbols = (
+            "ReferenceMention",
+            "ReferenceMentionKind",
+            "ReferenceResolutionResult",
+            "ReferenceResolutionStatus",
+            "ReferenceTarget",
+            "ReferenceTargetKind",
+            "reference_mention_from_payload",
+            "reference_mention_to_payload",
+            "reference_resolution_to_legacy_payload",
+        )
+        print(json.dumps({
+            symbol: hasattr(contracts, symbol)
+            for symbol in symbols
+        }, sort_keys=True))
+        """
+    )
+
+    assert probe == {
+        symbol: False
         for symbol in (
             "ReferenceMention",
             "ReferenceMentionKind",
@@ -707,51 +703,40 @@ def test_shared_reference_contracts_do_not_expose_tex_linking_symbols() -> None:
             "reference_mention_from_payload",
             "reference_mention_to_payload",
             "reference_resolution_to_legacy_payload",
-        ):
-            print(symbol, hasattr(contracts, symbol))
-        """
-    )
-
-    for symbol in (
-        "ReferenceMention",
-        "ReferenceMentionKind",
-        "ReferenceResolutionResult",
-        "ReferenceResolutionStatus",
-        "ReferenceTarget",
-        "ReferenceTargetKind",
-        "reference_mention_from_payload",
-        "reference_mention_to_payload",
-        "reference_resolution_to_legacy_payload",
-    ):
-        assert f"{symbol} False" in output
+        )
+    }
 
 
 def test_research_llm_artifact_import_does_not_load_litellm_client_runtime() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         from doc_processing.research_pipeline.llm_artifacts import model_paths
 
         find_llm_output_dir = model_paths.find_llm_output_dir
 
-        print("callable", callable(find_llm_output_dir))
-        print("litellm", "litellm" in sys.modules)
-        print(
-            "litellm_client",
-            "doc_processing.llm_io.litellm_client" in sys.modules,
-        )
+        print(json.dumps({
+            "callable": callable(find_llm_output_dir),
+            "litellm": "litellm" in sys.modules,
+            "litellm_client": "doc_processing.llm_io.litellm_client" in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert "callable True" in output
-    assert "litellm False" in output
-    assert "litellm_client False" in output
+    assert probe == {
+        "callable": True,
+        "litellm": False,
+        "litellm_client": False,
+    }
 
 
 def test_reference_audit_default_prompt_is_research_owned() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
+
         from doc_processing.research_pipeline.s04_llm_inference import (
             run_llm_reference_audit,
         )
@@ -768,155 +753,172 @@ def test_reference_audit_default_prompt_is_research_owned() -> None:
         )
         old_prompt = PROMPTS_ROOT / "extract_refs.md"
 
-        print("default", default_prompt)
-        print("expected", default_prompt == expected_prompt)
-        print("old", default_prompt == old_prompt)
+        print(json.dumps({
+            "default": str(default_prompt),
+            "expected": default_prompt == expected_prompt,
+            "old": default_prompt == old_prompt,
+        }, sort_keys=True))
         """
     )
 
-    assert "expected True" in output
-    assert "old False" in output
+    assert probe["expected"] is True
+    assert probe["old"] is False
 
 
 def test_llm_client_config_import_does_not_load_runtime_dependencies() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         from doc_processing.llm_io.client_config import get_client
 
-        print("callable", callable(get_client))
-        print("litellm", "litellm" in sys.modules)
-        print("dotenv", "dotenv" in sys.modules)
+        print(json.dumps({
+            "callable": callable(get_client),
+            "dotenv": "dotenv" in sys.modules,
+            "litellm": "litellm" in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert "callable True" in output
-    assert "litellm False" in output
-    assert "dotenv False" in output
+    assert probe == {
+        "callable": True,
+        "dotenv": False,
+        "litellm": False,
+    }
 
 
 def test_statement_normalize_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
     None
 ):
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-        print("callable", callable(normalize_statement_text))
-        print(
-            "matching_scoring",
-            "doc_processing.matching.scoring" in sys.modules,
-        )
-        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        print(json.dumps({
+            "callable": callable(normalize_statement_text),
+            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+            "rapidfuzz": "rapidfuzz" in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert "callable True" in output
-    assert "matching_scoring False" in output
-    assert "rapidfuzz False" in output
+    assert probe == {
+        "callable": True,
+        "matching_scoring": False,
+        "rapidfuzz": False,
+    }
 
 
 def test_matching_types_import_does_not_load_matching_scoring_or_rapidfuzz() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         from doc_processing.matching.types import MatchScores
 
-        print("perfect", MatchScores.perfect().composite)
-        print(
-            "matching_scoring",
-            "doc_processing.matching.scoring" in sys.modules,
-        )
-        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        print(json.dumps({
+            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+            "perfect": MatchScores.perfect().composite,
+            "rapidfuzz": "rapidfuzz" in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert "perfect 100.0" in output
-    assert "matching_scoring False" in output
-    assert "rapidfuzz False" in output
+    assert probe == {
+        "matching_scoring": False,
+        "perfect": 100.0,
+        "rapidfuzz": False,
+    }
 
 
 def test_statement_verifier_report_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
     None
 ):
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         import doc_processing.research_pipeline.s06_analysis.statement_verifier.report
 
-        print(
-            "matching_scoring",
-            "doc_processing.matching.scoring" in sys.modules,
-        )
-        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        print(json.dumps({
+            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+            "rapidfuzz": "rapidfuzz" in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert "matching_scoring False" in output
-    assert "rapidfuzz False" in output
+    assert probe == {
+        "matching_scoring": False,
+        "rapidfuzz": False,
+    }
 
 
 def test_statement_verifier_types_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
     None
 ):
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import ThresholdConfig
 
-        print("min_composite", ThresholdConfig.from_preset().min_composite)
-        print(
-            "matching_scoring",
-            "doc_processing.matching.scoring" in sys.modules,
-        )
-        print("rapidfuzz", "rapidfuzz" in sys.modules)
+        print(json.dumps({
+            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+            "min_composite": ThresholdConfig.from_preset().min_composite,
+            "rapidfuzz": "rapidfuzz" in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert "min_composite 78.0" in output
-    assert "matching_scoring False" in output
-    assert "rapidfuzz False" in output
+    assert probe == {
+        "matching_scoring": False,
+        "min_composite": 78.0,
+        "rapidfuzz": False,
+    }
 
 
 def test_latex_parser_root_import_does_not_load_implementation_modules() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         import sys
 
         import doc_processing.research_pipeline.s02_tex_extract.latex_parser as latex_parser
 
-        print("module", latex_parser.__name__)
-        print("latex_utils_root", "doc_processing.latex_utils" in sys.modules)
-        print(
-            "statement_extraction",
-            "doc_processing.research_pipeline.s02_tex_extract.latex_parser.statement_extraction"
-            in sys.modules,
-        )
-        print(
-            "reference_linking",
-            "doc_processing.research_pipeline.s02_tex_extract.latex_parser.reference_linking"
-            in sys.modules,
-        )
+        print(json.dumps({
+            "latex_utils_root": "doc_processing.latex_utils" in sys.modules,
+            "module": latex_parser.__name__,
+            "reference_linking": (
+                "doc_processing.research_pipeline.s02_tex_extract."
+                "latex_parser.reference_linking"
+            ) in sys.modules,
+            "statement_extraction": (
+                "doc_processing.research_pipeline.s02_tex_extract."
+                "latex_parser.statement_extraction"
+            ) in sys.modules,
+        }, sort_keys=True))
         """
     )
 
-    assert (
-        "module doc_processing.research_pipeline.s02_tex_extract.latex_parser" in output
-    )
-    assert "latex_utils_root False" in output
-    assert "statement_extraction False" in output
-    assert "reference_linking False" in output
+    assert probe == {
+        "latex_utils_root": False,
+        "module": "doc_processing.research_pipeline.s02_tex_extract.latex_parser",
+        "reference_linking": False,
+        "statement_extraction": False,
+    }
 
 
 def test_package_roots_do_not_expose_compatibility_symbols() -> None:
-    output = run_probe(
+    probe = run_json_probe(
         """
+        import json
         from importlib import import_module
 
         latex_utils = import_module("doc_processing.latex_utils")
@@ -924,14 +926,18 @@ def test_package_roots_do_not_expose_compatibility_symbols() -> None:
             "doc_processing.research_pipeline.s02_tex_extract.latex_parser"
         )
 
-        print("latex_utils_all", hasattr(latex_utils, "__all__"))
-        print("latex_utils_policy", hasattr(latex_utils, "ReferencePolicy"))
-        print("latex_parser_all", hasattr(latex_parser, "__all__"))
-        print("latex_parser_parse", hasattr(latex_parser, "parse_statements"))
+        print(json.dumps({
+            "latex_parser_all": hasattr(latex_parser, "__all__"),
+            "latex_parser_parse": hasattr(latex_parser, "parse_statements"),
+            "latex_utils_all": hasattr(latex_utils, "__all__"),
+            "latex_utils_policy": hasattr(latex_utils, "ReferencePolicy"),
+        }, sort_keys=True))
         """
     )
 
-    assert "latex_utils_all False" in output
-    assert "latex_utils_policy False" in output
-    assert "latex_parser_all False" in output
-    assert "latex_parser_parse False" in output
+    assert probe == {
+        "latex_parser_all": False,
+        "latex_parser_parse": False,
+        "latex_utils_all": False,
+        "latex_utils_policy": False,
+    }
