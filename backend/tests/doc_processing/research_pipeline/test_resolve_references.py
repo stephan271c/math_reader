@@ -6,6 +6,9 @@ from pathlib import Path
 from doc_processing.research_pipeline.s05_postprocess.resolve_statement_references import (
     resolve_directory,
 )
+from tests.doc_processing.research_pipeline.artifact_builders import (
+    PaperArtifactBuilder,
+)
 
 
 def write_part_json(
@@ -88,137 +91,188 @@ def create_paper_with_bbox(
     return source_path, bbox_path
 
 
-class ResolveReferencesTests(unittest.TestCase):
-    def test_flatten_and_indexing_across_parts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            input_dir = Path(tmp)
-            write_part_json(
-                input_dir,
-                "paper_part_001.json",
-                [
-                    {
-                        "type": "Definition",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "references": [],
-                    },
-                    {
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "system_number": "2",
-                        "references": [],
-                    },
-                ],
-            )
-            write_part_json(
-                input_dir,
-                "paper_part_002.json",
-                [
-                    {
-                        "type": "Lemma",
-                        "author_label": "3",
-                        "system_number": "3",
-                        "references": [],
-                    }
-                ],
-            )
+def test_flatten_and_indexing_across_parts(
+    paper_artifacts: PaperArtifactBuilder,
+) -> None:
+    input_dir = paper_artifacts.root
+    paper_artifacts.write_llm_part(
+        input_dir,
+        "paper_part_001.json",
+        [
+            {
+                "type": "Definition",
+                "author_label": "1",
+                "system_number": "1",
+                "references": [],
+            },
+            {
+                "type": "Theorem",
+                "author_label": "2",
+                "system_number": "2",
+                "references": [],
+            },
+        ],
+    )
+    paper_artifacts.write_llm_part(
+        input_dir,
+        "paper_part_002.json",
+        [
+            {
+                "type": "Lemma",
+                "author_label": "3",
+                "system_number": "3",
+                "references": [],
+            }
+        ],
+    )
 
-            result = resolve_directory(input_dir)
-            statements = result["statements"]
+    result = resolve_directory(input_dir)
+    statements = result["statements"]
 
-            self.assertEqual([s["index"] for s in statements], [0, 1, 2])
-            for statement in statements:
-                self.assertNotIn("part_file", statement)
-                self.assertNotIn("part_statement_index", statement)
+    assert [s["index"] for s in statements] == [0, 1, 2]
+    for statement in statements:
+        assert "part_file" not in statement
+        assert "part_statement_index" not in statement
 
-    def test_basic_absolute_resolution_with_target_across_parts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            input_dir = Path(tmp)
-            write_part_json(
-                input_dir,
-                "paper_part_001.json",
-                [
+
+def test_basic_absolute_resolution_with_target_across_parts(
+    paper_artifacts: PaperArtifactBuilder,
+) -> None:
+    input_dir = paper_artifacts.root
+    paper_artifacts.write_llm_part(
+        input_dir,
+        "paper_part_001.json",
+        [
+            {
+                "type": "Proposition",
+                "author_label": "13",
+                "system_number": "13",
+                "references": [],
+            }
+        ],
+    )
+    paper_artifacts.write_llm_part(
+        input_dir,
+        "paper_part_002.json",
+        [
+            {
+                "type": "Theorem",
+                "author_label": "20",
+                "system_number": "20",
+                "references": [
                     {
-                        "type": "Proposition",
-                        "author_label": "13",
-                        "system_number": "13",
-                        "references": [],
-                    }
-                ],
-            )
-            write_part_json(
-                input_dir,
-                "paper_part_002.json",
-                [
-                    {
-                        "type": "Theorem",
-                        "author_label": "20",
-                        "system_number": "20",
-                        "references": [
-                            {
-                                "raw": "Proposition 13",
-                                "kind": "absolute",
-                                "target": "13",
-                            }
-                        ],
-                    }
-                ],
-            )
-
-            result = resolve_directory(input_dir)
-            ref = result["statements"][1]["references"][0]
-            self.assertEqual(ref["resolved_index"], 0)
-            self.assertEqual(ref["resolved_type"], "Proposition")
-            self.assertEqual(ref["resolution_method"], "absolute_target_registry")
-
-    def test_resolved_internal_reference_adds_used_by_link(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            input_dir = Path(tmp)
-            write_part_json(
-                input_dir,
-                "paper_part_001.json",
-                [
-                    {
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "references": [],
-                    },
-                    {
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "system_number": "2",
-                        "references": [
-                            {"raw": "Lemma 1", "kind": "absolute", "target": "1"}
-                        ],
-                    },
-                ],
-            )
-
-            result = resolve_directory(input_dir)
-            ref = result["statements"][1]["references"][0]
-            used_by = result["statements"][0]["used_by"]
-
-            self.assertEqual(ref["resolved_index"], 0)
-            self.assertEqual(ref["resolved_type"], "Lemma")
-            self.assertEqual(ref["resolution_method"], "absolute_target_registry")
-            self.assertEqual(ref["resolution_confidence"], "high")
-            self.assertEqual(len(used_by), 1)
-            self.assertEqual(used_by[0]["statement_index"], 1)
-            self.assertEqual(
-                used_by[0]["references"],
-                [
-                    {
-                        "raw": "Lemma 1",
+                        "raw": "Proposition 13",
                         "kind": "absolute",
-                        "resolved_type": "Lemma",
-                        "resolution_method": "absolute_target_registry",
-                        "resolution_confidence": "high",
+                        "target": "13",
                     }
                 ],
-            )
-            self.assertEqual(result["statements"][1]["used_by"], [])
+            }
+        ],
+    )
 
+    result = resolve_directory(input_dir)
+    ref = result["statements"][1]["references"][0]
+    assert ref["resolved_index"] == 0
+    assert ref["resolved_type"] == "Proposition"
+    assert ref["resolution_method"] == "absolute_target_registry"
+
+
+def test_resolved_internal_reference_adds_used_by_link(
+    paper_artifacts: PaperArtifactBuilder,
+) -> None:
+    input_dir = paper_artifacts.root
+    paper_artifacts.write_llm_part(
+        input_dir,
+        "paper_part_001.json",
+        [
+            {
+                "type": "Lemma",
+                "author_label": "1",
+                "system_number": "1",
+                "references": [],
+            },
+            {
+                "type": "Theorem",
+                "author_label": "2",
+                "system_number": "2",
+                "references": [{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+            },
+        ],
+    )
+
+    result = resolve_directory(input_dir)
+    ref = result["statements"][1]["references"][0]
+    used_by = result["statements"][0]["used_by"]
+
+    assert ref["resolved_index"] == 0
+    assert ref["resolved_type"] == "Lemma"
+    assert ref["resolution_method"] == "absolute_target_registry"
+    assert ref["resolution_confidence"] == "high"
+    assert len(used_by) == 1
+    assert used_by[0]["statement_index"] == 1
+    assert used_by[0]["references"] == [
+        {
+            "raw": "Lemma 1",
+            "kind": "absolute",
+            "resolved_type": "Lemma",
+            "resolution_method": "absolute_target_registry",
+            "resolution_confidence": "high",
+        }
+    ]
+    assert result["statements"][1]["used_by"] == []
+
+
+def test_bbox_path_derivation_and_equation_link_object(
+    paper_artifacts: PaperArtifactBuilder,
+) -> None:
+    source_path, _ = paper_artifacts.create_paper_with_bbox(
+        "paperx",
+        pages=[
+            [
+                {
+                    "index": 0,
+                    "label": "text",
+                    "native_label": "text",
+                    "bbox_2d": [0, 0, 10, 10],
+                    "polygon": [],
+                    "content": "Ref statement text alpha beta gamma.",
+                },
+                {
+                    "index": 1,
+                    "label": "formula",
+                    "native_label": "display_formula",
+                    "bbox_2d": [0, 11, 10, 20],
+                    "polygon": [],
+                    "content": "$$ x+y=1 \\\\tag{2.1} $$",
+                },
+            ]
+        ],
+    )
+    input_dir = paper_artifacts.root / "llm_output" / "GLM-5"
+    paper_artifacts.write_llm_part(
+        input_dir,
+        "paperx_part_001.json",
+        [
+            {
+                "type": "Theorem",
+                "author_label": "1",
+                "system_number": "1",
+                "statement": "Ref statement text alpha beta gamma.",
+                "equations": [],
+                "references": [{"raw": "(2.1)", "kind": "absolute", "target": None}],
+            }
+        ],
+        source_file=str(source_path),
+    )
+
+    result = resolve_directory(input_dir)
+    ref = result["statements"][0]["references"][0]
+    assert "equation_link" in ref
+    assert ref["equation_link"]["equation_labels"] == ["2.1"]
+    assert result["summary"]["bbox_index_loaded"]
+
+
+class ResolveReferencesTests(unittest.TestCase):
     def test_used_by_groups_multiple_references_from_same_source_statement(
         self,
     ) -> None:
@@ -978,59 +1032,6 @@ class ResolveReferencesTests(unittest.TestCase):
             ref = result["statements"][1]["references"][0]
             self.assertEqual(ref["resolved_index"], 0)
             self.assertEqual(ref["analysis_status"], "success")
-
-    def test_bbox_path_derivation_and_equation_link_object(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source_path, _ = create_paper_with_bbox(
-                root,
-                "paperx",
-                pages=[
-                    [
-                        {
-                            "index": 0,
-                            "label": "text",
-                            "native_label": "text",
-                            "bbox_2d": [0, 0, 10, 10],
-                            "polygon": [],
-                            "content": "Ref statement text alpha beta gamma.",
-                        },
-                        {
-                            "index": 1,
-                            "label": "formula",
-                            "native_label": "display_formula",
-                            "bbox_2d": [0, 11, 10, 20],
-                            "polygon": [],
-                            "content": "$$ x+y=1 \\\\tag{2.1} $$",
-                        },
-                    ]
-                ],
-            )
-            input_dir = root / "llm_output" / "GLM-5"
-            input_dir.mkdir(parents=True, exist_ok=True)
-            write_part_json(
-                input_dir,
-                "paperx_part_001.json",
-                [
-                    {
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "statement": "Ref statement text alpha beta gamma.",
-                        "equations": [],
-                        "references": [
-                            {"raw": "(2.1)", "kind": "absolute", "target": None}
-                        ],
-                    }
-                ],
-                source_file=str(source_path),
-            )
-
-            result = resolve_directory(input_dir)
-            ref = result["statements"][0]["references"][0]
-            self.assertIn("equation_link", ref)
-            self.assertEqual(ref["equation_link"]["equation_labels"], ["2.1"])
-            self.assertTrue(result["summary"]["bbox_index_loaded"])
 
     def test_statement_anchor_matching_respects_topk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
