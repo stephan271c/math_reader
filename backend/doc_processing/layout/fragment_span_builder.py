@@ -11,11 +11,11 @@ from .fragment_interpolation import (
     line_region_from_candidate,
     resolve_unanchored_segment,
 )
+from .geometry import build_block_region_converter
 from .layout_region_types import (
     BlockRegion,
     DocumentFragmentSpan,
     MarkdownBlockSpan,
-    block_to_region,
 )
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
@@ -211,13 +211,13 @@ def build_document_fragment_spans(
     bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
     *,
-    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
     if not document_markdown or bbox_index is None:
         return []
 
+    region_for_block = build_block_region_converter(bbox_index, pdf_line_index)
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
 
@@ -299,7 +299,7 @@ def align_ordered_block_spans(
     document_markdown: str,
     block_spans: list[MarkdownBlockSpan],
     pdf_line_index: dict[str, Any] | None,
-    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
+    region_for_block: Callable[[IndexedOcrBlock], BlockRegion],
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
@@ -405,13 +405,13 @@ def build_page_fragment_spans(
     pdf_line_index: dict[str, Any] | None,
     page_index: int,
     start_cursor: int,
-    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
     if not document_markdown or bbox_index is None:
         return [], start_cursor
 
+    region_for_block = build_block_region_converter(bbox_index, pdf_line_index)
     block_spans, next_cursor = _block_spans_for_page(
         document_markdown=document_markdown,
         bbox_index=bbox_index,

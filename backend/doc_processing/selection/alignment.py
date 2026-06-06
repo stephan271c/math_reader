@@ -24,7 +24,6 @@ from doc_processing.layout.bbox_index import (
     retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
-from doc_processing.layout.geometry import build_block_region_converter
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
@@ -697,7 +696,6 @@ def iter_selection_alignment_page_shards(
             pdf_line_index=pdf_line_index,
             page_index=page_index,
             start_cursor=markdown_cursor,
-            region_for_block=build_block_region_converter(bbox_index, pdf_line_index),
             line_region_matcher=_line_region_matcher(pdf_line_index),
         )
         yield _build_page_shard_from_parts(

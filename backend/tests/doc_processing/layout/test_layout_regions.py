@@ -821,6 +821,75 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
     )
 
 
+def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
+    line_index = _build_pdf(["First line.", "Second line."])
+    markdown = "First line."
+    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
+    bbox_index = build_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
+                _ocr_block(
+                    index=1,
+                    content="Unmatched page-bottom OCR block.",
+                    bbox_2d=[850, 850, 950, 900],
+                ),
+            ]
+        ],
+    )
+
+    fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
+
+    assert fragments
+    assert fragments[0].block_region["bbox_2d"] == pytest.approx(
+        line_index["lines"][0]["bbox_2d"],
+        abs=0.5,
+    )
+    assert fragments[0].line_regions
+    assert fragments[0].line_regions[0]["global_line_index"] == 0
+    assert fragments[0].line_regions[0]["geometry_relation"] == "contained"
+    assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
+
+
+def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
+    line_index = _build_pdf(["First line.", "Second line."])
+    markdown = "First line."
+    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
+    bbox_index = build_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
+                _ocr_block(
+                    index=1,
+                    content="Unmatched page-bottom OCR block.",
+                    bbox_2d=[850, 850, 950, 900],
+                ),
+            ]
+        ],
+    )
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+        page_index=0,
+        start_cursor=0,
+    )
+
+    assert fragments
+    assert next_cursor == len(markdown)
+    assert fragments[0].block_region["bbox_2d"] == pytest.approx(
+        line_index["lines"][0]["bbox_2d"],
+        abs=0.5,
+    )
+    assert fragments[0].line_regions
+    assert fragments[0].line_regions[0]["global_line_index"] == 0
+    assert fragments[0].line_regions[0]["geometry_relation"] == "contained"
+    assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
+
+
 def test_layout_resolver_keeps_canonical_index_while_scaling_ocr_1000_regions() -> None:
     line_index = _build_pdf(["First line.", "Second line."])
     markdown = "First line."

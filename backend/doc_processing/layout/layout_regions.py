@@ -42,13 +42,11 @@ def _build_layout_document_fragment_spans(
     document_markdown: str,
     bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
-    region_for_block: Callable[[IndexedOcrBlock], BlockRegion],
 ) -> list[DocumentFragmentSpan]:
     return build_document_fragment_spans(
         document_markdown,
         bbox_index,
         pdf_line_index,
-        region_for_block=region_for_block,
         line_region_matcher=lambda text, bbox_regions: match_text_to_line_regions(
             text,
             pdf_line_index,
@@ -552,7 +550,6 @@ class LayoutRegionResolver:
             document_markdown,
             self.bbox_index,
             pdf_line_index,
-            self.region_for_block,
         )
 
     def regions_for_text(
