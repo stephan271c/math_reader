@@ -51,9 +51,13 @@ def make_bbox_index() -> BboxIndex:
                     index=1,
                     label="formula",
                     native_label="equation",
+                    bbox_2d=[0, 100, 100, 200],
+                    polygon=[[0, 100], [100, 100], [100, 200], [0, 200]],
                 ),
             ]
         ],
+        mode="document",
+        norm_mode="statement",
     )
 
 
@@ -153,28 +157,26 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             "paper-1",
             [
                 [
-                    {
-                        "index": 0,
-                        "label": "text",
-                        "native_label": "paragraph",
-                        "bbox_2d": [0, 0, 100, 100],
-                        "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]],
-                        "content": "Theorem 1. Let x = y.",
-                    }
+                    canonical_ocr_block(
+                        "Theorem 1. Let x = y.",
+                        index=0,
+                        native_label="paragraph",
+                    )
                 ],
                 [
-                    {
-                        "index": 1,
-                        "label": "formula",
-                        "native_label": "equation",
-                        "bbox_2d": [0, 100, 100, 200],
-                        "polygon": [[0, 100], [100, 100], [100, 200], [0, 200]],
-                        "content": "\\tag{2.1} x = y",
-                    }
+                    canonical_ocr_block(
+                        "\\tag{2.1} x = y",
+                        index=1,
+                        label="formula",
+                        native_label="equation",
+                        bbox_2d=[0, 100, 100, 200],
+                        polygon=[[0, 100], [100, 100], [100, 200], [0, 200]],
+                    )
                 ],
             ],
             mode="page_local",
             page_index=1,
+            norm_mode="statement",
         )
         self.assertIsNotNone(bbox_index)
         assert bbox_index is not None
