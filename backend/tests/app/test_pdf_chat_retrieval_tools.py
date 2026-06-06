@@ -1,0 +1,610 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+import pytest
+
+from app.chat.agent.tool.retrieval import retrieve_project_context_impl
+from app.chat.agent.tool.scope import (
+    list_project_documents_impl,
+    resolve_statement_search_document_id,
+)
+from app.chat.agent.tool.statement_search import statement_search_impl
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
+from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
+
+
+from tests.app.chat_agent_helpers import _chat_scope, _pdf_chat_context
+
+
+async def test_list_project_documents_returns_project_documents(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "LangAgent"})).json()
+    first_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    second_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    async with session_factory() as session:
+        document = await session.get(Document, UUID(first_document["id"]))
+        assert document is not None
+        document.status = DocumentStatus.ocr_ready
+        await session.commit()
+
+    documents = await list_project_documents_impl(
+        session_factory=session_factory,
+        scope=_chat_scope(project["id"]),
+    )
+    documents_by_id = {document.id: document for document in documents}
+
+    assert {document.id for document in documents} == {
+        first_document["id"],
+        second_document["id"],
+    }
+    assert documents_by_id[first_document["id"]].status == "ocr_markdown_no_rag_chunks"
+    assert documents_by_id[second_document["id"]].status == "no_ocr_markdown"
+    assert all(not hasattr(document, "has_ocr") for document in documents)
+
+
+async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Project Retrieval"})
+    ).json()
+    first_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    second_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    other_project = (
+        await client.post("/api/v1/projects", json={"name": "Other Project"})
+    ).json()
+    other_document = (
+        await client.post(
+            f"/api/v1/projects/{other_project['id']}/documents/upload",
+            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=UUID(first_document["id"]),
+                    chunk_id="first-chunk",
+                    text="First document context.",
+                    search_text="first document context",
+                    embedding=[0.5, 0.0],
+                ),
+                DocumentChunk(
+                    document_id=UUID(second_document["id"]),
+                    chunk_id="second-chunk",
+                    text="Second document context.",
+                    search_text="second document context",
+                    markdown_start_offset=5,
+                    markdown_end_offset=28,
+                    markdown_start_line=2,
+                    markdown_end_line=3,
+                    page_indices_json=[0],
+                    pdf_regions_json=[
+                        {
+                            "page_index": 0,
+                            "page_number": 1,
+                            "bbox_2d": [1, 2, 3, 4],
+                            "x0": 1,
+                            "y0": 2,
+                            "x1": 3,
+                            "y1": 4,
+                            "source": "ocr_block",
+                        }
+                    ],
+                    line_regions_json=[
+                        {
+                            "page_index": 0,
+                            "page_number": 1,
+                            "bbox_2d": [2, 3, 4, 5],
+                            "x0": 2,
+                            "y0": 3,
+                            "x1": 4,
+                            "y1": 5,
+                            "source": "alignment",
+                        }
+                    ],
+                    statement_indices_json=[9],
+                    math_spans_json=["inline_math"],
+                    embedding=[2.0, 0.0],
+                ),
+                DocumentStatement(
+                    document_id=UUID(second_document["id"]),
+                    statement_index=8,
+                    statement_type="Lemma",
+                    author_label="8",
+                    statement_text="Lemma 8. Referenced metadata.",
+                ),
+                DocumentStatement(
+                    document_id=UUID(second_document["id"]),
+                    statement_index=9,
+                    statement_type="Theorem",
+                    author_label="9",
+                    statement_text="Theorem 9. Retrieval metadata.",
+                    proof_text="Proof of Theorem 9 retrieval metadata.",
+                    markdown_start_offset=50,
+                    markdown_end_offset=80,
+                    markdown_start_line=11,
+                    markdown_end_line=13,
+                    page_indices_json=[4],
+                    pdf_regions_json=[
+                        {
+                            "page_index": 4,
+                            "page_number": 5,
+                            "bbox_2d": [10, 20, 30, 40],
+                            "source": "statement_highlight",
+                        }
+                    ],
+                    line_regions_json=[
+                        {
+                            "page_index": 4,
+                            "page_number": 5,
+                            "bbox_2d": [11, 21, 31, 41],
+                            "source": "alignment",
+                        }
+                    ],
+                    proof_markdown_start_offset=81,
+                    proof_markdown_end_offset=120,
+                    proof_markdown_start_line=14,
+                    proof_markdown_end_line=16,
+                    proof_page_indices_json=[5],
+                    proof_pdf_regions_json=[
+                        {
+                            "page_index": 5,
+                            "page_number": 6,
+                            "bbox_2d": [12, 22, 32, 42],
+                            "source": "statement_highlight",
+                        }
+                    ],
+                    proof_line_regions_json=[
+                        {
+                            "page_index": 5,
+                            "page_number": 6,
+                            "bbox_2d": [13, 23, 33, 43],
+                            "source": "alignment",
+                        }
+                    ],
+                    references=[8],
+                    used_by=[10],
+                ),
+                DocumentStatement(
+                    document_id=UUID(second_document["id"]),
+                    statement_index=10,
+                    statement_type="Corollary",
+                    author_label="10",
+                    statement_text="Corollary 10. Uses theorem 9.",
+                ),
+            ]
+        )
+        await session.commit()
+
+    scope = _chat_scope(project["id"])
+
+    project_results, project_artifact = await retrieve_project_context_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="context",
+        limit=2,
+        tool_call_id="call-rag",
+    )
+    document_results, document_artifact = await retrieve_project_context_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="context",
+        document_id=second_document["id"],
+        limit=2,
+    )
+
+    assert [item["chunk_id"] for item in project_results] == [
+        "second-chunk",
+        "first-chunk",
+    ]
+    assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
+    assert project_artifact["toolCallId"] == "call-rag"
+    assert [source["chunkId"] for source in project_artifact["sources"]] == [
+        "second-chunk",
+        "first-chunk",
+    ]
+    assert [source["chunkId"] for source in document_artifact["sources"]] == [
+        "second-chunk"
+    ]
+    assert (
+        project_results[0]["citation_id"]
+        == f"{second_document['id']}:chunk:second-chunk"
+    )
+    assert project_results[0]["document_title"] == "second"
+    assert project_results[0]["markdown_location"] == {
+        "start_line": 2,
+        "end_line": 3,
+        "start_offset": 5,
+        "end_offset": 28,
+    }
+    assert "page_indices" not in project_results[0]
+    assert "pdf_regions" not in project_results[0]
+    assert "line_regions" not in project_results[0]
+    assert "statement_indices" not in project_results[0]
+    assert "math_spans" not in project_results[0]
+    assert project_artifact["sources"][0]["sourceId"] == (
+        f"{second_document['id']}:chunk:second-chunk"
+    )
+    assert project_artifact["sources"][0]["documentId"] == second_document["id"]
+    assert project_artifact["sources"][0]["documentTitle"] == "second"
+    assert project_artifact["sources"][0]["citationId"] == (
+        f"{second_document['id']}:chunk:second-chunk"
+    )
+    assert project_artifact["sources"][0]["title"] == "second"
+    assert project_artifact["sources"][0]["pageIndices"] == [0]
+    assert project_artifact["sources"][0]["pdf_regions"] == [
+        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert project_artifact["sources"][0]["line_regions"] == [
+        {"page_index": 0, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
+    ]
+    assert project_artifact["sources"][0]["markdownStartLine"] == 2
+    assert project_artifact["sources"][0]["markdownEndLine"] == 3
+    assert project_artifact["sources"][0]["snippet"] == "Second document context."
+    assert project_results[0]["statements"][0]["name"] == "Theorem 9"
+    assert "canonicalName" not in project_results[0]["statements"][0]
+    assert "document_id" not in project_results[0]["statements"][0]
+    assert "document_title" not in project_results[0]["statements"][0]
+    assert "statement_index" not in project_results[0]["statements"][0]
+    assert "snippet" not in project_results[0]["statements"][0]
+    assert project_results[0]["statements"][0]["markdown_location"] == {
+        "start_line": 11,
+        "end_line": 13,
+    }
+    assert project_results[0]["statements"][0]["statement"] == (
+        "Theorem 9. Retrieval metadata."
+    )
+    assert project_results[0]["statements"][0]["proof"] == (
+        "Proof of Theorem 9 retrieval metadata."
+    )
+    assert project_results[0]["statements"][0]["proof_markdown_location"] == {
+        "start_line": 14,
+        "end_line": 16,
+        "start_offset": 81,
+        "end_offset": 120,
+    }
+    assert "page_indices" not in project_results[0]["statements"][0]
+    assert "line_regions" not in project_results[0]["statements"][0]
+    assert "pdf_regions" not in project_results[0]["statements"][0]
+    assert "references" not in project_results[0]["statements"][0]
+    assert "used_by" not in project_results[0]["statements"][0]
+    assert project_results[0]["statements"][0]["reference_names"] == ["Lemma 8"]
+    assert project_results[0]["statements"][0]["used_by_names"] == ["Corollary 10"]
+    assert "metadata" not in project_results[0]
+
+    with pytest.raises(ValueError, match="not linked"):
+        await retrieve_project_context_impl(
+            session_factory=session_factory,
+            scope=scope,
+            query="context",
+            document_id=other_document["id"],
+            limit=2,
+        )
+
+
+async def test_retrieve_project_context_statement_relationships_use_names_only(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Named Relationships"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("relationships.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    document_id = UUID(document["id"])
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="relationship-chunk",
+                    text="Lemma 4.5 depends on two earlier statements.",
+                    search_text="lemma 4 5 depends on two earlier statements",
+                    statement_indices_json=[3],
+                    embedding=[1.0, 0.0],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=1,
+                    statement_type="Lemma",
+                    author_label="4.1",
+                    statement_text="Lemma 4.1.",
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=2,
+                    statement_type="Proposition",
+                    author_label="4.3",
+                    statement_text="Proposition 4.3.",
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=3,
+                    statement_type="Lemma",
+                    author_label="4.5",
+                    statement_text="Lemma 4.5.",
+                    references=[1, 2],
+                    used_by=[4],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=4,
+                    statement_type="Theorem",
+                    author_label="4.7",
+                    statement_text="Theorem 4.7.",
+                    references=[3],
+                ),
+            ]
+        )
+        await session.commit()
+
+    results, artifact = await retrieve_project_context_impl(
+        session_factory=session_factory,
+        scope=_chat_scope(project["id"]),
+        query="lemma",
+        limit=1,
+    )
+
+    statement = results[0]["statements"][0]
+    assert statement["name"] == "Lemma 4.5"
+    assert statement["reference_names"] == ["Lemma 4.1", "Proposition 4.3"]
+    assert statement["used_by_names"] == ["Theorem 4.7"]
+    assert "references" not in statement
+    assert "used_by" not in statement
+    assert artifact["sources"][0]["chunkId"] == "relationship-chunk"
+
+
+async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Statement Search"})
+    ).json()
+    current_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    other_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    external_project = (
+        await client.post("/api/v1/projects", json={"name": "External Statements"})
+    ).json()
+    external_document = (
+        await client.post(
+            f"/api/v1/projects/{external_project['id']}/documents/upload",
+            files={"file": ("external.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=UUID(current_document["id"]),
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "4.4",
+                            "statement": "Lemma 4.4. A preparatory bound.",
+                        },
+                        {
+                            "index": 1,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "statement": "Theorem 4.5. Main current result.",
+                            "proof": "Proof uses the preparatory bound.",
+                            "markdown_start_offset": 5,
+                            "markdown_end_offset": 35,
+                            "markdown_start_line": 2,
+                            "markdown_end_line": 4,
+                            "page_indices": [2],
+                            "pdf_regions": [
+                                {
+                                    "page_index": 2,
+                                    "bbox_2d": [1, 2, 3, 4],
+                                }
+                            ],
+                            "line_regions": [{"page_index": 2, "global_line_index": 9}],
+                            "proof_markdown_start_offset": 36,
+                            "proof_markdown_end_offset": 72,
+                            "proof_markdown_start_line": 5,
+                            "proof_markdown_end_line": 7,
+                            "proof_pdf_regions": [
+                                {
+                                    "page_index": 3,
+                                    "bbox_2d": [5, 6, 7, 8],
+                                }
+                            ],
+                            "proof_line_regions": [
+                                {"page_index": 3, "global_line_index": 12}
+                            ],
+                            "equations": ["4.5"],
+                            "references": [0],
+                        },
+                        {
+                            "index": 2,
+                            "type": "Corollary",
+                            "author_label": "4.6",
+                            "statement": "Corollary 4.6. Uses Theorem 4.5.",
+                            "references": [1],
+                        },
+                    ]
+                }
+            ),
+        )
+        await repository.replace_for_document(
+            document_id=UUID(other_document["id"]),
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "statement": "Theorem 4.5. Other project document result.",
+                        }
+                    ]
+                }
+            ),
+        )
+        await repository.replace_for_document(
+            document_id=UUID(external_document["id"]),
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "statement": "Theorem 4.5. External result.",
+                        }
+                    ]
+                }
+            ),
+        )
+        await session.commit()
+
+    scope = _chat_scope(project["id"])
+    context = _pdf_chat_context(
+        project_id=project["id"],
+        current_pdf_document_id=current_document["id"],
+    )
+    current_document_id = resolve_statement_search_document_id(context, None)
+    current_results = await statement_search_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="Theorem 4.5",
+        document_id=current_document_id,
+        tool_call_id="call-current",
+    )
+    document_results = await statement_search_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="Theorem 4.5",
+        document_id=other_document["id"],
+        tool_call_id="call-other",
+    )
+    missing_result = await statement_search_impl(
+        session_factory=session_factory,
+        scope=scope,
+        query="Theorem 9.9",
+        document_id=current_document_id,
+    )
+
+    assert current_results is not None
+    result, artifact = current_results
+    assert (result["document_title"], result["name"]) == ("current", "Theorem 4.5")
+    assert result["name"] == "Theorem 4.5"
+    assert result["statement"] == "Theorem 4.5. Main current result."
+    assert result["proof"] == "Proof uses the preparatory bound."
+    assert result["markdown_location"] == {
+        "start_line": 2,
+        "end_line": 4,
+        "start_offset": 5,
+        "end_offset": 35,
+    }
+    assert result["proof_markdown_location"] == {
+        "start_line": 5,
+        "end_line": 7,
+        "start_offset": 36,
+        "end_offset": 72,
+    }
+    assert result["equations"] == ["4.5"]
+    assert result["references"] == ["Lemma 4.4"]
+    assert result["used_by"] == ["Corollary 4.6"]
+    assert "pdf_regions" not in result
+    assert artifact == {
+        "toolCallId": "call-current",
+        "document_id": current_document["id"],
+        "document_title": "current",
+        "statement_index": 1,
+        "name": "Theorem 4.5",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [
+                    {"page_index": 2, "bbox_2d": None, "global_line_index": 9}
+                ],
+                "pdf_regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+            },
+            {
+                "kind": "proof",
+                "label": "Highlight proof",
+                "page_indices": [3],
+                "line_regions": [
+                    {"page_index": 3, "bbox_2d": None, "global_line_index": 12}
+                ],
+                "pdf_regions": [{"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}],
+            },
+        ],
+    }
+    assert document_results is not None
+    document_model, document_artifact = document_results
+    assert (document_model["document_title"], document_model["name"]) == (
+        "other",
+        "Theorem 4.5",
+    )
+    assert document_artifact["toolCallId"] == "call-other"
+    assert document_artifact["document_title"] == "other"
+    assert document_artifact["statement_index"] == 0
+    assert missing_result is None
+
+    with pytest.raises(ValueError, match="not linked"):
+        await statement_search_impl(
+            session_factory=session_factory,
+            scope=scope,
+            query="Theorem 4.5",
+            document_id=external_document["id"],
+        )

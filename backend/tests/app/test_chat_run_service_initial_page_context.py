@@ -1,0 +1,376 @@
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+import pytest
+from langchain_core.messages import SystemMessage
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+import app.chat.runs.turn_context as chat_turn_context_module
+from app.chat.enums import ChatMessageRole
+from app.chat.repository import ChatRepository
+from app.chat.runs.service import ChatRunService
+from app.chat.schemas import ChatRunRequest
+from app.documents.alignment import AlignmentIndexService
+from app.documents.models import DocumentAlignmentPage
+from app.projects.repository import ProjectsRepository
+from app.projects.snapshots import ProjectDocumentSnapshot
+from doc_processing.selection.alignment import (
+    SELECTION_ALIGNMENT_VERSION,
+    _build_source_hashes,
+)
+from tests.app.chat_run_service_helpers import (
+    _fake_rebuild_alignment_pages,
+    _page_alignment_json,
+    _seed_project_with_document,
+    _seed_project_with_ocr_document,
+    _seed_thread,
+    _service_request,
+)
+
+
+async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 6,
+                    "page_number": 7,
+                },
+            ),
+        )
+
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "<reading_position>" not in prepared.agent_input["messages"][0].content
+    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdfPage"]
+    assert baseline_page == {
+        "document_id": str(document_id),
+        "page_index": 6,
+        "page_number": 7,
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
+    }
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert [message.role for message in messages] == [ChatMessageRole.human]
+
+
+async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    list_document_calls = 0
+    original_list_document_snapshots = ProjectsRepository.list_document_snapshots
+
+    async def counted_list_document_snapshots(
+        self: ProjectsRepository,
+        project_id: UUID,
+    ) -> list[ProjectDocumentSnapshot]:
+        nonlocal list_document_calls
+        list_document_calls += 1
+        return await original_list_document_snapshots(self, project_id)
+
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_document_snapshots",
+        counted_list_document_snapshots,
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 6,
+                    "page_number": 7,
+                },
+            ),
+        )
+
+    assert list_document_calls == 1
+    assert "projectDocumentIds" not in prepared.context["contextBaseline"]
+    snapshots = prepared.context["contextBaseline"]["projectDocumentSnapshots"]
+    assert len(snapshots) == 1
+    assert snapshots[0]["id"] == str(document_id)
+    assert snapshots[0]["title"] == "Scoped document"
+    assert snapshots[0]["status"] == "uploaded"
+    assert "has_ocr" not in snapshots[0]
+    assert isinstance(snapshots[0]["checksum_sha256"], str)
+    assert snapshots[0]["source_pdf_sha256"] is None
+    assert snapshots[0]["ocr_markdown_sha256"] is None
+    assert snapshots[0]["ocr_blocks_sha256"] is None
+    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
+        "document_id": str(document_id),
+        "page_index": 6,
+        "page_number": 7,
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
+    }
+
+
+async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_alignment_pages",
+        _fake_rebuild_alignment_pages,
+    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 2,
+                    "page_number": 3,
+                },
+            ),
+        )
+
+    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdfPage"]
+    assert baseline_page == {
+        "document_id": str(document_id),
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": 2,
+        "markdown_end_line": 3,
+        "mapping_method": "selection_alignment",
+        "confidence": "high",
+    }
+    async with session_factory() as session:
+        alignment_page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 2},
+        )
+    assert alignment_page is not None
+    assert alignment_page.markdown_start_line == 2
+    assert alignment_page.markdown_end_line == 3
+
+
+async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
+        del args, kwargs
+        raise AssertionError("page summary should avoid alignment rebuild")
+
+    monkeypatch.setattr(AlignmentIndexService, "rebuild_alignment_pages", fail_rebuild)
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    source_hashes = _build_source_hashes(
+        "line 1\nline 2\nline 3\nline 4\n",
+        [],
+        None,
+    )
+    async with session_factory() as session:
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=2,
+                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
+                source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
+                source_pdf_sha256=source_hashes["source_pdf_sha256"],
+                pdf_line_count=2,
+                mapped_line_count=2,
+                markdown_start_offset=7,
+                markdown_end_offset=20,
+                markdown_start_line=2,
+                markdown_end_line=3,
+                confidence="high",
+                alignment_json=_page_alignment_json(
+                    document_id=document_id,
+                    page_index=2,
+                    source_hashes=source_hashes,
+                    lines=[],
+                ),
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 2,
+                    "page_number": 3,
+                },
+            ),
+        )
+
+    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
+        "document_id": str(document_id),
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": 2,
+        "markdown_end_line": 3,
+        "mapping_method": "selection_alignment",
+        "confidence": "high",
+    }
+
+
+async def test_prepare_new_run_ignores_stale_alignment_page_summary(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_alignment_pages",
+        _fake_rebuild_alignment_pages,
+    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    async with session_factory() as session:
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=2,
+                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                source_ocr_markdown_sha256="stale",
+                source_ocr_blocks_sha256="stale",
+                source_pdf_sha256="stale",
+                pdf_line_count=2,
+                mapped_line_count=2,
+                markdown_start_offset=0,
+                markdown_end_offset=6,
+                markdown_start_line=99,
+                markdown_end_line=100,
+                confidence="high",
+                alignment_json=_page_alignment_json(
+                    document_id=document_id,
+                    page_index=2,
+                    source_hashes={
+                        "ocr_markdown_sha256": "stale",
+                        "ocr_blocks_sha256": "stale",
+                        "source_pdf_sha256": "stale",
+                    },
+                    lines=[],
+                ),
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain this page",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 2,
+                    "page_number": 3,
+                },
+            ),
+        )
+
+    assert prepared.context["contextBaseline"]["initialCurrentPdfPage"] == {
+        "document_id": str(document_id),
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": 2,
+        "markdown_end_line": 3,
+        "mapping_method": "selection_alignment",
+        "confidence": "high",
+    }
+
+
+async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_project_documents_added(**kwargs: Any) -> None:
+        del kwargs
+        raise RuntimeError("forced failure after page context")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_alignment_pages",
+        _fake_rebuild_alignment_pages,
+    )
+    monkeypatch.setattr(
+        chat_turn_context_module,
+        "project_documents_added",
+        fail_project_documents_added,
+    )
+    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError, match="forced failure"):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(
+                    message="This title must roll back",
+                    currentPdfName="paper.pdf",
+                    currentPdfDocumentId=str(document_id),
+                    currentPdfPage={
+                        "document_id": document_id,
+                        "page_index": 2,
+                        "page_number": 3,
+                    },
+                ),
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        alignment_page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 2},
+        )
+
+    assert thread is not None
+    assert thread.title == "New chat"
+    assert thread.metadata_json is None
+    assert alignment_page is None

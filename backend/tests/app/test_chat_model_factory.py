@@ -1,0 +1,493 @@
+from __future__ import annotations
+
+
+import pytest
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_litellm import ChatLiteLLM
+from litellm.utils import get_optional_params
+
+from app.chat.agent.chat_model import (
+    OpenRouterChatLiteLLM,
+    create_chat_model,
+)
+from app.chat.agent.zai_chat_model import ZaiChatModel
+from app.core.config import Settings
+
+
+def test_create_chat_model_requires_llm_configuration() -> None:
+    with pytest.raises(ValueError, match="model name"):
+        create_chat_model(
+            settings=Settings(
+                llm_model=None,
+                llm_api_key="key",
+                llm_provider="openai",
+                llm_base_url="http://litellm.local/v1",
+            )
+        )
+
+    with pytest.raises(ValueError, match="API key"):
+        create_chat_model(
+            model="model",
+            settings=Settings(
+                llm_api_key=None,
+                llm_provider="openai",
+                llm_base_url="http://litellm.local/v1",
+            ),
+        )
+
+    with pytest.raises(ValueError, match="base URL"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="model",
+                llm_api_key="key",
+                llm_provider="openai",
+                llm_base_url=None,
+            )
+        )
+
+    with pytest.raises(ValueError, match="provider"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="model",
+                llm_api_key="key",
+                llm_provider=None,
+                llm_base_url="http://litellm.local/v1",
+            )
+        )
+
+
+def test_create_chat_model_builds_openai_chat_model() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "zai-org/GLM-5.5",
+            "agentApiKey": "key",
+            "agentProvider": "openai",
+            "agentBaseUrl": "http://litellm.local/v1",
+        },
+        settings=Settings(
+            llm_model="zai-org/GLM-5.5",
+            llm_api_key="key",
+            llm_provider="openai",
+            llm_base_url="http://litellm.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model == "zai-org/GLM-5.5"
+    assert model.api_key == "key"
+    assert model.api_base == "http://litellm.local/v1"
+    assert model.custom_llm_provider == "openai"
+    assert model.request_timeout == 1200.0
+    assert model.temperature is None
+    assert model.max_retries == 3
+    assert model.streaming is True
+    assert model.extra_headers is None
+    assert model.model_kwargs == {"drop_params": True}
+
+
+def test_create_chat_model_routes_zai_provider_to_custom_adapter() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "glm-5.1",
+            "agentApiKey": "key",
+            "agentProvider": "zai",
+            "agentBaseUrl": "https://api.z.ai/api/paas/v4/",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.model == "glm-5.1"
+    assert model.api_key == "key"
+    assert model.base_url == "https://api.z.ai/api/paas/v4/"
+    assert model.request_timeout == 1200.0
+    assert model.max_retries == 3
+    assert model.extra_body == {
+        "thinking": {"type": "enabled", "clear_thinking": False}
+    }
+
+
+def test_create_chat_model_routes_zai_base_url_to_custom_adapter() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "glm-5.1",
+            "agentApiKey": "key",
+            "agentProvider": "openai",
+            "agentBaseUrl": "https://api.z.ai/api/paas/v4/",
+            "agentReasoningEffort": "none",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.extra_body == {"thinking": {"type": "disabled"}}
+
+
+def test_create_chat_model_merges_raw_zai_extra_body() -> None:
+    model = create_chat_model(
+        settings=Settings(
+            llm_model="glm-5.1",
+            llm_api_key="key",
+            llm_provider="zai",
+            llm_base_url="https://api.z.ai/api/paas/v4/",
+            llm_model_kwargs_json='{"thinking": {"type": "enabled"}, "top_p": 0.9}',
+        )
+    )
+
+    assert isinstance(model, ZaiChatModel)
+    assert model.extra_body == {
+        "thinking": {"type": "enabled"},
+        "top_p": 0.9,
+    }
+
+
+def test_create_chat_model_uses_explicit_frontend_provider() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "moonshotai/kimi-k2",
+            "agentApiKey": "key",
+            "agentProvider": "moonshot",
+            "agentBaseUrl": "https://api.moonshot.ai/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model == "moonshotai/kimi-k2"
+    assert model.api_base == "https://api.moonshot.ai/v1"
+    assert model.custom_llm_provider == "moonshot"
+
+
+def test_create_chat_model_does_not_mix_partial_frontend_route_with_env() -> None:
+    with pytest.raises(ValueError, match="frontend agent settings"):
+        create_chat_model(
+            context={
+                "agentModel": "frontend-model",
+                "agentApiKey": "key",
+                "agentBaseUrl": "https://api.example.test/v1",
+            },
+            settings=Settings(
+                llm_model="fallback",
+                llm_api_key="fallback",
+                llm_provider="openai",
+                llm_base_url="http://fallback.local/v1",
+            ),
+        )
+
+
+def test_create_chat_model_rejects_auto_provider() -> None:
+    with pytest.raises(ValueError, match="Provider must be explicit"):
+        create_chat_model(
+            context={
+                "agentModel": "openrouter/google/gemma-4-26b-a4b-it:free",
+                "agentApiKey": "key",
+                "agentProvider": "auto",
+                "agentBaseUrl": "https://openrouter.ai/api/v1",
+            },
+            settings=Settings(
+                llm_model="fallback",
+                llm_api_key="fallback",
+                llm_provider="openai",
+                llm_base_url="http://fallback.local/v1",
+            ),
+        )
+
+
+@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+def test_create_chat_model_rejects_legacy_frontend_provider_names(
+    provider: str,
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        create_chat_model(
+            context={
+                "agentModel": "gpt-5-mini",
+                "agentApiKey": "key",
+                "agentProvider": provider,
+                "agentBaseUrl": "https://api.openai.com/v1",
+            },
+            settings=Settings(
+                llm_model="fallback",
+                llm_api_key="fallback",
+                llm_provider="openai",
+                llm_base_url="http://fallback.local/v1",
+            ),
+        )
+
+
+@pytest.mark.parametrize("provider", ["openai-compatible", "openai_compatible"])
+def test_create_chat_model_rejects_legacy_backend_provider_names(
+    provider: str,
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="gpt-5-mini",
+                llm_api_key="key",
+                llm_provider=provider,
+                llm_base_url="https://api.openai.com/v1",
+            ),
+        )
+
+
+def test_create_chat_model_supports_litellm_native_reasoning_settings() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "gpt-5-mini",
+            "agentApiKey": "key",
+            "agentProvider": "openai",
+            "agentBaseUrl": "https://api.openai.com/v1",
+            "agentReasoningEffort": "low",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "low",
+        "drop_params": True,
+    }
+
+
+def test_create_chat_model_routes_explicit_openrouter_reasoning_settings() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openrouter",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+            "agentReasoningEffort": "high",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.custom_llm_provider == "openrouter"
+    assert model.model_kwargs == {"reasoning_effort": "high", "drop_params": True}
+
+
+def test_create_chat_model_routes_prefixed_openrouter_model_with_base_url() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "openrouter/google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openrouter",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.custom_llm_provider == "openrouter"
+    assert model.model == "openrouter/google/gemma-4-26b-a4b-it:free"
+    assert model.api_base == "https://openrouter.ai/api/v1"
+
+
+def test_create_chat_model_preserves_native_openrouter_model_ids() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "openrouter/elephant-alpha",
+            "agentApiKey": "key",
+            "agentProvider": "openrouter",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.custom_llm_provider == "openrouter"
+    assert model.model == "openrouter/elephant-alpha"
+    assert model.api_base == "https://openrouter.ai/api/v1"
+
+
+def test_create_chat_model_omits_openrouter_reasoning_by_default() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openrouter",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.model_kwargs == {"drop_params": True}
+
+
+def test_create_chat_model_detects_openrouter_from_base_url() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openai",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    assert model.custom_llm_provider == "openrouter"
+
+
+def test_openrouter_chat_model_preserves_text_messages_and_nulls_tool_calls() -> None:
+    model = create_chat_model(
+        context={
+            "agentModel": "google/gemma-4-26b-a4b-it:free",
+            "agentApiKey": "key",
+            "agentProvider": "openrouter",
+            "agentBaseUrl": "https://openrouter.ai/api/v1",
+        },
+        settings=Settings(
+            llm_model="fallback",
+            llm_api_key="fallback",
+            llm_provider="openai",
+            llm_base_url="http://fallback.local/v1",
+        ),
+    )
+
+    assert isinstance(model, OpenRouterChatLiteLLM)
+    messages, _ = model._create_message_dicts(
+        [
+            SystemMessage(content="system"),
+            HumanMessage(content="question"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call-read",
+                        "name": "read_file",
+                        "args": {"document_id": "doc-1"},
+                    }
+                ],
+            ),
+            ToolMessage(content='{"ok": true}', tool_call_id="call-read"),
+            AIMessage(content=""),
+            HumanMessage(content=["hello", {"type": "text", "text": "world"}]),
+        ],
+        stop=None,
+    )
+
+    assert messages[0]["content"] == "system"
+    assert messages[1]["content"] == "question"
+    assert messages[2]["content"] is None
+    assert messages[3]["content"] == '{"ok": true}'
+    assert messages[4]["content"] == ""
+    assert messages[5]["content"] == [
+        {"type": "text", "text": "hello"},
+        {"type": "text", "text": "world"},
+    ]
+
+
+def test_create_chat_model_can_enable_explicit_thinking() -> None:
+    model = create_chat_model(
+        settings=Settings(
+            llm_model="gpt-5-mini",
+            llm_api_key="key",
+            llm_provider="openai",
+            llm_base_url="https://api.openai.com/v1",
+            llm_reasoning_effort="high",
+            llm_thinking_enabled=True,
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "high",
+        "thinking": {"type": "enabled"},
+        "drop_params": True,
+    }
+
+
+def test_create_chat_model_merges_raw_litellm_model_kwargs() -> None:
+    model = create_chat_model(
+        settings=Settings(
+            llm_model="openrouter/google/gemma-4-26b-a4b-it:free",
+            llm_api_key="key",
+            llm_provider="openrouter",
+            llm_base_url="https://openrouter.ai/api/v1",
+            llm_reasoning_effort="low",
+            llm_model_kwargs_json='{"reasoning_effort": "high"}',
+        )
+    )
+
+    assert isinstance(model, ChatLiteLLM)
+    assert model.model_kwargs == {
+        "reasoning_effort": "high",
+        "drop_params": True,
+    }
+
+
+def test_openrouter_drops_reasoning_effort_for_non_reasoning_models() -> None:
+    optional_params = get_optional_params(
+        model="google/gemma-4-26b-a4b-it:free",
+        custom_llm_provider="openrouter",
+        reasoning_effort="high",
+        drop_params=True,
+    )
+
+    assert "reasoning_effort" not in optional_params
+
+
+def test_create_chat_model_rejects_unknown_reasoning_values() -> None:
+    with pytest.raises(ValueError, match="Unsupported reasoning effort"):
+        create_chat_model(
+            settings=Settings(
+                llm_model="gpt-5-mini",
+                llm_api_key="key",
+                llm_provider="openai",
+                llm_base_url="https://api.openai.com/v1",
+                llm_reasoning_effort="extreme",
+            )
+        )

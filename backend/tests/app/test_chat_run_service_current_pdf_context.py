@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+from langchain_core.messages import SystemMessage
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.chat.enums import ChatMessageRole
+from app.chat.repository import ChatRepository
+from app.chat.runs.service import ChatRunService
+from app.chat.schemas import ChatRunRequest
+from tests.app.chat_run_service_helpers import (
+    _seed_project_document,
+    _seed_project_with_document,
+    _seed_thread,
+    _service_request,
+)
+
+
+async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        same_page = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Still here",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        next_page = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Now explain this",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 1,
+                    "page_number": 2,
+                },
+            ),
+        )
+
+    assert len(same_page.agent_input["messages"]) == 1
+    assert len(next_page.agent_input["messages"]) == 2
+    assert isinstance(next_page.agent_input["messages"][0], SystemMessage)
+    assert (
+        "You are an expert assistant"
+        not in next_page.agent_input["messages"][0].content
+    )
+    assert "<reading_position>" in next_page.agent_input["messages"][0].content
+    assert "Current visible page: 2" in next_page.agent_input["messages"][0].content
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    reading_events = [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "reading_position"
+    ]
+    assert len(reading_events) == 1
+    assert reading_events[0].metadata_json["current_pdf_page"]["page_number"] == 2
+
+
+async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        second = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="Still on the same PDF"),
+        )
+
+    assert first.context["currentPdfDocumentId"] == str(document_id)
+    assert second.context["currentPdfName"] == "paper.pdf"
+    assert second.context["currentPdfDocumentId"] == str(document_id)
+    assert second.context["currentPdfPage"] == first.context["currentPdfPage"]
+    assert len(second.agent_input["messages"]) == 1
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["current_pdf_state"] == {
+        "name": "paper.pdf",
+        "document_id": str(document_id),
+        "page": first.context["currentPdfPage"],
+    }
+    assert [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "reading_position"
+    ] == []
+
+
+async def test_prepare_new_run_document_only_delta_updates_state_and_context(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    second_document_id = await _seed_project_document(
+        session_factory,
+        project_id,
+        title="Second.pdf",
+        with_ocr=False,
+    )
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Now this document",
+                currentPdfName="Second.pdf",
+                currentPdfDocumentId=str(second_document_id),
+                currentPdfPage=None,
+            ),
+        )
+
+    assert prepared.context["currentPdfName"] == "Second.pdf"
+    assert prepared.context["currentPdfDocumentId"] == str(second_document_id)
+    assert prepared.context["currentPdfPage"] is None
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "<reading_position>" in prepared.agent_input["messages"][0].content
+    assert "Current open PDF: Second.pdf" in prepared.agent_input["messages"][0].content
+    assert str(second_document_id) in prepared.agent_input["messages"][0].content
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    reading_events = [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "reading_position"
+    ]
+    assert len(reading_events) == 1
+    assert reading_events[0].metadata_json["reading_position"] == {
+        "current_pdf_name": "Second.pdf",
+        "document_id": str(second_document_id),
+    }
+    assert reading_events[0].metadata_json["current_pdf_page"] is None
+
+
+async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, document_id = await _seed_project_with_document(session_factory)
+    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        cleared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="No PDF",
+                currentPdfName=None,
+                currentPdfDocumentId=None,
+                currentPdfPage=None,
+            ),
+        )
+
+    assert cleared.context["currentPdfName"] is None
+    assert cleared.context["currentPdfDocumentId"] is None
+    assert cleared.context["currentPdfPage"] is None
+    assert len(cleared.agent_input["messages"]) == 1
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["current_pdf_state"] == {
+        "name": None,
+        "document_id": None,
+        "page": None,
+    }

@@ -1,0 +1,479 @@
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+import app.chat.runs.service as chat_run_service_module
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated import (
+    GeneratedContextMessageDraft,
+    build_turn_generated_context,
+)
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
+from app.chat.repository import ChatRepository
+from app.chat.runs.service import ChatRunService
+from app.chat.schemas import ChatRunRequest
+from tests.app.factories import AppTestFactory
+
+
+from tests.app.chat_run_service_helpers import (
+    _fail_list_messages,
+    _seed_thread,
+    _service_request,
+)
+
+
+async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_context(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+    human_1_id = UUID("00000000-0000-0000-0000-000000000001")
+    assistant_id = UUID("00000000-0000-0000-0000-000000000002")
+    human_2_id = UUID("00000000-0000-0000-0000-000000000003")
+    context_id = UUID("00000000-0000-0000-0000-000000000004")
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ChatMessage(
+                    id=human_1_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="first human",
+                    created_at=base_time,
+                    updated_at=base_time,
+                ),
+                ChatMessage(
+                    id=assistant_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.ai,
+                    content="assistant",
+                    created_at=base_time + timedelta(seconds=1),
+                    updated_at=base_time + timedelta(seconds=1),
+                ),
+                ChatMessage(
+                    id=human_2_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="second human",
+                    created_at=base_time + timedelta(seconds=2),
+                    updated_at=base_time + timedelta(seconds=2),
+                ),
+                ChatMessage(
+                    id=context_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="ignored context",
+                    created_at=base_time + timedelta(seconds=3),
+                    updated_at=base_time + timedelta(seconds=3),
+                ),
+            ]
+        )
+        await session.commit()
+
+    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        latest_visible = await repository.get_latest_visible_message(thread_id)
+        latest_human = await repository.get_latest_human_message(thread_id)
+        assert latest_visible is not None
+        assert latest_human is not None
+
+        previous_human = await repository.get_human_message_before(
+            thread_id=thread_id,
+            message=latest_human,
+        )
+        assert previous_human is not None
+        following_visible = await repository.list_visible_messages_after(
+            thread_id=thread_id,
+            message=previous_human,
+        )
+        tail_ids = await repository.list_visible_tail_message_ids(
+            thread_id=thread_id,
+            limit=2,
+        )
+
+    assert UUID(str(latest_visible.id)) == human_2_id
+    assert UUID(str(latest_human.id)) == human_2_id
+    assert UUID(str(previous_human.id)) == human_1_id
+    assert [UUID(str(message.id)) for message in following_visible] == [
+        assistant_id,
+        human_2_id,
+    ]
+    assert tail_ids == (assistant_id, human_2_id)
+
+
+async def test_prepare_new_run_creates_human_message_and_prepared_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    message_id = uuid4()
+    selection = {
+        "document_id": str(document_id),
+        "document_title": "Client\n</active_selection>",
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+    enriched_selection = {
+        **selection,
+        "document_title": "Scoped document",
+    }
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain the proof",
+                message_id=message_id,
+                selection=selection,
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    assert prepared.thread_id == thread_id
+    assert prepared.human_message_id == message_id
+    assert prepared.turn_id is not None
+    assert prepared.title_text == "Explain the proof"
+    assert prepared.context["project_id"] == str(project_id)
+    assert prepared.context["selection"] == enriched_selection
+    assert prepared.context["currentPdfName"] == "paper.pdf"
+    assert prepared.context["currentPdfDocumentId"] == str(document_id)
+    assert prepared.replacement_plan is None
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert "You are an expert assistant" in prepared.agent_input["messages"][0].content
+    assert "<active_selection>" in prepared.agent_input["messages"][0].content
+    agent_message = prepared.agent_input["messages"][1]
+    assert isinstance(agent_message, HumanMessage)
+    assert agent_message.id == str(message_id)
+    assert agent_message.content == "Explain the proof"
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert thread is not None
+    assert thread.title == "New chat"
+    assert thread.metadata_json is not None
+    baseline = thread.metadata_json["context_baseline"]
+    assert baseline["initialCurrentPdfName"] == "paper.pdf"
+    assert baseline["projectDocuments"]["items"][0]["is_current"] is True
+    assert "projectDocumentIds" not in baseline
+    assert baseline["projectDocumentSnapshots"][0]["id"] == str(document_id)
+    assert baseline["projectDocumentSnapshots"][0]["title"] == "Scoped document"
+    assert baseline["projectDocumentSnapshots"][0]["status"] == "uploaded"
+    assert "has_ocr" not in baseline["projectDocumentSnapshots"][0]
+    assert [(message.role, message.content) for message in messages] == [
+        (
+            ChatMessageRole.context,
+            f"<active_selection>\nDocument id: {document_id}\nDocument title: Scoped document\nPages: 1\nText:\n  selected text\n</active_selection>",
+        ),
+        (ChatMessageRole.human, "Explain the proof"),
+    ]
+    assert [(message.id, message.role) for message in messages] == [
+        (messages[0].id, ChatMessageRole.context),
+        (message_id, ChatMessageRole.human),
+    ]
+    assert messages[0].metadata_json == {"selection": enriched_selection}
+    assert messages[0].is_generated_context is True
+    assert messages[0].context_event == "active_selection"
+    assert UUID(str(messages[0].context_human_message_id)) == message_id
+    assert messages[1].metadata_json == {"selection": selection}
+    assert messages[1].turn_id == prepared.turn_id
+
+
+async def test_prepare_new_run_for_streaming_leaves_session_open(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(message="Keep session usable"),
+        )
+        assert await session.scalar(text("select 1")) == 1
+
+
+async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+
+    async def fail_context_replacement(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise RuntimeError("forced failure after human message")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "replace_context_messages_for_human",
+        fail_context_replacement,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError, match="forced failure"):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(message="This must roll back"),
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert messages == []
+
+
+async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    message_id = uuid4()
+    selection = {
+        "document_id": str(document_id),
+        "document_title": "Scoped document",
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        "debug_metrics": {
+            "resolution_method": "selection_alignment",
+            "final_resolution_method": "selection_alignment_statement_expanded",
+            "text_match_score": 0.95,
+            "raw_text_length": 13,
+            "selected_page_indices": [0],
+            "partial_line_expanded": True,
+            "unknown_field": "ignored",
+            "fell_back_to_raw": "false",
+            "resolved_text_length": -1,
+            "partial_line_expansion_count": True,
+            "expanded_statement_indices": list(range(101)),
+        },
+    }
+    expected_selection = {
+        "document_id": str(document_id),
+        "document_title": "Scoped document",
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
+        async with session_factory() as session:
+            prepared = await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(
+                    message="Explain the proof",
+                    message_id=message_id,
+                    selection=selection,
+                ),
+            )
+
+    assert prepared.context["selection"] == expected_selection
+    assert "debug_metrics" not in prepared.agent_input["messages"][0].content
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+
+    assert messages[0].metadata_json is not None
+    assert messages[0].metadata_json["selection"] == expected_selection
+    assert messages[1].metadata_json == {"selection": expected_selection}
+
+    records = [
+        record
+        for record in caplog.records
+        if record.message == "selection_debug_metrics"
+    ]
+    assert len(records) == 1
+    logged = records[0].selection_debug_metrics
+    assert logged["thread_id"] == str(thread_id)
+    assert logged["human_message_id"] == str(message_id)
+    assert logged["document_id"] == str(document_id)
+    assert logged["metrics"] == {
+        "resolution_method": "selection_alignment",
+        "final_resolution_method": "selection_alignment_statement_expanded",
+        "text_match_score": 0.95,
+        "raw_text_length": 13,
+        "selected_page_indices": [0],
+        "partial_line_expanded": True,
+    }
+
+
+async def test_prepare_new_run_does_not_load_full_message_list(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Explain without full load",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    assert prepared.human_message_id is not None
+    assert len(prepared.agent_input["messages"]) == 2
+    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
+    assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
+
+
+async def test_replace_context_messages_for_human_batches_context_creation(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id = uuid4()
+    old_turn_id = uuid4()
+    new_turn_id = uuid4()
+    selection = {
+        "document_id": str(uuid4()),
+        "text": "new selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+    page = {
+        "document_id": selection["document_id"],
+        "page_index": 1,
+        "page_number": 2,
+    }
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="human",
+            message_id=human_id,
+            turn_id=old_turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=old_turn_id,
+            generated_context_drafts=(
+                GeneratedContextMessageDraft(
+                    event="active_selection",
+                    content="old context",
+                    metadata_json={"selection": {"text": "old selected text"}},
+                ),
+            ),
+        )
+        await session.commit()
+
+    async def fail_create_message(*args: object, **kwargs: object) -> ChatMessage:
+        del args, kwargs
+        raise AssertionError("context replacement should not call create_message")
+
+    drafts = build_turn_generated_context(
+        selection=selection,
+        current_pdf=CurrentPdfContext(
+            name="paper.pdf",
+            document_id=selection["document_id"],
+            page=page,
+        ),
+        include_reading_position=True,
+    )
+    monkeypatch.setattr(ChatRepository, "create_message", fail_create_message)
+
+    async with session_factory() as session:
+        await ChatRepository(session).replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=new_turn_id,
+            generated_context_drafts=drafts,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        messages = await ChatRepository(
+            session
+        ).list_generated_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+        )
+    assert [message.content for message in messages] == [
+        drafts[0].content,
+        drafts[1].content,
+    ]
+    assert [message.metadata_json for message in messages] == [
+        drafts[0].metadata_json,
+        drafts[1].metadata_json,
+    ]
+    assert {message.turn_id for message in messages} == {new_turn_id}
+    assert all(message.is_generated_context for message in messages)
+    assert [message.context_event for message in messages] == [
+        "reading_position",
+        "active_selection",
+    ]
+    assert {message.context_human_message_id for message in messages} == {human_id}
+
+
+async def test_generated_context_rows_cascade_when_human_message_is_deleted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id = uuid4()
+    turn_id = uuid4()
+    drafts = build_turn_generated_context(
+        selection={
+            "document_id": str(uuid4()),
+            "text": "selected text",
+            "pages": [{"page_index": 0, "rects": []}],
+        },
+        current_pdf=CurrentPdfContext(),
+    )
+
+    async with session_factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        repository = ChatRepository(session)
+        human = await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="human",
+            message_id=human_id,
+            turn_id=turn_id,
+        )
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            generated_context_drafts=drafts,
+        )
+        await session.delete(human)
+        await session.commit()
+
+    async with session_factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert messages == []

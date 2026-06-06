@@ -1,0 +1,634 @@
+from __future__ import annotations
+
+import json
+import warnings
+from uuid import UUID, uuid4
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    ToolMessage,
+)
+from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
+from langchain.tools import tool
+
+from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.pdf_chat import create_pdf_chat_agent
+from app.chat.context.selection_types import SelectionInput
+from app.rag.models import DocumentChunk
+
+
+from tests.app.chat_agent_helpers import (
+    ScriptedToolChatModel,
+    _pdf_chat_context,
+    _seed_ready_document,
+)
+
+
+async def test_agent_uses_retrieval_tool_for_one_turn(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"])
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "retrieve_project_context",
+                        "args": {"query": "theorem statement", "limit": 3},
+                        "id": "call-retrieve",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="The theorem statement is stored in the retrieved chunk."
+            ),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+    config = {
+        "configurable": {
+            "thread_id": "thread-1",
+        }
+    }
+    context = _pdf_chat_context(project_id=project["id"])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = await agent.ainvoke(
+            {"messages": [HumanMessage(content="Find the theorem statement")]},
+            config=config,
+            context=context,
+        )
+
+    assert isinstance(result["messages"][-1], AIMessage)
+    assert "retrieved chunk" in result["messages"][-1].content.lower()
+    assert any(isinstance(message, ToolMessage) for message in result["messages"])
+    assert not [
+        warning
+        for warning in caught
+        if "PydanticSerializationUnexpectedValue" in str(warning.message)
+    ]
+
+
+async def test_agent_allows_tool_from_custom_middleware() -> None:
+    @tool
+    def custom_lookup(query: str) -> str:
+        """Look up custom middleware data."""
+        return f"custom lookup result for {query}"
+
+    class CustomToolMiddleware(AgentMiddleware):
+        tools = [custom_lookup]
+
+    class ObservingToolChatModel(ScriptedToolChatModel):
+        def _generate(
+            self,
+            messages,
+            stop=None,
+            run_manager=None,
+            **kwargs,
+        ):
+            if self.i == 1:
+                assert any(
+                    isinstance(message, ToolMessage)
+                    and "custom lookup result for theorem" in str(message.content)
+                    for message in messages
+                )
+            return super()._generate(
+                messages,
+                stop=stop,
+                run_manager=run_manager,
+                **kwargs,
+            )
+
+    fake_model = ObservingToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "custom_lookup",
+                        "args": {"query": "theorem"},
+                        "id": "call-custom",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Observed custom lookup result."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CustomToolMiddleware()],
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use the custom lookup")]},
+        config={"configurable": {"thread_id": "custom-tool-thread"}},
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert result["messages"][-1].content == "Observed custom lookup result."
+    assert any(
+        "custom lookup result for theorem" in str(message.content)
+        for message in tool_messages
+    )
+    assert not any(message.name == "invalid_tool" for message in tool_messages)
+
+
+async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
+    @tool
+    def custom_lookup(query: str) -> str:
+        """Look up custom middleware data."""
+        return f"custom lookup result for {query}"
+
+    class CustomToolMiddleware(AgentMiddleware):
+        tools = [custom_lookup]
+
+    bound_tool_names: set[str] = set()
+
+    class RecordingToolChatModel(ScriptedToolChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs) -> Runnable:
+            del tool_choice, kwargs
+            for tool_like in tools:
+                assert isinstance(tool_like, BaseTool)
+                bound_tool_names.add(tool_like.name)
+            return self
+
+    agent = create_pdf_chat_agent(
+        model=RecordingToolChatModel(responses=[AIMessage(content="Done.")]),
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CustomToolMiddleware()],
+    )
+
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Answer without tools")]},
+        config={"configurable": {"thread_id": "hidden-invalid-tool-thread"}},
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    assert "invalid_tool" not in bound_tool_names
+    assert {
+        "list_project_documents",
+        "retrieve_project_context",
+        "statement_search",
+        "read_file",
+        "custom_lookup",
+    } <= bound_tool_names
+
+
+async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Current RAG"})
+    ).json()
+    current_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    other_document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=UUID(current_document["id"]),
+                    chunk_id="current-chunk",
+                    text="Current PDF retrieval context.",
+                    search_text="current pdf retrieval context",
+                    embedding=[0.5, 0.0],
+                ),
+                DocumentChunk(
+                    document_id=UUID(other_document["id"]),
+                    chunk_id="other-chunk",
+                    text="Other PDF retrieval context.",
+                    search_text="other pdf retrieval context",
+                    embedding=[2.0, 0.0],
+                ),
+            ]
+        )
+        await session.commit()
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "retrieve_project_context",
+                        "args": {
+                            "query": "retrieval context",
+                            "scope": "current_pdf",
+                            "limit": 2,
+                        },
+                        "id": "call-retrieve-current",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The current PDF context was retrieved."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Search the open PDF")]},
+        config={"configurable": {"thread_id": "thread-current-retrieval"}},
+        context=_pdf_chat_context(
+            project_id=project["id"],
+            current_pdf_document_id=current_document["id"],
+        ),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert tool_messages
+    assert "Current PDF retrieval context." in tool_messages[-1].content
+    assert "Other PDF retrieval context." not in tool_messages[-1].content
+
+
+async def test_agent_can_read_file_before_answering(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(
+        session_factory, document["id"], markdown="Alpha\nBeta\nGamma"
+    )
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_file",
+                        "args": {
+                            "document_id": document["id"],
+                            "offset": 2,
+                            "limit": 1,
+                        },
+                        "id": "call-read-markdown",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The requested markdown line says Beta."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Read line 2")]},
+        config={"configurable": {"thread_id": "thread-read-markdown"}},
+        context=_pdf_chat_context(project_id=project["id"]),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert tool_messages
+    assert "00002 | Beta" in tool_messages[-1].content
+    assert "beta" in result["messages"][-1].content.lower()
+
+
+async def test_agent_read_file_defaults_to_current_pdf_document(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Current"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta")
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_file",
+                        "args": {"offset": 2, "limit": 1},
+                        "id": "call-read-current",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="The current PDF line says Beta."),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Read line 2 of the open PDF")]},
+        config={"configurable": {"thread_id": "thread-read-current"}},
+        context=_pdf_chat_context(
+            project_id=project["id"],
+            current_pdf_document_id=document["id"],
+        ),
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert tool_messages
+    assert "00002 | Beta" in tool_messages[-1].content
+
+
+async def test_agent_can_make_multiple_tool_calls_before_answering(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"])
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "retrieve_project_context",
+                        "args": {"query": "theorem statement", "limit": 3},
+                        "id": "call-retrieve",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_file",
+                        "args": {
+                            "document_id": document["id"],
+                            "offset": 1,
+                            "limit": 2,
+                        },
+                        "id": "call-read-file",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="The theorem statement is confirmed by retrieval and OCR lines."
+            ),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+    context = _pdf_chat_context(project_id=project["id"])
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Find and confirm the theorem statement")]},
+        config={"configurable": {"thread_id": "thread-multi-tool"}},
+        context=context,
+    )
+
+    tool_messages = [
+        message for message in result["messages"] if isinstance(message, ToolMessage)
+    ]
+    assert len(tool_messages) == 2
+    assert [(message.name, message.tool_call_id) for message in tool_messages] == [
+        ("retrieve_project_context", "call-retrieve"),
+        ("read_file", "call-read-file"),
+    ]
+
+    retrieval_results = json.loads(tool_messages[0].content)
+    assert retrieval_results == [
+        {
+            "document_id": document["id"],
+            "document_title": "paper",
+            "chunk_id": "chunk-1",
+            "citation_id": f"{document['id']}:chunk:chunk-1",
+            "score": 0.03278688524590164,
+            "text": "This theorem statement is stored for retrieval.",
+            "markdown_location": {
+                "start_line": 1,
+                "end_line": 2,
+                "start_offset": 0,
+                "end_offset": 41,
+            },
+            "statements": [],
+        }
+    ]
+    assert json.loads(tool_messages[1].content) == {
+        "document_id": document["id"],
+        "title": "paper",
+        "content_type": "ocr_markdown",
+        "line_numbering": "1-indexed",
+        "offset": 1,
+        "limit": 2,
+        "total_lines": 2,
+        "start_line": 1,
+        "end_line": 2,
+        "has_more": False,
+        "next_offset": None,
+        "truncated_by": None,
+        "text": (
+            "00001 | Selected text appears in markdown.\n"
+            "00002 | This theorem statement is stored for retrieval."
+        ),
+    }
+    assert isinstance(result["messages"][-1], AIMessage)
+    assert (
+        result["messages"][-1].content
+        == "The theorem statement is confirmed by retrieval and OCR lines."
+    )
+
+
+async def test_agent_uses_selection_prompt_context_and_persists_messages(
+    client, session_factory, pdf_bytes: bytes
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
+    ).json()
+    document = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        )
+    ).json()
+    await _seed_ready_document(session_factory, document["id"])
+
+    fake_model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "retrieve_project_context",
+                        "args": {"query": "theorem statement", "limit": 3},
+                        "id": "call-retrieve",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="The theorem statement is stored in the retrieved chunk."
+            ),
+            AIMessage(
+                content="The selected snippet resolves to the OCR block containing Selected text."
+            ),
+        ]
+    )
+    agent = create_pdf_chat_agent(
+        model=fake_model,
+        checkpointer=create_memory_checkpointer(),
+        session_factory_provider=lambda: session_factory,
+    )
+    config = {
+        "configurable": {
+            "thread_id": "thread-1",
+        }
+    }
+    context = _pdf_chat_context(project_id=project["id"])
+
+    first = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Find the theorem statement")]},
+        config=config,
+        context=context,
+    )
+    assert "theorem statement" in first["messages"][-1].content.lower()
+
+    selection: SelectionInput = {
+        "document_id": document["id"],
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 0, "y0": 0, "x1": 50, "y1": 10}],
+            }
+        ],
+        "text": "Selected text",
+    }
+    second = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use the selected snippet")]},
+        config=config,
+        context=_pdf_chat_context(
+            project_id=project["id"],
+            selection=selection,
+        ),
+    )
+
+    assert "selected text" in second["messages"][-1].content.lower()
+    all_messages = second["messages"]
+    assert any(isinstance(message, ToolMessage) for message in all_messages)
+    assert len(all_messages) >= 6
+
+
+async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
+    monkeypatch,
+) -> None:
+    first_model = ScriptedToolChatModel(
+        responses=[AIMessage(content="Answered by first model.")]
+    )
+    second_model = ScriptedToolChatModel(
+        responses=[AIMessage(content="Answered by second model.")]
+    )
+
+    def create_model_from_context(*, context, **kwargs):
+        del kwargs
+        return first_model if context["agentModel"] == "first" else second_model
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+    )
+    agent = create_pdf_chat_agent(checkpointer=create_memory_checkpointer())
+    config = {"configurable": {"thread_id": "thread-model-switch"}}
+
+    first = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use model one")]},
+        config=config,
+        context=_pdf_chat_context(
+            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            agent_model="first",
+        ),
+    )
+    second = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use model two")]},
+        config=config,
+        context=_pdf_chat_context(
+            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            agent_model="second",
+        ),
+    )
+
+    assert "first model" in first["messages"][-1].content
+    assert "second model" in second["messages"][-1].content
+    assert any(
+        isinstance(message, AIMessage) and "first model" in message.content
+        for message in second["messages"]
+    )
