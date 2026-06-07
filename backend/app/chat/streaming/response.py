@@ -63,7 +63,7 @@ async def stream_chat_response(
         assistant_message_id=state.assistant_message_id,
     )
     started_at = perf_counter()
-    status = "completed"
+    status: str | None = None
     error_type: str | None = None
     error_message: str | None = None
     try:
@@ -81,7 +81,13 @@ async def stream_chat_response(
                     status = "failed"
                     error_type = error_type or "ChatStreamError"
                 yield encode_ui_sse_chunk(chunk)
+            status = status or "completed"
             yield encode_ui_done()
+    except (asyncio.CancelledError, GeneratorExit) as exc:
+        status = "cancelled"
+        error_type = type(exc).__name__
+        error_message = str(exc) or None
+        raise
     except Exception as exc:
         status = "failed"
         error_type = type(exc).__name__
@@ -93,7 +99,7 @@ async def stream_chat_response(
         await record_chat_stream_timing(
             service=getattr(request.app.state, "observability_service", None),
             correlation=correlation,
-            status=status,
+            status=status or "failed",
             duration_ms=duration_ms(started_at),
             error_type=error_type,
             error_message=error_message,

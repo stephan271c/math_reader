@@ -190,6 +190,8 @@ async def test_streaming_chat_records_one_llm_usage_event_at_completion(
     assert str(stream_event.thread_id) == thread["id"]
     assert str(stream_event.chat_message_id) == start_chunk["messageId"]
     assert stream_event.status == "completed"
+    assert stream_event.level == "info"
+    assert stream_event.payload_json == {"status": "completed"}
     assert stream_event.duration_ms is not None
 
 
@@ -234,8 +236,10 @@ async def test_streaming_chat_records_failed_model_call_and_stream_timing(
     assert stream_event.request_id == "req_chat_failure"
     assert str(stream_event.thread_id) == thread["id"]
     assert stream_event.status == "failed"
+    assert stream_event.level == "error"
     assert stream_event.error_type == "ChatStreamError"
     assert stream_event.error_message == "model unavailable"
+    assert stream_event.payload_json == {"status": "failed"}
 
 
 async def test_chat_llm_observability_db_failure_does_not_raise(

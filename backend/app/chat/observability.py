@@ -114,11 +114,12 @@ async def record_chat_stream_timing(
 ) -> None:
     if service is None:
         return
+    level = "error" if status == "failed" else "info"
     try:
         await service.record_event(
             event_type=CHAT_STREAM_EVENT_TYPE,
             message=f"PDF chat stream {status}.",
-            level="error" if status == "failed" else "info",
+            level=level,
             logger_name=__name__,
             correlation=correlation,
             status=status,
