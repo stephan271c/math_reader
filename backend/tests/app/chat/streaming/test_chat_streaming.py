@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,10 +18,13 @@ from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming import response as streaming_response
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.turn_locks import ThreadTurnLockManager
+from app.chat.streaming.protocol import FinishChunk
 from app.documents.models import DocumentChatAnchor
 
 from tests.app.chat_streaming_helpers import (
@@ -318,6 +322,64 @@ async def test_preparation_failure_releases_thread_turn_lock(client, app) -> Non
     assert invalid.json()["error"]["code"] == "chat_invalid_rerun_target"
     assert followup.status_code == 200
     assert "Answer 2: After preparation failure" in followup.text
+
+
+async def test_stream_finalization_releases_thread_turn_lock_when_timing_cancelled(
+    monkeypatch,
+) -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(observability_service=object())),
+        state=SimpleNamespace(request_id="req_cancelled_cleanup"),
+    )
+    prepared = PreparedChatRun(
+        thread_id=thread_id,
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": []},
+        title_text="Cancelled cleanup",
+        context={
+            "project_id": str(uuid4()),
+            "selection": None,
+            "agentModel": None,
+            "agentApiKey": None,
+            "agentBaseUrl": None,
+        },
+    )
+
+    async def fake_stream_agent_chunks(**kwargs):
+        del kwargs
+        yield FinishChunk(finish_reason="stop")
+
+    async def cancelled_record_chat_stream_timing(**kwargs):
+        del kwargs
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(
+        streaming_response,
+        "_stream_agent_chunks",
+        fake_stream_agent_chunks,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        cancelled_record_chat_stream_timing,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        [
+            chunk
+            async for chunk in streaming_response.stream_chat_response(
+                request=request,
+                prepared=prepared,
+                turn_lock=turn_lock,
+            )
+        ]
+
+    reacquired_lock = await manager.acquire(thread_id)
+    await reacquired_lock.release()
 
 
 async def test_chat_threads_are_listed_by_project(client) -> None:

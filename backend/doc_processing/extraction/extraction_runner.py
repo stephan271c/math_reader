@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Protocol
 
 from doc_processing.llm_io.client_config import get_client
@@ -17,6 +18,11 @@ from doc_processing.llm_io.litellm_client import send_llm_request
 from .chunks import MarkdownChunk
 from .contracts import ExtractionConfig
 from .normalization import normalize_extraction_completion
+from .observability import (
+    StatementPipelineObserver,
+    duration_ms,
+    notify_statement_observer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,11 +122,46 @@ async def _extract_markdown_chunk(
     model: str,
     idx: int,
     total: int,
+    provider: str,
     extraction_cache: StatementExtractionCache | None = None,
     run_key: str | None = None,
+    observer: StatementPipelineObserver | None = None,
 ) -> dict[str, Any]:
     logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
-    completion = await send_llm_request(client, chunk.source_text, system_prompt, model)
+    request_start = perf_counter()
+    request_payload = {
+        "chunk_id": chunk.chunk_id,
+        "chunk_index": idx,
+        "chunk_total": total,
+        "chunk_char_count": len(chunk.source_text),
+        "source_offsets": {"start": chunk.start, "end": chunk.end},
+        "model": model,
+        "provider": provider,
+    }
+    await notify_statement_observer(
+        observer,
+        stage="llm_chunk_request",
+        status="started",
+        message="Statement extraction LLM chunk request started.",
+        payload_json=request_payload,
+    )
+    try:
+        completion = await send_llm_request(
+            client, chunk.source_text, system_prompt, model
+        )
+    except Exception as exc:
+        await notify_statement_observer(
+            observer,
+            stage="llm_chunk_request",
+            status="failed",
+            message="Statement extraction LLM chunk request failed.",
+            level="error",
+            duration_ms=duration_ms(request_start),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            payload_json=request_payload,
+        )
+        raise
     payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
     payload["source_file"] = f"{chunk.chunk_id}.md"
     if extraction_cache is not None and run_key is not None:
@@ -129,6 +170,19 @@ async def _extract_markdown_chunk(
             chunk=chunk,
             payload=payload,
         )
+    await notify_statement_observer(
+        observer,
+        stage="llm_chunk_request",
+        status="completed",
+        message="Statement extraction LLM chunk request completed.",
+        duration_ms=duration_ms(request_start),
+        payload_json={
+            **request_payload,
+            "statement_count": len(payload.get("response", [])),
+            "raw_response_chars": payload.get("raw_response_chars"),
+            "finish_reason": payload.get("finish_reason"),
+        },
+    )
     return payload
 
 
@@ -141,6 +195,7 @@ async def _run_llm_extraction(
     extraction_cache: StatementExtractionCache | None = None,
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
+    observer: StatementPipelineObserver | None = None,
 ) -> list[ExtractionPart]:
     prompt_path = Path(config.prompt_file)
     system_prompt = load_prompt_file(prompt_path)
@@ -160,6 +215,19 @@ async def _run_llm_extraction(
                 chunks=chunks,
             )
     cached_count = len(cached_payloads)
+    await notify_statement_observer(
+        observer,
+        stage="cache_summary",
+        status="completed",
+        message="Statement extraction cache hit summary recorded.",
+        payload_json={
+            "chunk_count": len(chunks),
+            "cached_chunk_count": cached_count,
+            "uncached_chunk_count": max(0, len(chunks) - cached_count),
+            "force_refresh": force_refresh,
+            "cached_chunk_ids": sorted(cached_payloads),
+        },
+    )
 
     client = get_client(
         api_key=config.api_key,
@@ -202,8 +270,10 @@ async def _run_llm_extraction(
                 model=config.model,
                 idx=idx,
                 total=total,
+                provider=config.custom_llm_provider,
                 extraction_cache=extraction_cache,
                 run_key=run_key,
+                observer=observer,
             ),
             concurrency=config.concurrency,
             delay_between_starts=config.delay_seconds,
@@ -252,12 +322,20 @@ async def _run_extraction_async(
     extraction_cache: StatementExtractionCache | None = None,
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
+    observer: StatementPipelineObserver | None = None,
 ) -> tuple[dict[str, Any], list[ExtractionPart]]:
     if extraction_payloads is not None:
         if len(extraction_payloads) != len(chunks):
             raise ValueError(
                 "Fixture extraction payload count must match markdown chunk count."
             )
+        if progress_callback is not None:
+            try:
+                maybe_awaitable = progress_callback(len(chunks), len(chunks))
+                if inspect.isawaitable(maybe_awaitable):
+                    await maybe_awaitable
+            except Exception:  # noqa: BLE001
+                logger.exception("Statement extraction progress callback failed.")
         return (
             {
                 "provider": "fixture",
@@ -285,6 +363,7 @@ async def _run_extraction_async(
         extraction_cache=extraction_cache,
         force_refresh=force_refresh,
         progress_callback=progress_callback,
+        observer=observer,
     )
     return (
         {

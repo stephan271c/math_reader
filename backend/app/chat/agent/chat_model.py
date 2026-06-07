@@ -128,6 +128,7 @@ def create_chat_model(
         request_timeout=settings.llm_timeout_seconds,
         max_retries=3,
         streaming=True,
+        stream_options={"include_usage": True},
         custom_llm_provider=custom_llm_provider,
         model_kwargs=_model_kwargs(
             reasoning_effort=reasoning_effort,

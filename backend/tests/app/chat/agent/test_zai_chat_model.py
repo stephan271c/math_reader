@@ -95,6 +95,7 @@ def test_zai_request_payload_uses_raw_litellm_fields() -> None:
         "timeout": 1200.0,
         "max_retries": 5,
         "stream": True,
+        "stream_options": {"include_usage": True},
         "tools": [
             {
                 "type": "function",
@@ -128,7 +129,16 @@ def test_zai_generate_calls_raw_litellm_completion(
                         reasoning_content="private",
                     )
                 )
-            ]
+            ],
+            usage={
+                "prompt_tokens": 9,
+                "completion_tokens": 4,
+                "total_tokens": 13,
+                "prompt_tokens_details": {"cached_tokens": 3},
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+            model="glm-5.1",
+            _hidden_params={"response_cost": "0.0025"},
         )
 
     monkeypatch.setattr(zai_chat_model_module, "completion", fake_completion)
@@ -158,6 +168,24 @@ def test_zai_generate_calls_raw_litellm_completion(
         {"type": "reasoning", "reasoning": "private"},
         {"type": "text", "text": "visible"},
     ]
+    assert result.generations[0].message.usage_metadata == {
+        "input_tokens": 9,
+        "output_tokens": 4,
+        "total_tokens": 13,
+        "input_token_details": {"cache_read": 3},
+        "output_token_details": {"reasoning": 2},
+    }
+    assert result.generations[0].message.response_metadata == {
+        "model": "glm-5.1",
+        "token_usage": {
+            "prompt_tokens": 9,
+            "completion_tokens": 4,
+            "total_tokens": 13,
+            "prompt_tokens_details": {"cached_tokens": 3},
+            "completion_tokens_details": {"reasoning_tokens": 2},
+        },
+        "hidden_params": {"response_cost": "0.0025"},
+    }
 
 
 async def test_zai_astream_calls_raw_litellm_acompletion(
@@ -175,6 +203,14 @@ async def test_zai_astream_calls_raw_litellm_acompletion(
                     }
                 }
             ]
+        }
+        yield {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": 5,
+                "total_tokens": 12,
+            },
         }
 
     async def fake_acompletion(**payload: Any):
@@ -204,12 +240,25 @@ async def test_zai_astream_calls_raw_litellm_acompletion(
         "timeout": 1200.0,
         "max_retries": 5,
         "stream": True,
+        "stream_options": {"include_usage": True},
         "extra_body": {"thinking": {"type": "enabled", "clear_thinking": False}},
     }
     assert chunks[0].message.content_blocks == [
         {"type": "reasoning", "reasoning": "private"}
     ]
     assert chunks[1].text == "visible"
+    assert chunks[2].message.usage_metadata == {
+        "input_tokens": 7,
+        "output_tokens": 5,
+        "total_tokens": 12,
+    }
+    assert chunks[2].message.response_metadata == {
+        "token_usage": {
+            "prompt_tokens": 7,
+            "completion_tokens": 5,
+            "total_tokens": 12,
+        }
+    }
 
 
 def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:

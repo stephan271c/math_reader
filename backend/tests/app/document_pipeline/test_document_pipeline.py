@@ -16,6 +16,7 @@ from app.documents.models import (
     DocumentStatementExtractionPart,
 )
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
+from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.statement_index.models import DocumentStatement
@@ -156,6 +157,79 @@ async def test_document_pipeline_service_stores_statement_outputs(
             document_id=document_id
         )
         assert stored_payload["statements"][0]["statement"] == "Statement text."
+
+
+async def test_statement_extraction_service_records_internal_observability_events(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    statement_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=f"# Doc\n\n{statement_text}",
+        blocks=canonical_ocr_payload(statement_text, index=1),
+    )
+
+    payload = {
+        "response": [
+            {
+                "type": "Theorem",
+                "author_label": "1",
+                "system_number": "1",
+                "inferred": False,
+                "statement": statement_text,
+                "proof": None,
+                "references": [],
+                "equations": [],
+            }
+        ]
+    }
+    await StatementExtractionService(session_factory).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(extraction_chunk_limit=1000),
+        extraction_payloads=[payload],
+    )
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.pipeline_phase == "statement_extraction",
+                )
+            )
+        ).all()
+
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
+    assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
+    assert "document_pipeline.statement_extraction.progress.updated" in by_type
+    assert (
+        "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
+    )
+
+    source_event = by_type["document_pipeline.statement_extraction.source_ocr.loaded"]
+    assert source_event.payload_json["markdown_char_count"] == len(
+        f"# Doc\n\n{statement_text}"
+    )
+    assert source_event.payload_json["block_count"] == 1
+
+    chunks_event = by_type[
+        "document_pipeline.statement_extraction.chunks_planned.completed"
+    ]
+    assert chunks_event.payload_json["chunk_count"] == 1
+    assert chunks_event.payload_json["chunk_ids"] == ["chunk_001"]
+    assert "statement" not in chunks_event.payload_json
+
+    progress_event = by_type["document_pipeline.statement_extraction.progress.updated"]
+    assert progress_event.payload_json["completed"] == 1
+    assert progress_event.payload_json["total"] == 1
+
+    stored_event = by_type[
+        "document_pipeline.statement_extraction.resolved_statements.stored"
+    ]
+    assert stored_event.payload_json["statement_count"] == 1
 
 
 async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from time import perf_counter
 from typing import Any, Protocol
 
 from langchain.agents import create_agent
@@ -17,6 +18,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.chat.agent.chat_model import EchoChatModel, create_chat_model
 from app.chat.agent.tool_call_safety import (
@@ -26,6 +28,11 @@ from app.chat.agent.tool_call_safety import (
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
+from app.chat.observability import (
+    ChatObservabilityRecorder,
+    duration_ms,
+    new_llm_call_id,
+)
 
 
 class PdfChatAgent(Protocol):
@@ -92,6 +99,36 @@ def create_pdf_chat_agent(
         model = explicit_model or create_chat_model(context=request.runtime.context)
         return await handler(request.override(model=model))
 
+    @wrap_model_call
+    async def record_pdf_chat_model_call(
+        request: ModelRequest[PdfChatContext],
+        handler: Callable[[ModelRequest[PdfChatContext]], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        model = request.model
+        llm_call_id = new_llm_call_id()
+        started_at = perf_counter()
+        recorder = ChatObservabilityRecorder(
+            session_factory_provider(),
+            get_settings(),
+        )
+        try:
+            response = await handler(request)
+        except Exception as exc:
+            await recorder.record_model_failure(
+                model=model,
+                llm_call_id=llm_call_id,
+                duration_ms=duration_ms(started_at),
+                exc=exc,
+            )
+            raise
+        await recorder.record_model_success(
+            model=model,
+            response=response,
+            llm_call_id=llm_call_id,
+            duration_ms=duration_ms(started_at),
+        )
+        return response
+
     agent = create_agent(
         model=explicit_model or EchoChatModel(),
         tools=tools,
@@ -99,6 +136,7 @@ def create_pdf_chat_agent(
             select_pdf_chat_model,
             *safety_middleware,
             *extra_middleware,
+            record_pdf_chat_model_call,
         ],
         context_schema=PdfChatContext,
         checkpointer=checkpointer,

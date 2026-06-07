@@ -14,6 +14,7 @@ from .extraction_runner import (
     StatementExtractionCache,
     _run_extraction_async,
 )
+from .observability import StatementPipelineObserver, notify_statement_observer
 from .region_enrichment import run_enrichment
 
 logger = logging.getLogger(__name__)
@@ -30,8 +31,10 @@ async def run_statement_pipeline_async(
     extraction_cache: StatementExtractionCache | None = None,
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
+    observer: StatementPipelineObserver | None = None,
 ) -> dict[str, Any]:
     chunks = build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
+    chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
     chunking = {
         "limit": config.extraction_chunk_limit,
         "chunk_count": len(chunks),
@@ -45,6 +48,20 @@ async def run_statement_pipeline_async(
             for chunk in chunks
         ],
     }
+    await notify_statement_observer(
+        observer,
+        stage="chunks_planned",
+        status="completed",
+        message="Statement extraction chunks planned.",
+        payload_json={
+            "chunk_count": len(chunks),
+            "chunk_limit": config.extraction_chunk_limit,
+            "total_chunk_chars": sum(chunk_char_counts),
+            "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
+            "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
+            "chunk_ids": [chunk.chunk_id for chunk in chunks],
+        },
+    )
     if progress_callback is not None:
         try:
             maybe_awaitable = progress_callback(0, len(chunks))
@@ -62,6 +79,7 @@ async def run_statement_pipeline_async(
         extraction_cache=extraction_cache,
         force_refresh=force_refresh,
         progress_callback=progress_callback,
+        observer=observer,
     )
     resolved_statements, enrichment = run_enrichment(
         document_id=document_id,
@@ -90,6 +108,7 @@ def run_statement_pipeline(
     extraction_cache: StatementExtractionCache | None = None,
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
+    observer: StatementPipelineObserver | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -102,5 +121,6 @@ def run_statement_pipeline(
             extraction_cache=extraction_cache,
             force_refresh=force_refresh,
             progress_callback=progress_callback,
+            observer=observer,
         )
     )

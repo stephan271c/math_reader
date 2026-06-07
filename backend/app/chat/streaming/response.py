@@ -3,11 +3,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from time import perf_counter
+from typing import Any
+from uuid import UUID
 
 from fastapi import Request
 
 from app.chat.agent.runtime import get_pdf_chat_agent
 from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.observability import duration_ms, record_chat_stream_timing
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.persistence import (
@@ -25,6 +29,7 @@ from app.chat.streaming.protocol import (
     encode_ui_sse_chunk,
 )
 from app.chat.runs.turn_locks import ThreadTurnLock
+from app.observability.context import bind_correlation_context
 
 __all__ = [
     "stream_chat_response",
@@ -51,26 +56,58 @@ async def stream_chat_response(
     turn_lock: ThreadTurnLock | None = None,
 ) -> AsyncIterator[str]:
     """Route-facing chat stream boundary for SSE generation."""
+    state = AssistantStreamState()
+    correlation = _stream_correlation(
+        request=request,
+        prepared=prepared,
+        assistant_message_id=state.assistant_message_id,
+    )
+    started_at = perf_counter()
+    status = "completed"
+    error_type: str | None = None
+    error_message: str | None = None
     try:
-        async for chunk in _stream_agent_chunks(
-            request=request,
-            prepared=prepared,
-        ):
-            yield encode_ui_sse_chunk(chunk)
-        yield encode_ui_done()
+        with bind_correlation_context(correlation):
+            async for chunk in _stream_agent_chunks(
+                request=request,
+                prepared=prepared,
+                state=state,
+            ):
+                if isinstance(chunk, ErrorChunk):
+                    status = "failed"
+                    error_type = "ChatStreamError"
+                    error_message = chunk.error_text
+                if isinstance(chunk, FinishChunk) and chunk.finish_reason == "error":
+                    status = "failed"
+                    error_type = error_type or "ChatStreamError"
+                yield encode_ui_sse_chunk(chunk)
+            yield encode_ui_done()
+    except Exception as exc:
+        status = "failed"
+        error_type = type(exc).__name__
+        error_message = str(exc)
+        raise
     finally:
         if turn_lock is not None:
             await asyncio.shield(turn_lock.release())
+        await record_chat_stream_timing(
+            service=getattr(request.app.state, "observability_service", None),
+            correlation=correlation,
+            status=status,
+            duration_ms=duration_ms(started_at),
+            error_type=error_type,
+            error_message=error_message,
+        )
 
 
 async def _stream_agent_chunks(
     *,
     request: Request,
     prepared: PreparedChatRun,
+    state: AssistantStreamState,
 ) -> AsyncIterator[StreamChunk]:
     agent = await get_pdf_chat_agent(request)
     thread_id = prepared.thread_id
-    state = AssistantStreamState()
     mapper = StreamEventMapper(state)
     citation_context = citation_context_from_chat_context(prepared.context)
     message_metadata = stream_message_metadata(
@@ -121,3 +158,27 @@ async def _stream_agent_chunks(
             yield event_chunk
         yield ErrorChunk(error_text=str(exc))
         yield FinishChunk(finish_reason="error")
+
+
+def _stream_correlation(
+    *,
+    request: Request,
+    prepared: PreparedChatRun,
+    assistant_message_id: UUID,
+) -> dict[str, Any]:
+    return {
+        "request_id": getattr(request.state, "request_id", None),
+        "project_id": _uuid_or_none(prepared.context.get("project_id")),
+        "thread_id": prepared.thread_id,
+        "chat_message_id": assistant_message_id,
+        "chat_turn_id": prepared.turn_id,
+    }
+
+
+def _uuid_or_none(value: object | None) -> UUID | None:
+    if value is None:
+        return None
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None

@@ -16,6 +16,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from app.ingestion.ocr import DocumentOcrService
 import app.ingestion.tasks as ingestion_tasks
+from app.observability.models import ObservabilityEvent
 import app.rag.tasks as rag_tasks
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
@@ -485,6 +486,18 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.chunks_pending
+        events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.pipeline_phase == "statement_extraction",
+                )
+            )
+        ).all()
+
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.statement_extraction.rag_enqueue.attempted" in by_type
+    assert "document_pipeline.statement_extraction.rag_enqueue.succeeded" in by_type
 
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(

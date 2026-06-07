@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from app.document_pipeline.state import (
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+from app.ingestion.statement_observability import StatementExtractionStageRecorder
 from app.ingestion.statements import StatementExtractionService
 from app.observability.pipeline import (
     PipelineTaskOutcome,
@@ -33,6 +35,7 @@ from doc_processing.extraction.contracts import (
 
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 async def _mark_statement_failed(
@@ -185,12 +188,29 @@ async def process_document_statements(
         if not await _mark_statement_failed(resolved_session_factory, document_uuid):
             return PipelineTaskOutcome.SKIPPED
         raise
+    stage_recorder = StatementExtractionStageRecorder(
+        resolved_session_factory,
+        settings,
+        document_id=document_uuid,
+        logger=logger,
+        logger_name=__name__,
+    )
+    await stage_recorder.record(
+        stage="rag_enqueue",
+        status="attempted",
+        message="Statement extraction RAG enqueue attempted.",
+    )
     try:
         enqueue_document_rag(document_uuid)
     except Exception:
         if not await _mark_indexing_failed(resolved_session_factory, document_uuid):
             return PipelineTaskOutcome.SKIPPED
         raise
+    await stage_recorder.record(
+        stage="rag_enqueue",
+        status="succeeded",
+        message="Statement extraction RAG enqueue succeeded.",
+    )
     return PipelineTaskOutcome.COMPLETED
 
 

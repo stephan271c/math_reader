@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain.agents.middleware import ModelResponse
+from sqlalchemy import select
+
+from app.chat.observability import ChatObservabilityRecorder
+from app.core.config import Settings
+from app.observability.models import LlmUsageEvent, ObservabilityEvent
+
+from tests.app.chat_streaming_helpers import (
+    _create_chat_thread,
+    _install_test_pdf_chat_agent,
+    _ui_chunks,
+)
+
+
+RAW_PROVIDER_USAGE = {
+    "prompt_tokens": 10,
+    "completion_tokens": 4,
+    "total_tokens": 14,
+    "prompt_tokens_details": {"cached_tokens": 3},
+    "completion_tokens_details": {"reasoning_tokens": 2},
+}
+
+
+class _UsageStreamingChatModel(BaseChatModel):
+    @property
+    def _llm_type(self) -> str:
+        return "usage-streaming-test-model"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content="Observed usage.",
+                        usage_metadata={
+                            "input_tokens": 10,
+                            "output_tokens": 4,
+                            "total_tokens": 14,
+                            "input_token_details": {"cache_read": 3},
+                            "output_token_details": {"reasoning": 2},
+                        },
+                        response_metadata={
+                            "model_name": "usage-model",
+                            "token_usage": RAW_PROVIDER_USAGE,
+                        },
+                    )
+                )
+            ]
+        )
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del messages, stop, kwargs
+        text_chunk = ChatGenerationChunk(
+            message=AIMessageChunk(content="Observed usage.")
+        )
+        if run_manager is not None:
+            await run_manager.on_llm_new_token("Observed usage.", chunk=text_chunk)
+        yield text_chunk
+
+        usage_chunk = ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                usage_metadata={
+                    "input_tokens": 10,
+                    "output_tokens": 4,
+                    "total_tokens": 14,
+                    "input_token_details": {"cache_read": 3},
+                    "output_token_details": {"reasoning": 2},
+                },
+                response_metadata={
+                    "model_name": "usage-model",
+                    "token_usage": RAW_PROVIDER_USAGE,
+                },
+            )
+        )
+        if run_manager is not None:
+            await run_manager.on_llm_new_token("", chunk=usage_chunk)
+        yield usage_chunk
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        del tools, tool_choice, kwargs
+        return self
+
+
+class _FailingStreamingChatModel(BaseChatModel):
+    @property
+    def _llm_type(self) -> str:
+        return "failing-streaming-test-model"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        raise RuntimeError("model unavailable")
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del messages, stop, run_manager, kwargs
+        raise RuntimeError("model unavailable")
+        yield ChatGenerationChunk(message=AIMessageChunk(content=""))
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        del tools, tool_choice, kwargs
+        return self
+
+
+async def test_streaming_chat_records_one_llm_usage_event_at_completion(
+    client,
+    app,
+    session_factory,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_UsageStreamingChatModel())
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Chat observability"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Track usage"},
+        headers={"X-Request-ID": "req_chat_usage"},
+    )
+
+    assert response.status_code == 200
+    chunks = _ui_chunks(response.text)
+    start_chunk = chunks[0]
+    assert isinstance(start_chunk, dict)
+
+    async with session_factory() as session:
+        usage_events = (await session.scalars(select(LlmUsageEvent))).all()
+        stream_events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.event_type == "chat.stream"
+                )
+            )
+        ).all()
+
+    assert len(usage_events) == 1
+    usage_event = usage_events[0]
+    assert usage_event.request_id == "req_chat_usage"
+    assert str(usage_event.thread_id) == thread["id"]
+    assert str(usage_event.chat_message_id) == start_chunk["messageId"]
+    assert usage_event.chat_turn_id is not None
+    assert usage_event.llm_call_id is not None
+    assert usage_event.operation == "pdf_chat"
+    assert usage_event.provider == "usage-streaming-test-model"
+    assert usage_event.success is True
+    assert usage_event.input_tokens == 10
+    assert usage_event.cached_input_tokens == 3
+    assert usage_event.output_tokens == 4
+    assert usage_event.reasoning_tokens == 2
+    assert usage_event.total_tokens == 14
+    assert usage_event.raw_usage_json == RAW_PROVIDER_USAGE
+    assert usage_event.cost_source == "unavailable"
+
+    assert len(stream_events) == 1
+    stream_event = stream_events[0]
+    assert stream_event.request_id == "req_chat_usage"
+    assert str(stream_event.thread_id) == thread["id"]
+    assert str(stream_event.chat_message_id) == start_chunk["messageId"]
+    assert stream_event.status == "completed"
+    assert stream_event.duration_ms is not None
+
+
+async def test_streaming_chat_records_failed_model_call_and_stream_timing(
+    client,
+    app,
+    session_factory,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_FailingStreamingChatModel())
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Chat failure"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Fail"},
+        headers={"X-Request-ID": "req_chat_failure"},
+    )
+
+    assert response.status_code == 200
+    assert '"type":"error"' in response.text
+
+    async with session_factory() as session:
+        usage_event = (await session.scalars(select(LlmUsageEvent))).one()
+        stream_event = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.event_type == "chat.stream"
+                )
+            )
+        ).one()
+
+    assert usage_event.request_id == "req_chat_failure"
+    assert str(usage_event.thread_id) == thread["id"]
+    assert usage_event.success is False
+    assert usage_event.error_type == "RuntimeError"
+    assert usage_event.error_message == "model unavailable"
+    assert usage_event.input_tokens is None
+    assert usage_event.cost_source == "unavailable"
+
+    assert stream_event.request_id == "req_chat_failure"
+    assert str(stream_event.thread_id) == thread["id"]
+    assert stream_event.status == "failed"
+    assert stream_event.error_type == "ChatStreamError"
+    assert stream_event.error_message == "model unavailable"
+
+
+async def test_chat_llm_observability_db_failure_does_not_raise(
+    monkeypatch,
+    session_factory,
+) -> None:
+    class _BrokenObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_llm_usage(self, **kwargs) -> None:
+            raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(
+        "app.chat.observability.ObservabilityService",
+        _BrokenObservabilityService,
+    )
+    recorder = ChatObservabilityRecorder(session_factory, Settings(_env_file=None))
+
+    await recorder.record_model_success(
+        model=_UsageStreamingChatModel(),
+        response=ModelResponse(
+            result=[
+                AIMessage(
+                    content="Observed usage.",
+                    usage_metadata={
+                        "input_tokens": 1,
+                        "output_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                )
+            ]
+        ),
+        llm_call_id="llm_failure_tolerance",
+        duration_ms=1,
+    )
