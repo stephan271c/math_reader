@@ -7,6 +7,7 @@ from doc_processing.llm_io.payloads import (
     extract_json_from_text,
     normalize_llm_payload,
     parse_response_entries,
+    safe_provider_completion_summary,
 )
 
 
@@ -75,6 +76,92 @@ class PayloadNormalizationTests(unittest.TestCase):
             normalized["response"][0]["statement"], "If f is smooth, then f extends."
         )
         self.assertTrue(normalized["reasoning"])
+
+    def test_safe_provider_completion_summary_string_content(self) -> None:
+        completion = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "abc"},
+                }
+            ]
+        }
+
+        summary = safe_provider_completion_summary(completion)
+
+        self.assertEqual(
+            summary,
+            {"finish_reason": "stop", "raw_response_chars": 3},
+        )
+
+    def test_safe_provider_completion_summary_multipart_content(self) -> None:
+        completion = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": [{"text": "ab"}, {"text": "cd"}]},
+                }
+            ]
+        }
+
+        summary = safe_provider_completion_summary(completion)
+
+        self.assertEqual(summary["raw_response_chars"], len("ab\ncd"))
+
+    def test_safe_provider_completion_summary_mixed_multipart_content(self) -> None:
+        completion = {
+            "choices": [
+                {
+                    "message": {
+                        "content": [
+                            "a",
+                            {"text": "bc"},
+                            {"content": "de"},
+                            {"ignored": "x"},
+                        ]
+                    },
+                }
+            ]
+        }
+
+        summary = safe_provider_completion_summary(completion)
+
+        self.assertEqual(summary, {"raw_response_chars": len("a\nbc\nde")})
+
+    def test_safe_provider_completion_summary_malformed_shapes(self) -> None:
+        self.assertEqual(safe_provider_completion_summary(None), {})
+        self.assertEqual(safe_provider_completion_summary(["not", "a", "dict"]), {})
+        self.assertEqual(safe_provider_completion_summary({}), {})
+        self.assertEqual(safe_provider_completion_summary({"choices": "invalid"}), {})
+        self.assertEqual(safe_provider_completion_summary({"choices": [None]}), {})
+
+        summary = safe_provider_completion_summary(
+            {
+                "choices": [
+                    {
+                        "finish_reason": {"not": "a string"},
+                        "message": {"content": "abc"},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(summary, {"raw_response_chars": 3})
+
+    def test_safe_provider_completion_summary_does_not_expose_content(self) -> None:
+        completion = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "secret response text"},
+                }
+            ]
+        }
+
+        summary = safe_provider_completion_summary(completion)
+
+        self.assertNotIn("secret response text", str(summary))
+        self.assertNotIn("message", summary)
+        self.assertNotIn("content", summary)
 
     def test_normalize_rejects_legacy_output_shape(self) -> None:
         payload = {

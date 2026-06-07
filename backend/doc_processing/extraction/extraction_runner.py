@@ -15,6 +15,7 @@ from uuid import uuid4
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
+from doc_processing.llm_io.payloads import safe_provider_completion_summary
 
 from .chunks import MarkdownChunk
 from .contracts import ExtractionConfig
@@ -130,66 +131,6 @@ def _chunk_observability_payload(
     }
 
 
-def _message_content_char_count(content: Any) -> int | None:
-    if isinstance(content, str):
-        return len(content)
-    if not isinstance(content, list):
-        return None
-
-    total = 0
-    found_text = False
-    for item in content:
-        if isinstance(item, str):
-            total += len(item)
-            found_text = True
-            continue
-        if not isinstance(item, Mapping):
-            continue
-        text = item.get("text")
-        if isinstance(text, str):
-            total += len(text)
-            found_text = True
-            continue
-        nested_content = item.get("content")
-        if isinstance(nested_content, str):
-            total += len(nested_content)
-            found_text = True
-
-    return total if found_text else None
-
-
-def _safe_provider_completion_summary(completion: Any) -> dict[str, Any]:
-    """Return non-content provider metadata without parsing the response."""
-    try:
-        if not isinstance(completion, Mapping):
-            return {}
-
-        summary: dict[str, Any] = {}
-        choices = completion.get("choices")
-        first_choice = (
-            choices[0]
-            if isinstance(choices, list) and choices and isinstance(choices[0], Mapping)
-            else None
-        )
-        if first_choice is None:
-            return summary
-
-        finish_reason = first_choice.get("finish_reason")
-        if isinstance(finish_reason, str):
-            summary["finish_reason"] = finish_reason
-
-        message = first_choice.get("message")
-        if isinstance(message, Mapping):
-            raw_response_chars = _message_content_char_count(message.get("content"))
-            if raw_response_chars is not None:
-                summary["raw_response_chars"] = raw_response_chars
-
-        return summary
-    except Exception:  # noqa: BLE001
-        logger.debug("Could not summarize provider completion.", exc_info=True)
-        return {}
-
-
 async def _record_progress_failure(
     observer: StatementPipelineObserver | None,
     *,
@@ -269,7 +210,7 @@ async def _extract_markdown_chunk(
         duration_ms=duration_ms(request_start),
         payload_json={
             **request_payload,
-            **_safe_provider_completion_summary(completion),
+            **safe_provider_completion_summary(completion),
         },
     )
     payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)

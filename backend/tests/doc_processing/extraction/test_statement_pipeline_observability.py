@@ -495,7 +495,12 @@ async def test_provider_success_then_normalization_failure_records_completed_ter
             "choices": [
                 {
                     "finish_reason": "stop",
-                    "message": {"content": "not valid extraction json"},
+                    "message": {
+                        "content": [
+                            {"text": "not valid"},
+                            {"text": "extraction json"},
+                        ]
+                    },
                 }
             ]
         }
@@ -537,8 +542,9 @@ async def test_provider_success_then_normalization_failure_records_completed_ter
     assert terminal_event["status"] == "completed"
     assert terminal_event["payload_json"]["finish_reason"] == "stop"
     assert terminal_event["payload_json"]["raw_response_chars"] == len(
-        "not valid extraction json"
+        "not valid\nextraction json"
     )
+    assert "statement_count" not in terminal_event["payload_json"]
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert "llm_chunk_request.failed" not in event_types
     assert "extraction_pipeline.failed" in event_types
