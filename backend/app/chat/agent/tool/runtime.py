@@ -43,10 +43,10 @@ class PdfChatToolRuntime:
     def retrieval_document_id(
         self,
         *,
-        scope: RetrievalTarget | None,
+        target: RetrievalTarget | None,
         document_id: str | None,
     ) -> str | None:
-        return resolve_retrieval_document_id(self.context, scope, document_id)
+        return resolve_retrieval_document_id(self.context, target, document_id)
 
     def statement_search_document_id(self, document_id: str | None) -> str:
         return resolve_statement_search_document_id(self.context, document_id)

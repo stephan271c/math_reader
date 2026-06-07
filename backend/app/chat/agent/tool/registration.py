@@ -73,7 +73,7 @@ def build_pdf_chat_tools(
             session_factory_provider=session_factory_provider,
         )
         resolved_document_id = tool_runtime.retrieval_document_id(
-            scope=scope,
+            target=scope,
             document_id=document_id,
         )
         model_result, artifact = await retrieve_project_context_impl(

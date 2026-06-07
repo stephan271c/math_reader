@@ -9,12 +9,12 @@ RetrievalTarget = Literal["project", "current_pdf", "document"]
 
 def resolve_retrieval_document_id(
     context: PdfChatContext | None,
-    scope: RetrievalTarget | None,
+    target: RetrievalTarget | None,
     document_id: str | None,
 ) -> str | None:
-    return _resolve_scoped_document_id(
+    return _resolve_target_document_id(
         context,
-        scope,
+        target,
         document_id,
         tool_name="retrieve_project_context",
     )
@@ -36,30 +36,30 @@ def resolve_statement_search_document_id(
         ) from exc
 
 
-def _resolve_scoped_document_id(
+def _resolve_target_document_id(
     context: PdfChatContext | None,
-    scope: RetrievalTarget | None,
+    target: RetrievalTarget | None,
     document_id: str | None,
     *,
     tool_name: str,
 ) -> str | None:
     normalized_document_id = _normalize_document_id(document_id)
-    if scope is None:
+    if target is None:
         return normalized_document_id
 
-    if scope == "project":
+    if target == "project":
         if normalized_document_id is not None:
             raise ValueError(f"{tool_name} scope='project' cannot include document_id.")
         return None
 
-    if scope == "current_pdf":
+    if target == "current_pdf":
         if normalized_document_id is not None:
             raise ValueError(
                 f"{tool_name} scope='current_pdf' cannot include document_id."
             )
         return _resolve_current_pdf_document_id(context)
 
-    if scope == "document":
+    if target == "document":
         if normalized_document_id is None:
             raise ValueError(f"{tool_name} scope='document' requires document_id.")
         return normalized_document_id
