@@ -11,10 +11,13 @@ from app.chat.agent.page_context import (
     resolve_current_page_context,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated_records import (
+from app.chat.context.events.reading_position import (
     current_pdf_record_from_context_message,
+)
+from app.chat.context.generated_records import (
     generated_context_human_message_id,
 )
+from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.models import ChatMessage, ChatThread
@@ -29,7 +32,7 @@ def current_pdf_state_from_thread(thread: ChatThread) -> CurrentPdfContext | Non
         return None
     name = state.get("name")
     document_id = state.get("document_id")
-    page = _coerce_current_pdf_page(state.get("page"))
+    page = coerce_current_pdf_page_context(state.get("page"))
     return CurrentPdfContext(
         name=name if isinstance(name, str) else None,
         document_id=document_id if isinstance(document_id, str) else None,
@@ -207,30 +210,3 @@ def current_pdf_from_existing_context(
                 page=current_pdf.page,
             )
     return None
-
-
-def _coerce_current_pdf_page(value: object) -> CurrentPdfPageContext | None:
-    if not isinstance(value, dict):
-        return None
-    document_id = value.get("document_id")
-    page_index = value.get("page_index")
-    page_number = value.get("page_number")
-    if (
-        not isinstance(document_id, str)
-        or not isinstance(page_index, int)
-        or not isinstance(page_number, int)
-    ):
-        return None
-    page: CurrentPdfPageContext = {
-        "document_id": document_id,
-        "page_index": page_index,
-        "page_number": page_number,
-    }
-    for key in (
-        "markdown_start_line",
-        "markdown_end_line",
-        "mapping_method",
-        "confidence",
-    ):
-        page[key] = value.get(key)
-    return page

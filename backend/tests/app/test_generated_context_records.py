@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from app.chat.enums import ChatMessageRole
+from app.chat.context.events.registry import (
+    context_event_order,
+    generated_context_event_definition,
+    generated_context_event_definitions,
+    is_context_event,
+)
 from app.chat.context.generated import (
     build_turn_generated_context,
     draft_from_persisted_context_message,
@@ -12,17 +20,31 @@ from app.chat.context.generated import (
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
     active_selection_context_metadata,
-    coerce_current_pdf_page_context,
     generated_context_metadata_from_persisted,
     mentioned_statements_context_metadata,
     project_document_events_context_metadata,
     reading_position_context_metadata,
 )
+from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
+from app.chat.context.events.active_selection import (
+    active_selection_from_generated_context_record,
+)
+from app.chat.context.events.project_documents import (
+    parse_project_document_context_events_payload,
+    project_document_event_from_generated_context_record,
+    project_document_events_from_generated_context_record,
+    project_document_snapshot_from_generated_context_record,
+    project_document_snapshots_from_generated_context_record,
+)
+from app.chat.context.events.reading_position import (
+    current_pdf_from_generated_context_record,
+    current_pdf_page_from_context_message,
+    current_pdf_page_from_generated_context_record,
+    current_pdf_record_from_context_message,
+)
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
     context_event,
-    current_pdf_page_from_context_message,
-    current_pdf_record_from_context_message,
     generated_context_human_message_id,
     generated_context_record_sort_key,
     is_generated_context_message,
@@ -85,6 +107,129 @@ def _project_document_snapshot(
         ocr_markdown_sha256=ocr_markdown_sha256,
         ocr_blocks_sha256=ocr_blocks_sha256,
     )
+
+
+def test_generated_context_event_registry_declares_canonical_order() -> None:
+    definitions = generated_context_event_definitions()
+
+    assert [definition.event for definition in definitions] == [
+        "project_document_added",
+        "project_document_changed",
+        "reading_position",
+        "mentioned_statements",
+        "active_selection",
+    ]
+    assert [definition.order for definition in definitions] == [0, 1, 2, 3, 4]
+    assert context_event_order("reading_position") == 2
+    assert context_event_order("unknown") == 100
+    assert context_event_order(None) == 100
+    assert is_context_event("active_selection") is True
+    assert is_context_event("unknown") is False
+    assert generated_context_event_definition("active_selection") is not None
+    assert generated_context_event_definition("unknown") is None
+
+
+def test_generated_context_events_legacy_module_was_removed() -> None:
+    backend_root = Path(__file__).resolve().parents[2]
+
+    assert not (backend_root / "app/chat/context/generated_context_events.py").exists()
+
+
+def test_generated_records_has_no_direct_event_specific_imports() -> None:
+    backend_root = Path(__file__).resolve().parents[2]
+    source = (backend_root / "app/chat/context/generated_records.py").read_text()
+    tree = ast.parse(source)
+    imported_modules = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module is not None
+    }
+
+    assert "app.chat.context.events.reading_position" not in imported_modules
+    assert "app.chat.context.events.project_documents" not in imported_modules
+
+
+def test_generated_context_event_definition_coerces_persisted_metadata() -> None:
+    selection = _valid_selection()
+    definition = generated_context_event_definition("active_selection")
+
+    assert definition is not None
+    assert definition.coerce_metadata({"selection": selection}) == {
+        "selection": selection
+    }
+
+
+def test_generated_context_builder_delegates_event_dispatch_to_registry() -> None:
+    backend_root = Path(__file__).resolve().parents[2]
+    source = (backend_root / "app/chat/context/generated.py").read_text()
+
+    assert "project_document_added_draft" not in source
+    assert "project_document_changed_draft" not in source
+    assert "reading_position_draft" not in source
+    assert "active_selection_draft" not in source
+    assert "mentioned_statements_draft" not in source
+
+
+def test_build_turn_generated_context_returns_registry_ordered_drafts() -> None:
+    document_id = str(uuid4())
+    added_event = ProjectDocumentContextEvent(
+        item={
+            "id": document_id,
+            "title": "Added.pdf",
+            "status": "uploaded",
+            "is_current": False,
+        },
+        snapshot=_project_document_snapshot(document_id),
+    )
+    changed_event = ProjectDocumentContextEvent(
+        item={
+            "id": document_id,
+            "title": "Changed.pdf",
+            "status": "uploaded",
+            "is_current": False,
+        },
+        snapshot=_project_document_snapshot(
+            document_id,
+            ocr_markdown_sha256="ocr",
+        ),
+    )
+    mentioned_statement = {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "statement_index": 1,
+        "name": "Theorem 1",
+        "reference_names": [],
+        "used_by_names": [],
+        "markdown_start_line": 1,
+        "markdown_end_line": 2,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+    }
+
+    drafts = build_turn_generated_context(
+        selection=_valid_selection(document_id),
+        current_pdf=CurrentPdfContext(
+            name="Paper.pdf",
+            document_id=document_id,
+            page={
+                "document_id": document_id,
+                "page_index": 0,
+                "page_number": 1,
+            },
+        ),
+        include_reading_position=True,
+        project_documents_added=[added_event],
+        project_documents_changed=[changed_event],
+        mentioned_statements=[mentioned_statement],
+    )
+
+    assert [draft.event for draft in drafts] == [
+        "project_document_added",
+        "project_document_changed",
+        "reading_position",
+        "mentioned_statements",
+        "active_selection",
+    ]
 
 
 def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
@@ -193,20 +338,43 @@ def test_current_pdf_page_coercion_rejects_boolean_integers() -> None:
         is None
     )
 
-    assert coerce_current_pdf_page_context(
-        {
-            "document_id": "doc-1",
-            "page_index": 1,
-            "page_number": 2,
-            "markdown_start_line": False,
-            "markdown_end_line": 12,
-        }
-    ) == {
-        "document_id": "doc-1",
-        "page_index": 1,
-        "page_number": 2,
-        "markdown_end_line": 12,
-    }
+    assert (
+        coerce_current_pdf_page_context(
+            {
+                "document_id": "doc-1",
+                "page_index": 1,
+                "page_number": 2,
+                "markdown_start_line": False,
+                "markdown_end_line": 12,
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_optional",
+    [
+        {"markdown_start_line": False},
+        {"markdown_end_line": True},
+        {"mapping_method": 1},
+        {"confidence": 0.5},
+    ],
+)
+def test_current_pdf_page_coercion_rejects_invalid_optional_fields(
+    invalid_optional: dict[str, object],
+) -> None:
+    assert (
+        coerce_current_pdf_page_context(
+            {
+                "document_id": "doc-1",
+                "page_index": 1,
+                "page_number": 2,
+                **invalid_optional,
+            }
+        )
+        is None
+    )
 
 
 def test_generated_context_record_ignores_metadata_only_identity() -> None:
@@ -270,8 +438,8 @@ def test_generated_context_record_uses_projected_identity_with_payload_metadata(
     assert record is not None
     assert record.event == "reading_position"
     assert record.human_message_id == human_id
-    assert record.current_pdf_page() == page
-    current_pdf = record.current_pdf()
+    assert current_pdf_page_from_generated_context_record(record) == page
+    current_pdf = current_pdf_from_generated_context_record(record)
     assert current_pdf is not None
     assert current_pdf.name == "paper.pdf"
     assert current_pdf.document_id == "doc-1"
@@ -423,7 +591,7 @@ def test_generated_context_record_active_selection_returns_parsed_selection() ->
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    assert record.active_selection() == {
+    assert active_selection_from_generated_context_record(record) == {
         "document_id": "doc-1",
         "document_title": "Paper.pdf",
         "pages": [
@@ -453,7 +621,7 @@ def test_generated_context_record_active_selection_rejects_malformed_selection()
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    assert record.active_selection() is None
+    assert active_selection_from_generated_context_record(record) is None
 
 
 def test_generated_context_metadata_from_persisted_validates_active_selection() -> None:
@@ -616,6 +784,34 @@ def test_draft_from_persisted_context_message_rejects_malformed_reading_position
     assert draft_from_persisted_context_message(message) is None
 
 
+@pytest.mark.parametrize(
+    "reading_position",
+    [
+        {"current_pdf_name": 7, "document_id": "doc-1"},
+        {"current_pdf_name": "Paper.pdf", "document_id": False},
+    ],
+)
+def test_generated_context_metadata_rejects_wrong_type_reading_position_fields(
+    reading_position: dict[str, object],
+) -> None:
+    metadata = {"reading_position": reading_position}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>bad</reading_position>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=uuid4(),
+    )
+
+    assert (
+        generated_context_metadata_from_persisted("reading_position", metadata) is None
+    )
+    assert draft_from_persisted_context_message(message) is None
+
+
 def test_draft_from_persisted_context_message_reconstructs_reading_position() -> None:
     document_id = str(uuid4())
     page = {
@@ -714,7 +910,27 @@ def test_empty_project_document_events_fail_persisted_draft_reconstruction() -> 
     assert draft_from_persisted_context_message(message) is None
     assert record is not None
     assert record.to_generated_context_metadata() is None
-    assert record.project_document_events() == ()
+    assert project_document_events_from_generated_context_record(record) == ()
+
+
+def test_project_document_payload_parser_parses_raw_payload_once() -> None:
+    document_id = str(uuid4())
+    event_metadata = _project_document_event_metadata(document_id)
+
+    events = parse_project_document_context_events_payload(
+        {"project_document_events": [event_metadata]}
+    )
+
+    assert events is not None
+    assert [event.item["id"] for event in events] == [document_id]
+    assert events[0].to_metadata() == event_metadata
+
+
+def test_project_document_payload_parser_rejects_empty_events() -> None:
+    assert (
+        parse_project_document_context_events_payload({"project_document_events": []})
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -812,6 +1028,60 @@ def test_draft_from_persisted_context_message_filters_mentioned_statement_items(
     assert draft.metadata_json == {"mentioned_statements": [statement]}
 
 
+@pytest.mark.parametrize(
+    ("line_field", "invalid_value"),
+    [
+        ("markdown_start_line", False),
+        ("markdown_end_line", True),
+        ("proof_markdown_start_line", False),
+        ("proof_markdown_end_line", "12"),
+    ],
+)
+def test_generated_context_metadata_filters_mentioned_statement_items_with_invalid_lines(
+    line_field: str,
+    invalid_value: object,
+) -> None:
+    document_id = str(uuid4())
+    statement = {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "statement_index": 1,
+        "name": "Theorem 1",
+        "reference_names": ["Lemma 1"],
+        "used_by_names": [],
+        "markdown_start_line": 1,
+        "markdown_end_line": 2,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+    }
+    malformed_statement = {
+        **statement,
+        "statement_index": 2,
+        "name": "Theorem 2",
+        line_field: invalid_value,
+    }
+    metadata = {"mentioned_statements": [statement, malformed_statement]}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<mentioned_statements>Theorem 1</mentioned_statements>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=uuid4(),
+    )
+
+    assert generated_context_metadata_from_persisted(
+        "mentioned_statements",
+        metadata,
+    ) == {"mentioned_statements": [statement]}
+    draft = draft_from_persisted_context_message(message)
+
+    assert draft is not None
+    assert draft.metadata_json == {"mentioned_statements": [statement]}
+
+
 def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
     message = ChatMessage(
         id=uuid4(),
@@ -836,9 +1106,9 @@ def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    assert record.current_pdf() is None
-    assert record.current_pdf_page() is None
-    assert record.project_document_event() is None
+    assert current_pdf_from_generated_context_record(record) is None
+    assert current_pdf_page_from_generated_context_record(record) is None
+    assert project_document_event_from_generated_context_record(record) is None
 
 
 def test_generated_context_record_reads_project_document_event() -> None:
@@ -866,7 +1136,7 @@ def test_generated_context_record_reads_project_document_event() -> None:
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    event = record.project_document_event()
+    event = project_document_event_from_generated_context_record(record)
     assert event is not None
     assert event.item["id"] == document_id
     assert event.item["status"] == "ocr_markdown_no_rag_chunks"
@@ -907,13 +1177,17 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    events = record.project_document_events()
+    events = project_document_events_from_generated_context_record(record)
     assert [event.item["id"] for event in events] == document_ids
-    assert [snapshot.id for snapshot in record.project_document_snapshots()] == (
-        document_ids
+    assert [
+        snapshot.id
+        for snapshot in project_document_snapshots_from_generated_context_record(record)
+    ] == document_ids
+    assert project_document_event_from_generated_context_record(record) == events[0]
+    assert (
+        project_document_snapshot_from_generated_context_record(record)
+        == events[0].snapshot
     )
-    assert record.project_document_event() == events[0]
-    assert record.project_document_snapshot() == events[0].snapshot
 
 
 @pytest.mark.parametrize(
@@ -980,8 +1254,8 @@ def test_generated_context_record_ignores_historical_project_document_shapes() -
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    assert record.project_document_events() == ()
-    assert record.project_document_snapshots() == ()
+    assert project_document_events_from_generated_context_record(record) == ()
+    assert project_document_snapshots_from_generated_context_record(record) == ()
 
 
 def test_generated_context_record_rejects_malformed_canonical_project_document_payload() -> (
@@ -1005,4 +1279,4 @@ def test_generated_context_record_rejects_malformed_canonical_project_document_p
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    assert record.project_document_events() == ()
+    assert project_document_events_from_generated_context_record(record) == ()

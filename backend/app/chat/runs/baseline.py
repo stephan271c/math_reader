@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.project_documents import (
     build_project_documents_context,
     project_document_snapshot_metadata,
@@ -26,7 +27,7 @@ async def ensure_context_baseline(
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     existing = metadata.get("context_baseline")
     if isinstance(existing, dict):
-        return cast(PdfChatContextBaseline, existing)
+        return _context_baseline_from_metadata(existing)
 
     documents = await document_loader.list()
     baseline: PdfChatContextBaseline = {
@@ -44,6 +45,17 @@ async def ensure_context_baseline(
     thread.metadata_json = {**metadata, "context_baseline": baseline}
     await document_loader.session.flush()
     return baseline
+
+
+def _context_baseline_from_metadata(
+    value: dict[str, Any],
+) -> PdfChatContextBaseline:
+    baseline = dict(value)
+    if "initialCurrentPdfPage" in baseline:
+        baseline["initialCurrentPdfPage"] = coerce_current_pdf_page_context(
+            baseline.get("initialCurrentPdfPage")
+        )
+    return cast(PdfChatContextBaseline, baseline)
 
 
 def selection_with_trusted_document_title(

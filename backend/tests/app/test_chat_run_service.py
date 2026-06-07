@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -25,9 +25,13 @@ from app.chat.exceptions import (
     InvalidChatEditError,
     InvalidChatRerunError,
 )
-from app.chat.models import ChatMessage
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
-from app.chat.runs.baseline import selection_with_trusted_document_title
+from app.chat.runs.baseline import (
+    ensure_context_baseline,
+    selection_with_trusted_document_title,
+)
+from app.chat.runs.current_pdf import current_pdf_state_from_thread
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 from app.documents.alignment import AlignmentIndexService
@@ -144,6 +148,62 @@ def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot()
         **selection,
         "document_title": "Complete snapshot title.pdf",
     }
+
+
+def test_current_pdf_state_from_thread_rejects_invalid_optional_page_fields() -> None:
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json={
+            "current_pdf_state": {
+                "name": "paper.pdf",
+                "document_id": "doc-1",
+                "page": {
+                    "document_id": "doc-1",
+                    "page_index": 1,
+                    "page_number": 2,
+                    "markdown_start_line": False,
+                },
+            }
+        },
+    )
+
+    current_pdf = current_pdf_state_from_thread(thread)
+
+    assert current_pdf is not None
+    assert current_pdf.name == "paper.pdf"
+    assert current_pdf.document_id == "doc-1"
+    assert current_pdf.page is None
+
+
+async def test_existing_context_baseline_coerces_initial_current_pdf_page() -> None:
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json={
+            "context_baseline": {
+                "initialCurrentPdfName": "paper.pdf",
+                "initialCurrentPdfDocumentId": "doc-1",
+                "initialCurrentPdfPage": {
+                    "document_id": "doc-1",
+                    "page_index": 1,
+                    "page_number": 2,
+                    "mapping_method": 3,
+                },
+            }
+        },
+    )
+
+    baseline = await ensure_context_baseline(
+        thread=thread,
+        current_pdf=CurrentPdfContext(),
+        current_page=None,
+        document_loader=cast(Any, None),
+    )
+
+    assert baseline["initialCurrentPdfName"] == "paper.pdf"
+    assert baseline["initialCurrentPdfDocumentId"] == "doc-1"
+    assert baseline["initialCurrentPdfPage"] is None
 
 
 async def _seed_thread(
@@ -1292,7 +1352,7 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_project_documents_added(**kwargs: Any) -> None:
+    async def fail_project_document_context_diff(**kwargs: Any) -> None:
         del kwargs
         raise RuntimeError("forced failure after page context")
 
@@ -1303,8 +1363,8 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
     )
     monkeypatch.setattr(
         chat_turn_context_module,
-        "project_documents_added",
-        fail_project_documents_added,
+        "project_document_context_diff",
+        fail_project_document_context_diff,
     )
     project_id, document_id = await _seed_project_with_ocr_document(session_factory)
     _, thread_id = await _seed_thread(session_factory, project_id=project_id)

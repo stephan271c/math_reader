@@ -13,8 +13,7 @@ from app.chat.context.generated import (
 )
 from app.chat.context.project_document_context_types import ProjectDocumentsContext
 from app.chat.context.project_documents import (
-    project_documents_added,
-    project_documents_changed,
+    project_document_context_diff,
     project_documents_from_turn,
 )
 from app.chat.context.selection_types import SelectionInput
@@ -138,13 +137,7 @@ async def resolve_new_turn_context(
             exclude_human_id=human_message_id,
         )
     )
-    added_documents = await project_documents_added(
-        baseline=baseline,
-        messages=prior_document_context_messages,
-        human_message_id=human_message_id,
-        document_loader=document_loader,
-    )
-    changed_documents = await project_documents_changed(
+    document_context_diff = await project_document_context_diff(
         baseline=baseline,
         messages=prior_document_context_messages,
         human_message_id=human_message_id,
@@ -166,8 +159,8 @@ async def resolve_new_turn_context(
                 thread_id
             ),
         ),
-        project_documents_added=added_documents,
-        project_documents_changed=changed_documents,
+        project_documents_added=document_context_diff.added,
+        project_documents_changed=document_context_diff.changed,
         mentioned_statements=mentioned_statements,
     )
     return ResolvedTurnContext(

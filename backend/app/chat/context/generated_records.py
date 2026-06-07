@@ -1,35 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from app.chat.context.generated_context_events import (
-    CONTEXT_EVENT_ORDER,
-    ContextEvent,
+from app.chat.context.events.registry import (
+    coerce_generated_context_metadata,
+    context_event_order,
 )
-from app.chat.context.generated_metadata import (
-    GeneratedContextMetadata,
-    generated_context_metadata_from_persisted,
-)
-from app.chat.context.project_document_context_types import (
-    ProjectDocumentContextEvent,
-    project_document_context_event_from_metadata,
-)
+from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.enums import ChatMessageRole
-from app.chat.context.selection_types import SelectionInput
-from app.chat.context.types import CurrentPdfPageContext
-from app.projects.snapshots import ProjectDocumentSnapshot
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
-
-
-@dataclass(frozen=True, slots=True)
-class CurrentPdfRecordContext:
-    name: str | None = None
-    document_id: str | None = None
-    page: CurrentPdfPageContext | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,12 +35,7 @@ class GeneratedContextRecord:
         )
 
     def to_generated_context_metadata(self) -> GeneratedContextMetadata | None:
-        if self.event not in CONTEXT_EVENT_ORDER:
-            return None
-        return generated_context_metadata_from_persisted(
-            cast(ContextEvent, self.event),
-            self.payload,
-        )
+        return coerce_generated_context_metadata(self.event, self.payload)
 
     def projected_columns(self) -> dict[str, object | None]:
         return {
@@ -70,63 +48,6 @@ class GeneratedContextRecord:
         if self.human_message_id is None:
             return None
         return str(self.human_message_id)
-
-    def active_selection(self) -> SelectionInput | None:
-        if self.event != "active_selection":
-            return None
-        metadata = self.to_generated_context_metadata()
-        if metadata is None or "selection" not in metadata:
-            return None
-        return metadata["selection"]
-
-    def current_pdf(self) -> CurrentPdfRecordContext | None:
-        if self.event != "reading_position":
-            return None
-        metadata = self.to_generated_context_metadata()
-        if metadata is None or "reading_position" not in metadata:
-            return None
-        reading_position_metadata = metadata["reading_position"]
-        return CurrentPdfRecordContext(
-            name=reading_position_metadata["current_pdf_name"],
-            document_id=reading_position_metadata["document_id"],
-            page=metadata["current_pdf_page"],
-        )
-
-    def current_pdf_page(self) -> CurrentPdfPageContext | None:
-        if self.event != "reading_position":
-            return None
-        metadata = self.to_generated_context_metadata()
-        if metadata is None or "current_pdf_page" not in metadata:
-            return None
-        return metadata["current_pdf_page"]
-
-    def project_document_event(self) -> ProjectDocumentContextEvent | None:
-        events = self.project_document_events()
-        return events[0] if events else None
-
-    def project_document_events(self) -> tuple[ProjectDocumentContextEvent, ...]:
-        if self.event not in {
-            "project_document_added",
-            "project_document_changed",
-        }:
-            return ()
-
-        metadata = self.to_generated_context_metadata()
-        if metadata is None or "project_document_events" not in metadata:
-            return ()
-        events: list[ProjectDocumentContextEvent] = []
-        for raw_event in metadata["project_document_events"]:
-            event = project_document_context_event_from_metadata(raw_event)
-            if event is not None:
-                events.append(event)
-        return tuple(events)
-
-    def project_document_snapshot(self) -> ProjectDocumentSnapshot | None:
-        snapshots = self.project_document_snapshots()
-        return snapshots[0] if snapshots else None
-
-    def project_document_snapshots(self) -> tuple[ProjectDocumentSnapshot, ...]:
-        return tuple(event.snapshot for event in self.project_document_events())
 
 
 def generated_context_human_message_id(message: "ChatMessage") -> str | None:
@@ -143,23 +64,9 @@ def context_event(message: "ChatMessage") -> str | None:
     return record.event if record is not None else None
 
 
-def current_pdf_record_from_context_message(
-    message: "ChatMessage",
-) -> CurrentPdfRecordContext | None:
-    record = GeneratedContextRecord.from_message(message)
-    return record.current_pdf() if record is not None else None
-
-
-def current_pdf_page_from_context_message(
-    message: "ChatMessage",
-) -> CurrentPdfPageContext | None:
-    record = GeneratedContextRecord.from_message(message)
-    return record.current_pdf_page() if record is not None else None
-
-
 def generated_context_record_sort_key(message: "ChatMessage") -> tuple[int, str]:
     event = context_event(message)
-    return (CONTEXT_EVENT_ORDER.get(event or "", 100), str(message.id))
+    return (context_event_order(event), str(message.id))
 
 
 def _message_metadata(message: "ChatMessage") -> dict[str, Any]:

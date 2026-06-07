@@ -296,16 +296,51 @@ def _coerce_required_string_list(value: object) -> list[str] | None:
     return list(value)
 
 
-def _coerce_reading_position(value: object) -> dict[str, str | None]:
+def _coerce_filtered_string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _optional_string_field(
+    metadata: dict[str, Any],
+    key: str,
+) -> tuple[bool, str | None]:
+    if key not in metadata:
+        return True, None
+    candidate = metadata[key]
+    if candidate is None or isinstance(candidate, str):
+        return True, candidate
+    return False, None
+
+
+def _optional_strict_int_field(
+    metadata: dict[str, Any],
+    key: str,
+) -> tuple[bool, int | None]:
+    if key not in metadata:
+        return True, None
+    candidate = metadata[key]
+    if candidate is None:
+        return True, None
+    if _is_strict_int(candidate):
+        return True, int(candidate)
+    return False, None
+
+
+def _coerce_reading_position(value: object) -> dict[str, str | None] | None:
     if not isinstance(value, dict):
-        return {"current_pdf_name": None, "document_id": None}
-    current_pdf_name = value.get("current_pdf_name")
-    document_id = value.get("document_id")
+        return None
+    current_pdf_name_valid, current_pdf_name = _optional_string_field(
+        value,
+        "current_pdf_name",
+    )
+    document_id_valid, document_id = _optional_string_field(value, "document_id")
+    if not current_pdf_name_valid or not document_id_valid:
+        return None
     return {
-        "current_pdf_name": current_pdf_name
-        if isinstance(current_pdf_name, str)
-        else None,
-        "document_id": document_id if isinstance(document_id, str) else None,
+        "current_pdf_name": current_pdf_name,
+        "document_id": document_id,
     }
 
 
@@ -441,10 +476,53 @@ def _coerce_project_document_events(metadata: dict[str, Any]) -> list[dict[str, 
     return [{"item": item, "snapshot": snapshot}]
 
 
+def _coerce_mentioned_statement(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    document_id = value.get("document_id")
+    document_title = value.get("document_title")
+    statement_index = value.get("statement_index")
+    name = value.get("name")
+    if (
+        not isinstance(document_id, str)
+        or not isinstance(document_title, str)
+        or not _is_strict_int(statement_index)
+        or not isinstance(name, str)
+    ):
+        return None
+    line_fields: dict[str, int | None] = {}
+    for key in (
+        "markdown_start_line",
+        "markdown_end_line",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+    ):
+        valid, line = _optional_strict_int_field(value, key)
+        if not valid:
+            return None
+        line_fields[key] = line
+    return {
+        "document_id": document_id,
+        "document_title": document_title,
+        "statement_index": statement_index,
+        "name": name,
+        "reference_names": _coerce_filtered_string_list(value.get("reference_names")),
+        "used_by_names": _coerce_filtered_string_list(value.get("used_by_names")),
+        "markdown_start_line": line_fields["markdown_start_line"],
+        "markdown_end_line": line_fields["markdown_end_line"],
+        "proof_markdown_start_line": line_fields["proof_markdown_start_line"],
+        "proof_markdown_end_line": line_fields["proof_markdown_end_line"],
+    }
+
+
 def _coerce_mentioned_statements(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
-    return [dict(statement) for statement in value if isinstance(statement, dict)]
+    return [
+        statement
+        for item in value
+        if (statement := _coerce_mentioned_statement(item)) is not None
+    ]
 
 
 def _canonical_metadata(event: object, metadata: object) -> dict[str, Any]:
@@ -453,10 +531,11 @@ def _canonical_metadata(event: object, metadata: object) -> dict[str, Any]:
         selection = _coerce_selection(stripped.get("selection"))
         return {"selection": selection} if selection is not None else {}
     if event == "reading_position":
+        reading_position = _coerce_reading_position(stripped.get("reading_position"))
+        if reading_position is None:
+            return {}
         return {
-            "reading_position": _coerce_reading_position(
-                stripped.get("reading_position")
-            ),
+            "reading_position": reading_position,
             "current_pdf_page": _coerce_current_pdf_page(
                 stripped.get("current_pdf_page")
             ),

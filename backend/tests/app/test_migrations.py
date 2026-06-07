@@ -867,6 +867,7 @@ def test_generated_context_metadata_canonicalization_migration(
     reading_context_id = uuid4()
     reading_bool_page_context_id = uuid4()
     mentioned_context_id = uuid4()
+    mentioned_line_context_id = uuid4()
     unknown_context_id = uuid4()
     manual_context_id = uuid4()
     first_document_id = str(uuid4())
@@ -1156,6 +1157,45 @@ def test_generated_context_metadata_canonicalization_migration(
                     "context_human_message_id": human_id,
                 },
                 {
+                    "id": mentioned_line_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Mentioned statement lines",
+                    "metadata_json": {
+                        "mentioned_statements": [
+                            {
+                                "document_id": first_document_id,
+                                "document_title": "First.pdf",
+                                "statement_index": 1,
+                                "name": "Theorem 1",
+                                "reference_names": ["Lemma 1"],
+                                "used_by_names": [],
+                                "markdown_start_line": 1,
+                                "markdown_end_line": 2,
+                                "proof_markdown_start_line": None,
+                                "proof_markdown_end_line": None,
+                            },
+                            {
+                                "document_id": first_document_id,
+                                "document_title": "First.pdf",
+                                "statement_index": 2,
+                                "name": "Theorem 2",
+                                "reference_names": [],
+                                "used_by_names": [],
+                                "markdown_start_line": False,
+                                "markdown_end_line": 3,
+                                "proof_markdown_start_line": None,
+                                "proof_markdown_end_line": None,
+                            },
+                            {"name": "bad"},
+                        ]
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "mentioned_statements",
+                    "context_human_message_id": human_id,
+                },
+                {
                     "id": unknown_context_id,
                     "thread_id": thread_id,
                     "role": "context",
@@ -1209,6 +1249,7 @@ def test_generated_context_metadata_canonicalization_migration(
                             reading_context_id,
                             reading_bool_page_context_id,
                             mentioned_context_id,
+                            mentioned_line_context_id,
                             unknown_context_id,
                             manual_context_id,
                         ]
@@ -1319,18 +1360,14 @@ def test_generated_context_metadata_canonicalization_migration(
             "debug_metrics": {"selected_line_count": 2},
         }
     }
-    assert rows[reading_context_id] == {
-        "reading_position": {
-            "current_pdf_name": None,
-            "document_id": first_document_id,
-        },
-        "current_pdf_page": {
-            "document_id": first_document_id,
-            "page_index": 1,
-            "page_number": 2,
-            "mapping_method": "ocr",
-        },
-    }
+    assert rows[reading_context_id] == {}
+    assert (
+        generated_context_metadata_from_persisted(
+            "reading_position",
+            rows[reading_context_id],
+        )
+        is None
+    )
     assert rows[reading_bool_page_context_id] == {
         "reading_position": {
             "current_pdf_name": "Bool.pdf",
@@ -1339,6 +1376,22 @@ def test_generated_context_metadata_canonicalization_migration(
         "current_pdf_page": None,
     }
     assert rows[mentioned_context_id] == {"mentioned_statements": []}
+    assert rows[mentioned_line_context_id] == {
+        "mentioned_statements": [
+            {
+                "document_id": first_document_id,
+                "document_title": "First.pdf",
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "reference_names": ["Lemma 1"],
+                "used_by_names": [],
+                "markdown_start_line": 1,
+                "markdown_end_line": 2,
+                "proof_markdown_start_line": None,
+                "proof_markdown_end_line": None,
+            }
+        ]
+    }
     assert rows[unknown_context_id] == {
         "generated_context": True,
         "context_event": "unknown",

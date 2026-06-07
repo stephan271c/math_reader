@@ -6,7 +6,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated_metadata import coerce_mentioned_statement_contexts
+from app.chat.context.events.mentioned_statements import (
+    mentioned_statements_from_generated_context_record,
+)
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.models import ChatMessage
 from app.chat.runs.document_loader import ProjectDocumentLoader
@@ -46,9 +48,7 @@ def mentioned_statements_from_turn(
             or record.event != "mentioned_statements"
         ):
             continue
-        statements = coerce_mentioned_statement_contexts(
-            record.payload.get("mentioned_statements")
-        )
+        statements = mentioned_statements_from_generated_context_record(record)
         if statements:
             return statements
     return ()

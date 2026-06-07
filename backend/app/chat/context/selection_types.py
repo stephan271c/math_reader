@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, NotRequired, TypeGuard, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
+from app.chat.context.metadata_coercion import (
+    is_strict_int,
+    number_from_metadata,
+    strict_int_list_from_metadata,
+    string_list_from_metadata,
+)
 from app.selection_debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
@@ -128,7 +134,7 @@ def _selection_page_from_metadata(value: object) -> SelectionPageInput | None:
         return None
     page_index = value.get("page_index")
     rects = value.get("rects")
-    if not _is_strict_int(page_index) or not isinstance(rects, list):
+    if not is_strict_int(page_index) or not isinstance(rects, list):
         return None
     clean_rects: list[RectInput] = []
     for raw_rect in rects:
@@ -144,7 +150,7 @@ def _rect_from_metadata(value: object) -> RectInput | None:
         return None
     rect: dict[str, float] = {}
     for key in ("x0", "y0", "x1", "y1"):
-        number = _number_from_metadata(value.get(key))
+        number = number_from_metadata(value.get(key))
         if number is None:
             return None
         rect[key] = number
@@ -172,7 +178,7 @@ def _selection_statement_from_metadata(
         return None
     statement_index = value.get("statement_index")
     name = value.get("name")
-    if not _is_strict_int(statement_index) or not isinstance(name, str):
+    if not is_strict_int(statement_index) or not isinstance(name, str):
         return None
     statement: dict[str, Any] = {
         "statement_index": statement_index,
@@ -193,20 +199,20 @@ def _selection_statement_from_metadata(
         statement["labels"] = [dict(label) for label in labels]
     for key in ("references", "used_by"):
         if key in value:
-            indices = _strict_int_list_from_metadata(value.get(key))
+            indices = strict_int_list_from_metadata(value.get(key))
             if indices is None:
                 return None
             statement[key] = indices
     for key in ("reference_names", "used_by_names", "matched_parts"):
         if key in value:
-            strings = _required_string_list_from_metadata(value.get(key))
+            strings = string_list_from_metadata(value.get(key))
             if strings is None:
                 return None
             statement[key] = strings
     if "coverage" in value:
         coverage = value.get("coverage")
         if coverage is not None:
-            coverage = _number_from_metadata(coverage)
+            coverage = number_from_metadata(coverage)
             if coverage is None:
                 return None
         statement["coverage"] = coverage
@@ -226,8 +232,8 @@ def _selection_expansion_from_metadata(
     expanded_offsets = _selection_offset_range_from_metadata(
         value.get("expanded_offsets")
     )
-    threshold = _number_from_metadata(value.get("threshold"))
-    expanded_indices = _strict_int_list_from_metadata(
+    threshold = number_from_metadata(value.get("threshold"))
+    expanded_indices = strict_int_list_from_metadata(
         value.get("expanded_statement_indices")
     )
     if (
@@ -244,9 +250,7 @@ def _selection_expansion_from_metadata(
         "expanded_statement_indices": expanded_indices,
     }
     if "expanded_statement_names" in value:
-        names = _required_string_list_from_metadata(
-            value.get("expanded_statement_names")
-        )
+        names = string_list_from_metadata(value.get("expanded_statement_names"))
         if names is None:
             return None
         expansion["expanded_statement_names"] = names
@@ -260,34 +264,8 @@ def _selection_offset_range_from_metadata(
         return None
     start = value.get("start")
     end = value.get("end")
-    if (start is not None and not _is_strict_int(start)) or (
-        end is not None and not _is_strict_int(end)
+    if (start is not None and not is_strict_int(start)) or (
+        end is not None and not is_strict_int(end)
     ):
         return None
     return {"start": start, "end": end}
-
-
-def _number_from_metadata(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return float(value)
-
-
-def _strict_int_list_from_metadata(value: object) -> list[int] | None:
-    if not isinstance(value, list):
-        return None
-    if not all(_is_strict_int(item) for item in value):
-        return None
-    return list(value)
-
-
-def _required_string_list_from_metadata(value: object) -> list[str] | None:
-    if not isinstance(value, list):
-        return None
-    if not all(isinstance(item, str) for item in value):
-        return None
-    return list(value)
-
-
-def _is_strict_int(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool)

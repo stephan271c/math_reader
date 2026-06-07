@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.chat.context.events.project_documents import (
+    project_document_events_from_generated_context_record,
+    project_document_snapshots_from_generated_context_record,
+)
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.model_document_status import model_document_status
@@ -28,6 +33,12 @@ class _ProjectDocumentLoader(Protocol):
     session: AsyncSession
 
     async def list(self) -> list[ProjectDocumentSnapshot]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentContextDiff:
+    added: tuple[ProjectDocumentContextEvent, ...] = ()
+    changed: tuple[ProjectDocumentContextEvent, ...] = ()
 
 
 def build_project_documents_context(
@@ -90,51 +101,29 @@ def build_project_document_context_item(
     }
 
 
-async def project_documents_added(
+async def project_document_context_diff(
     *,
     baseline: PdfChatContextBaseline,
     messages: Sequence[ChatMessage],
     human_message_id: UUID,
     document_loader: _ProjectDocumentLoader,
-) -> tuple[ProjectDocumentContextEvent, ...]:
+) -> ProjectDocumentContextDiff:
     known_snapshots = _latest_project_document_snapshots(
         baseline=baseline,
         messages=messages,
         exclude_human_id=human_message_id,
     )
     documents = await document_loader.list()
-    drafts: list[ProjectDocumentContextEvent] = []
-    for document in documents:
-        if document.id in known_snapshots:
-            continue
-        drafts.append(_project_document_context_event(document))
-    return tuple(drafts)
-
-
-async def project_documents_changed(
-    *,
-    baseline: PdfChatContextBaseline,
-    messages: Sequence[ChatMessage],
-    human_message_id: UUID,
-    document_loader: _ProjectDocumentLoader,
-) -> tuple[ProjectDocumentContextEvent, ...]:
-    known_snapshots = _latest_project_document_snapshots(
-        baseline=baseline,
-        messages=messages,
-        exclude_human_id=human_message_id,
-    )
-    if not known_snapshots:
-        return ()
-
-    documents = await document_loader.list()
-    drafts: list[ProjectDocumentContextEvent] = []
+    added: list[ProjectDocumentContextEvent] = []
+    changed: list[ProjectDocumentContextEvent] = []
     for document in documents:
         known_snapshot = known_snapshots.get(document.id)
         if known_snapshot is None:
+            added.append(_project_document_context_event(document))
             continue
         if _project_document_snapshot_changed(known_snapshot, document):
-            drafts.append(_project_document_context_event(document))
-    return tuple(drafts)
+            changed.append(_project_document_context_event(document))
+    return ProjectDocumentContextDiff(added=tuple(added), changed=tuple(changed))
 
 
 def project_documents_from_turn(
@@ -150,7 +139,7 @@ def project_documents_from_turn(
             continue
         if record.human_message_id != human_message_id:
             continue
-        events.extend(record.project_document_events())
+        events.extend(project_document_events_from_generated_context_record(record))
     return tuple(events)
 
 
@@ -176,7 +165,10 @@ def _latest_project_document_snapshots(
             continue
         if record.human_message_id == exclude_human_id:
             continue
-        for snapshot in record.project_document_snapshots():
+        record_snapshots = project_document_snapshots_from_generated_context_record(
+            record
+        )
+        for snapshot in record_snapshots:
             snapshots[snapshot.id] = snapshot
     return snapshots
 

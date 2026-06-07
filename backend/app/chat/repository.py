@@ -19,8 +19,10 @@ from app.chat.context.generated import (
     GeneratedContextMessageDraft,
 )
 from app.chat.context.types import CurrentPdfPageContext
-from app.chat.context.generated_records import (
+from app.chat.context.events.reading_position import (
     current_pdf_record_from_context_message,
+)
+from app.chat.context.generated_records import (
     generated_context_record_sort_key,
 )
 from app.chat.context.persisted_generated import (

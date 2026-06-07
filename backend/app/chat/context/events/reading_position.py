@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.generated_metadata import (
+    ReadingPositionContextMetadata,
+    coerce_reading_position_metadata,
+    reading_position_context_metadata,
+)
+from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
+from app.chat.context.rendering import (
+    render_reading_position_context as render_page_reading_position_context,
+)
+from app.chat.context.types import CurrentPdfPageContext
+
+if TYPE_CHECKING:
+    from app.chat.context.generated_records import GeneratedContextRecord
+    from app.chat.models import ChatMessage
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentPdfRecordContext:
+    name: str | None = None
+    document_id: str | None = None
+    page: CurrentPdfPageContext | None = None
+
+
+def render_reading_position_context(current_pdf: CurrentPdfContext) -> str | None:
+    return render_page_reading_position_context(
+        current_pdf_name=current_pdf.name,
+        current_pdf_document_id=current_pdf.document_id,
+        page=current_pdf.page,
+    )
+
+
+def reading_position_draft(
+    current_pdf: CurrentPdfContext,
+    *,
+    include: bool,
+) -> GeneratedContextMessageDraft | None:
+    if not include:
+        return None
+    content = render_reading_position_context(current_pdf)
+    if content is None:
+        return None
+    return GeneratedContextMessageDraft(
+        event="reading_position",
+        content=content,
+        metadata_json=reading_position_context_metadata(
+            current_pdf_name=current_pdf.name,
+            document_id=current_pdf.document_id,
+            page=current_pdf.page,
+        ),
+    )
+
+
+def coerce_reading_position_context_metadata(
+    payload: object,
+) -> ReadingPositionContextMetadata | None:
+    if not isinstance(payload, dict) or "reading_position" not in payload:
+        return None
+    reading_position = coerce_reading_position_metadata(payload.get("reading_position"))
+    if reading_position is None:
+        return None
+    return {
+        "reading_position": reading_position,
+        "current_pdf_page": coerce_current_pdf_page_context(
+            payload.get("current_pdf_page")
+        ),
+    }
+
+
+def current_pdf_from_generated_context_record(
+    record: "GeneratedContextRecord",
+) -> CurrentPdfRecordContext | None:
+    if record.event != "reading_position":
+        return None
+    metadata = coerce_reading_position_context_metadata(record.payload)
+    if metadata is None:
+        return None
+    reading_position = metadata["reading_position"]
+    return CurrentPdfRecordContext(
+        name=reading_position["current_pdf_name"],
+        document_id=reading_position["document_id"],
+        page=metadata["current_pdf_page"],
+    )
+
+
+def current_pdf_page_from_generated_context_record(
+    record: "GeneratedContextRecord",
+) -> CurrentPdfPageContext | None:
+    if record.event != "reading_position":
+        return None
+    metadata = coerce_reading_position_context_metadata(record.payload)
+    if metadata is None:
+        return None
+    return metadata["current_pdf_page"]
+
+
+def current_pdf_record_from_context_message(
+    message: "ChatMessage",
+) -> CurrentPdfRecordContext | None:
+    from app.chat.context.generated_records import GeneratedContextRecord
+
+    record = GeneratedContextRecord.from_message(message)
+    if record is None:
+        return None
+    return current_pdf_from_generated_context_record(record)
+
+
+def current_pdf_page_from_context_message(
+    message: "ChatMessage",
+) -> CurrentPdfPageContext | None:
+    from app.chat.context.generated_records import GeneratedContextRecord
+
+    record = GeneratedContextRecord.from_message(message)
+    if record is None:
+        return None
+    return current_pdf_page_from_generated_context_record(record)
