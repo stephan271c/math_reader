@@ -7,19 +7,18 @@ from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
+from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
-    _seed_project_document,
-    _seed_project_with_document,
-    _seed_thread,
     _service_request,
 )
 
 
 async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -92,9 +91,10 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
 
 async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         first = await ChatRunService(
@@ -147,15 +147,15 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
 
 async def test_prepare_new_run_document_only_delta_updates_state_and_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    second_document_id = await _seed_project_document(
-        session_factory,
+    project_id, document_id = await app_factory.create_project_with_document()
+    second_document_id = await app_factory.add_project_document(
         project_id,
         title="Second.pdf",
         with_ocr=False,
     )
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -206,9 +206,10 @@ async def test_prepare_new_run_document_only_delta_updates_state_and_context(
 
 async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(

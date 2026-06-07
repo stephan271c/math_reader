@@ -51,6 +51,35 @@ REMOVED_SHARED_REFERENCE_LINKING_MODULES = {
 REMOVED_SMALL_LEGACY_SHIM_MODULES = {
     "doc_processing.references.grouped_mentions",
 }
+LEGACY_MARKDOWN_SPLITTING_SYMBOLS = ("split_sections_to_chunks",)
+REMOVED_SHARED_LLM_ARTIFACT_SYMBOLS = (
+    "extract_paper_id_from_part",
+    "find_llm_model_dir",
+    "find_llm_output_dir",
+    "iter_model_part_files",
+    "llm_output_path_for_reference_audit",
+    "llm_output_path_for_split",
+    "sanitize_model_name",
+)
+STRUCTURED_REFERENCE_MENTION_SYMBOLS = (
+    "find_absolute_references",
+    "parse_reference_mention",
+    "extract_reference_mentions_from_text",
+    "TEXTUAL_LABEL_TOKEN",
+    "ReferenceMention",
+    "ReferenceMentionKind",
+)
+TEX_LINKING_CONTRACT_SYMBOLS = (
+    "ReferenceMention",
+    "ReferenceMentionKind",
+    "ReferenceResolutionResult",
+    "ReferenceResolutionStatus",
+    "ReferenceTarget",
+    "ReferenceTargetKind",
+    "reference_mention_from_payload",
+    "reference_mention_to_payload",
+    "reference_resolution_to_legacy_payload",
+)
 
 
 def _iter_pipeline_python_files() -> list[Path]:
@@ -114,6 +143,34 @@ def run_json_probe(code: str) -> dict[str, object]:
             f"parsed:\n{parsed!r}"
         )
     return parsed
+
+
+def _probe_module_symbols(
+    module_name: str,
+    symbols: tuple[str, ...],
+) -> dict[str, object]:
+    return run_json_probe(
+        f"""
+        import importlib
+        import json
+
+        module = importlib.import_module({module_name!r})
+        symbols = {symbols!r}
+        print(json.dumps({{
+            symbol: hasattr(module, symbol)
+            for symbol in symbols
+        }}, sort_keys=True))
+        """
+    )
+
+
+def _assert_module_symbols_absent(
+    module_name: str,
+    symbols: tuple[str, ...],
+) -> None:
+    assert _probe_module_symbols(module_name, symbols) == {
+        symbol: False for symbol in symbols
+    }
 
 
 def _assert_modules_unavailable(module_names: set[str]) -> None:
@@ -317,22 +374,10 @@ def test_legacy_statement_verifier_package_is_absent() -> None:
 
 
 def test_markdown_splitting_does_not_expose_legacy_section_splitter() -> None:
-    probe = run_json_probe(
-        """
-        import json
-
-        from doc_processing.markdown import splitting
-
-        print(json.dumps({
-            "split_sections_to_chunks": hasattr(
-                splitting,
-                "split_sections_to_chunks",
-            ),
-        }, sort_keys=True))
-        """
+    _assert_module_symbols_absent(
+        "doc_processing.markdown.splitting",
+        LEGACY_MARKDOWN_SPLITTING_SYMBOLS,
     )
-
-    assert probe == {"split_sections_to_chunks": False}
 
 
 def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
@@ -526,41 +571,10 @@ def test_removed_shared_llm_artifact_imports_are_forbidden() -> None:
     )
 
     _assert_modules_unavailable(REMOVED_SHARED_LLM_ARTIFACT_MODULES)
-
-    probe = run_json_probe(
-        """
-        import json
-
-        import doc_processing.llm_io as llm_io
-
-        symbols = (
-            "extract_paper_id_from_part",
-            "find_llm_model_dir",
-            "find_llm_output_dir",
-            "iter_model_part_files",
-            "llm_output_path_for_reference_audit",
-            "llm_output_path_for_split",
-            "sanitize_model_name",
-        )
-        print(json.dumps({
-            symbol: hasattr(llm_io, symbol)
-            for symbol in symbols
-        }, sort_keys=True))
-        """
+    _assert_module_symbols_absent(
+        "doc_processing.llm_io",
+        REMOVED_SHARED_LLM_ARTIFACT_SYMBOLS,
     )
-
-    assert probe == {
-        symbol: False
-        for symbol in (
-            "extract_paper_id_from_part",
-            "find_llm_model_dir",
-            "find_llm_output_dir",
-            "iter_model_part_files",
-            "llm_output_path_for_reference_audit",
-            "llm_output_path_for_split",
-            "sanitize_model_name",
-        )
-    }
 
 
 def test_removed_shared_llm_runtime_imports_are_forbidden() -> None:
@@ -619,38 +633,10 @@ def test_removed_shared_reference_mention_imports_are_forbidden() -> None:
 
 
 def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
-    probe = run_json_probe(
-        """
-        import json
-
-        from doc_processing.latex_utils.references import parsing
-
-        symbols = (
-            "find_absolute_references",
-            "parse_reference_mention",
-            "extract_reference_mentions_from_text",
-            "TEXTUAL_LABEL_TOKEN",
-            "ReferenceMention",
-            "ReferenceMentionKind",
-        )
-        print(json.dumps({
-            symbol: hasattr(parsing, symbol)
-            for symbol in symbols
-        }, sort_keys=True))
-        """
+    _assert_module_symbols_absent(
+        "doc_processing.latex_utils.references.parsing",
+        STRUCTURED_REFERENCE_MENTION_SYMBOLS,
     )
-
-    assert probe == {
-        symbol: False
-        for symbol in (
-            "find_absolute_references",
-            "parse_reference_mention",
-            "extract_reference_mentions_from_text",
-            "TEXTUAL_LABEL_TOKEN",
-            "ReferenceMention",
-            "ReferenceMentionKind",
-        )
-    }
 
 
 def test_removed_small_legacy_shim_imports_are_forbidden() -> None:
@@ -667,44 +653,10 @@ def test_removed_small_legacy_shim_imports_are_forbidden() -> None:
 
 
 def test_shared_reference_contracts_do_not_expose_tex_linking_symbols() -> None:
-    probe = run_json_probe(
-        """
-        import json
-
-        from doc_processing.references import contracts
-
-        symbols = (
-            "ReferenceMention",
-            "ReferenceMentionKind",
-            "ReferenceResolutionResult",
-            "ReferenceResolutionStatus",
-            "ReferenceTarget",
-            "ReferenceTargetKind",
-            "reference_mention_from_payload",
-            "reference_mention_to_payload",
-            "reference_resolution_to_legacy_payload",
-        )
-        print(json.dumps({
-            symbol: hasattr(contracts, symbol)
-            for symbol in symbols
-        }, sort_keys=True))
-        """
+    _assert_module_symbols_absent(
+        "doc_processing.references.contracts",
+        TEX_LINKING_CONTRACT_SYMBOLS,
     )
-
-    assert probe == {
-        symbol: False
-        for symbol in (
-            "ReferenceMention",
-            "ReferenceMentionKind",
-            "ReferenceResolutionResult",
-            "ReferenceResolutionStatus",
-            "ReferenceTarget",
-            "ReferenceTargetKind",
-            "reference_mention_from_payload",
-            "reference_mention_to_payload",
-            "reference_resolution_to_legacy_payload",
-        )
-    }
 
 
 def test_research_llm_artifact_import_does_not_load_litellm_client_runtime() -> None:

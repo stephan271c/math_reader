@@ -8,19 +8,18 @@ from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
-    _seed_project_document,
-    _seed_project_with_ocr_document,
-    _seed_thread,
     _service_request,
 )
 
 
 async def test_prepare_new_run_injects_mentioned_statement_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_ocr_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_ocr_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
@@ -89,11 +88,10 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
 
 async def test_prepare_new_run_injects_mentions_for_document_added_after_baseline(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, first_document_id = await _seed_project_with_ocr_document(
-        session_factory
-    )
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, first_document_id = await app_factory.create_project_with_ocr_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -105,8 +103,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             ),
         )
 
-    second_document_id = await _seed_project_document(
-        session_factory,
+    second_document_id = await app_factory.add_project_document(
         project_id,
         title="Post-baseline document",
     )

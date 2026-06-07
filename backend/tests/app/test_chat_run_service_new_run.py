@@ -25,7 +25,6 @@ from tests.app.factories import AppTestFactory
 
 from tests.app.chat_run_service_helpers import (
     _fail_list_messages,
-    _seed_thread,
     _service_request,
 )
 
@@ -351,9 +350,10 @@ async def test_prepare_new_run_does_not_load_full_message_list(
 
 async def test_replace_context_messages_for_human_batches_context_creation(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
     human_id = uuid4()
     old_turn_id = uuid4()
     new_turn_id = uuid4()
@@ -441,8 +441,9 @@ async def test_replace_context_messages_for_human_batches_context_creation(
 
 async def test_generated_context_rows_cascade_when_human_message_is_deleted(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
     human_id = uuid4()
     turn_id = uuid4()
     drafts = build_turn_generated_context(

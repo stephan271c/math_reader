@@ -20,23 +20,20 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 
 
+from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _fail_list_messages,
-    _seed_messages,
-    _seed_project_document,
-    _seed_project_with_document,
-    _seed_project_with_ocr_document,
-    _seed_thread,
     _service_request,
 )
 
 
 async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         prepared_first = await ChatRunService(
@@ -76,13 +73,11 @@ async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
 
 async def test_prepare_rerun_preserves_original_mentioned_statement_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, first_document_id = await _seed_project_with_ocr_document(
-        session_factory
-    )
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
-    second_document_id = await _seed_project_document(
-        session_factory,
+    project_id, first_document_id = await app_factory.create_project_with_ocr_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    second_document_id = await app_factory.add_project_document(
         project_id,
         title="Later document",
     )
@@ -175,13 +170,11 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
 
 async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, first_document_id = await _seed_project_with_ocr_document(
-        session_factory
-    )
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
-    second_document_id = await _seed_project_document(
-        session_factory,
+    project_id, first_document_id = await app_factory.create_project_with_ocr_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    second_document_id = await app_factory.add_project_document(
         project_id,
         title="Later current document",
     )
@@ -265,10 +258,10 @@ async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
 
 async def test_prepare_rerun_rejects_non_latest_assistant_response(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    message_ids = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    message_ids = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "first question"),
@@ -294,10 +287,10 @@ async def test_prepare_rerun_rejects_non_latest_assistant_response(
 
 async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_replay(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "question"),
@@ -345,15 +338,15 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
 
 async def test_prepare_rerun_later_turn_does_not_rebuild_initial_prompt(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
     (
         _first_human_id,
         _first_assistant_id,
         second_human_id,
         second_assistant_id,
-    ) = await _seed_messages(
-        session_factory,
+    ) = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "first question"),
@@ -382,11 +375,11 @@ async def test_prepare_rerun_later_turn_does_not_rebuild_initial_prompt(
 
 async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "question with page context"),
@@ -452,10 +445,10 @@ async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
 
 async def test_prepare_rerun_replays_projected_project_document_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "question with document context"),
@@ -525,10 +518,10 @@ async def test_prepare_rerun_replays_projected_project_document_context(
 
 async def test_prepare_rerun_replays_aggregated_project_document_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "question with document context"),
@@ -613,10 +606,10 @@ async def test_prepare_rerun_replays_aggregated_project_document_context(
 
 async def test_prepare_rerun_rejects_missing_checkpoint_history(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "question"),
@@ -649,10 +642,10 @@ async def test_prepare_rerun_rejects_missing_checkpoint_history(
 
 async def test_prepare_rerun_rejects_legacy_message_without_turn_id(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    _, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    _, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "legacy question"),
@@ -680,6 +673,7 @@ async def test_prepare_rerun_rejects_legacy_message_without_turn_id(
 
 async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_explicit_none(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
     selection = {
         "document_id": str(uuid4()),
@@ -697,9 +691,8 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
         ],
     }
 
-    _, preserved_thread_id = await _seed_thread(session_factory)
-    preserved_human_id, preserved_assistant_id = await _seed_messages(
-        session_factory,
+    _, preserved_thread_id = await app_factory.create_thread()
+    preserved_human_id, preserved_assistant_id = await app_factory.seed_messages(
         preserved_thread_id,
         [
             (ChatMessageRole.human, "question"),
@@ -730,9 +723,8 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
     assert isinstance(preserved.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" in preserved.agent_input["messages"][0].content
 
-    _, cleared_thread_id = await _seed_thread(session_factory)
-    cleared_human_id, cleared_assistant_id = await _seed_messages(
-        session_factory,
+    _, cleared_thread_id = await app_factory.create_thread()
+    cleared_human_id, cleared_assistant_id = await app_factory.seed_messages(
         cleared_thread_id,
         [
             (ChatMessageRole.human, "question"),
@@ -759,9 +751,8 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
     assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
     assert isinstance(cleared.agent_input["messages"][1], HumanMessage)
 
-    _, malformed_thread_id = await _seed_thread(session_factory)
-    _malformed_human_id, malformed_assistant_id = await _seed_messages(
-        session_factory,
+    _, malformed_thread_id = await app_factory.create_thread()
+    _malformed_human_id, malformed_assistant_id = await app_factory.seed_messages(
         malformed_thread_id,
         [
             (ChatMessageRole.human, "question"),

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import warnings
+from typing import Any
 from uuid import UUID, uuid4
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
+    SystemMessage,
     ToolMessage,
 )
 from langchain_core.runnables import Runnable
@@ -16,6 +18,13 @@ from langchain.tools import tool
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
+from app.chat.agent.runtime_config import (
+    CHAT_THREAD_ID_METADATA_KEY,
+    CHAT_TURN_ID_METADATA_KEY,
+    PDF_CHAT_CHECKPOINT_NS,
+    PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+    pdf_chat_agent_config,
+)
 from app.chat.context.selection_types import SelectionInput
 from app.rag.models import DocumentChunk
 
@@ -25,6 +34,154 @@ from tests.app.chat_agent_helpers import (
     _pdf_chat_context,
     _seed_ready_document,
 )
+
+
+def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
+    config = pdf_chat_agent_config(
+        "thread-id",
+        checkpoint_id="checkpoint-id",
+        turn_id="turn-id",
+    )
+
+    assert config["configurable"] == {
+        "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:thread-id",
+        "checkpoint_id": "checkpoint-id",
+    }
+    assert config["metadata"] == {
+        CHAT_THREAD_ID_METADATA_KEY: "thread-id",
+        PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
+        CHAT_TURN_ID_METADATA_KEY: "turn-id",
+    }
+
+
+async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> None:
+    captured_messages: list[Any] = []
+
+    class CapturingChatModel(ScriptedToolChatModel):
+        def _generate(
+            self,
+            messages,
+            stop=None,
+            run_manager=None,
+            **kwargs,
+        ):
+            captured_messages.extend(messages)
+            return super()._generate(
+                messages,
+                stop=stop,
+                run_manager=run_manager,
+                **kwargs,
+            )
+
+    agent = create_pdf_chat_agent(
+        model=CapturingChatModel(responses=[AIMessage(content="Done.")]),
+        checkpointer=create_memory_checkpointer(),
+    )
+
+    await agent.ainvoke(
+        {
+            "messages": [
+                SystemMessage(content="<reading_position>Page 3</reading_position>"),
+                SystemMessage(
+                    content="<active_selection>Theorem text</active_selection>"
+                ),
+                HumanMessage(content="Explain this"),
+            ]
+        },
+        config={"configurable": {"thread_id": "flatten-system-thread"}},
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    system_messages = [
+        message for message in captured_messages if isinstance(message, SystemMessage)
+    ]
+    assert len(system_messages) == 2
+    assert "You are an expert assistant" not in str(system_messages[0].content)
+    assert "<reading_position>Page 3</reading_position>" in str(
+        system_messages[0].content
+    )
+    assert "<active_selection>Theorem text</active_selection>" in str(
+        system_messages[1].content
+    )
+    assert [type(message) for message in captured_messages] == [
+        SystemMessage,
+        SystemMessage,
+        HumanMessage,
+    ]
+
+
+async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate() -> (
+    None
+):
+    captured_calls: list[list[Any]] = []
+
+    class CapturingChatModel(ScriptedToolChatModel):
+        def _generate(
+            self,
+            messages,
+            stop=None,
+            run_manager=None,
+            **kwargs,
+        ):
+            captured_calls.append(list(messages))
+            return super()._generate(
+                messages,
+                stop=stop,
+                run_manager=run_manager,
+                **kwargs,
+            )
+
+    agent = create_pdf_chat_agent(
+        model=CapturingChatModel(
+            responses=[
+                AIMessage(content="First answer."),
+                AIMessage(content="Second answer."),
+            ]
+        ),
+        checkpointer=create_memory_checkpointer(),
+    )
+    config = {"configurable": {"thread_id": "preserve-system-thread"}}
+
+    await agent.ainvoke(
+        {
+            "messages": [
+                SystemMessage(
+                    content="Base prompt\n\n<active_selection>Initial</active_selection>"
+                ),
+                HumanMessage(content="Explain this"),
+            ]
+        },
+        config=config,
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+    await agent.ainvoke(
+        {
+            "messages": [
+                SystemMessage(
+                    content="<reading_position>Later page</reading_position>"
+                ),
+                HumanMessage(content="Continue"),
+            ]
+        },
+        config=config,
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    assert len(captured_calls) == 2
+    second_call = captured_calls[1]
+    system_messages = [
+        message for message in second_call if isinstance(message, SystemMessage)
+    ]
+    assert len(system_messages) == 2
+    assert "<active_selection>Initial</active_selection>" in str(
+        system_messages[0].content
+    )
+    assert "<reading_position>Later page</reading_position>" in str(
+        system_messages[1].content
+    )
+    assert "<reading_position>Later page</reading_position>" not in str(
+        system_messages[0].content
+    )
 
 
 async def test_agent_uses_retrieval_tool_for_one_turn(

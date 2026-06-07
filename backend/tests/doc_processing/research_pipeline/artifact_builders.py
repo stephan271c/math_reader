@@ -4,40 +4,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from doc_processing.research_pipeline.llm_artifacts.model_paths import (
-    llm_output_path_for_reference_audit,
-    sanitize_model_name,
-)
-
 
 class PaperArtifactBuilder:
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def processed_root(self) -> Path:
-        return self.root / "processed_output"
-
-    def data_root(self) -> Path:
-        return self.root / "data"
-
-    def data_paper_dir(self, paper_id: str, *, bucket: str = "1-100") -> Path:
-        path = self.data_root() / bucket / paper_id
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    def llm_output_dir(self, paper_id: str, *, bucket: str = "1-100") -> Path:
-        path = self.processed_root() / bucket / paper_id / "llm_output"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    def model_dir(
-        self,
-        paper_id: str,
-        model: str = "GLM-5",
-        *,
-        bucket: str = "1-100",
-    ) -> Path:
-        path = self.llm_output_dir(paper_id, bucket=bucket) / sanitize_model_name(model)
+    def resolver_llm_output_dir(self, model: str = "GLM-5") -> Path:
+        path = self.root / "llm_output" / model
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -66,79 +39,18 @@ class PaperArtifactBuilder:
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return path
 
-    def write_model_part(
+    def write_split_source(
         self,
         paper_id: str,
-        response: list[dict[str, Any]] | object,
+        part_name: str,
         *,
-        part_num: int = 1,
-        model: str = "GLM-5",
-        bucket: str = "1-100",
-        source_file: str = "dummy.md",
-        normalize_response: bool = True,
+        text: str = "dummy split content",
     ) -> Path:
-        return self.write_llm_part(
-            self.model_dir(paper_id, model=model, bucket=bucket),
-            f"{paper_id}_part_{part_num:03d}.json",
-            response,
-            source_file=source_file,
-            model=model,
-            normalize_response=normalize_response,
-        )
-
-    def write_gold_statements(
-        self,
-        paper_id: str,
-        statements: list[dict[str, Any]],
-        *,
-        bucket: str = "1-100",
-        ref_objects: list[dict[str, Any]] | None = None,
-        source_files: list[str] | None = None,
-    ) -> Path:
-        path = self.data_paper_dir(paper_id, bucket=bucket) / "statements.json"
-        payload = {
-            "paper_id": paper_id,
-            "source_files": source_files
-            if source_files is not None
-            else [f"{paper_id}.tex"],
-            "statements": statements,
-            "ref_objects": ref_objects or [],
-        }
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        return path
-
-    def write_resolved_statements(
-        self,
-        model_dir: Path,
-        statements: list[dict[str, Any]],
-        *,
-        summary: dict[str, Any] | None = None,
-        name: str = "resolved_statements.json",
-    ) -> Path:
-        path = model_dir / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"statements": statements, "summary": summary or {}}
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        return path
-
-    def write_reference_audit(
-        self,
-        source_part_file: Path,
-        results: list[dict[str, Any]],
-        *,
-        audit_model: str = "reference-audit-GLM-5",
-        source_part_file_value: str | None = None,
-    ) -> Path:
-        path = llm_output_path_for_reference_audit(source_part_file, audit_model)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "source_part_file": source_part_file_value
-            if source_part_file_value is not None
-            else str(source_part_file),
-            "results": results,
-        }
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        return path
+        split_dir = self.root / paper_id / "split"
+        split_dir.mkdir(parents=True, exist_ok=True)
+        source_path = split_dir / part_name
+        source_path.write_text(text, encoding="utf-8")
+        return source_path
 
     def create_paper_with_bbox(
         self,
@@ -148,11 +60,11 @@ class PaperArtifactBuilder:
         split_text: str = "dummy split content",
     ) -> tuple[Path, Path]:
         paper_dir = self.root / paper_id
-        split_dir = paper_dir / "split"
-        split_dir.mkdir(parents=True, exist_ok=True)
-
-        source_path = split_dir / f"{paper_id}_part_001.md"
-        source_path.write_text(split_text, encoding="utf-8")
+        source_path = self.write_split_source(
+            paper_id,
+            f"{paper_id}_part_001.md",
+            text=split_text,
+        )
 
         bbox_path = paper_dir / f"{paper_id}.json"
         canonical_pages = [

@@ -11,20 +11,18 @@ from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentStatus
 from app.projects.repository import ProjectsRepository
+from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
-    _mark_document_ocr_ready,
-    _seed_project_document,
-    _seed_project_with_document,
-    _seed_thread,
     _service_request,
 )
 
 
 async def test_prepare_new_run_adds_sparse_project_document_added_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -35,8 +33,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
                 currentPdfDocumentId=str(document_id),
             ),
         )
-    added_id = await _seed_project_document(
-        session_factory,
+    added_id = await app_factory.add_project_document(
         project_id,
         title="New Paper",
     )
@@ -58,9 +55,10 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
 
 async def test_prepare_new_run_omits_project_document_context_for_add_then_remove(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -72,8 +70,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
             ),
         )
 
-    transient_document_id = await _seed_project_document(
-        session_factory,
+    transient_document_id = await app_factory.add_project_document(
         project_id,
         title="Transient Paper",
     )
@@ -103,9 +100,10 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
 
 async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_ready(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -117,8 +115,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             ),
         )
 
-    await _mark_document_ocr_ready(
-        session_factory,
+    await app_factory.mark_ocr_ready(
         document_id,
         title="Scoped document with OCR",
     )
@@ -169,9 +166,10 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
 
 async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_document(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -182,8 +180,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
                 currentPdfDocumentId=str(document_id),
             ),
         )
-    added_id = await _seed_project_document(
-        session_factory,
+    added_id = await app_factory.add_project_document(
         project_id,
         title="New Pending Paper",
         status=DocumentStatus.uploaded,
@@ -204,7 +201,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     assert "<project_document_added>" in added_context.content
     assert str(added_id) in added_context.content
 
-    await _mark_document_ocr_ready(session_factory, added_id)
+    await app_factory.mark_ocr_ready(added_id)
 
     async with session_factory() as session:
         changed = await ChatRunService(
@@ -261,9 +258,10 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
 
 async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -275,8 +273,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             ),
         )
 
-    await _mark_document_ocr_ready(
-        session_factory,
+    await app_factory.mark_ocr_ready(
         document_id,
         ocr_markdown="OCR text version one",
     )
@@ -294,8 +291,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
         "<project_document_changed>" in first_change.agent_input["messages"][0].content
     )
 
-    await _mark_document_ocr_ready(
-        session_factory,
+    await app_factory.mark_ocr_ready(
         document_id,
         ocr_markdown="OCR text version two",
     )
@@ -348,9 +344,10 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
 
 async def test_prepare_new_run_ignores_legacy_project_document_event_without_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
         await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
@@ -362,8 +359,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
             ),
         )
 
-    await _mark_document_ocr_ready(
-        session_factory,
+    await app_factory.mark_ocr_ready(
         document_id,
         title="Scoped document with OCR",
     )
@@ -407,9 +403,10 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
 
 async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_added(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    project_id, document_id = await _seed_project_with_document(session_factory)
-    _, thread_id = await _seed_thread(session_factory, project_id=project_id)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
     old_baseline = {
         "projectDocuments": {
             "total_count": 1,
@@ -434,8 +431,7 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
         thread.metadata_json = {"context_baseline": old_baseline}
         await session.commit()
 
-    added_id = await _seed_project_document(
-        session_factory,
+    added_id = await app_factory.add_project_document(
         project_id,
         title="New Paper",
     )

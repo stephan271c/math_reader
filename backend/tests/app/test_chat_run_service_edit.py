@@ -18,21 +18,20 @@ from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest
 
 
+from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _fail_list_messages,
-    _seed_messages,
-    _seed_thread,
     _service_request,
 )
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    message_ids = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    message_ids = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "first question"),
@@ -69,10 +68,10 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
 
 async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "old question"),
@@ -128,15 +127,15 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
 
 async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
+    _, thread_id = await app_factory.create_thread()
     (
         _first_human_id,
         _first_assistant_id,
         second_human_id,
         second_assistant_id,
-    ) = await _seed_messages(
-        session_factory,
+    ) = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "first question"),
@@ -166,11 +165,11 @@ async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
 
 async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "old question with context"),
@@ -241,10 +240,10 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
 
 async def test_prepare_edit_rejects_missing_checkpoint_history(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, assistant_id = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "old question"),
@@ -277,10 +276,10 @@ async def test_prepare_edit_rejects_missing_checkpoint_history(
 
 async def test_prepare_edit_rejects_legacy_message_without_turn_id(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id, _ = await _seed_messages(
-        session_factory,
+    _, thread_id = await app_factory.create_thread()
+    human_id, _ = await app_factory.seed_messages(
         thread_id,
         [
             (ChatMessageRole.human, "legacy question"),
@@ -308,6 +307,7 @@ async def test_prepare_edit_rejects_legacy_message_without_turn_id(
 
 async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_explicit_none(
     session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
 ) -> None:
     selection = {
         "document_id": str(uuid4()),
@@ -325,9 +325,8 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
         ],
     }
 
-    _, preserved_thread_id = await _seed_thread(session_factory)
-    preserved_human_id, preserved_assistant_id = await _seed_messages(
-        session_factory,
+    _, preserved_thread_id = await app_factory.create_thread()
+    preserved_human_id, preserved_assistant_id = await app_factory.seed_messages(
         preserved_thread_id,
         [
             (ChatMessageRole.human, "old question"),
@@ -368,9 +367,8 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert preserved_messages[0].content == "old question"
     assert preserved_messages[1].content == "old answer"
 
-    _, cleared_thread_id = await _seed_thread(session_factory)
-    cleared_human_id, cleared_assistant_id = await _seed_messages(
-        session_factory,
+    _, cleared_thread_id = await app_factory.create_thread()
+    cleared_human_id, cleared_assistant_id = await app_factory.seed_messages(
         cleared_thread_id,
         [
             (ChatMessageRole.human, "old question"),
@@ -406,9 +404,8 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert cleared_messages[0].content == "old question"
     assert cleared_messages[1].content == "old answer"
 
-    _, malformed_thread_id = await _seed_thread(session_factory)
-    malformed_human_id, _malformed_assistant_id = await _seed_messages(
-        session_factory,
+    _, malformed_thread_id = await app_factory.create_thread()
+    malformed_human_id, _malformed_assistant_id = await app_factory.seed_messages(
         malformed_thread_id,
         [
             (ChatMessageRole.human, "old question"),
