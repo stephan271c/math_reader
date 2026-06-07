@@ -54,3 +54,31 @@ def test_embed_texts_does_not_normalize_model_output(monkeypatch) -> None:
     monkeypatch.setattr(embeddings, "_load_model", lambda: _FakeModel())
 
     assert embeddings.embed_texts(["sample"]) == [[3.0, 4.0]]
+
+
+def test_load_model_uses_same_cache_key_for_default_model(monkeypatch) -> None:
+    loaded_model_names: list[str] = []
+
+    class _FakeModel:
+        pass
+
+    def fake_sentence_transformer(model_name: str) -> _FakeModel:
+        loaded_model_names.append(model_name)
+        return _FakeModel()
+
+    monkeypatch.setattr(
+        embeddings,
+        "get_settings",
+        lambda: SimpleNamespace(embedding_model_name="configured-model"),
+    )
+    monkeypatch.setattr(embeddings, "SentenceTransformer", fake_sentence_transformer)
+    embeddings._load_model_cached.cache_clear()
+
+    try:
+        default_model = embeddings._load_model()
+        explicit_default_model = embeddings._load_model("configured-model")
+    finally:
+        embeddings._load_model_cached.cache_clear()
+
+    assert explicit_default_model is default_model
+    assert loaded_model_names == ["configured-model"]

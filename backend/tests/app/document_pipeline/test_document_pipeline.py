@@ -747,7 +747,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
 
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
-        lambda texts: [[0.1] * 1024 for _ in texts],
+        lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
     )
 
     service = RAGIndexingService(session_factory)
@@ -859,7 +859,7 @@ async def test_rag_chunking_fails_without_statement_rows(
 
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
-        lambda texts: [[0.1] * 1024 for _ in texts],
+        lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
     )
 
     service = RAGIndexingService(session_factory)
@@ -950,7 +950,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
             ],
         }
 
-    def fake_embed_texts(texts):
+    def fake_embed_texts(texts, *, model_name):
         observed_active_counts.append(tracked_session_factory.active_count)
         assert texts == ["Persisted chunk text."]
         return [[0.2] * 1024]
