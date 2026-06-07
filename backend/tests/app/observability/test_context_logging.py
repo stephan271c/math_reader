@@ -224,12 +224,16 @@ def test_configure_logging_removes_owned_handlers_from_descendants() -> None:
     app_logger = logging.getLogger("app")
     doc_processing_logger = logging.getLogger("doc_processing")
     descendant_logger = logging.getLogger("doc_processing.llm_io.litellm_client")
+    passive_descendant_logger = logging.getLogger(
+        "app.observability.passive_descendant"
+    )
     external_logger = logging.getLogger("external.logging_test")
     loggers = [
         root_logger,
         app_logger,
         doc_processing_logger,
         descendant_logger,
+        passive_descendant_logger,
         external_logger,
     ]
     original_state = {
@@ -251,7 +255,10 @@ def test_configure_logging_removes_owned_handlers_from_descendants() -> None:
     stale_descendant_handler = logging.StreamHandler(StringIO())
     setattr(stale_descendant_handler, _HANDLER_MARKER, True)
     descendant_logger.addHandler(stale_descendant_handler)
-    descendant_logger.propagate = True
+    descendant_logger.propagate = False
+    descendant_logger.setLevel(logging.WARNING)
+    passive_descendant_logger.propagate = False
+    passive_descendant_logger.setLevel(logging.ERROR)
 
     try:
         configure_logging(Settings(_env_file=None, log_level="INFO"))
@@ -260,6 +267,10 @@ def test_configure_logging_removes_owned_handlers_from_descendants() -> None:
             getattr(handler, _HANDLER_MARKER, False)
             for handler in descendant_logger.handlers
         )
+        assert descendant_logger.propagate is True
+        assert descendant_logger.level == logging.NOTSET
+        assert passive_descendant_logger.propagate is True
+        assert passive_descendant_logger.level == logging.NOTSET
         app_owned_handlers = [
             handler
             for handler in app_logger.handlers

@@ -48,14 +48,20 @@ def configure_logging(settings: Settings) -> None:
 
     root_logger = logging.getLogger()
     first_party_loggers = _configured_first_party_loggers()
-    cleanup_loggers = [
-        root_logger,
-        *first_party_loggers,
-        *_existing_first_party_descendant_loggers(),
-    ]
+    first_party_descendant_loggers = _existing_first_party_descendant_loggers()
+    cleanup_loggers = list(
+        dict.fromkeys(
+            [
+                root_logger,
+                *first_party_loggers,
+                *first_party_descendant_loggers,
+            ]
+        )
+    )
     for logger_ in first_party_loggers:
         logger_.setLevel(level)
         logger_.propagate = False
+    _normalize_first_party_descendant_loggers(first_party_descendant_loggers)
 
     formatter = CorrelationFormatter(
         fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
@@ -109,6 +115,12 @@ def _existing_first_party_descendant_loggers() -> list[logging.Logger]:
         if _is_first_party_logger(logger_name):
             loggers.append(logger_obj)
     return loggers
+
+
+def _normalize_first_party_descendant_loggers(loggers: list[logging.Logger]) -> None:
+    for logger_ in loggers:
+        logger_.setLevel(logging.NOTSET)
+        logger_.propagate = True
 
 
 def _is_first_party_logger(logger_name: str) -> bool:
