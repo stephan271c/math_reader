@@ -1,0 +1,503 @@
+from __future__ import annotations
+
+import pytest
+
+from doc_processing.extraction.chunks import MarkdownChunk
+from doc_processing.extraction.contracts import (
+    ExtractionConfig,
+    StatementPipelineConfig,
+)
+from doc_processing.extraction.extraction_runner import _run_llm_extraction
+from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.layout.bbox_index import GlmOcrTextBlock
+
+
+def _statement_payload(
+    *,
+    statement: str,
+    proof: str | None = None,
+    statement_type: str = "Theorem",
+) -> dict:
+    return {
+        "type": statement_type,
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": False,
+        "statement": statement,
+        "proof": proof,
+        "references": [],
+        "equations": [],
+    }
+
+
+def _ocr_block(
+    index: int,
+    content: str,
+    *,
+    bbox_2d: list[float] | None = None,
+) -> GlmOcrTextBlock:
+    bbox = (
+        [int(round(coord)) for coord in bbox_2d]
+        if bbox_2d
+        else [
+            10,
+            20 * index,
+            200,
+            20 * index + 12,
+        ]
+    )
+    x0, y0, x1, y1 = bbox
+    return {
+        "index": index,
+        "label": "text",
+        "native_label": "plain_text",
+        "bbox_2d": bbox,
+        "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        "content": content,
+    }
+
+
+class _RecordingObserver:
+    def __init__(self) -> None:
+        self.events: list[dict[str, object]] = []
+
+    async def record(self, **kwargs):
+        self.events.append(kwargs)
+
+
+async def test_llm_extraction_observer_records_cache_and_chunk_events(
+    monkeypatch,
+) -> None:
+    events: list[dict[str, object]] = []
+    request_kwargs: list[dict[str, object]] = []
+
+    class _Observer:
+        async def record(self, **kwargs):
+            events.append(kwargs)
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {
+                "chunk_001": {
+                    "source_file": "chunk_001.md",
+                    "response": [{"statement": "cached"}],
+                }
+            }
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        request_kwargs.append(kwargs)
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+    await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            custom_llm_provider="openrouter",
+            model="test-model",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+        observer=_Observer(),
+    )
+
+    cache_event = next(event for event in events if event["stage"] == "cache_summary")
+    assert cache_event["status"] == "completed"
+    assert cache_event["payload_json"]["chunk_count"] == 2
+    assert cache_event["payload_json"]["cached_chunk_count"] == 1
+    assert cache_event["payload_json"]["cached_chunk_ids"] == ["chunk_001"]
+
+    request_events = [
+        event for event in events if event["stage"] == "llm_chunk_request"
+    ]
+    assert [event["status"] for event in request_events] == ["started", "completed"]
+    assert request_events[0]["payload_json"]["chunk_id"] == "chunk_002"
+    assert request_events[0]["payload_json"]["chunk_index"] == 2
+    assert request_events[0]["payload_json"]["chunk_total"] == 2
+    assert request_events[0]["payload_json"]["provider"] == "openrouter"
+    assert request_events[1]["payload_json"]["statement_count"] == 1
+    assert request_kwargs[0]["observability_metadata"]["chunk"]["chunk_id"] == (
+        "chunk_002"
+    )
+    assert request_kwargs[0]["observability_metadata"]["chunk"]["chunk_index"] == 2
+    assert request_kwargs[0]["observability_metadata"]["chunk"]["chunk_total"] == 2
+
+
+async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+    request_kwargs: list[dict[str, object]] = []
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        request_kwargs.append(kwargs)
+        return {"raw": "completion without source text"}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: {"response": []},
+    )
+
+    chunk = MarkdownChunk(
+        "chunk_001",
+        "Forbidden source chunk text.",
+        7,
+        35,
+        {},
+    )
+    await _run_llm_extraction(
+        [chunk],
+        ExtractionConfig(
+            api_key="api-key-should-not-persist",
+            base_url="https://example.test",
+            custom_llm_provider="openrouter",
+            model="test-model",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text=chunk.source_text,
+        chunk_limit=30_000,
+        observer=observer,
+    )
+
+    request_events = [
+        event for event in observer.events if event["stage"] == "llm_chunk_request"
+    ]
+    assert [event["status"] for event in request_events] == ["started", "completed"]
+    started_payload = request_events[0]["payload_json"]
+    completed_payload = request_events[1]["payload_json"]
+    assert started_payload["llm_call_id"] == completed_payload["llm_call_id"]
+    assert request_kwargs[0]["llm_call_id"] == started_payload["llm_call_id"]
+    assert request_kwargs[0]["observability_metadata"] == {
+        "chunk": {
+            "chunk_id": "chunk_001",
+            "chunk_index": 1,
+            "chunk_total": 1,
+            "chunk_char_count": len(chunk.source_text),
+            "source_offsets": {"start": 7, "end": 35},
+        }
+    }
+    assert "Forbidden source chunk text." not in str(
+        request_kwargs[0]["observability_metadata"]
+    )
+    assert "api-key-should-not-persist" not in str(
+        request_kwargs[0]["observability_metadata"]
+    )
+
+
+async def test_llm_extraction_per_chunk_progress_failure_is_observed(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {"raw": content}
+
+    async def progress_callback(completed: int, total: int) -> None:
+        assert (completed, total) == (1, 1)
+        raise RuntimeError("progress backend unavailable")
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: {"response": []},
+    )
+
+    parts = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.",
+        chunk_limit=30_000,
+        progress_callback=progress_callback,
+        observer=observer,
+    )
+
+    assert len(parts) == 1
+    progress_failures = [
+        event for event in observer.events if event["stage"] == "progress"
+    ]
+    assert [(event["status"], event["level"]) for event in progress_failures] == [
+        ("failed", "warning")
+    ]
+    assert progress_failures[0]["payload_json"] == {"completed": 1, "total": 1}
+
+
+async def test_llm_extraction_cached_progress_failure_is_observed(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {
+                "chunk_001": {
+                    "source_file": "chunk_001.md",
+                    "response": [{"statement": "cached"}],
+                }
+            }
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def progress_callback(completed: int, total: int) -> None:
+        assert (completed, total) == (1, 1)
+        raise RuntimeError("progress backend unavailable")
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        lambda *args, **kwargs: pytest.fail("cached chunks should not call LLM"),
+    )
+
+    parts = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+        progress_callback=progress_callback,
+        observer=observer,
+    )
+
+    assert len(parts) == 1
+    progress_failure = next(
+        event for event in observer.events if event["stage"] == "progress"
+    )
+    assert progress_failure["status"] == "failed"
+    assert progress_failure["payload_json"] == {"completed": 1, "total": 1}
+
+
+async def test_statement_pipeline_ignores_initial_progress_callback_failure() -> None:
+    statement_text = "Theorem 1. Every compact group is bounded."
+    markdown = "\n\n".join(["# Section", statement_text])
+    observer = _RecordingObserver()
+
+    async def progress_callback(_completed: int, _total: int) -> None:
+        raise RuntimeError("progress backend unavailable")
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_block(1, statement_text)]],
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(statement=statement_text),
+                ]
+            }
+        ],
+        progress_callback=progress_callback,
+        observer=observer,
+    )
+
+    assert result["extraction"]["processed"] == 1
+    assert result["resolved_statements"]["statements"][0]["statement"] == statement_text
+    progress_failures = [
+        event for event in observer.events if event["stage"] == "progress"
+    ]
+    assert progress_failures
+    assert progress_failures[0]["status"] == "failed"
+    assert progress_failures[0]["level"] == "warning"
+    assert progress_failures[0]["payload_json"] == {"completed": 0, "total": 1}
+
+
+async def test_statement_pipeline_fixture_progress_failure_is_observed() -> None:
+    statement_text = "Theorem 1. Every compact group is bounded."
+    markdown = "\n\n".join(["# Section", statement_text])
+    observer = _RecordingObserver()
+
+    async def progress_callback(completed: int, total: int) -> None:
+        if completed == total:
+            raise RuntimeError("progress backend unavailable")
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_block(1, statement_text)]],
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(statement=statement_text),
+                ]
+            }
+        ],
+        progress_callback=progress_callback,
+        observer=observer,
+    )
+
+    assert result["extraction"]["processed"] == 1
+    progress_failures = [
+        event for event in observer.events if event["stage"] == "progress"
+    ]
+    assert progress_failures
+    assert progress_failures[-1]["status"] == "failed"
+    assert progress_failures[-1]["payload_json"] == {"completed": 1, "total": 1}
+
+
+async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline_overlap(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    def fail_build_markdown_chunks(*args, **kwargs):
+        raise RuntimeError("chunk planner failed")
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.build_markdown_chunks",
+        fail_build_markdown_chunks,
+    )
+
+    with pytest.raises(RuntimeError, match="chunk planner failed"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text="Theorem 1. Test.",
+            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            config=StatementPipelineConfig(),
+            extraction_payloads=[{"response": []}],
+            observer=observer,
+        )
+
+    event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
+    assert event_types == ["chunks_planned.failed"]
+
+
+async def test_statement_pipeline_records_extraction_pipeline_failed_after_planning() -> (
+    None
+):
+    observer = _RecordingObserver()
+
+    with pytest.raises(ValueError, match="Fixture extraction payload count"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text="\n\n".join(["Theorem 1. Test.", "Theorem 2. Test."]),
+            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            config=StatementPipelineConfig(extraction_chunk_limit=20),
+            extraction_payloads=[{"response": []}],
+            observer=observer,
+        )
+
+    event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
+    assert "chunks_planned.completed" in event_types
+    assert "extraction_pipeline.failed" in event_types
+
+
+async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fail_send_llm_request(client, content, system_prompt, model, **kwargs):
+        raise RuntimeError("provider failed")
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fail_send_llm_request,
+    )
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text="Theorem 1. Test.",
+            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(
+                    api_key="key",
+                    base_url="https://example.test",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                )
+            ),
+            observer=observer,
+        )
+
+    event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
+    assert "llm_chunk_request.failed" in event_types
+    assert "extraction_pipeline.failed" not in event_types

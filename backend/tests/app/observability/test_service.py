@@ -112,6 +112,7 @@ async def test_observability_service_records_llm_usage_with_nullable_usage_and_c
             model="test-model",
             cost_usd=Decimal("0.12345678"),
             raw_usage_json={"total_tokens": None},
+            observability_metadata_json={"safe": "metadata"},
         )
 
     async with session_factory() as session:
@@ -127,6 +128,7 @@ async def test_observability_service_records_llm_usage_with_nullable_usage_and_c
     assert event.output_tokens is None
     assert event.cost_usd == Decimal("0.12345678")
     assert event.raw_usage_json == {"total_tokens": None}
+    assert event.observability_metadata_json == {"safe": "metadata"}
 
 
 async def test_observability_service_respects_db_logging_disabled(

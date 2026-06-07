@@ -50,24 +50,33 @@ class StatementExtractionService:
             logger_name=__name__,
         )
         load_start = perf_counter()
-        async with self.session_factory() as session:
-            repository = DocumentsRepository(session)
-            document = await repository.get(document_id)
-            if document is None:
-                raise DocumentPipelineDocumentMissing(
-                    f"Document {document_id} was not found."
-                )
-            if document.artifact is None or not document.artifact.ocr_markdown:
-                raise ValueError(
-                    f"Document {document_id} does not have OCR markdown available."
-                )
-            if document.artifact.ocr_blocks_json is None:
-                raise ValueError(
-                    f"Document {document_id} does not have OCR blocks available."
-                )
-            ocr_markdown = document.artifact.ocr_markdown
-            ocr_blocks_json = document.artifact.ocr_blocks_json
-            source_pdf = document.artifact.source_pdf
+        try:
+            async with self.session_factory() as session:
+                repository = DocumentsRepository(session)
+                document = await repository.get(document_id)
+                if document is None:
+                    raise DocumentPipelineDocumentMissing(
+                        f"Document {document_id} was not found."
+                    )
+                if document.artifact is None or not document.artifact.ocr_markdown:
+                    raise ValueError(
+                        f"Document {document_id} does not have OCR markdown available."
+                    )
+                if document.artifact.ocr_blocks_json is None:
+                    raise ValueError(
+                        f"Document {document_id} does not have OCR blocks available."
+                    )
+                ocr_markdown = document.artifact.ocr_markdown
+                ocr_blocks_json = document.artifact.ocr_blocks_json
+                source_pdf = document.artifact.source_pdf
+        except Exception as exc:
+            await stage_recorder.record_failure(
+                stage="source_ocr",
+                message="Statement extraction source OCR load failed.",
+                exc=exc,
+                duration_ms=_duration_ms(load_start),
+            )
+            raise
         await stage_recorder.record(
             stage="source_ocr",
             status="loaded",
@@ -120,18 +129,29 @@ class StatementExtractionService:
                 observer=stage_recorder,
             )
         store_start = perf_counter()
-        async with self.session_factory() as session:
-            result = dict(result)
-            app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
-                result["resolved_statements"]
+        try:
+            async with self.session_factory() as session:
+                result = dict(result)
+                app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
+                    result["resolved_statements"]
+                )
+                await DocumentPipelineStateService(session).store_statement_success(
+                    document_id=document_id,
+                    app_resolved_statements=app_resolved_statements,
+                )
+                result["resolved_statements"] = app_resolved_statements.as_dict()
+                await session.commit()
+                statement_count = len(
+                    result["resolved_statements"].get("statements", [])
+                )
+        except Exception as exc:
+            await stage_recorder.record_failure(
+                stage="resolved_statements",
+                message="Statement extraction resolved statement storage failed.",
+                exc=exc,
+                duration_ms=_duration_ms(store_start),
             )
-            await DocumentPipelineStateService(session).store_statement_success(
-                document_id=document_id,
-                app_resolved_statements=app_resolved_statements,
-            )
-            result["resolved_statements"] = app_resolved_statements.as_dict()
-            await session.commit()
-            statement_count = len(result["resolved_statements"].get("statements", []))
+            raise
         await stage_recorder.record(
             stage="resolved_statements",
             status="stored",

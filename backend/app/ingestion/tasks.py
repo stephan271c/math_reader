@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -200,9 +201,16 @@ async def process_document_statements(
         status="attempted",
         message="Statement extraction RAG enqueue attempted.",
     )
+    enqueue_start = perf_counter()
     try:
         enqueue_document_rag(document_uuid)
-    except Exception:
+    except Exception as exc:
+        await stage_recorder.record_failure(
+            stage="rag_enqueue",
+            message="Statement extraction RAG enqueue failed.",
+            exc=exc,
+            duration_ms=max(0, round((perf_counter() - enqueue_start) * 1000)),
+        )
         if not await _mark_indexing_failed(resolved_session_factory, document_uuid):
             return PipelineTaskOutcome.SKIPPED
         raise

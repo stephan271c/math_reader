@@ -81,6 +81,27 @@ class StatementExtractionStageRecorder:
                 exc_info=True,
             )
 
+    async def record_failure(
+        self,
+        *,
+        stage: str,
+        message: str,
+        exc: BaseException,
+        duration_ms: int | None = None,
+        payload_json: dict[str, Any] | None = None,
+        level: str = "error",
+    ) -> None:
+        await self.record(
+            stage=stage,
+            status="failed",
+            message=message,
+            level=level,
+            duration_ms=duration_ms,
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            payload_json=payload_json,
+        )
+
     async def record_llm_usage(
         self,
         *,
@@ -101,6 +122,7 @@ class StatementExtractionStageRecorder:
         error_message: str | None = None,
         raw_usage_json: dict[str, Any] | None = None,
         raw_response_metadata_json: dict[str, Any] | None = None,
+        observability_metadata_json: dict[str, Any] | None = None,
     ) -> None:
         correlation = _statement_correlation(self.document_id)
         correlation["llm_call_id"] = llm_call_id
@@ -139,6 +161,7 @@ class StatementExtractionStageRecorder:
                 error_message=error_message,
                 raw_usage_json=raw_usage_json,
                 raw_response_metadata_json=raw_response_metadata_json,
+                observability_metadata_json=observability_metadata_json,
             )
         except Exception:
             self.logger.warning(

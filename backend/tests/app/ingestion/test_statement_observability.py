@@ -38,6 +38,15 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
         cost_source="litellm_response",
         raw_usage_json={"prompt_tokens": 10},
         raw_response_metadata_json={"model": "provider/model"},
+        observability_metadata_json={
+            "chunk": {
+                "chunk_id": "chunk_001",
+                "chunk_index": 1,
+                "chunk_total": 1,
+                "chunk_char_count": 16,
+                "source_offsets": {"start": 0, "end": 16},
+            }
+        },
     )
 
     async with session_factory() as session:
@@ -60,6 +69,15 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
     assert event.cost_usd == Decimal("0.00120000")
     assert event.cost_source == "litellm_response"
     assert event.raw_usage_json == {"prompt_tokens": 10}
+    assert event.observability_metadata_json == {
+        "chunk": {
+            "chunk_id": "chunk_001",
+            "chunk_index": 1,
+            "chunk_total": 1,
+            "chunk_char_count": 16,
+            "source_offsets": {"start": 0, "end": 16},
+        }
+    }
 
 
 async def test_statement_recorder_db_failure_does_not_raise(

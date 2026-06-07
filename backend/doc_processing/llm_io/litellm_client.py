@@ -73,11 +73,14 @@ async def send_llm_request(
     content: str,
     system_prompt: str,
     model: str,
+    *,
+    llm_call_id: str | None = None,
+    observability_metadata: dict[str, Any] | None = None,
 ) -> dict:
     """Send a request to the OpenAI-compatible endpoint with retries."""
     acompletion, APIConnectionError, APIError, RateLimitError = _load_litellm_runtime()
     retry_delay = INITIAL_RETRY_DELAY
-    llm_call_id = f"llm_{uuid4()}"
+    llm_call_id = llm_call_id or f"llm_{uuid4()}"
     request_start = perf_counter()
 
     for attempt in range(MAX_RETRIES):
@@ -106,6 +109,7 @@ async def send_llm_request(
                 model=model,
                 completion=completion,
                 completion_dump=completion_dump,
+                observability_metadata=observability_metadata,
             )
             return completion_dump
 
@@ -134,6 +138,7 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
+                observability_metadata=observability_metadata,
             )
             raise
 
@@ -156,6 +161,7 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
+                observability_metadata=observability_metadata,
             )
             raise
 
@@ -178,6 +184,7 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
+                observability_metadata=observability_metadata,
             )
             raise
 
@@ -200,6 +207,7 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
+                observability_metadata=observability_metadata,
             )
             raise
 
@@ -254,6 +262,7 @@ async def _record_litellm_usage(
     model: str | None,
     completion: Any,
     completion_dump: dict[str, Any],
+    observability_metadata: dict[str, Any] | None = None,
 ) -> None:
     if operation_context is None:
         return
@@ -276,6 +285,7 @@ async def _record_litellm_usage(
         cost_source=cost_source,
         raw_usage_json=raw_usage,
         raw_response_metadata_json=_safe_response_metadata(completion_dump),
+        observability_metadata_json=observability_metadata,
         **normalized_usage,
     )
 
@@ -288,6 +298,7 @@ async def _record_litellm_failure(
     provider: str | None,
     model: str | None,
     exc: BaseException,
+    observability_metadata: dict[str, Any] | None = None,
 ) -> None:
     if operation_context is None:
         return
@@ -307,6 +318,7 @@ async def _record_litellm_failure(
         cost_source="unavailable",
         raw_usage_json=None,
         raw_response_metadata_json=None,
+        observability_metadata_json=observability_metadata,
         error_type=type(exc).__name__,
         error_message=str(exc),
     )

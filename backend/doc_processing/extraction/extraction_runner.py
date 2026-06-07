@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Protocol
+from uuid import uuid4
 
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 EXTRACTION_CACHE_SCHEMA_VERSION = 1
+_LLM_CHUNK_REQUEST_FAILURE_ATTR = "_statement_extraction_llm_chunk_request_failed"
 
 
 class StatementExtractionCache(Protocol):
@@ -62,6 +64,18 @@ class ExtractionPart:
     source_start: int
     source_end: int
     payload: dict[str, Any]
+
+
+def mark_llm_chunk_request_failure(exc: BaseException) -> BaseException:
+    try:
+        setattr(exc, _LLM_CHUNK_REQUEST_FAILURE_ATTR, True)
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not mark LLM chunk request failure.", exc_info=True)
+    return exc
+
+
+def is_llm_chunk_request_failure(exc: BaseException) -> bool:
+    return bool(getattr(exc, _LLM_CHUNK_REQUEST_FAILURE_ATTR, False))
 
 
 def extraction_source_text_sha256(source_text: str) -> str:
@@ -114,6 +128,40 @@ def _extraction_part_from_payload(
     )
 
 
+def _chunk_observability_payload(
+    *,
+    chunk: MarkdownChunk,
+    idx: int,
+    total: int,
+) -> dict[str, Any]:
+    return {
+        "chunk_id": chunk.chunk_id,
+        "chunk_index": idx,
+        "chunk_total": total,
+        "chunk_char_count": len(chunk.source_text),
+        "source_offsets": {"start": chunk.start, "end": chunk.end},
+    }
+
+
+async def _record_progress_failure(
+    observer: StatementPipelineObserver | None,
+    *,
+    exc: BaseException,
+    completed: int,
+    total: int,
+) -> None:
+    await notify_statement_observer(
+        observer,
+        stage="progress",
+        status="failed",
+        message="Statement extraction progress callback failed.",
+        level="warning",
+        error_type=type(exc).__name__,
+        error_message=str(exc),
+        payload_json={"completed": completed, "total": total},
+    )
+
+
 async def _extract_markdown_chunk(
     *,
     client: Any,
@@ -129,12 +177,11 @@ async def _extract_markdown_chunk(
 ) -> dict[str, Any]:
     logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
     request_start = perf_counter()
+    llm_call_id = f"llm_{uuid4()}"
+    chunk_payload = _chunk_observability_payload(chunk=chunk, idx=idx, total=total)
     request_payload = {
-        "chunk_id": chunk.chunk_id,
-        "chunk_index": idx,
-        "chunk_total": total,
-        "chunk_char_count": len(chunk.source_text),
-        "source_offsets": {"start": chunk.start, "end": chunk.end},
+        **chunk_payload,
+        "llm_call_id": llm_call_id,
         "model": model,
         "provider": provider,
     }
@@ -147,7 +194,12 @@ async def _extract_markdown_chunk(
     )
     try:
         completion = await send_llm_request(
-            client, chunk.source_text, system_prompt, model
+            client,
+            chunk.source_text,
+            system_prompt,
+            model,
+            llm_call_id=llm_call_id,
+            observability_metadata={"chunk": chunk_payload},
         )
     except Exception as exc:
         await notify_statement_observer(
@@ -161,6 +213,7 @@ async def _extract_markdown_chunk(
             error_message=str(exc),
             payload_json=request_payload,
         )
+        mark_llm_chunk_request_failure(exc)
         raise
     payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
     payload["source_file"] = f"{chunk.chunk_id}.md"
@@ -244,32 +297,50 @@ async def _run_llm_extraction(
             return
         async with progress_lock:
             completed += 1
-            maybe_awaitable = progress_callback(completed, len(chunks))
-            if inspect.isawaitable(maybe_awaitable):
-                await maybe_awaitable
+            try:
+                maybe_awaitable = progress_callback(completed, len(chunks))
+                if inspect.isawaitable(maybe_awaitable):
+                    await maybe_awaitable
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Statement extraction progress callback failed.")
+                await _record_progress_failure(
+                    observer,
+                    exc=exc,
+                    completed=completed,
+                    total=len(chunks),
+                )
 
     if cached_count and progress_callback is not None:
         try:
             maybe_awaitable = progress_callback(cached_count, len(chunks))
             if inspect.isawaitable(maybe_awaitable):
                 await maybe_awaitable
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             logger.exception("Statement extraction progress callback failed.")
+            await _record_progress_failure(
+                observer,
+                exc=exc,
+                completed=cached_count,
+                total=len(chunks),
+            )
 
     chunks_to_extract = [
         chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
     ]
+    planned_chunk_indices = {
+        chunk.chunk_id: position for position, chunk in enumerate(chunks, start=1)
+    }
 
     try:
         results = await run_llm_jobs(
             chunks_to_extract,
-            lambda chunk, idx, total: _extract_markdown_chunk(
+            lambda chunk, _idx, _total: _extract_markdown_chunk(
                 client=client,
                 chunk=chunk,
                 system_prompt=system_prompt,
                 model=config.model,
-                idx=idx,
-                total=total,
+                idx=planned_chunk_indices[chunk.chunk_id],
+                total=len(chunks),
                 provider=config.custom_llm_provider,
                 extraction_cache=extraction_cache,
                 run_key=run_key,
@@ -334,8 +405,14 @@ async def _run_extraction_async(
                 maybe_awaitable = progress_callback(len(chunks), len(chunks))
                 if inspect.isawaitable(maybe_awaitable):
                     await maybe_awaitable
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 logger.exception("Statement extraction progress callback failed.")
+                await _record_progress_failure(
+                    observer,
+                    exc=exc,
+                    completed=len(chunks),
+                    total=len(chunks),
+                )
         return (
             {
                 "provider": "fixture",

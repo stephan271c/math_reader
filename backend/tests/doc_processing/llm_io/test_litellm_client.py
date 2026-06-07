@@ -356,11 +356,27 @@ async def test_send_llm_request_records_success_usage_event(
         custom_llm_provider="openrouter",
     )
     with bind_litellm_usage_observer(observer, operation="statement_extraction"):
-        await send_llm_request(client, "content", "system", "provider/model")
+        await send_llm_request(
+            client,
+            "content",
+            "system",
+            "provider/model",
+            llm_call_id="llm_test_chunk_001",
+            observability_metadata={
+                "chunk": {
+                    "chunk_id": "chunk_001",
+                    "chunk_index": 1,
+                    "chunk_total": 1,
+                    "chunk_char_count": 7,
+                    "source_offsets": {"start": 0, "end": 7},
+                }
+            },
+        )
 
     assert len(records) == 1
     record = records[0]
     assert record["operation"] == "statement_extraction"
+    assert record["llm_call_id"] == "llm_test_chunk_001"
     assert record["success"] is True
     assert record["provider"] == "openrouter"
     assert record["model"] == "provider/model"
@@ -373,6 +389,15 @@ async def test_send_llm_request_records_success_usage_event(
     assert record["cost_source"] == "litellm_response"
     assert record["raw_usage_json"]["prompt_tokens"] == 10
     assert record["raw_response_metadata_json"]["finish_reasons"] == ["stop"]
+    assert record["observability_metadata_json"] == {
+        "chunk": {
+            "chunk_id": "chunk_001",
+            "chunk_index": 1,
+            "chunk_total": 1,
+            "chunk_char_count": 7,
+            "source_offsets": {"start": 0, "end": 7},
+        }
+    }
     assert "choices" not in record["raw_response_metadata_json"]
 
 
@@ -436,10 +461,21 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     client = get_client(api_key="key", base_url="https://example.test")
     with bind_litellm_usage_observer(observer, operation="statement_extraction"):
         with pytest.raises(RuntimeError, match="provider failed"):
-            await send_llm_request(client, "content", "system", "model")
+            await send_llm_request(
+                client,
+                "content",
+                "system",
+                "model",
+                llm_call_id="llm_test_failure",
+                observability_metadata={"chunk": {"chunk_id": "chunk_001"}},
+            )
 
     assert len(records) == 1
+    assert records[0]["llm_call_id"] == "llm_test_failure"
     assert records[0]["success"] is False
     assert records[0]["error_type"] == "RuntimeError"
     assert records[0]["error_message"] == "provider failed"
     assert records[0]["cost_usd"] is None
+    assert records[0]["observability_metadata_json"] == {
+        "chunk": {"chunk_id": "chunk_001"}
+    }

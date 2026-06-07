@@ -88,6 +88,7 @@ class ObservabilityRepository:
         error_message: str | None = None,
         raw_usage_json: dict[str, Any] | None = None,
         raw_response_metadata_json: dict[str, Any] | None = None,
+        observability_metadata_json: dict[str, Any] | None = None,
     ) -> LlmUsageEvent:
         event = LlmUsageEvent(
             request_id=request_id,
@@ -117,6 +118,7 @@ class ObservabilityRepository:
             error_message=error_message,
             raw_usage_json=raw_usage_json,
             raw_response_metadata_json=raw_response_metadata_json,
+            observability_metadata_json=observability_metadata_json,
         )
         self.session.add(event)
         await self.session.flush()

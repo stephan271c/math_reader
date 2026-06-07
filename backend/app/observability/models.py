@@ -132,3 +132,6 @@ class LlmUsageEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     raw_response_metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
+    observability_metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
+        NulStrippingJSON(), nullable=True
+    )

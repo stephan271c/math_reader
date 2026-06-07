@@ -215,7 +215,7 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         captured["client_kwargs"] = kwargs
         return _FakeClient()
 
-    async def fake_send_llm_request(client, content, system_prompt, model):
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         captured["request_model"] = model
         return {"raw": "completion"}
 
@@ -285,7 +285,7 @@ async def test_llm_extraction_stores_successful_parts_before_later_failure(
         async def close(self) -> None:
             return None
 
-    async def fake_send_llm_request(client, content, system_prompt, model):
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         if "Second" in content:
             raise RuntimeError("provider failed")
         return {"raw": content}
@@ -353,7 +353,7 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         async def close(self) -> None:
             return None
 
-    async def fake_send_llm_request(client, content, system_prompt, model):
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         calls.append(content)
         return {"raw": content}
 
@@ -396,86 +396,6 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
     ]
 
 
-async def test_llm_extraction_observer_records_cache_and_chunk_events(
-    monkeypatch,
-) -> None:
-    events: list[dict[str, object]] = []
-
-    class _Observer:
-        async def record(self, **kwargs):
-            events.append(kwargs)
-
-    class _FakeCache:
-        async def load_parts(self, *, run_key, chunks):
-            return {
-                "chunk_001": {
-                    "source_file": "chunk_001.md",
-                    "response": [{"statement": "cached"}],
-                }
-            }
-
-        async def clear_parts(self, *, run_key, chunks):
-            return None
-
-        async def store_part(self, *, run_key, chunk, payload):
-            return None
-
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
-
-    async def fake_send_llm_request(client, content, system_prompt, model):
-        return {"raw": content}
-
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
-        fake_send_llm_request,
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
-    )
-
-    chunks = [
-        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
-        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
-    ]
-    await _run_llm_extraction(
-        chunks,
-        ExtractionConfig(
-            api_key="key",
-            base_url="https://example.test",
-            custom_llm_provider="openrouter",
-            model="test-model",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        markdown_text="First chunk.\nSecond chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
-        observer=_Observer(),
-    )
-
-    cache_event = next(event for event in events if event["stage"] == "cache_summary")
-    assert cache_event["status"] == "completed"
-    assert cache_event["payload_json"]["chunk_count"] == 2
-    assert cache_event["payload_json"]["cached_chunk_count"] == 1
-    assert cache_event["payload_json"]["cached_chunk_ids"] == ["chunk_001"]
-
-    request_events = [
-        event for event in events if event["stage"] == "llm_chunk_request"
-    ]
-    assert [event["status"] for event in request_events] == ["started", "completed"]
-    assert request_events[0]["payload_json"]["chunk_id"] == "chunk_002"
-    assert request_events[0]["payload_json"]["provider"] == "openrouter"
-    assert request_events[1]["payload_json"]["statement_count"] == 1
-
-
 async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> None:
     calls: list[str] = []
     cleared: list[list[str]] = []
@@ -494,7 +414,7 @@ async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> 
         async def close(self) -> None:
             return None
 
-    async def fake_send_llm_request(client, content, system_prompt, model):
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
         calls.append(content)
         return {"raw": content}
 
@@ -838,32 +758,6 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     assert "pdf_regions" in resolved_theorem
     assert "programmatic_references" not in resolved_theorem
     assert "reference_audit" not in resolved_theorem
-
-
-async def test_statement_pipeline_ignores_initial_progress_callback_failure() -> None:
-    statement_text = "Theorem 1. Every compact group is bounded."
-    markdown = "\n\n".join(["# Section", statement_text])
-
-    async def progress_callback(_completed: int, _total: int) -> None:
-        raise RuntimeError("progress backend unavailable")
-
-    result = await run_statement_pipeline_async(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, statement_text)]],
-        config=StatementPipelineConfig(),
-        extraction_payloads=[
-            {
-                "response": [
-                    _statement_payload(statement=statement_text),
-                ]
-            }
-        ],
-        progress_callback=progress_callback,
-    )
-
-    assert result["extraction"]["processed"] == 1
-    assert result["resolved_statements"]["statements"][0]["statement"] == statement_text
 
 
 async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> None:

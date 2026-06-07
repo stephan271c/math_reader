@@ -185,6 +185,7 @@ class ObservabilityService:
         error_message: str | None = None,
         raw_usage_json: dict[str, Any] | None = None,
         raw_response_metadata_json: dict[str, Any] | None = None,
+        observability_metadata_json: dict[str, Any] | None = None,
         raise_on_error: bool = False,
     ) -> None:
         if not self.settings.db_logging_enabled:
@@ -212,6 +213,7 @@ class ObservabilityService:
                     error_message=error_message,
                     raw_usage_json=raw_usage_json,
                     raw_response_metadata_json=raw_response_metadata_json,
+                    observability_metadata_json=observability_metadata_json,
                     **context,
                 )
                 await session.commit()

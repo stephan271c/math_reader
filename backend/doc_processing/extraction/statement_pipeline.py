@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -13,8 +14,13 @@ from .extraction_runner import (
     ProgressCallback,
     StatementExtractionCache,
     _run_extraction_async,
+    is_llm_chunk_request_failure,
 )
-from .observability import StatementPipelineObserver, notify_statement_observer
+from .observability import (
+    StatementPipelineObserver,
+    duration_ms,
+    notify_statement_observer,
+)
 from .region_enrichment import run_enrichment
 
 logger = logging.getLogger(__name__)
@@ -33,7 +39,25 @@ async def run_statement_pipeline_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
 ) -> dict[str, Any]:
-    chunks = build_markdown_chunks(markdown_text, limit=config.extraction_chunk_limit)
+    chunk_planning_start = perf_counter()
+    try:
+        chunks = build_markdown_chunks(
+            markdown_text,
+            limit=config.extraction_chunk_limit,
+        )
+    except Exception as exc:
+        await notify_statement_observer(
+            observer,
+            stage="chunks_planned",
+            status="failed",
+            message="Statement extraction chunk planning failed.",
+            level="error",
+            duration_ms=duration_ms(chunk_planning_start),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            payload_json={"chunk_limit": config.extraction_chunk_limit},
+        )
+        raise
     chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
     chunking = {
         "limit": config.extraction_chunk_limit,
@@ -67,28 +91,50 @@ async def run_statement_pipeline_async(
             maybe_awaitable = progress_callback(0, len(chunks))
             if inspect.isawaitable(maybe_awaitable):
                 await maybe_awaitable
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             logger.exception("Statement extraction progress callback failed.")
+            await _record_progress_failure(
+                observer,
+                exc=exc,
+                completed=0,
+                total=len(chunks),
+            )
 
-    extraction, parts = await _run_extraction_async(
-        chunks,
-        config.extraction,
-        markdown_text=markdown_text,
-        chunk_limit=config.extraction_chunk_limit,
-        extraction_payloads=extraction_payloads,
-        extraction_cache=extraction_cache,
-        force_refresh=force_refresh,
-        progress_callback=progress_callback,
-        observer=observer,
-    )
-    resolved_statements, enrichment = run_enrichment(
-        document_id=document_id,
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
-        parts=parts,
-        config=config.enrichment,
-    )
+    extraction_start = perf_counter()
+    try:
+        extraction, parts = await _run_extraction_async(
+            chunks,
+            config.extraction,
+            markdown_text=markdown_text,
+            chunk_limit=config.extraction_chunk_limit,
+            extraction_payloads=extraction_payloads,
+            extraction_cache=extraction_cache,
+            force_refresh=force_refresh,
+            progress_callback=progress_callback,
+            observer=observer,
+        )
+        resolved_statements, enrichment = run_enrichment(
+            document_id=document_id,
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+            parts=parts,
+            config=config.enrichment,
+        )
+    except Exception as exc:
+        if not is_llm_chunk_request_failure(exc):
+            await notify_statement_observer(
+                observer,
+                stage="extraction_pipeline",
+                status="failed",
+                message="Statement extraction pipeline failed.",
+                level="error",
+                duration_ms=duration_ms(extraction_start),
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                payload_json={"chunk_count": len(chunks)},
+            )
+        raise
     return {
         "chunking": chunking,
         "extraction": extraction,
@@ -123,4 +169,23 @@ def run_statement_pipeline(
             progress_callback=progress_callback,
             observer=observer,
         )
+    )
+
+
+async def _record_progress_failure(
+    observer: StatementPipelineObserver | None,
+    *,
+    exc: BaseException,
+    completed: int,
+    total: int,
+) -> None:
+    await notify_statement_observer(
+        observer,
+        stage="progress",
+        status="failed",
+        message="Statement extraction progress callback failed.",
+        level="warning",
+        error_type=type(exc).__name__,
+        error_message=str(exc),
+        payload_json={"completed": completed, "total": total},
     )

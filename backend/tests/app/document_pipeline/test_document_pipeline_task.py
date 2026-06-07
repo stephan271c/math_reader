@@ -715,12 +715,25 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         chunk = await session.scalar(
             select(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
+        events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.pipeline_phase == "statement_extraction",
+                )
+            )
+        ).all()
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.indexing_failed
         assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
         assert chunk is not None
         assert chunk.text == "Old chunk text."
+        by_type = {event.event_type: event for event in events}
+        failure = by_type["document_pipeline.statement_extraction.rag_enqueue.failed"]
+        assert failure.level == "error"
+        assert failure.error_type == "ConnectionError"
+        assert failure.error_message == "Redis is unavailable."
 
 
 async def test_process_document_ocr_task_noops_when_document_was_deleted(

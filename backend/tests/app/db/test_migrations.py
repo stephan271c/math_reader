@@ -180,6 +180,7 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "success",
         "raw_usage_json",
         "raw_response_metadata_json",
+        "observability_metadata_json",
     }.issubset(llm_usage_columns)
     llm_usage_indexes = {
         index["name"] for index in inspector.get_indexes("llm_usage_events")
