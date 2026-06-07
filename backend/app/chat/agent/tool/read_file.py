@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 from typing import Literal
-from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.scope import ChatScope
+from app.chat.agent.project_scope import ProjectScope
+from app.chat.agent.tool.document_access import require_project_document
 from app.chat.agent.tool.types import ReadFileResult
 from app.chat.context.read_file_limits import (
     DEFAULT_READ_FILE_LIMIT,
     MAX_READ_FILE_LIMIT,
 )
 from app.documents.repository import DocumentsRepository
-from app.projects.repository import ProjectsRepository
 
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
@@ -21,12 +20,11 @@ MAX_READ_FILE_TOTAL_CHARS = 50_000
 async def read_file_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    scope: ChatScope,
+    scope: ProjectScope,
     document_id: str,
     offset: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
 ) -> ReadFileResult:
-    requested_document_id = UUID(document_id)
     if offset < 1:
         raise ValueError("Markdown read offset must be greater than or equal to 1.")
     if limit < 1:
@@ -34,13 +32,11 @@ async def read_file_impl(
 
     effective_limit = min(limit, MAX_READ_FILE_LIMIT)
     async with session_factory() as session:
-        if not await ProjectsRepository(session).has_document(
-            scope.project_id, requested_document_id
-        ):
-            raise ValueError(
-                "Requested document is not linked to the configured project."
-            )
-
+        requested_document_id = await require_project_document(
+            session,
+            project_id=scope.project_id,
+            document_id=document_id,
+        )
         document = await DocumentsRepository(session).get_for_markdown_read(
             requested_document_id
         )

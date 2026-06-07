@@ -10,7 +10,7 @@ from app.chat.agent.tool.read_file import (
 )
 
 
-from tests.app.chat_agent_helpers import _chat_scope, _seed_ready_document
+from tests.app.chat_agent_helpers import _project_scope, _seed_ready_document
 
 
 async def test_read_file_reads_default_window(
@@ -32,7 +32,7 @@ async def test_read_file_reads_default_window(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=document["id"],
     )
 
@@ -76,7 +76,7 @@ async def test_read_file_allows_project_document(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=second_document["id"],
     )
 
@@ -108,7 +108,7 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=document["id"],
         offset=3,
         limit=1,
@@ -147,7 +147,7 @@ async def test_read_file_reports_line_limit_truncation(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=document["id"],
         limit=2,
     )
@@ -181,7 +181,7 @@ async def test_read_file_reports_total_char_truncation(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=document["id"],
         limit=30,
     )
@@ -217,7 +217,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=document["id"],
         limit=2,
     )
@@ -252,7 +252,7 @@ async def test_read_file_clamps_limit(
 
     result = await read_file_impl(
         session_factory=session_factory,
-        scope=_chat_scope(project["id"]),
+        scope=_project_scope(project["id"]),
         document_id=document["id"],
         limit=9999,
     )
@@ -286,7 +286,7 @@ async def test_read_file_rejects_unlinked_document(
     with pytest.raises(ValueError, match="not linked to the configured project"):
         await read_file_impl(
             session_factory=session_factory,
-            scope=_chat_scope(second_project["id"]),
+            scope=_project_scope(second_project["id"]),
             document_id=document["id"],
         )
 
@@ -307,7 +307,7 @@ async def test_read_file_rejects_document_without_ocr(
     with pytest.raises(ValueError, match="OCR markdown"):
         await read_file_impl(
             session_factory=session_factory,
-            scope=_chat_scope(project["id"]),
+            scope=_project_scope(project["id"]),
             document_id=document["id"],
         )
 
@@ -331,7 +331,7 @@ async def test_read_file_rejects_offset_beyond_document(
     with pytest.raises(ValueError, match="2 lines total"):
         await read_file_impl(
             session_factory=session_factory,
-            scope=_chat_scope(project["id"]),
+            scope=_project_scope(project["id"]),
             document_id=document["id"],
             offset=3,
         )

@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from uuid import UUID
-
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.scope import ChatScope
-from app.projects.repository import ProjectsRepository
+from app.chat.agent.project_scope import ProjectScope
+from app.chat.agent.tool.document_access import require_project_document
 from app.statement_index.service import StatementIndexService
 from app.statement_index.types import (
     StatementSearchResult,
@@ -16,19 +14,17 @@ from app.statement_index.types import (
 async def statement_search_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    scope: ChatScope,
+    scope: ProjectScope,
     query: str,
     document_id: str,
     tool_call_id: str | None = None,
 ) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
-    requested_document_id = UUID(document_id)
     async with session_factory() as session:
-        if not await ProjectsRepository(session).has_document(
-            scope.project_id, requested_document_id
-        ):
-            raise ValueError(
-                "Requested statement search document is not linked to the configured project."
-            )
+        requested_document_id = await require_project_document(
+            session,
+            project_id=scope.project_id,
+            document_id=document_id,
+        )
         return await StatementIndexService(
             session
         ).search_document_statement_with_source(

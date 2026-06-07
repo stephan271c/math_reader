@@ -7,7 +7,7 @@ from langchain_core.runnables import Runnable
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.chat.agent.scope import ChatScope
+from app.chat.agent.project_scope import ProjectScope
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import PdfChatContext
 from app.documents.enums import DocumentStatus
@@ -46,8 +46,8 @@ def _pdf_chat_context(
     }
 
 
-def _chat_scope(project_id: str) -> ChatScope:
-    return ChatScope(project_id=UUID(project_id))
+def _project_scope(project_id: str) -> ProjectScope:
+    return ProjectScope(project_id=UUID(project_id))
 
 
 async def _seed_ready_document(

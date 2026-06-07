@@ -24,7 +24,7 @@ from app.chat.context.persisted_generated import (
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.model_document_status import model_document_status
-from app.chat.agent.page_context import (
+from app.chat.context.page_context import (
     markdown_line_number_for_char_offset,
     page_markdown_window_from_alignment,
 )
@@ -33,8 +33,8 @@ from app.chat.agent.turn_input import (
     build_current_turn_agent_messages_from_drafts,
     build_pdf_turn_agent_input,
 )
-from app.chat.agent.tool.scope import (
-    context_to_scope,
+from app.chat.agent.project_scope import (
+    project_scope_from_context,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -45,8 +45,8 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
-def test_context_to_scope_reads_project_id() -> None:
-    scope = context_to_scope(
+def test_project_scope_from_context_reads_project_id() -> None:
+    scope = project_scope_from_context(
         _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
     )
 

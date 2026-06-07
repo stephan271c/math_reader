@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.chat.agent.tool.scope import (
+from app.chat.agent.tool.document_target import (
     resolve_read_file_document_id,
     resolve_retrieval_document_id,
     resolve_statement_search_document_id,

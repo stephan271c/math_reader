@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.agent.page_context import (
+from app.chat.context.page_context import (
     current_page_context_key,
     resolve_current_page_context,
 )

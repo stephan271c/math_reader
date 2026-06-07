@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
+from app.rag.retrieval import RetrievalResult
 from app.region_geometry import (
     AppLineRegion,
     AppPdfRegion,
@@ -9,7 +12,11 @@ from app.region_geometry import (
     pdf_regions_to_payload,
 )
 from app.statement_index.names import require_statement_display_name_from_parts
-from app.statement_index.schemas import StatementIndexRecord, StatementSearchRecord
+from app.statement_index.schemas import (
+    StatementCatalogRecord,
+    StatementIndexRecord,
+    StatementSearchRecord,
+)
 from app.statement_index.types import (
     StatementContextResult,
     StatementMarkdownLocation,
@@ -18,6 +25,9 @@ from app.statement_index.types import (
     StatementSearchSourceArtifact,
     StatementSearchSourceTarget,
 )
+
+if TYPE_CHECKING:
+    from app.statement_index.service import StatementIndexService
 
 SNIPPET_MAX_CHARS = 320
 
@@ -137,6 +147,85 @@ def statement_context(
     if coverage is not None:
         payload["coverage"] = round(coverage, 4)
     return payload
+
+
+async def statement_contexts_for_retrieval_results(
+    *,
+    service: StatementIndexService,
+    results: Sequence[RetrievalResult],
+    document_titles: Mapping[UUID, str],
+) -> dict[tuple[UUID, str], list[StatementContextResult]]:
+    indices_by_document: dict[UUID, list[int]] = {}
+    for item in results:
+        indices = indices_by_document.setdefault(item.document_id, [])
+        for statement_index in item.statement_indices:
+            if statement_index not in indices:
+                indices.append(statement_index)
+
+    cache: dict[tuple[UUID, int], StatementContextResult] = {}
+    for document_id, statement_indices in indices_by_document.items():
+        if not statement_indices:
+            continue
+        statements = await service.get_statements_by_indices(
+            document_id=document_id,
+            statement_indices=statement_indices,
+        )
+        statement_names_by_index = _statement_names_by_index(
+            await service.list_catalog_by_document(document_id=document_id)
+        )
+        for statement in statements:
+            context = statement_context(
+                statement,
+                document_title=document_titles.get(document_id),
+            )
+            context["reference_names"] = _relationship_names_by_index(
+                statement.references,
+                statement_names_by_index=statement_names_by_index,
+            )
+            context["used_by_names"] = _relationship_names_by_index(
+                statement.used_by,
+                statement_names_by_index=statement_names_by_index,
+            )
+            context.pop("references", None)
+            context.pop("used_by", None)
+            cache[(document_id, statement.statement_index)] = context
+
+    output: dict[tuple[UUID, str], list[StatementContextResult]] = {}
+    for item in results:
+        contexts: list[StatementContextResult] = []
+        for statement_index in item.statement_indices:
+            key = (item.document_id, statement_index)
+            context = cache.get(key)
+            if context is not None:
+                contexts.append(context)
+        output[(item.document_id, item.chunk_id)] = contexts
+    return output
+
+
+def _statement_names_by_index(
+    catalog: Sequence[StatementCatalogRecord],
+) -> dict[int, str]:
+    return {
+        statement.statement_index: statement.name
+        for statement in catalog
+        if statement.name
+    }
+
+
+def _relationship_names_by_index(
+    pointers: Sequence[int],
+    *,
+    statement_names_by_index: Mapping[int, str],
+) -> list[str]:
+    output: list[str] = []
+    seen: set[str] = set()
+    for pointer in pointers:
+        name = statement_names_by_index.get(pointer)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        output.append(name)
+    return output
 
 
 def _statement_citation_id(statement: StatementIndexRecord) -> str:

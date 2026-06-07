@@ -12,8 +12,12 @@ from sqlalchemy import func, select
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.rag.retrieval import RetrievalResult
 from app.region_geometry import AppLineRegion, AppPdfRegion
-from app.statement_index.context import statement_context
+from app.statement_index.context import (
+    statement_context,
+    statement_contexts_for_retrieval_results,
+)
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
@@ -448,6 +452,119 @@ def test_statement_context_name_requires_app_visible_statement_metadata() -> Non
         statement_context(_context_statement(statement_type="Theorem"))
     with pytest.raises(ValueError, match="statement type and label"):
         statement_context(_context_statement())
+
+
+async def test_statement_contexts_for_retrieval_results_enriches_relationship_names(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=0,
+                    statement_type="Theorem",
+                    author_label="4.1",
+                    statement_text="Theorem 4.1.",
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=1,
+                    statement_type="Proposition",
+                    author_label="4.3",
+                    statement_text="Proposition 4.3.",
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=2,
+                    statement_type="Lemma",
+                    author_label="4.5",
+                    statement_text="Lemma 4.5.",
+                    references=[0, 1, 1, 99],
+                    used_by=[3, 3, 99],
+                ),
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=3,
+                    statement_type="Corollary",
+                    author_label="4.6",
+                    statement_text="Corollary 4.6.",
+                ),
+            ]
+        )
+        await session.commit()
+
+    class RecordingStatementIndexService:
+        def __init__(self, service: StatementIndexService) -> None:
+            self.service = service
+            self.requests: list[list[int]] = []
+
+        async def get_statements_by_indices(self, **kwargs):
+            self.requests.append(list(kwargs["statement_indices"]))
+            return await self.service.get_statements_by_indices(**kwargs)
+
+        async def list_catalog_by_document(self, **kwargs):
+            return await self.service.list_catalog_by_document(**kwargs)
+
+    retrieval_results = [
+        RetrievalResult(
+            document_id=document_id,
+            chunk_id="chunk-a",
+            score=0.9,
+            text="Lemma 4.5 uses earlier statements.",
+            markdown_start_offset=None,
+            markdown_end_offset=None,
+            markdown_start_line=None,
+            markdown_end_line=None,
+            page_indices=[],
+            pdf_regions=[],
+            line_regions=[],
+            statement_indices=[2, 1],
+            math_spans=[],
+        ),
+        RetrievalResult(
+            document_id=document_id,
+            chunk_id="chunk-b",
+            score=0.8,
+            text="The same lemma appears again.",
+            markdown_start_offset=None,
+            markdown_end_offset=None,
+            markdown_start_line=None,
+            markdown_end_line=None,
+            page_indices=[],
+            pdf_regions=[],
+            line_regions=[],
+            statement_indices=[1, 2],
+            math_spans=[],
+        ),
+    ]
+
+    async with session_factory() as session:
+        service = RecordingStatementIndexService(StatementIndexService(session))
+        contexts = await statement_contexts_for_retrieval_results(
+            service=service,
+            results=retrieval_results,
+            document_titles={document_id: "Doc"},
+        )
+
+    assert service.requests == [[2, 1]]
+    assert [item["name"] for item in contexts[(document_id, "chunk-a")]] == [
+        "Lemma 4.5",
+        "Proposition 4.3",
+    ]
+    assert [item["name"] for item in contexts[(document_id, "chunk-b")]] == [
+        "Proposition 4.3",
+        "Lemma 4.5",
+    ]
+    lemma_context = contexts[(document_id, "chunk-a")][0]
+    assert lemma_context["document_title"] == "Doc"
+    assert lemma_context["reference_names"] == ["Theorem 4.1", "Proposition 4.3"]
+    assert lemma_context["used_by_names"] == ["Corollary 4.6"]
+    assert "references" not in lemma_context
+    assert "used_by" not in lemma_context
 
 
 async def test_statement_index_app_serialization_normalizes_reference_names(

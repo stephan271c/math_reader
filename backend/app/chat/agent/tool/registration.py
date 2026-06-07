@@ -8,17 +8,12 @@ from langchain_core.tools import BaseTool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
+from app.chat.agent.tool.document_target import RetrievalTarget
+from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.read_file import read_file_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
-from app.chat.agent.tool.scope import (
-    RetrievalScope,
-    context_to_scope,
-    list_project_documents_impl,
-    resolve_read_file_document_id,
-    resolve_retrieval_document_id,
-    resolve_statement_search_document_id,
-)
 from app.chat.agent.tool.statement_search import statement_search_impl
+from app.chat.agent.tool.runtime import PdfChatToolRuntime
 from app.chat.agent.tool.types import (
     ProjectDocumentToolResult,
     ReadFileResult,
@@ -40,10 +35,13 @@ def build_pdf_chat_tools(
         runtime: ToolRuntime[PdfChatContext],
     ) -> list[ProjectDocumentToolResult]:
         """List the documents available in the current project."""
-        scope = context_to_scope(runtime.context)
+        tool_runtime = PdfChatToolRuntime.from_langchain(
+            runtime,
+            session_factory_provider=session_factory_provider,
+        )
         documents = await list_project_documents_impl(
-            session_factory=session_factory_provider(),
-            scope=scope,
+            session_factory=tool_runtime.session_factory,
+            scope=tool_runtime.scope,
         )
         return [
             {
@@ -58,7 +56,7 @@ def build_pdf_chat_tools(
     async def retrieve_project_context(
         query: str,
         runtime: ToolRuntime[PdfChatContext],
-        scope: RetrievalScope | None = None,
+        scope: RetrievalTarget | None = None,
         document_id: str | None = None,
         limit: int = 5,
     ) -> tuple[str, RetrievalSourceArtifact]:
@@ -70,18 +68,21 @@ def build_pdf_chat_tools(
         when helpful, keep it concise and retrieval-focused, and do not include
         markdown, prose, or explanations in the query.
         """
-        context = runtime.context
-        resolved_document_id = resolve_retrieval_document_id(
-            context, scope, document_id
+        tool_runtime = PdfChatToolRuntime.from_langchain(
+            runtime,
+            session_factory_provider=session_factory_provider,
         )
-        chat_scope = context_to_scope(context)
+        resolved_document_id = tool_runtime.retrieval_document_id(
+            scope=scope,
+            document_id=document_id,
+        )
         model_result, artifact = await retrieve_project_context_impl(
-            session_factory=session_factory_provider(),
-            scope=chat_scope,
+            session_factory=tool_runtime.session_factory,
+            scope=tool_runtime.scope,
             query=query,
             document_id=resolved_document_id,
             limit=limit,
-            tool_call_id=runtime.tool_call_id,
+            tool_call_id=tool_runtime.tool_call_id,
         )
         return json.dumps(model_result), artifact
 
@@ -99,17 +100,17 @@ def build_pdf_chat_tools(
         text and compact relationship names for the close/exact name match, or
         null when no matching statement name exists.
         """
-        context = runtime.context
-        resolved_document_id = resolve_statement_search_document_id(
-            context, document_id
+        tool_runtime = PdfChatToolRuntime.from_langchain(
+            runtime,
+            session_factory_provider=session_factory_provider,
         )
-        chat_scope = context_to_scope(context)
+        resolved_document_id = tool_runtime.statement_search_document_id(document_id)
         result = await statement_search_impl(
-            session_factory=session_factory_provider(),
-            scope=chat_scope,
+            session_factory=tool_runtime.session_factory,
+            scope=tool_runtime.scope,
             query=query,
             document_id=resolved_document_id,
-            tool_call_id=runtime.tool_call_id,
+            tool_call_id=tool_runtime.tool_call_id,
         )
         if result is None:
             return json.dumps(None), None
@@ -124,12 +125,14 @@ def build_pdf_chat_tools(
         limit: int = DEFAULT_READ_FILE_LIMIT,
     ) -> ReadFileResult:
         """Read OCR markdown lines for a project PDF using 1-indexed pagination."""
-        context = runtime.context
-        resolved_document_id = resolve_read_file_document_id(context, document_id)
-        chat_scope = context_to_scope(context)
+        tool_runtime = PdfChatToolRuntime.from_langchain(
+            runtime,
+            session_factory_provider=session_factory_provider,
+        )
+        resolved_document_id = tool_runtime.read_file_document_id(document_id)
         return await read_file_impl(
-            session_factory=session_factory_provider(),
-            scope=chat_scope,
+            session_factory=tool_runtime.session_factory,
+            scope=tool_runtime.scope,
             document_id=resolved_document_id,
             offset=offset,
             limit=limit,
