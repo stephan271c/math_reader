@@ -277,19 +277,24 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
     }
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
 
-    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
-        async with session_factory() as session:
-            prepared = await ChatRunService(
-                session, _service_request()
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=ChatRunRequest(
-                    message="Explain the proof",
-                    message_id=message_id,
-                    selection=selection,
-                ),
-            )
+    try:
+        with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
+            async with session_factory() as session:
+                prepared = await ChatRunService(
+                    session, _service_request()
+                ).prepare_new_run_for_streaming(
+                    thread_id=thread_id,
+                    payload=ChatRunRequest(
+                        message="Explain the proof",
+                        message_id=message_id,
+                        selection=selection,
+                    ),
+                )
+    finally:
+        app_logger.removeHandler(caplog.handler)
 
     assert prepared.context["selection"] == expected_selection
     assert "debug_metrics" not in prepared.agent_input["messages"][0].content

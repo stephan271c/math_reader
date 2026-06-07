@@ -54,6 +54,9 @@ from app.chat.models import ChatMessage
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 
+BACKEND_ROOT = Path(__file__).resolve().parents[4]
+
+
 def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
     return {
         "document_id": document_id,
@@ -130,14 +133,11 @@ def test_generated_context_event_registry_declares_canonical_order() -> None:
 
 
 def test_generated_context_events_legacy_module_was_removed() -> None:
-    backend_root = Path(__file__).resolve().parents[2]
-
-    assert not (backend_root / "app/chat/context/generated_context_events.py").exists()
+    assert not (BACKEND_ROOT / "app/chat/context/generated_context_events.py").exists()
 
 
 def test_generated_records_has_no_direct_event_specific_imports() -> None:
-    backend_root = Path(__file__).resolve().parents[2]
-    source = (backend_root / "app/chat/context/generated_records.py").read_text()
+    source = (BACKEND_ROOT / "app/chat/context/generated_records.py").read_text()
     tree = ast.parse(source)
     imported_modules = {
         node.module
@@ -160,8 +160,7 @@ def test_generated_context_event_definition_coerces_persisted_metadata() -> None
 
 
 def test_generated_context_builder_delegates_event_dispatch_to_registry() -> None:
-    backend_root = Path(__file__).resolve().parents[2]
-    source = (backend_root / "app/chat/context/generated.py").read_text()
+    source = (BACKEND_ROOT / "app/chat/context/generated.py").read_text()
 
     assert "project_document_added_draft" not in source
     assert "project_document_changed_draft" not in source
