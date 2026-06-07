@@ -24,10 +24,11 @@ import type {
   PdfChatMetadata,
   PdfChatMessage,
 } from "./chat-types";
-import { toApiError } from "./api-errors";
+import { ApiError, toApiError } from "./api-errors";
 
 export interface ChatUiMessageStream {
   messages: AsyncIterable<PdfChatMessage>;
+  requestId?: string;
 }
 
 function messageSelection(
@@ -320,6 +321,15 @@ function parseJsonText(text: string): unknown {
   }
 }
 
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "AbortError"
+  );
+}
+
 async function postUiMessageStream(
   url: string,
   body: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
@@ -333,6 +343,7 @@ async function postUiMessageStream(
     body: JSON.stringify(body),
     signal,
   });
+  const requestId = response.headers.get("X-Request-ID") ?? undefined;
   if (!response.ok) {
     throw toApiError(
       parseJsonText(await response.text()),
@@ -340,20 +351,41 @@ async function postUiMessageStream(
     );
   }
   if (!response.body) {
-    throw new Error("Chat stream response body is empty");
+    throw new ApiError("Chat stream response body is empty", {
+      requestId,
+    });
   }
   return {
     messages: readUIMessageStream<PdfChatMessage>({
       stream: parseUiMessageChunkStream(response.body),
       terminateOnError: true,
     }),
+    ...(requestId ? { requestId } : {}),
   };
 }
 
-export function readChatSse(
+export async function* readChatSse(
   source: ChatUiMessageStream,
 ): AsyncIterable<PdfChatMessage> {
-  return source.messages;
+  try {
+    for await (const message of source.messages) {
+      yield message;
+    }
+  } catch (error) {
+    if (
+      source.requestId &&
+      !(error instanceof ApiError) &&
+      !isAbortError(error)
+    ) {
+      const message =
+        error instanceof Error ? error.message : "Chat stream read failed";
+      throw new ApiError(message, {
+        cause: error,
+        requestId: source.requestId,
+      });
+    }
+    throw error;
+  }
 }
 
 export async function streamChatRun(

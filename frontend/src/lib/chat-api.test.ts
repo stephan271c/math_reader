@@ -45,11 +45,15 @@ async function captureJsonCall(
   };
 }
 
-function uiStream(chunks: string[]): Response {
+function uiStream(
+  chunks: string[],
+  headers: Record<string, string> = {},
+): Response {
   return new Response(chunks.join(""), {
     headers: {
       "content-type": "text/event-stream",
       "x-vercel-ai-ui-message-stream": "v1",
+      ...headers,
     },
   });
 }
@@ -59,6 +63,128 @@ async function drain(source: ChatUiMessageStream): Promise<void> {
     // drain stream
   }
 }
+
+test("streamChatRun exposes response request id on successful stream source", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    uiStream(
+      ['data: {"type":"finish","finishReason":"stop"}\n\n', "data: [DONE]\n\n"],
+      { "X-Request-ID": "req_stream_success" },
+    );
+
+  try {
+    const source = await streamChatRun(
+      "http://api.test",
+      "thread-1",
+      "Hello",
+      context,
+    );
+
+    assert.equal(source.requestId, "req_stream_success");
+    await drain(source);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("readChatSse wraps stream parse failures with request id", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    uiStream(
+      [
+        'data: {"type":"start","messageId":"a1"}\n\n',
+        'data: {"type":"not-a-real-ai-sdk-chunk"}\n\n',
+      ],
+      { "X-Request-ID": "req_stream_read" },
+    );
+
+  try {
+    await assert.rejects(
+      drain(
+        await streamChatRun("http://api.test", "thread-1", "Hello", context),
+      ),
+      (error) => {
+        assert.equal(error instanceof ApiError, true);
+        assert.equal((error as ApiError).requestId, "req_stream_read");
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("readChatSse preserves non-request stream errors when no request id exists", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    uiStream([
+      'data: {"type":"start","messageId":"a1"}\n\n',
+      'data: {"type":"not-a-real-ai-sdk-chunk"}\n\n',
+    ]);
+
+  try {
+    await assert.rejects(
+      drain(
+        await streamChatRun("http://api.test", "thread-1", "Hello", context),
+      ),
+      (error) => {
+        assert.equal(
+          error instanceof ApiError &&
+            (error as ApiError).requestId !== undefined,
+          false,
+        );
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("readChatSse preserves AbortError when request id exists", async () => {
+  const abortError = new Error("The chat request was aborted.");
+  abortError.name = "AbortError";
+  const source: ChatUiMessageStream = {
+    requestId: "req_abort",
+    messages: (async function* () {
+      throw abortError;
+    })(),
+  };
+
+  await assert.rejects(drain(source), (error) => {
+    assert.equal(error, abortError);
+    assert.equal(error instanceof ApiError, false);
+    assert.equal((error as Error).name, "AbortError");
+    return true;
+  });
+});
+
+test("streamChatRun includes request id when successful response body is empty", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    ({
+      ok: true,
+      body: null,
+      headers: new Headers({ "X-Request-ID": "req_empty_stream" }),
+    }) as Response;
+
+  try {
+    await assert.rejects(
+      streamChatRun("http://api.test", "thread-1", "Hello", context),
+      (error) => {
+        assert.equal(error instanceof ApiError, true);
+        assert.equal((error as ApiError).requestId, "req_empty_stream");
+        assert.equal(
+          (error as ApiError).message,
+          "Chat stream response body is empty",
+        );
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("readChatSse parses AI SDK UI message stream chunks", async () => {
   const originalFetch = globalThis.fetch;
