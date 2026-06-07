@@ -19,6 +19,7 @@ import {
 import { useDocumentProcessingRetry } from "@/components/navigation/use-document-processing-retry";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { deleteProjectChatThreadForApi } from "@/lib/chat-api";
+import { logApiError } from "@/lib/frontend-logger";
 import { threadPreview } from "@/lib/thread-preview";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
@@ -75,7 +76,9 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
           setThreads(items);
         }
       })
-      .catch(console.error)
+      .catch((error) => {
+        logApiError("Failed to load threads", error);
+      })
       .finally(() => {
         if (!cancelled) {
           setThreadsLoading(false);
@@ -119,12 +122,17 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
         description: "The thread and its messages were removed.",
       });
     } catch (error) {
+      logApiError("Failed to delete thread", error);
       const message =
         error instanceof Error ? error.message : "Thread deletion failed.";
       toast.error("Could not delete thread", {
         description: message,
       });
-      getThreads().then(setThreads).catch(console.error);
+      getThreads()
+        .then(setThreads)
+        .catch((refreshError) => {
+          logApiError("Failed to refresh threads", refreshError);
+        });
     } finally {
       setDeletingThreadId(null);
     }

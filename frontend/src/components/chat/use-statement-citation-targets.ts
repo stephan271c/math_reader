@@ -16,6 +16,7 @@ import {
   type CitationTarget,
 } from "@/lib/chat-citations";
 import type { Message } from "@/lib/chat-types";
+import { logApiError } from "@/lib/frontend-logger";
 
 interface UseStatementCitationTargetsOptions {
   apiUrl: string;
@@ -85,7 +86,7 @@ export function useStatementCitationTargets(
             citationTargetsFromStatementCatalog(items),
           ] as const;
         } catch (error) {
-          console.error(error);
+          logApiError("Failed to load statement citation catalog", error);
           return [documentId, []] as const;
         }
       }),
@@ -158,6 +159,10 @@ export function useStatementCitationTargets(
               });
             }
             return hydratedTarget;
+          })
+          .catch((error) => {
+            logApiError("Failed to load statement citation detail", error);
+            throw error;
           })
           .finally(() => {
             if (

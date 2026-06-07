@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { ProjectRead } from "@/lib/backend-api";
+import { logApiError } from "@/lib/frontend-logger";
 import { cn } from "@/lib/utils";
 
 interface ProjectSwitcherProps {
@@ -78,6 +79,7 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
       setProjectName("");
       setCreatingProject(false);
     } catch (error) {
+      logApiError("Failed to create project", error);
       const message =
         error instanceof Error ? error.message : "Project creation failed.";
       toast.error("Could not create project", {
@@ -114,6 +116,7 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
       setRenamingProject(false);
       setProjectRenameName("");
     } catch (error) {
+      logApiError("Failed to rename project", error);
       const message =
         error instanceof Error ? error.message : "Project rename failed.";
       toast.error("Could not rename project", {
@@ -149,6 +152,7 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
         description: "The project and its project threads were removed.",
       });
     } catch (error) {
+      logApiError("Failed to delete project", error);
       const message =
         error instanceof Error ? error.message : "Project deletion failed.";
       toast.error("Could not delete project", {

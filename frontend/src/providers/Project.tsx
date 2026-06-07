@@ -31,6 +31,7 @@ import {
   type PendingSelection,
 } from "@/lib/chat-scope";
 import { isDocumentProcessing } from "@/lib/document-status";
+import { logApiError } from "@/lib/frontend-logger";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { loadActiveProjectDocuments } from "./project-document-load";
 
@@ -122,7 +123,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
           setWorkspaceActiveProjectId(projectId);
         }
       })
-      .catch(console.error)
+      .catch((error) => {
+        logApiError("Failed to load projects", error);
+      })
       .finally(() => {
         if (!cancelled) {
           setLoading(false);
@@ -147,7 +150,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       apiUrl,
       isCancelled: () => cancelled,
       listProjectDocuments,
-      onError: console.error,
+      onError: (error) => {
+        logApiError("Failed to load project documents", error);
+      },
       projectId,
       setProjectDocuments,
       setProjectDocumentsLoaded,
@@ -173,7 +178,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         })
         .catch((error) => {
           if (!cancelled) {
-            console.error(error);
+            logApiError("Failed to poll project documents", error);
           }
         });
     };
@@ -291,7 +296,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       if (!targetProjectId) return;
       listProjectDocuments(apiUrl, targetProjectId)
         .then((items) => setProjectDocuments(items))
-        .catch(console.error);
+        .catch((error) => {
+          logApiError("Failed to refresh project documents", error);
+        });
     },
     [apiUrl, projectId],
   );

@@ -5,6 +5,7 @@ import {
   type DocumentChatAnchorRead,
 } from "@/lib/backend-api";
 import { removeChatAnchorsForThreadFromCache } from "@/lib/chat-anchor-cache";
+import { logApiError } from "@/lib/frontend-logger";
 
 interface UseChatAnchorsOptions {
   apiUrl: string;
@@ -31,7 +32,7 @@ export function useChatAnchors({ apiUrl, idMapRef }: UseChatAnchorsOptions) {
           [documentId]: anchors,
         }));
       } catch (error) {
-        console.error(error);
+        logApiError("Failed to refresh document chat anchors", error);
       }
     },
     [apiUrl, idMapRef],

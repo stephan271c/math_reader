@@ -27,6 +27,7 @@ import {
   type ChatPdfContextSnapshot,
 } from "@/lib/chat-pdf-context-delta";
 import type { ChatThread, Message } from "@/lib/chat-types";
+import { logApiError } from "@/lib/frontend-logger";
 import {
   contentToString,
   removeMessageAndFollowing,
@@ -115,8 +116,10 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         if (!cancelled) setMessages(items);
       })
       .catch((err) => {
-        if (!cancelled)
+        if (!cancelled) {
+          logApiError("Failed to load chat messages", err);
           setError(err instanceof Error ? err : new Error(String(err)));
+        }
       });
     return () => {
       cancelled = true;
@@ -149,7 +152,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           void getThreads()
             .then(setThreads)
             .catch((error) => {
-              console.error("Failed to refresh threads", error);
+              logApiError("Failed to refresh threads", error);
             });
         }
       }
@@ -176,6 +179,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         .catch((err) => {
           if ((err as Error).name === "AbortError") return;
           const nextError = err instanceof Error ? err : new Error(String(err));
+          logApiError("Chat request failed", err);
           options?.onError?.();
           setError(nextError);
           toast.error("Chat request failed", {
@@ -262,6 +266,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
               refreshDocumentChatAnchors(context.selection!.document_id),
             )
             .catch((error) => {
+              logApiError("Failed to create chat anchor", error);
               const message =
                 error instanceof Error
                   ? error.message

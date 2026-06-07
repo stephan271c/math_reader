@@ -9,6 +9,7 @@ import {
   type DocumentRead,
   type ExtractionPipelineSettings,
 } from "@/lib/backend-api";
+import { logApiError } from "@/lib/frontend-logger";
 
 interface UseDocumentProcessingRetryOptions {
   apiUrl: string;
@@ -64,6 +65,7 @@ export function useDocumentProcessingRetry(
           },
         );
       } catch (error) {
+        logApiError("Failed to retry document processing", error);
         const message =
           error instanceof Error
             ? error.message

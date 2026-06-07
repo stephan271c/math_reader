@@ -14,6 +14,7 @@ import {
   pendingSelectionFromResolutionFailure,
   pendingSelectionFromResolvedSelection,
 } from "@/lib/embedpdf-selection";
+import { logApiError } from "@/lib/frontend-logger";
 import { normalizeRegions, type RegionGeometry } from "@/lib/pdf-highlights";
 import {
   viewerDocumentIdMatches,
@@ -140,10 +141,11 @@ export function useSelectionResolution({
               resolved,
             );
           });
-        } catch {
+        } catch (error) {
           if (selectionRequestRef.current !== requestId) {
             return;
           }
+          logApiError("Selection resolution failed", error);
           clearDocumentHighlights(rawSelection.document_id);
           setPendingSelection((current) => {
             if (selectionRequestRef.current !== requestId) {

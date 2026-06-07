@@ -16,6 +16,7 @@ import {
   type ProjectRead,
 } from "@/lib/backend-api";
 import { isDocumentRetryableFailure } from "@/lib/document-status";
+import { logApiError } from "@/lib/frontend-logger";
 import {
   applyViewerActiveDocument,
   applyViewerDocumentOrder,
@@ -127,6 +128,7 @@ export function useDocumentOpenActions({
         syncFromManager();
         await refreshDocumentChatAnchors(document.id);
       } catch (error) {
+        logApiError("Failed to open PDF", error);
         const message =
           error instanceof Error ? error.message : "Unable to open the PDF.";
         setViewerState((current) =>
@@ -190,6 +192,7 @@ export function useDocumentOpenActions({
           showUploadFinishedToast(file.name, document);
           return document.id;
         } catch (error) {
+          logApiError("Failed to upload document", error);
           const message =
             error instanceof Error ? error.message : "Upload failed.";
           toast.error("Upload failed", {
@@ -257,6 +260,7 @@ export function useDocumentOpenActions({
             }
           })
           .catch((error) => {
+            logApiError("Failed to upload document", error);
             const message =
               error instanceof Error ? error.message : "Upload failed.";
             setViewerState((current) =>
@@ -354,6 +358,7 @@ export function useDocumentOpenActions({
           }
         })
         .catch((error) => {
+          logApiError("Failed to retry document upload", error);
           const message =
             error instanceof Error ? error.message : "Upload failed.";
           setViewerState((current) =>

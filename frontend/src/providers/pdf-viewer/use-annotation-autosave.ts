@@ -8,6 +8,7 @@ import {
 import { toast } from "sonner";
 
 import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
+import { logApiError } from "@/lib/frontend-logger";
 import { upsertViewerDocument, type ViewerState } from "@/lib/pdf-viewer-state";
 import {
   taskToPromise,
@@ -143,6 +144,7 @@ export function useAnnotationAutosave({
           }),
         );
       } catch (error) {
+        logApiError("Failed to save document annotations", error);
         const message =
           error instanceof Error ? error.message : "Annotation save failed.";
         setViewerState((current) =>
