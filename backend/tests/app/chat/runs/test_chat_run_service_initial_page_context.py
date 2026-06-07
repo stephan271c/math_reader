@@ -331,7 +331,7 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_project_documents_added(**kwargs: Any) -> None:
+    def fail_build_turn_generated_context(**kwargs: Any) -> tuple[Any, ...]:
         del kwargs
         raise RuntimeError("forced failure after page context")
 
@@ -342,8 +342,8 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
     )
     monkeypatch.setattr(
         chat_turn_context_module,
-        "project_documents_added",
-        fail_project_documents_added,
+        "build_turn_generated_context",
+        fail_build_turn_generated_context,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
