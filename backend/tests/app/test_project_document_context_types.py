@@ -10,6 +10,7 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     project_document_context_event_from_metadata,
     project_document_snapshot_from_metadata,
+    project_documents_context_from_metadata,
 )
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
@@ -69,6 +70,65 @@ def _without_key(value: Mapping[str, object], key: str) -> dict[str, object]:
 
 def _valid_event_metadata() -> ProjectDocumentContextEventMetadata:
     return {"item": _valid_item(), "snapshot": _valid_snapshot()}
+
+
+def test_project_documents_context_from_metadata_accepts_valid_context() -> None:
+    assert project_documents_context_from_metadata(
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [_valid_item()],
+        }
+    ) == {
+        "total_count": 1,
+        "rendered_count": 1,
+        "truncated": False,
+        "items": [_valid_item()],
+    }
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        "bad",
+        {},
+        {
+            "total_count": True,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [_valid_item()],
+        },
+        {
+            "total_count": 1,
+            "rendered_count": False,
+            "truncated": False,
+            "items": [_valid_item()],
+        },
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": "no",
+            "items": [_valid_item()],
+        },
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": "bad",
+        },
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [{**_valid_item(), "is_current": "yes"}],
+        },
+    ],
+)
+def test_project_documents_context_from_metadata_rejects_malformed(
+    metadata: object,
+) -> None:
+    assert project_documents_context_from_metadata(metadata) is None
 
 
 def test_project_document_context_event_to_metadata_returns_fresh_leaf_dicts() -> None:

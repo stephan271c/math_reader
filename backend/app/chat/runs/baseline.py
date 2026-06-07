@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from collections.abc import Mapping
+from typing import cast
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
+from app.chat.context.project_document_context_types import (
+    project_documents_context_from_metadata,
+)
 from app.chat.context.project_documents import (
     build_project_documents_context,
     project_document_snapshot_metadata,
@@ -26,8 +30,9 @@ async def ensure_context_baseline(
 ) -> PdfChatContextBaseline:
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     existing = metadata.get("context_baseline")
-    if isinstance(existing, dict):
-        return _context_baseline_from_metadata(existing)
+    baseline = pdf_chat_context_baseline_from_metadata(existing)
+    if baseline is not None:
+        return baseline
 
     documents = await document_loader.list()
     baseline: PdfChatContextBaseline = {
@@ -47,15 +52,57 @@ async def ensure_context_baseline(
     return baseline
 
 
-def _context_baseline_from_metadata(
-    value: dict[str, Any],
-) -> PdfChatContextBaseline:
-    baseline = dict(value)
-    if "initialCurrentPdfPage" in baseline:
-        baseline["initialCurrentPdfPage"] = coerce_current_pdf_page_context(
-            baseline.get("initialCurrentPdfPage")
+def pdf_chat_context_baseline_from_metadata(
+    metadata: object,
+) -> PdfChatContextBaseline | None:
+    """Parse persisted baseline metadata, dropping unknown legacy keys."""
+    if not isinstance(metadata, Mapping):
+        return None
+
+    baseline: PdfChatContextBaseline = {}
+    if "projectDocuments" in metadata:
+        project_documents = project_documents_context_from_metadata(
+            metadata.get("projectDocuments")
         )
-    return cast(PdfChatContextBaseline, baseline)
+        if project_documents is None:
+            return None
+        baseline["projectDocuments"] = project_documents
+
+    if "projectDocumentSnapshots" in metadata:
+        raw_snapshots = metadata.get("projectDocumentSnapshots")
+        if not isinstance(raw_snapshots, list):
+            return None
+        snapshots = []
+        for raw_snapshot in raw_snapshots:
+            snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
+            if snapshot is None:
+                return None
+            snapshots.append(snapshot.to_metadata())
+        baseline["projectDocumentSnapshots"] = snapshots
+
+    if "initialCurrentPdfName" in metadata:
+        value = metadata.get("initialCurrentPdfName")
+        if value is not None and not isinstance(value, str):
+            return None
+        baseline["initialCurrentPdfName"] = value
+
+    if "initialCurrentPdfDocumentId" in metadata:
+        value = metadata.get("initialCurrentPdfDocumentId")
+        if value is not None and not isinstance(value, str):
+            return None
+        baseline["initialCurrentPdfDocumentId"] = value
+
+    if "initialCurrentPdfPage" in metadata:
+        raw_page = metadata.get("initialCurrentPdfPage")
+        if raw_page is None:
+            baseline["initialCurrentPdfPage"] = None
+        else:
+            page = coerce_current_pdf_page_context(raw_page)
+            if page is None:
+                return None
+            baseline["initialCurrentPdfPage"] = page
+
+    return baseline
 
 
 def selection_with_trusted_document_title(

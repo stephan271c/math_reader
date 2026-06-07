@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TypedDict
 
+from app.chat.context.metadata_coercion import is_strict_int
 from app.chat.context.model_document_status import (
     ModelDocumentStatus,
     model_document_status,
@@ -50,6 +51,38 @@ class ProjectDocumentsContext(TypedDict):
     rendered_count: int
     truncated: bool
     items: list[ProjectDocumentContextItem]
+
+
+def project_documents_context_from_metadata(
+    value: object,
+) -> ProjectDocumentsContext | None:
+    if not isinstance(value, Mapping):
+        return None
+    total_count = value.get("total_count")
+    rendered_count = value.get("rendered_count")
+    truncated = value.get("truncated")
+    raw_items = value.get("items")
+    if (
+        not is_strict_int(total_count)
+        or not is_strict_int(rendered_count)
+        or not isinstance(truncated, bool)
+        or not isinstance(raw_items, list)
+    ):
+        return None
+
+    items: list[ProjectDocumentContextItem] = []
+    for raw_item in raw_items:
+        item = project_document_context_item_from_metadata(raw_item, snapshot=None)
+        if item is None:
+            return None
+        items.append(item)
+
+    return {
+        "total_count": total_count,
+        "rendered_count": rendered_count,
+        "truncated": truncated,
+        "items": items,
+    }
 
 
 def project_document_context_item_from_metadata(
