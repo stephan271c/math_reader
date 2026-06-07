@@ -23,7 +23,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.documents.models import DocumentChatAnchor
 
-from chat_streaming_helpers import (
+from tests.app.chat_streaming_helpers import (
     _chunk_types,
     _CountingStreamingChatModel,
     _create_chat_thread,

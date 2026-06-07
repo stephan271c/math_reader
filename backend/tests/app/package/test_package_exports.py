@@ -46,7 +46,7 @@ PACKAGE_ROOT_EXPORTS = {
 
 
 def test_deleted_package_import_paths_are_absent() -> None:
-    root = Path(__file__).parents[2]
+    root = Path(__file__).parents[3]
     current_file = Path(__file__).resolve()
     deleted_prefixes = tuple(f"app.{suffix}." for suffix in DELETED_PACKAGE_SUFFIXES)
 

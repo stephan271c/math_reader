@@ -11,7 +11,7 @@ from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.protocol import encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import PersistedUiParts
 
-from chat_streaming_helpers import _chunk_types, _ui_chunks
+from tests.app.chat_streaming_helpers import _chunk_types, _ui_chunks
 
 
 async def _step_events_from_updates(

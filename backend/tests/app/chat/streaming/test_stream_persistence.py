@@ -17,7 +17,7 @@ from app.chat.streaming.persistence import (
     stream_message_metadata,
 )
 
-from chat_streaming_helpers import (
+from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _create_chat_thread,
     _install_test_pdf_chat_agent,
