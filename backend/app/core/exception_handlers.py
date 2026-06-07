@@ -14,6 +14,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import AppError
 from app.core.request_id import REQUEST_ID_HEADER, get_request_id
+from app.observability.context import bind_correlation_context
+from app.observability.middleware import PROCESS_TIME_HEADER
 
 
 logger = logging.getLogger(__name__)
@@ -127,16 +129,21 @@ async def unexpected_exception_handler(
     exc: Exception,
 ) -> JSONResponse:
     request_id = get_request_id(request)
-    logger.exception(
-        "Unhandled request exception. request_id=%s", request_id, exc_info=exc
-    )
-    return _error_response(
+    with bind_correlation_context(request_id=request_id):
+        logger.exception(
+            "Unhandled request exception. request_id=%s", request_id, exc_info=exc
+        )
+    response = _error_response(
         status_code=int(HTTPStatus.INTERNAL_SERVER_ERROR),
         code="internal_server_error",
         message="Internal server error.",
         details={},
         request_id=request_id,
     )
+    process_time_ms = getattr(request.state, "process_time_ms", None)
+    if isinstance(process_time_ms, int):
+        response.headers[PROCESS_TIME_HEADER] = str(process_time_ms)
+    return response
 
 
 def register_exception_handlers(app: FastAPI) -> None:

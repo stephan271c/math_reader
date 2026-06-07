@@ -9,6 +9,8 @@ from sqlalchemy import select
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
+from app.observability.context import bind_correlation_context
+from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
@@ -55,6 +57,16 @@ class _FailingParser(_SuccessfulParser):
         raise RuntimeError("ocr failed")
 
 
+class _SuccessfulAlignmentIndexService:
+    async def rebuild_alignment_pages(self, **kwargs) -> bool:
+        return True
+
+
+class _WarningAlignmentIndexService:
+    async def rebuild_alignment_pages(self, **kwargs) -> bool:
+        return False
+
+
 def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser]:
     class _Parser(_SuccessfulParser):
         def parse(self, path: str, save_layout_visualization: bool = False):
@@ -90,6 +102,41 @@ async def _seed_document(session_factory, document_id: UUID) -> None:
         await session.commit()
 
 
+async def _seed_document_without_source_pdf(
+    session_factory,
+    document_id: UUID,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            id=document_id,
+            title="Doc",
+            original_filename="doc.pdf",
+            content_type="application/pdf",
+            file_size=15,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.ocr_pending,
+        )
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=None,
+            annotated_pdf=b"%PDF-1.4 annotated copy",
+        )
+        session.add(document)
+        session.add(artifact)
+        await session.commit()
+
+
+async def _events_for_document(session_factory, document_id: UUID):
+    async with session_factory() as session:
+        return (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id
+                )
+            )
+        ).all()
+
+
 async def test_document_ocr_service_persists_results(
     session_factory, monkeypatch
 ) -> None:
@@ -97,6 +144,10 @@ async def test_document_ocr_service_persists_results(
     await _seed_document(session_factory, document_id)
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
     runtime_manager = _FakeRuntimeManager()
     service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
 
@@ -114,6 +165,71 @@ async def test_document_ocr_service_persists_results(
         assert artifact.ocr_blocks_json == canonical_ocr_payload("Parsed OCR", index=1)
 
     assert runtime_manager.calls == 1
+
+
+async def test_document_ocr_service_records_success_stage_events(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    with bind_correlation_context(
+        celery_task_id="ocr-task-id",
+        parent_request_id="req-parent",
+    ):
+        await service.process_document(document_id)
+
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    expected_types = {
+        "document_pipeline.ocr.runtime_ensure.started",
+        "document_pipeline.ocr.runtime_ensure.ready",
+        "document_pipeline.ocr.parse.started",
+        "document_pipeline.ocr.parse.succeeded",
+        "document_pipeline.ocr.storage.started",
+        "document_pipeline.ocr.storage.completed",
+        "document_pipeline.ocr.alignment_rebuild.started",
+        "document_pipeline.ocr.alignment_rebuild.completed",
+    }
+    assert expected_types <= set(by_type)
+
+    runtime_ready = by_type["document_pipeline.ocr.runtime_ensure.ready"]
+    assert runtime_ready.duration_ms is not None
+    assert runtime_ready.pipeline_phase == "ocr"
+    assert runtime_ready.payload_json["ocr_api_host"] == "127.0.0.1"
+    assert runtime_ready.payload_json["ocr_api_port"] == 8080
+    assert runtime_ready.payload_json["ocr_manage_container"] is True
+    assert runtime_ready.payload_json["verify_generation"] is True
+
+    parse_succeeded = by_type["document_pipeline.ocr.parse.succeeded"]
+    assert parse_succeeded.duration_ms is not None
+    assert parse_succeeded.payload_json["markdown_char_count"] == len("# Parsed OCR")
+    assert parse_succeeded.payload_json["page_count"] == 1
+    assert parse_succeeded.payload_json["block_count"] == 1
+
+    storage_completed = by_type["document_pipeline.ocr.storage.completed"]
+    assert storage_completed.duration_ms is not None
+    assert storage_completed.payload_json["alignment_rebuilt"] is True
+
+    alignment_completed = by_type["document_pipeline.ocr.alignment_rebuild.completed"]
+    assert alignment_completed.duration_ms is not None
+    assert alignment_completed.payload_json["alignment_rebuilt"] is True
+    for event in events:
+        assert event.document_id == document_id
+        assert event.celery_task_id == "ocr-task-id"
+        assert event.parent_request_id == "req-parent"
+        assert event.pipeline_phase == "ocr"
 
 
 async def test_document_ocr_service_clears_stale_statement_index(
@@ -144,6 +260,10 @@ async def test_document_ocr_service_clears_stale_statement_index(
         await session.commit()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
     service = DocumentOcrService(
         session_factory,
         runtime_manager=_FakeRuntimeManager(),
@@ -188,6 +308,161 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.failed
+
+    events = await _events_for_document(session_factory, document_id)
+    failure = next(
+        event
+        for event in events
+        if event.event_type == "document_pipeline.ocr.parse.failed"
+    )
+    assert failure.level == "error"
+    assert failure.error_type == "RuntimeError"
+    assert failure.error_message == "ocr failed"
+    assert failure.duration_ms is not None
+    assert failure.payload_json["stage"] == "parse"
+
+
+async def test_document_ocr_service_records_load_failure_for_missing_source_pdf(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document_without_source_pdf(session_factory, document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    runtime_manager = _FakeRuntimeManager()
+    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+
+    with pytest.raises(ValueError, match="does not have source PDF bytes"):
+        await service.process_document(document_id)
+
+    assert runtime_manager.calls == 0
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.load_source_pdf.failed" in by_type
+    assert "document_pipeline.ocr.runtime_ensure.started" not in by_type
+    assert "document_pipeline.ocr.parse.started" not in by_type
+    failure = by_type["document_pipeline.ocr.load_source_pdf.failed"]
+    assert failure.error_type == "ValueError"
+    assert failure.payload_json["stage"] == "load_source_pdf"
+
+
+async def test_document_ocr_service_records_alignment_warning_without_failing_ocr(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    class FailingProducer:
+        def __init__(self, **kwargs) -> None:
+            del kwargs
+
+        def start(self) -> None:
+            return None
+
+        async def next(self):
+            raise RuntimeError("alignment failed")
+
+        def stop(self) -> None:
+            return None
+
+        async def join(self) -> None:
+            return None
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.documents.alignment._PageShardProducer",
+        FailingProducer,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    await service.process_document(document_id)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.ocr_ready
+
+    events = await _events_for_document(session_factory, document_id)
+    warning = next(
+        event
+        for event in events
+        if event.event_type == "document_pipeline.ocr.alignment_rebuild.warning"
+    )
+    assert warning.level == "warning"
+    assert warning.error_type == "RuntimeError"
+    assert warning.error_message == "alignment failed"
+    assert warning.duration_ms is not None
+    assert warning.payload_json["alignment_rebuilt"] is False
+
+
+async def test_document_ocr_service_records_alignment_warning_when_no_pages_rebuilt(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _WarningAlignmentIndexService,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    await service.process_document(document_id)
+
+    events = await _events_for_document(session_factory, document_id)
+    warning = next(
+        event
+        for event in events
+        if event.event_type == "document_pipeline.ocr.alignment_rebuild.warning"
+    )
+    assert warning.level == "warning"
+    assert warning.error_type is None
+    assert warning.payload_json["alignment_rebuilt"] is False
+
+
+async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    async def fail_record_event(self, **kwargs):
+        raise RuntimeError("db logging failed")
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
+    monkeypatch.setattr(
+        "app.observability.repository.ObservabilityRepository.record_event",
+        fail_record_event,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    await service.process_document(document_id)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        assert document.status == DocumentStatus.ocr_ready
+        assert artifact.ocr_markdown == "# Parsed OCR"
 
 
 @pytest.mark.parametrize(

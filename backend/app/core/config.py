@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     )
     sync_database_url: str | None = None
     sql_echo: bool = False
+    log_level: str = "INFO"
+    request_timing_enabled: bool = True
+    slow_request_threshold_ms: int = Field(default=1000, ge=0)
+    db_logging_enabled: bool = True
+    observability_log_retention_days: int | None = Field(default=None, ge=1)
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     embedding_query_prompt_name: str | None = "web_search_query"

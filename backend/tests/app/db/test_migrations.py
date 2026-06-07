@@ -123,7 +123,73 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "document_alignment_pages",
         "document_statements",
         "document_statement_labels",
+        "observability_events",
+        "llm_usage_events",
     }.issubset(tables)
+    observability_columns = {
+        column["name"] for column in inspector.get_columns("observability_events")
+    }
+    assert {
+        "id",
+        "created_at",
+        "level",
+        "event_type",
+        "message",
+        "request_id",
+        "parent_request_id",
+        "celery_task_id",
+        "document_id",
+        "project_id",
+        "thread_id",
+        "chat_message_id",
+        "chat_turn_id",
+        "pipeline_phase",
+        "duration_ms",
+        "payload_json",
+    }.issubset(observability_columns)
+    observability_indexes = {
+        index["name"] for index in inspector.get_indexes("observability_events")
+    }
+    assert {
+        "ix_observability_events_created_at",
+        "ix_observability_events_event_type",
+        "ix_observability_events_request_id",
+        "ix_observability_events_document_id",
+        "ix_observability_events_thread_id",
+    }.issubset(observability_indexes)
+    llm_usage_columns = {
+        column["name"] for column in inspector.get_columns("llm_usage_events")
+    }
+    assert {
+        "id",
+        "created_at",
+        "request_id",
+        "parent_request_id",
+        "llm_call_id",
+        "operation",
+        "provider",
+        "model",
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+        "cost_usd",
+        "cost_source",
+        "currency",
+        "success",
+        "raw_usage_json",
+        "raw_response_metadata_json",
+    }.issubset(llm_usage_columns)
+    llm_usage_indexes = {
+        index["name"] for index in inspector.get_indexes("llm_usage_events")
+    }
+    assert {
+        "ix_llm_usage_events_created_at",
+        "ix_llm_usage_events_request_id",
+        "ix_llm_usage_events_llm_call_id",
+        "ix_llm_usage_events_model_created_at",
+    }.issubset(llm_usage_indexes)
     project_columns = {column["name"] for column in inspector.get_columns("projects")}
     assert "description" not in project_columns
     chat_thread_columns = {

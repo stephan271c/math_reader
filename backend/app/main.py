@@ -12,7 +12,11 @@ from app.chat.agent.runtime import (
 from app.core.config import Settings, get_settings
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
+from app.db.session import get_session_factory
 from app.ingestion.runtime import OcrRuntimeManager
+from app.observability.logging import configure_logging
+from app.observability.middleware import request_timing_middleware
+from app.observability.service import ObservabilityService
 
 
 @asynccontextmanager
@@ -33,6 +37,7 @@ async def _lifespan(app: FastAPI):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    configure_logging(settings)
     app = FastAPI(title=settings.app_name, lifespan=_lifespan)
 
     app.add_middleware(
@@ -45,6 +50,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.settings = settings
     app.state.ocr_runtime_manager = OcrRuntimeManager(settings)
+    app.state.observability_service = ObservabilityService(
+        get_session_factory(),
+        settings,
+    )
+    app.middleware("http")(request_timing_middleware)
     app.middleware("http")(request_id_middleware)
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_v1_prefix)

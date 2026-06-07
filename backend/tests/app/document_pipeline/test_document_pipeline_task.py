@@ -62,11 +62,15 @@ async def _seed_document(
 def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_apply_async(*, args, queue):
+    def fake_apply_async(*, args, queue, headers):
         captured["args"] = args
         captured["queue"] = queue
+        captured["headers"] = headers
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+    )
 
     document_id = uuid4()
     extraction_config = {
@@ -78,17 +82,22 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     assert captured["args"] == [str(document_id), extraction_config]
     assert captured["queue"] == "math_reader.ocr"
+    assert captured["headers"] == {}
 
 
 def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_apply_async(*, args, queue):
+    def fake_apply_async(*, args, queue, headers):
         captured["args"] = args
         captured["queue"] = queue
+        captured["headers"] = headers
 
     monkeypatch.setattr(
         process_document_statements_task, "apply_async", fake_apply_async
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
     )
 
     document_id = uuid4()
@@ -101,22 +110,28 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
 
     assert captured["args"] == [str(document_id), extraction_config]
     assert captured["queue"] == "math_reader.ocr"
+    assert captured["headers"] == {}
 
 
 def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_apply_async(*, args, queue):
+    def fake_apply_async(*, args, queue, headers):
         captured["args"] = args
         captured["queue"] = queue
+        captured["headers"] = headers
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
+    monkeypatch.setattr(
+        "app.rag.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+    )
 
     document_id = uuid4()
     enqueue_document_rag(document_id)
 
     assert captured["args"] == [str(document_id)]
     assert captured["queue"] == "math_reader.ocr"
+    assert captured["headers"] == {}
 
 
 @pytest.mark.parametrize(
@@ -141,17 +156,20 @@ def test_imported_task_modules_ignore_queue_env_vars(
 
     captured: dict[str, object] = {}
 
-    def capture_ocr_task(*, args, queue):
+    def capture_ocr_task(*, args, queue, headers):
         captured["ocr_args"] = args
         captured["ocr_queue"] = queue
+        captured["ocr_headers"] = headers
 
-    def capture_statement_task(*, args, queue):
+    def capture_statement_task(*, args, queue, headers):
         captured["statement_args"] = args
         captured["statement_queue"] = queue
+        captured["statement_headers"] = headers
 
-    def capture_rag_task(*, args, queue):
+    def capture_rag_task(*, args, queue, headers):
         captured["rag_args"] = args
         captured["rag_queue"] = queue
+        captured["rag_headers"] = headers
 
     monkeypatch.setattr(
         ingestion_tasks.process_document_ocr_task,
@@ -165,6 +183,12 @@ def test_imported_task_modules_ignore_queue_env_vars(
     )
     monkeypatch.setattr(
         rag_tasks.process_document_rag_task, "apply_async", capture_rag_task
+    )
+    monkeypatch.setattr(
+        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+    )
+    monkeypatch.setattr(
+        "app.rag.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
     )
 
     document_id = uuid4()
@@ -180,10 +204,13 @@ def test_imported_task_modules_ignore_queue_env_vars(
     assert captured == {
         "ocr_args": [str(document_id), extraction_config],
         "ocr_queue": "math_reader.ocr",
+        "ocr_headers": {},
         "statement_args": [str(document_id), extraction_config],
         "statement_queue": "math_reader.ocr",
+        "statement_headers": {},
         "rag_args": [str(document_id)],
         "rag_queue": "math_reader.ocr",
+        "rag_headers": {},
     }
 
 
@@ -225,11 +252,12 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
         fake_run_document_statements_task,
     )
 
+    document_id = str(uuid4())
     extraction_config = {"api_key": "key"}
 
-    process_document_statements_task.run("doc-id", extraction_config, True)
+    process_document_statements_task.run(document_id, extraction_config, True)
 
-    assert captured["document_id"] == "doc-id"
+    assert captured["document_id"] == document_id
     assert captured["extraction_config"] is extraction_config
     assert captured["force_refresh"] is True
 
@@ -248,9 +276,10 @@ def test_process_document_rag_task_delegates_to_scoped_runner(
         fake_run_document_rag_task,
     )
 
-    process_document_rag_task.run("doc-id")
+    document_id = str(uuid4())
+    process_document_rag_task.run(document_id)
 
-    assert captured == {"document_id": "doc-id"}
+    assert captured == {"document_id": document_id}
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(

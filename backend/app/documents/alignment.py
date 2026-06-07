@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import logging
 import queue
 import threading
@@ -26,6 +27,16 @@ from doc_processing.selection.alignment import (
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class AlignmentRebuildResult:
+    rebuilt: bool
+    error_type: str | None = None
+    error_message: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.rebuilt
+
+
 class AlignmentIndexService:
     async def rebuild_alignment_pages(
         self,
@@ -33,7 +44,7 @@ class AlignmentIndexService:
         document: Document,
         session: AsyncSession,
         commit_on_rebuild: bool = True,
-    ) -> bool:
+    ) -> AlignmentRebuildResult:
         documents = DocumentsRepository(session)
         alignment_pages = DocumentAlignmentRepository(session)
         full_document = await documents.get_for_alignment_rebuild(document.id)
@@ -43,7 +54,7 @@ class AlignmentIndexService:
             or artifact.ocr_markdown is None
             or artifact.ocr_blocks_json is None
         ):
-            return False
+            return AlignmentRebuildResult(rebuilt=False)
 
         set_artifact_source_hashes(artifact)
         produced_any = False
@@ -78,8 +89,8 @@ class AlignmentIndexService:
 
             if commit_on_rebuild:
                 await session.commit()
-            return produced_any
-        except Exception:
+            return AlignmentRebuildResult(rebuilt=produced_any)
+        except Exception as exc:
             if producer is not None:
                 producer.stop()
             logger.warning(
@@ -89,7 +100,11 @@ class AlignmentIndexService:
             )
             if commit_on_rebuild:
                 await session.rollback()
-            return False
+            return AlignmentRebuildResult(
+                rebuilt=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
         finally:
             if producer is not None:
                 producer.stop()

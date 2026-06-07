@@ -54,6 +54,41 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_rag_min_chunk_chars == 1_000
 
 
+def test_observability_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for env_name in (
+        "LOG_LEVEL",
+        "REQUEST_TIMING_ENABLED",
+        "SLOW_REQUEST_THRESHOLD_MS",
+        "DB_LOGGING_ENABLED",
+        "OBSERVABILITY_LOG_RETENTION_DAYS",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.log_level == "INFO"
+    assert settings.request_timing_enabled is True
+    assert settings.slow_request_threshold_ms == 1000
+    assert settings.db_logging_enabled is True
+    assert settings.observability_log_retention_days is None
+
+
+def test_observability_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("REQUEST_TIMING_ENABLED", "false")
+    monkeypatch.setenv("SLOW_REQUEST_THRESHOLD_MS", "250")
+    monkeypatch.setenv("DB_LOGGING_ENABLED", "false")
+    monkeypatch.setenv("OBSERVABILITY_LOG_RETENTION_DAYS", "14")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.log_level == "DEBUG"
+    assert settings.request_timing_enabled is False
+    assert settings.slow_request_threshold_ms == 250
+    assert settings.db_logging_enabled is False
+    assert settings.observability_log_retention_days == 14
+
+
 def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_EXTRACTION_CHUNK_MAX_CHARS", "12000")
     monkeypatch.setenv("APP_EXTRACTION_CONCURRENCY", "2")

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from celery import Celery
+from celery import Celery, signals
 
 import app.db.models  # noqa: F401
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
+from app.observability.logging import configure_logging
 
 
 settings = get_settings()
@@ -30,5 +31,11 @@ celery_app.conf.update(
     accept_content=["json"],
     broker_connection_retry_on_startup=True,
 )
+
+
+@signals.setup_logging.connect
+def _configure_celery_logging(**_: object) -> None:
+    configure_logging(settings)
+
 
 celery_app.autodiscover_tasks(["app.ingestion", "app.rag"])

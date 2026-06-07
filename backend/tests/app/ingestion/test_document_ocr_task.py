@@ -24,11 +24,15 @@ def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
 def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_apply_async(*, args, queue):
+    def fake_apply_async(*, args, queue, headers):
         captured["args"] = args
         captured["queue"] = queue
+        captured["headers"] = headers
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+    )
 
     document_id = uuid4()
     extraction_config = {
@@ -40,6 +44,7 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     assert captured["args"] == [str(document_id), extraction_config]
     assert captured["queue"] == "math_reader.ocr"
+    assert captured["headers"] == {}
 
 
 def test_process_document_ocr_task_invokes_service_and_enqueues_statements(

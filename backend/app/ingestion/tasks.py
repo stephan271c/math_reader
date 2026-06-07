@@ -17,6 +17,14 @@ from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.statements import StatementExtractionService
+from app.observability.pipeline import (
+    PipelineTaskOutcome,
+    celery_task_id,
+    current_parent_request_id,
+    pipeline_task_headers,
+    record_pipeline_enqueue_event,
+    run_pipeline_task_lifecycle,
+)
 from app.rag.tasks import enqueue_document_rag
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -59,7 +67,7 @@ async def _mark_indexing_failed(
 
 async def _run_document_ocr_task(
     document_id: str, extraction_config: dict[str, Any] | None = None
-) -> None:
+) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
         document_uuid = UUID(document_id)
         service = DocumentOcrService(
@@ -67,35 +75,56 @@ async def _run_document_ocr_task(
             settings=settings,
             runtime_manager=OcrRuntimeManager(settings),
         )
-        await service.process_document(document_uuid)
+        outcome = await service.process_document(document_uuid)
+        if outcome == PipelineTaskOutcome.SKIPPED:
+            return PipelineTaskOutcome.SKIPPED
         if extraction_config is None:
-            return
+            return PipelineTaskOutcome.COMPLETED
         try:
             enqueue_document_statements(document_id, extraction_config)
         except Exception:
             if not await _mark_statement_failed(session_factory, document_uuid):
-                return
+                return PipelineTaskOutcome.SKIPPED
             raise
+        return PipelineTaskOutcome.COMPLETED
 
 
 @celery_app.task(
+    bind=True,
     name="app.ingestion.tasks.process_document_ocr_task",
     soft_time_limit=settings.ocr_task_soft_time_limit_seconds,
     time_limit=settings.ocr_task_time_limit_seconds,
     lazy=False,
 )
 def process_document_ocr_task(
-    document_id: str, extraction_config: dict[str, Any] | None = None
+    self, document_id: str, extraction_config: dict[str, Any] | None = None
 ) -> None:
-    asyncio.run(_run_document_ocr_task(document_id, extraction_config))
+    asyncio.run(
+        run_pipeline_task_lifecycle(
+            document_id=document_id,
+            pipeline_phase="ocr",
+            celery_request=self.request,
+            operation=lambda: _run_document_ocr_task(document_id, extraction_config),
+            settings=settings,
+        )
+    )
 
 
 def enqueue_document_ocr(
     document_id: UUID | str, extraction_config: dict[str, Any] | None = None
 ) -> None:
-    process_document_ocr_task.apply_async(
+    parent_request_id = current_parent_request_id()
+    result = process_document_ocr_task.apply_async(
         args=[str(document_id), extraction_config],
         queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+        headers=pipeline_task_headers(parent_request_id),
+    )
+    record_pipeline_enqueue_event(
+        pipeline_phase="ocr",
+        document_id=document_id,
+        celery_task_id=celery_task_id(result),
+        parent_request_id=parent_request_id,
+        settings=settings,
     )
 
 
@@ -131,7 +160,7 @@ async def process_document_statements(
     extraction_config: dict[str, Any] | None = None,
     force_refresh: bool = False,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
-) -> None:
+) -> PipelineTaskOutcome:
     resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
     try:
@@ -151,26 +180,27 @@ async def process_document_statements(
             resolved_session_factory
         ).run_statement_extraction(**extraction_kwargs)
     except DocumentPipelineDocumentMissing:
-        return
+        return PipelineTaskOutcome.SKIPPED
     except Exception:
         if not await _mark_statement_failed(resolved_session_factory, document_uuid):
-            return
+            return PipelineTaskOutcome.SKIPPED
         raise
     try:
         enqueue_document_rag(document_uuid)
     except Exception:
         if not await _mark_indexing_failed(resolved_session_factory, document_uuid):
-            return
+            return PipelineTaskOutcome.SKIPPED
         raise
+    return PipelineTaskOutcome.COMPLETED
 
 
 async def _run_document_statements_task(
     document_id: str,
     extraction_config: dict[str, Any] | None = None,
     force_refresh: bool = False,
-) -> None:
+) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
-        await process_document_statements(
+        return await process_document_statements(
             document_id,
             extraction_config,
             force_refresh=force_refresh,
@@ -179,18 +209,28 @@ async def _run_document_statements_task(
 
 
 @celery_app.task(
+    bind=True,
     name="app.ingestion.tasks.process_document_statements_task",
     soft_time_limit=settings.statement_task_soft_time_limit_seconds,
     time_limit=settings.statement_task_time_limit_seconds,
     lazy=False,
 )
 def process_document_statements_task(
+    self,
     document_id: str,
     extraction_config: dict[str, Any] | None = None,
     force_refresh: bool = False,
 ) -> None:
     asyncio.run(
-        _run_document_statements_task(document_id, extraction_config, force_refresh)
+        run_pipeline_task_lifecycle(
+            document_id=document_id,
+            pipeline_phase="statement_extraction",
+            celery_request=self.request,
+            operation=lambda: _run_document_statements_task(
+                document_id, extraction_config, force_refresh
+            ),
+            settings=settings,
+        )
     )
 
 
@@ -199,10 +239,19 @@ def enqueue_document_statements(
     extraction_config: dict[str, Any] | None,
     force_refresh: bool = False,
 ) -> None:
+    parent_request_id = current_parent_request_id()
     args: list[Any] = [str(document_id), extraction_config]
     if force_refresh:
         args.append(force_refresh)
-    process_document_statements_task.apply_async(
+    result = process_document_statements_task.apply_async(
         args=args,
         queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+        headers=pipeline_task_headers(parent_request_id),
+    )
+    record_pipeline_enqueue_event(
+        pipeline_phase="statement_extraction",
+        document_id=document_id,
+        celery_task_id=celery_task_id(result),
+        parent_request_id=parent_request_id,
+        settings=settings,
     )
