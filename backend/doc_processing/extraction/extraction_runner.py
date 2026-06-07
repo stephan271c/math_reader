@@ -29,7 +29,6 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 EXTRACTION_CACHE_SCHEMA_VERSION = 1
-_LLM_CHUNK_REQUEST_FAILURE_ATTR = "_statement_extraction_llm_chunk_request_failed"
 
 
 class StatementExtractionCache(Protocol):
@@ -64,18 +63,6 @@ class ExtractionPart:
     source_start: int
     source_end: int
     payload: dict[str, Any]
-
-
-def mark_llm_chunk_request_failure(exc: BaseException) -> BaseException:
-    try:
-        setattr(exc, _LLM_CHUNK_REQUEST_FAILURE_ATTR, True)
-    except Exception:  # noqa: BLE001
-        logger.debug("Could not mark LLM chunk request failure.", exc_info=True)
-    return exc
-
-
-def is_llm_chunk_request_failure(exc: BaseException) -> bool:
-    return bool(getattr(exc, _LLM_CHUNK_REQUEST_FAILURE_ATTR, False))
 
 
 def extraction_source_text_sha256(source_text: str) -> str:
@@ -141,6 +128,66 @@ def _chunk_observability_payload(
         "chunk_char_count": len(chunk.source_text),
         "source_offsets": {"start": chunk.start, "end": chunk.end},
     }
+
+
+def _message_content_char_count(content: Any) -> int | None:
+    if isinstance(content, str):
+        return len(content)
+    if not isinstance(content, list):
+        return None
+
+    total = 0
+    found_text = False
+    for item in content:
+        if isinstance(item, str):
+            total += len(item)
+            found_text = True
+            continue
+        if not isinstance(item, Mapping):
+            continue
+        text = item.get("text")
+        if isinstance(text, str):
+            total += len(text)
+            found_text = True
+            continue
+        nested_content = item.get("content")
+        if isinstance(nested_content, str):
+            total += len(nested_content)
+            found_text = True
+
+    return total if found_text else None
+
+
+def _safe_provider_completion_summary(completion: Any) -> dict[str, Any]:
+    """Return non-content provider metadata without parsing the response."""
+    try:
+        if not isinstance(completion, Mapping):
+            return {}
+
+        summary: dict[str, Any] = {}
+        choices = completion.get("choices")
+        first_choice = (
+            choices[0]
+            if isinstance(choices, list) and choices and isinstance(choices[0], Mapping)
+            else None
+        )
+        if first_choice is None:
+            return summary
+
+        finish_reason = first_choice.get("finish_reason")
+        if isinstance(finish_reason, str):
+            summary["finish_reason"] = finish_reason
+
+        message = first_choice.get("message")
+        if isinstance(message, Mapping):
+            raw_response_chars = _message_content_char_count(message.get("content"))
+            if raw_response_chars is not None:
+                summary["raw_response_chars"] = raw_response_chars
+
+        return summary
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not summarize provider completion.", exc_info=True)
+        return {}
 
 
 async def _record_progress_failure(
@@ -213,16 +260,7 @@ async def _extract_markdown_chunk(
             error_message=str(exc),
             payload_json=request_payload,
         )
-        mark_llm_chunk_request_failure(exc)
         raise
-    payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
-    payload["source_file"] = f"{chunk.chunk_id}.md"
-    if extraction_cache is not None and run_key is not None:
-        await extraction_cache.store_part(
-            run_key=run_key,
-            chunk=chunk,
-            payload=payload,
-        )
     await notify_statement_observer(
         observer,
         stage="llm_chunk_request",
@@ -231,11 +269,17 @@ async def _extract_markdown_chunk(
         duration_ms=duration_ms(request_start),
         payload_json={
             **request_payload,
-            "statement_count": len(payload.get("response", [])),
-            "raw_response_chars": payload.get("raw_response_chars"),
-            "finish_reason": payload.get("finish_reason"),
+            **_safe_provider_completion_summary(completion),
         },
     )
+    payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
+    payload["source_file"] = f"{chunk.chunk_id}.md"
+    if extraction_cache is not None and run_key is not None:
+        await extraction_cache.store_part(
+            run_key=run_key,
+            chunk=chunk,
+            payload=payload,
+        )
     return payload
 
 

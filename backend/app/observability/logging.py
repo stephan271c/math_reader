@@ -10,18 +10,16 @@ from app.observability.context import CORRELATION_FIELDS, get_correlation_contex
 _ORIGINAL_RECORD_FACTORY = logging.getLogRecordFactory()
 _HANDLER_MARKER = "_math_reader_observability_handler"
 _FILTER_MARKER = "_math_reader_observability_filter"
-_APP_LOGGER_NAME = "app"
+_FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
 _CORRELATION_CONTEXT_ATTR = "_math_reader_correlation_context"
 
 
-class AppLoggerFilter(logging.Filter):
+class FirstPartyLoggerFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        is_app_logger = record.name == _APP_LOGGER_NAME or record.name.startswith(
-            f"{_APP_LOGGER_NAME}."
-        )
-        if is_app_logger:
+        if _is_first_party_logger(record.name):
             _attach_correlation_fields(record)
-        return is_app_logger
+            return True
+        return False
 
 
 class CorrelationFormatter(logging.Formatter):
@@ -49,57 +47,84 @@ def configure_logging(settings: Settings) -> None:
     logging.setLogRecordFactory(_record_factory)
 
     root_logger = logging.getLogger()
-    app_logger = logging.getLogger(_APP_LOGGER_NAME)
-    app_logger.setLevel(level)
-    app_logger.propagate = False
+    first_party_loggers = _configured_first_party_loggers()
+    cleanup_loggers = [
+        root_logger,
+        *first_party_loggers,
+        *_existing_first_party_descendant_loggers(),
+    ]
+    for logger_ in first_party_loggers:
+        logger_.setLevel(level)
+        logger_.propagate = False
 
     formatter = CorrelationFormatter(
         fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S%z",
     )
 
-    own_handlers = [
+    owned_handlers = [
         handler
-        for handler in app_logger.handlers
+        for logger_ in cleanup_loggers
+        for handler in logger_.handlers
         if getattr(handler, _HANDLER_MARKER, False)
     ]
-    root_owned_handlers = [
-        handler
-        for handler in root_logger.handlers
-        if getattr(handler, _HANDLER_MARKER, False)
-    ]
-    if not own_handlers and root_owned_handlers:
-        handler = root_owned_handlers[0]
-        root_logger.removeHandler(handler)
-        app_logger.addHandler(handler)
-        own_handlers = [handler]
-
-    for handler in root_owned_handlers:
-        if handler in root_logger.handlers:
-            root_logger.removeHandler(handler)
-        if handler not in own_handlers:
-            handler.close()
-
-    if not own_handlers:
-        handler = logging.StreamHandler()
+    unique_owned_handlers = list(dict.fromkeys(owned_handlers))
+    handler = (
+        unique_owned_handlers[0] if unique_owned_handlers else logging.StreamHandler()
+    )
+    if not unique_owned_handlers:
         setattr(handler, _HANDLER_MARKER, True)
-        app_logger.addHandler(handler)
-        own_handlers = [handler]
 
-    for handler in own_handlers[1:]:
-        app_logger.removeHandler(handler)
-        handler.close()
+    for logger_ in cleanup_loggers:
+        for owned_handler in [
+            handler
+            for handler in logger_.handlers
+            if getattr(handler, _HANDLER_MARKER, False)
+        ]:
+            logger_.removeHandler(owned_handler)
 
-    handler = own_handlers[0]
+    for stale_handler in unique_owned_handlers:
+        if stale_handler is not handler:
+            stale_handler.close()
+
+    for logger_ in first_party_loggers:
+        logger_.addHandler(handler)
+
     handler.setLevel(level)
     handler.setFormatter(formatter)
-    _ensure_app_filter(handler)
+    _ensure_first_party_filter(handler)
 
 
-def _ensure_app_filter(handler: logging.Handler) -> None:
-    if any(getattr(filter_, _FILTER_MARKER, False) for filter_ in handler.filters):
-        return
-    filter_ = AppLoggerFilter()
+def _configured_first_party_loggers() -> list[logging.Logger]:
+    return [logging.getLogger(logger_name) for logger_name in _FIRST_PARTY_LOGGER_NAMES]
+
+
+def _existing_first_party_descendant_loggers() -> list[logging.Logger]:
+    loggers: list[logging.Logger] = []
+    for logger_name, logger_obj in logging.Logger.manager.loggerDict.items():
+        if not isinstance(logger_obj, logging.Logger):
+            continue
+        if logger_name in _FIRST_PARTY_LOGGER_NAMES:
+            continue
+        if _is_first_party_logger(logger_name):
+            loggers.append(logger_obj)
+    return loggers
+
+
+def _is_first_party_logger(logger_name: str) -> bool:
+    return any(
+        logger_name == prefix or logger_name.startswith(f"{prefix}.")
+        for prefix in _FIRST_PARTY_LOGGER_NAMES
+    )
+
+
+def _ensure_first_party_filter(handler: logging.Handler) -> None:
+    handler.filters[:] = [
+        filter_
+        for filter_ in handler.filters
+        if not getattr(filter_, _FILTER_MARKER, False)
+    ]
+    filter_ = FirstPartyLoggerFilter()
     setattr(filter_, _FILTER_MARKER, True)
     handler.addFilter(filter_)
 

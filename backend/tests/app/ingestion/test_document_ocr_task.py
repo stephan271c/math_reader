@@ -31,7 +31,8 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+        "app.ingestion.tasks.record_enqueued_pipeline_task",
+        lambda *args, **kwargs: None,
     )
 
     document_id = uuid4()
@@ -64,14 +65,18 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
-    monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_statements",
-        lambda document_id, extraction_config: captured.update(
+
+    async def fake_enqueue_document_statements(document_id, extraction_config) -> None:
+        captured.update(
             {
                 "enqueued_document_id": document_id,
                 "extraction_config": extraction_config,
             }
-        ),
+        )
+
+    monkeypatch.setattr(
+        "app.ingestion.tasks.async_enqueue_document_statements",
+        fake_enqueue_document_statements,
     )
 
     document_id = uuid4()
@@ -99,9 +104,13 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
+
+    async def fake_enqueue_document_statements(document_id, extraction_config) -> None:
+        captured.update({"enqueued": True})
+
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_statements",
-        lambda document_id, extraction_config: captured.update({"enqueued": True}),
+        "app.ingestion.tasks.async_enqueue_document_statements",
+        fake_enqueue_document_statements,
     )
 
     document_id = uuid4()
@@ -125,9 +134,13 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
             raise RuntimeError("ocr failed")
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FailingService)
+
+    async def fake_enqueue_document_statements(document_id, extraction_config) -> None:
+        captured.update({"enqueued": True})
+
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_statements",
-        lambda document_id, extraction_config: captured.update({"enqueued": True}),
+        "app.ingestion.tasks.async_enqueue_document_statements",
+        fake_enqueue_document_statements,
     )
 
     try:
@@ -174,12 +187,14 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
                 )
                 await session.commit()
 
-    def fail_enqueue(document_id, extraction_config) -> None:
+    async def fail_enqueue(document_id, extraction_config) -> None:
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
-    monkeypatch.setattr("app.ingestion.tasks.enqueue_document_statements", fail_enqueue)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.async_enqueue_document_statements", fail_enqueue
+    )
 
     extraction_config = {
         "api_key": "test-key",

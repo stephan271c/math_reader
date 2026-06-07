@@ -18,17 +18,20 @@ from app.document_pipeline.state import (
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
-from app.ingestion.statement_observability import StatementExtractionStageRecorder
+from app.ingestion.statement_observability import statement_stage_recorder
 from app.ingestion.statements import StatementExtractionService
 from app.observability.pipeline import (
+    EnqueuedPipelineTask,
     PipelineTaskOutcome,
+    async_record_enqueued_pipeline_task,
     celery_task_id,
     current_parent_request_id,
+    ensure_no_running_event_loop_for_sync_enqueue,
     pipeline_task_headers,
-    record_pipeline_enqueue_event,
+    record_enqueued_pipeline_task,
     run_pipeline_task_lifecycle,
 )
-from app.rag.tasks import enqueue_document_rag
+from app.rag.tasks import async_enqueue_document_rag
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig as StatementPipelineContractConfig,
@@ -85,7 +88,7 @@ async def _run_document_ocr_task(
         if extraction_config is None:
             return PipelineTaskOutcome.COMPLETED
         try:
-            enqueue_document_statements(document_id, extraction_config)
+            await async_enqueue_document_statements(document_id, extraction_config)
         except Exception:
             if not await _mark_statement_failed(session_factory, document_uuid):
                 return PipelineTaskOutcome.SKIPPED
@@ -117,18 +120,33 @@ def process_document_ocr_task(
 def enqueue_document_ocr(
     document_id: UUID | str, extraction_config: dict[str, Any] | None = None
 ) -> None:
+    ensure_no_running_event_loop_for_sync_enqueue("enqueue_document_ocr")
+    dispatch = _dispatch_document_ocr(document_id, extraction_config)
+    record_enqueued_pipeline_task(dispatch, settings=settings)
+
+
+async def async_enqueue_document_ocr(
+    document_id: UUID | str, extraction_config: dict[str, Any] | None = None
+) -> None:
+    dispatch = _dispatch_document_ocr(document_id, extraction_config)
+    await async_record_enqueued_pipeline_task(dispatch, settings=settings)
+
+
+def _dispatch_document_ocr(
+    document_id: UUID | str,
+    extraction_config: dict[str, Any] | None,
+) -> EnqueuedPipelineTask:
     parent_request_id = current_parent_request_id()
     result = process_document_ocr_task.apply_async(
         args=[str(document_id), extraction_config],
         queue=DOCUMENT_PIPELINE_QUEUE_NAME,
         headers=pipeline_task_headers(parent_request_id),
     )
-    record_pipeline_enqueue_event(
+    return EnqueuedPipelineTask(
         pipeline_phase="ocr",
         document_id=document_id,
         celery_task_id=celery_task_id(result),
         parent_request_id=parent_request_id,
-        settings=settings,
     )
 
 
@@ -189,7 +207,7 @@ async def process_document_statements(
         if not await _mark_statement_failed(resolved_session_factory, document_uuid):
             return PipelineTaskOutcome.SKIPPED
         raise
-    stage_recorder = StatementExtractionStageRecorder(
+    stage_recorder = statement_stage_recorder(
         resolved_session_factory,
         settings,
         document_id=document_uuid,
@@ -203,13 +221,16 @@ async def process_document_statements(
     )
     enqueue_start = perf_counter()
     try:
-        enqueue_document_rag(document_uuid)
+        await async_enqueue_document_rag(document_uuid)
     except Exception as exc:
-        await stage_recorder.record_failure(
+        await stage_recorder.record(
             stage="rag_enqueue",
+            status="failed",
             message="Statement extraction RAG enqueue failed.",
-            exc=exc,
+            level="error",
             duration_ms=max(0, round((perf_counter() - enqueue_start) * 1000)),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
         )
         if not await _mark_indexing_failed(resolved_session_factory, document_uuid):
             return PipelineTaskOutcome.SKIPPED
@@ -267,6 +288,29 @@ def enqueue_document_statements(
     extraction_config: dict[str, Any] | None,
     force_refresh: bool = False,
 ) -> None:
+    ensure_no_running_event_loop_for_sync_enqueue("enqueue_document_statements")
+    dispatch = _dispatch_document_statements(
+        document_id, extraction_config, force_refresh
+    )
+    record_enqueued_pipeline_task(dispatch, settings=settings)
+
+
+async def async_enqueue_document_statements(
+    document_id: UUID | str,
+    extraction_config: dict[str, Any] | None,
+    force_refresh: bool = False,
+) -> None:
+    dispatch = _dispatch_document_statements(
+        document_id, extraction_config, force_refresh
+    )
+    await async_record_enqueued_pipeline_task(dispatch, settings=settings)
+
+
+def _dispatch_document_statements(
+    document_id: UUID | str,
+    extraction_config: dict[str, Any] | None,
+    force_refresh: bool,
+) -> EnqueuedPipelineTask:
     parent_request_id = current_parent_request_id()
     args: list[Any] = [str(document_id), extraction_config]
     if force_refresh:
@@ -276,10 +320,9 @@ def enqueue_document_statements(
         queue=DOCUMENT_PIPELINE_QUEUE_NAME,
         headers=pipeline_task_headers(parent_request_id),
     )
-    record_pipeline_enqueue_event(
+    return EnqueuedPipelineTask(
         pipeline_phase="statement_extraction",
         document_id=document_id,
         celery_task_id=celery_task_id(result),
         parent_request_id=parent_request_id,
-        settings=settings,
     )

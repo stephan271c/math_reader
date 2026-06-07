@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from enum import StrEnum
 import logging
-from threading import Thread
 from time import perf_counter
 from typing import Any
 from uuid import UUID
@@ -22,6 +22,14 @@ from app.observability.service import ObservabilityService
 logger = logging.getLogger(__name__)
 
 PARENT_REQUEST_ID_HEADER = "parent_request_id"
+
+
+@dataclass(frozen=True, slots=True)
+class EnqueuedPipelineTask:
+    pipeline_phase: str
+    document_id: UUID | str
+    celery_task_id: str | None
+    parent_request_id: str | None
 
 
 class PipelineTaskOutcome(StrEnum):
@@ -44,6 +52,17 @@ def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
     if not parent_request_id:
         return {}
     return {PARENT_REQUEST_ID_HEADER: parent_request_id}
+
+
+def ensure_no_running_event_loop_for_sync_enqueue(function_name: str) -> None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise RuntimeError(
+        f"{function_name}() cannot be used inside a running event loop; "
+        "use the async enqueue helper instead."
+    )
 
 
 def celery_task_id(celery_request: object | None) -> str | None:
@@ -199,7 +218,7 @@ async def record_pipeline_lifecycle_event(
         logger.warning("Failed to record pipeline observability event.", exc_info=True)
 
 
-def record_pipeline_enqueue_event(
+async def async_record_pipeline_enqueue_event(
     *,
     pipeline_phase: str,
     document_id: UUID | str,
@@ -228,8 +247,8 @@ def record_pipeline_enqueue_event(
             "retry_attempt": retry_attempt,
         },
     )
-    _run_recording_coro_sync(
-        lambda: _record_enqueue_event(
+    try:
+        await _record_enqueue_event(
             pipeline_phase=pipeline_phase,
             event_type=_event_type(pipeline_phase, "enqueued"),
             message=message,
@@ -237,6 +256,68 @@ def record_pipeline_enqueue_event(
             payload_json=payload,
             settings=settings or get_settings(),
         )
+    except Exception:
+        logger.warning("Failed to record pipeline observability event.", exc_info=True)
+
+
+async def async_record_enqueued_pipeline_task(
+    dispatch: EnqueuedPipelineTask,
+    *,
+    retry_attempt: int | None = None,
+    settings: Settings | None = None,
+) -> None:
+    await async_record_pipeline_enqueue_event(
+        pipeline_phase=dispatch.pipeline_phase,
+        document_id=dispatch.document_id,
+        celery_task_id=dispatch.celery_task_id,
+        parent_request_id=dispatch.parent_request_id,
+        retry_attempt=retry_attempt,
+        settings=settings,
+    )
+
+
+def record_pipeline_enqueue_event(
+    *,
+    pipeline_phase: str,
+    document_id: UUID | str,
+    celery_task_id: str | None,
+    parent_request_id: str | None,
+    retry_attempt: int | None = None,
+    settings: Settings | None = None,
+) -> None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(
+            async_record_pipeline_enqueue_event(
+                pipeline_phase=pipeline_phase,
+                document_id=document_id,
+                celery_task_id=celery_task_id,
+                parent_request_id=parent_request_id,
+                retry_attempt=retry_attempt,
+                settings=settings,
+            )
+        )
+        return
+    raise RuntimeError(
+        "record_pipeline_enqueue_event() cannot be used inside a running event loop; "
+        "await async_record_pipeline_enqueue_event() instead."
+    )
+
+
+def record_enqueued_pipeline_task(
+    dispatch: EnqueuedPipelineTask,
+    *,
+    retry_attempt: int | None = None,
+    settings: Settings | None = None,
+) -> None:
+    record_pipeline_enqueue_event(
+        pipeline_phase=dispatch.pipeline_phase,
+        document_id=dispatch.document_id,
+        celery_task_id=dispatch.celery_task_id,
+        parent_request_id=dispatch.parent_request_id,
+        retry_attempt=retry_attempt,
+        settings=settings,
     )
 
 
@@ -316,28 +397,6 @@ async def _record_enqueue_event(
             status="enqueued",
             payload_json=payload_json,
         )
-
-
-def _run_recording_coro_sync(coro_factory: Callable[[], Awaitable[None]]) -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        _run_recording_coro(coro_factory)
-        return
-
-    def run_in_thread() -> None:
-        _run_recording_coro(coro_factory)
-
-    thread = Thread(target=run_in_thread)
-    thread.start()
-    thread.join()
-
-
-def _run_recording_coro(coro_factory: Callable[[], Awaitable[None]]) -> None:
-    try:
-        asyncio.run(coro_factory())
-    except Exception:
-        logger.exception("Failed to record pipeline observability event.")
 
 
 def _duration_ms(start: float) -> int:

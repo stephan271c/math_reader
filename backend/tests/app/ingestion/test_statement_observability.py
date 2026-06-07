@@ -7,20 +7,19 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.ingestion.statement_observability import StatementExtractionStageRecorder
-from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from app.ingestion.statement_observability import StatementLlmUsageRecorder
+from app.observability.models import LlmUsageEvent
 
 
 async def test_statement_recorder_persists_llm_usage_with_statement_context(
     session_factory,
 ) -> None:
     document_id = uuid4()
-    recorder = StatementExtractionStageRecorder(
+    recorder = StatementLlmUsageRecorder(
         session_factory,
         Settings(_env_file=None),
         document_id=document_id,
         logger=logging.getLogger("tests.statement_observability"),
-        logger_name="tests.statement_observability",
     )
 
     await recorder.record_llm_usage(
@@ -78,38 +77,3 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
             "source_offsets": {"start": 0, "end": 16},
         }
     }
-
-
-async def test_statement_recorder_db_failure_does_not_raise(
-    session_factory,
-    monkeypatch,
-) -> None:
-    class _BrokenObservabilityService:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def record_event(self, **kwargs) -> None:
-            raise RuntimeError("db unavailable")
-
-    monkeypatch.setattr(
-        "app.ingestion.statement_observability.ObservabilityService",
-        _BrokenObservabilityService,
-    )
-    recorder = StatementExtractionStageRecorder(
-        session_factory,
-        Settings(_env_file=None),
-        document_id=uuid4(),
-        logger=logging.getLogger("tests.statement_observability"),
-        logger_name="tests.statement_observability",
-    )
-
-    await recorder.record(
-        stage="source_ocr",
-        status="loaded",
-        message="Statement extraction source OCR loaded.",
-    )
-
-    async with session_factory() as session:
-        events = (await session.scalars(select(ObservabilityEvent))).all()
-
-    assert events == []

@@ -13,11 +13,14 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
 )
 from app.observability.pipeline import (
+    EnqueuedPipelineTask,
     PipelineTaskOutcome,
+    async_record_enqueued_pipeline_task,
     celery_task_id,
     current_parent_request_id,
+    ensure_no_running_event_loop_for_sync_enqueue,
     pipeline_task_headers,
-    record_pipeline_enqueue_event,
+    record_enqueued_pipeline_task,
     run_pipeline_task_lifecycle,
 )
 from app.rag.config import app_rag_chunking_config
@@ -84,16 +87,26 @@ def process_document_rag_task(self, document_id: str) -> None:
 
 
 def enqueue_document_rag(document_id: UUID | str) -> None:
+    ensure_no_running_event_loop_for_sync_enqueue("enqueue_document_rag")
+    dispatch = _dispatch_document_rag(document_id)
+    record_enqueued_pipeline_task(dispatch, settings=settings)
+
+
+async def async_enqueue_document_rag(document_id: UUID | str) -> None:
+    dispatch = _dispatch_document_rag(document_id)
+    await async_record_enqueued_pipeline_task(dispatch, settings=settings)
+
+
+def _dispatch_document_rag(document_id: UUID | str) -> EnqueuedPipelineTask:
     parent_request_id = current_parent_request_id()
     result = process_document_rag_task.apply_async(
         args=[str(document_id)],
         queue=DOCUMENT_PIPELINE_QUEUE_NAME,
         headers=pipeline_task_headers(parent_request_id),
     )
-    record_pipeline_enqueue_event(
+    return EnqueuedPipelineTask(
         pipeline_phase="rag",
         document_id=document_id,
         celery_task_id=celery_task_id(result),
         parent_request_id=parent_request_id,
-        settings=settings,
     )

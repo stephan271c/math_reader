@@ -60,6 +60,58 @@ async def _statement_observability_events(
         ).all()
 
 
+async def _llm_usage_events(session_factory, document_id) -> list[LlmUsageEvent]:
+    async with session_factory() as session:
+        return (
+            await session.scalars(
+                select(LlmUsageEvent).where(LlmUsageEvent.document_id == document_id)
+            )
+        ).all()
+
+
+def _chunk_events(events: list[ObservabilityEvent]) -> list[ObservabilityEvent]:
+    return [
+        event
+        for event in events
+        if event.event_type.startswith(
+            "document_pipeline.statement_extraction.llm_chunk_request."
+        )
+    ]
+
+
+def _single_terminal_chunk_event(
+    events: list[ObservabilityEvent],
+) -> ObservabilityEvent:
+    terminal_events = [
+        event
+        for event in _chunk_events(events)
+        if event.status in {"completed", "failed"}
+    ]
+    assert len(terminal_events) == 1
+    assert len({event.payload_json["llm_call_id"] for event in terminal_events}) == 1
+    return terminal_events[0]
+
+
+def _persisted_payload_text(
+    *,
+    usage_events: list[LlmUsageEvent],
+    stage_events: list[ObservabilityEvent],
+) -> str:
+    values = []
+    for usage_event in usage_events:
+        values.extend(
+            [
+                usage_event.raw_usage_json,
+                usage_event.raw_response_metadata_json,
+                usage_event.observability_metadata_json,
+                usage_event.error_message,
+            ]
+        )
+    values.extend(event.payload_json for event in stage_events)
+    values.extend(event.error_message for event in stage_events)
+    return " ".join(str(value) for value in values)
+
+
 async def test_statement_extraction_service_records_internal_observability_events(
     session_factory,
 ) -> None:
@@ -186,22 +238,13 @@ async def test_statement_extraction_service_records_joinable_chunk_usage(
         ),
     )
 
-    async with session_factory() as session:
-        usage_event = (
-            await session.scalars(
-                select(LlmUsageEvent).where(LlmUsageEvent.document_id == document_id)
-            )
-        ).one()
+    usage_event = (await _llm_usage_events(session_factory, document_id))[0]
     stage_events = await _statement_observability_events(session_factory, document_id)
 
-    chunk_events = [
-        event
-        for event in stage_events
-        if event.event_type.startswith(
-            "document_pipeline.statement_extraction.llm_chunk_request."
-        )
-    ]
+    chunk_events = _chunk_events(stage_events)
     assert {event.status for event in chunk_events} == {"started", "completed"}
+    terminal_event = _single_terminal_chunk_event(stage_events)
+    assert terminal_event.status == "completed"
     chunk_call_ids = {event.payload_json["llm_call_id"] for event in chunk_events}
     assert chunk_call_ids == {usage_event.llm_call_id}
     assert usage_event.observability_metadata_json == {
@@ -213,18 +256,192 @@ async def test_statement_extraction_service_records_joinable_chunk_usage(
             "source_offsets": {"start": 0, "end": len(source_text)},
         }
     }
-    persisted_json = " ".join(
-        str(value)
-        for value in [
-            usage_event.raw_usage_json,
-            usage_event.raw_response_metadata_json,
-            usage_event.observability_metadata_json,
-            *[event.payload_json for event in stage_events],
-        ]
+    persisted_json = _persisted_payload_text(
+        usage_events=[usage_event],
+        stage_events=stage_events,
     )
     assert source_text not in persisted_json
     assert "api-key-should-not-persist" not in persisted_json
     assert '{"response": []}' not in persisted_json
+
+
+async def test_statement_extraction_service_joins_successful_usage_when_normalization_fails(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Source text must not persist."
+    raw_completion_text = "not valid extraction json"
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+
+    async def fake_acompletion(**kwargs):
+        class _Completion:
+            def model_dump(self) -> dict:
+                return {
+                    "id": "completion-id",
+                    "model": "provider/model",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": raw_completion_text},
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 6,
+                        "total_tokens": 16,
+                    },
+                }
+
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Could not extract valid JSON"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(
+                extraction_chunk_limit=1000,
+                extraction=ExtractionConfig(
+                    api_key="api-key-should-not-persist",
+                    base_url="https://example.test",
+                    custom_llm_provider="openrouter",
+                    model="provider/model",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                ),
+            ),
+        )
+
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 1
+    usage_event = usage_events[0]
+    assert usage_event.success is True
+    stage_events = await _statement_observability_events(session_factory, document_id)
+    terminal_event = _single_terminal_chunk_event(stage_events)
+    assert terminal_event.status == "completed"
+    assert usage_event.llm_call_id == terminal_event.payload_json["llm_call_id"]
+    event_types = {event.event_type for event in stage_events}
+    assert (
+        "document_pipeline.statement_extraction.extraction_pipeline.failed"
+        in event_types
+    )
+    persisted_json = _persisted_payload_text(
+        usage_events=usage_events,
+        stage_events=stage_events,
+    )
+    assert source_text not in persisted_json
+    assert raw_completion_text not in persisted_json
+    assert "api-key-should-not-persist" not in persisted_json
+
+
+async def test_statement_extraction_service_joins_successful_usage_when_cache_store_fails(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Cache failure source text."
+    raw_completion_text = '{"response": []}'
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+
+    async def fake_acompletion(**kwargs):
+        class _Completion:
+            def model_dump(self) -> dict:
+                return {
+                    "id": "completion-id",
+                    "model": "provider/model",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": raw_completion_text},
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 6,
+                        "total_tokens": 16,
+                    },
+                }
+
+        return _Completion()
+
+    async def fail_store_part(self, *, run_key, chunk, payload):
+        raise RuntimeError("cache store failed")
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+    monkeypatch.setattr(
+        "app.ingestion.extraction_cache.DocumentStatementExtractionCache.store_part",
+        fail_store_part,
+    )
+
+    with pytest.raises(RuntimeError, match="cache store failed"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(
+                extraction_chunk_limit=1000,
+                extraction=ExtractionConfig(
+                    api_key="api-key-should-not-persist",
+                    base_url="https://example.test",
+                    custom_llm_provider="openrouter",
+                    model="provider/model",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                ),
+            ),
+        )
+
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 1
+    usage_event = usage_events[0]
+    assert usage_event.success is True
+    stage_events = await _statement_observability_events(session_factory, document_id)
+    terminal_event = _single_terminal_chunk_event(stage_events)
+    assert terminal_event.status == "completed"
+    assert usage_event.llm_call_id == terminal_event.payload_json["llm_call_id"]
+    event_types = {event.event_type for event in stage_events}
+    assert (
+        "document_pipeline.statement_extraction.llm_chunk_request.failed"
+        not in event_types
+    )
+    assert (
+        "document_pipeline.statement_extraction.extraction_pipeline.failed"
+        in event_types
+    )
+    persisted_json = _persisted_payload_text(
+        usage_events=usage_events,
+        stage_events=stage_events,
+    )
+    assert source_text not in persisted_json
+    assert raw_completion_text not in persisted_json
+    assert "api-key-should-not-persist" not in persisted_json
 
 
 async def test_statement_extraction_service_records_source_ocr_failed(
@@ -254,6 +471,174 @@ async def test_statement_extraction_service_records_source_ocr_failed(
     assert failure.error_type == "ValueError"
     assert "OCR markdown" in (failure.error_message or "")
     assert "document_pipeline.statement_extraction.source_ocr.loaded" not in by_type
+
+
+async def test_statement_extraction_service_rejects_malformed_ocr_blocks_before_pipeline(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="Statement text.",
+        blocks={"not": "pages"},
+    )
+    pipeline_called = False
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        nonlocal pipeline_called
+        pipeline_called = True
+        raise AssertionError("pipeline should not be invoked")
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+
+    with pytest.raises(ValueError, match="OCR payload must be a list of pages"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )
+
+    assert pipeline_called is False
+    by_type = {
+        event.event_type: event
+        for event in await _statement_observability_events(session_factory, document_id)
+    }
+    failure = by_type["document_pipeline.statement_extraction.source_ocr.failed"]
+    assert failure.error_type == "ValueError"
+    assert "document_pipeline.statement_extraction.source_ocr.loaded" not in by_type
+
+
+async def test_statement_extraction_service_passes_canonical_parsed_ocr_blocks(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    raw_blocks = canonical_ocr_payload("raw text", index=1)
+    parsed_blocks = canonical_ocr_payload("parsed text", index=7)
+    captured_ocr_blocks = None
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="Statement text.",
+        blocks=raw_blocks,
+    )
+
+    def fake_parse_glm_ocr_blocks_payload(payload):
+        assert payload == raw_blocks
+        return parsed_blocks
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        nonlocal captured_ocr_blocks
+        captured_ocr_blocks = kwargs["ocr_blocks"]
+        return {
+            "chunking": {"chunk_count": 1},
+            "extraction": {"processed": 1},
+            "enrichment": {"statements_total": 0},
+            "resolved_statements": {"statements": []},
+        }
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.parse_glm_ocr_blocks_payload",
+        fake_parse_glm_ocr_blocks_payload,
+    )
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
+    )
+
+    await StatementExtractionService(session_factory).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    assert captured_ocr_blocks == parsed_blocks
+    by_type = {
+        event.event_type: event
+        for event in await _statement_observability_events(session_factory, document_id)
+    }
+    loaded = by_type["document_pipeline.statement_extraction.source_ocr.loaded"]
+    assert loaded.payload_json["page_count"] == len(parsed_blocks)
+    assert loaded.payload_json["block_count"] == sum(
+        len(page) for page in parsed_blocks
+    )
+
+
+async def test_statement_extraction_service_records_failed_usage_joinable_to_failed_chunk(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Provider failure source text."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+
+    async def fake_acompletion(**kwargs):
+        raise RuntimeError("provider failed")
+
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 1)
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(
+                extraction_chunk_limit=1000,
+                extraction=ExtractionConfig(
+                    api_key="api-key-should-not-persist",
+                    base_url="https://example.test",
+                    custom_llm_provider="openrouter",
+                    model="provider/model",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                ),
+            ),
+        )
+
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 1
+    usage_event = usage_events[0]
+    assert usage_event.success is False
+    stage_events = await _statement_observability_events(session_factory, document_id)
+    terminal_event = _single_terminal_chunk_event(stage_events)
+    assert terminal_event.status == "failed"
+    assert usage_event.llm_call_id == terminal_event.payload_json["llm_call_id"]
+    assert usage_event.observability_metadata_json == {
+        "chunk": {
+            "chunk_id": "chunk_001",
+            "chunk_index": 1,
+            "chunk_total": 1,
+            "chunk_char_count": len(source_text),
+            "source_offsets": {"start": 0, "end": len(source_text)},
+        }
+    }
+    event_types = {event.event_type for event in stage_events}
+    assert (
+        "document_pipeline.statement_extraction.extraction_pipeline.failed"
+        in event_types
+    )
+    persisted_json = _persisted_payload_text(
+        usage_events=usage_events,
+        stage_events=stage_events,
+    )
+    assert source_text not in persisted_json
+    assert "api-key-should-not-persist" not in persisted_json
 
 
 async def test_statement_extraction_service_records_resolved_statements_failed(

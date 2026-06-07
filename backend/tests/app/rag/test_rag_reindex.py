@@ -122,7 +122,12 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
         )
         await session.commit()
 
-    monkeypatch.setattr(reindex, "enqueue_document_rag", enqueued.append)
+    async def fake_enqueue_document_rag(document_id) -> None:
+        enqueued.append(document_id)
+
+    monkeypatch.setattr(
+        reindex, "async_enqueue_document_rag", fake_enqueue_document_rag
+    )
     args = reindex.build_parser().parse_args(["--all-indexable", "--enqueue"])
 
     exit_code = await reindex.run(args, session_factory=session_factory)

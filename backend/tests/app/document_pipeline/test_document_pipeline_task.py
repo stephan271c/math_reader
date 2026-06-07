@@ -70,7 +70,8 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+        "app.ingestion.tasks.record_enqueued_pipeline_task",
+        lambda *args, **kwargs: None,
     )
 
     document_id = uuid4()
@@ -98,7 +99,8 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
         process_document_statements_task, "apply_async", fake_apply_async
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+        "app.ingestion.tasks.record_enqueued_pipeline_task",
+        lambda *args, **kwargs: None,
     )
 
     document_id = uuid4()
@@ -124,7 +126,8 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        "app.rag.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+        "app.rag.tasks.record_enqueued_pipeline_task",
+        lambda *args, **kwargs: None,
     )
 
     document_id = uuid4()
@@ -186,10 +189,12 @@ def test_imported_task_modules_ignore_queue_env_vars(
         rag_tasks.process_document_rag_task, "apply_async", capture_rag_task
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+        "app.ingestion.tasks.record_enqueued_pipeline_task",
+        lambda *args, **kwargs: None,
     )
     monkeypatch.setattr(
-        "app.rag.tasks.record_pipeline_enqueue_event", lambda **kwargs: None
+        "app.rag.tasks.record_enqueued_pipeline_task",
+        lambda *args, **kwargs: None,
     )
 
     document_id = uuid4()
@@ -325,11 +330,13 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         "app.ingestion.tasks.get_session_factory", fail_get_session_factory
     )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
+
+    async def fake_enqueue_document_rag(queued_document_id) -> None:
+        captured.update({"queued_document_id": queued_document_id})
+
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_rag",
-        lambda queued_document_id: captured.update(
-            {"queued_document_id": queued_document_id}
-        ),
+        "app.ingestion.tasks.async_enqueue_document_rag",
+        fake_enqueue_document_rag,
     )
 
     extraction_config = {
@@ -452,11 +459,13 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         "app.ingestion.tasks.get_session_factory", lambda: session_factory
     )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
+
+    async def fake_enqueue_document_rag(queued_document_id) -> None:
+        captured.update({"queued_document_id": queued_document_id})
+
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_rag",
-        lambda queued_document_id: captured.update(
-            {"queued_document_id": queued_document_id}
-        ),
+        "app.ingestion.tasks.async_enqueue_document_rag",
+        fake_enqueue_document_rag,
     )
 
     extraction_config = {
@@ -523,11 +532,13 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     monkeypatch.setattr(
         "app.ingestion.tasks.StatementExtractionService", _FailingService
     )
+
+    async def fake_enqueue_document_rag(queued_document_id) -> None:
+        captured.update({"queued_document_id": queued_document_id})
+
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_rag",
-        lambda queued_document_id: captured.update(
-            {"queued_document_id": queued_document_id}
-        ),
+        "app.ingestion.tasks.async_enqueue_document_rag",
+        fake_enqueue_document_rag,
     )
 
     extraction_config = {
@@ -686,14 +697,14 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
-    def fail_enqueue(document_id) -> None:
+    async def fail_enqueue(document_id) -> None:
         raise ConnectionError("Redis is unavailable.")
 
     monkeypatch.setattr(
         "app.ingestion.tasks.get_session_factory", lambda: session_factory
     )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
-    monkeypatch.setattr("app.ingestion.tasks.enqueue_document_rag", fail_enqueue)
+    monkeypatch.setattr("app.ingestion.tasks.async_enqueue_document_rag", fail_enqueue)
 
     extraction_config = {
         "api_key": "frontend-key",
@@ -750,9 +761,13 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
     monkeypatch.setattr(
         "app.ingestion.tasks.get_session_factory", lambda: session_factory
     )
+
+    async def fake_enqueue_document_rag(document_id) -> None:
+        captured.update({"queued_document_id": document_id})
+
     monkeypatch.setattr(
-        "app.ingestion.tasks.enqueue_document_rag",
-        lambda document_id: captured.update({"queued_document_id": document_id}),
+        "app.ingestion.tasks.async_enqueue_document_rag",
+        fake_enqueue_document_rag,
     )
 
     await process_document_statements(

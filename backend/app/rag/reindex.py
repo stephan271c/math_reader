@@ -13,7 +13,7 @@ from app.db.session import get_session_factory
 from app.documents.models import Document, DocumentArtifact
 from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
-from app.rag.tasks import enqueue_document_rag
+from app.rag.tasks import async_enqueue_document_rag
 from app.statement_index.models import DocumentStatement
 
 
@@ -69,7 +69,7 @@ async def reindex_documents(
 ) -> int:
     if enqueue:
         for document_id in document_ids:
-            enqueue_document_rag(document_id)
+            await async_enqueue_document_rag(document_id)
         return len(document_ids)
 
     service = RAGIndexingService(session_factory)

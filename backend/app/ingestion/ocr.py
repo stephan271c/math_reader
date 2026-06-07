@@ -19,9 +19,10 @@ from app.document_pipeline.state import (
 )
 from app.documents.alignment import AlignmentIndexService, AlignmentRebuildResult
 from app.documents.repository import DocumentsRepository
-from app.ingestion.ocr_observability import OcrStageRecorder
+from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
 from app.observability.pipeline import PipelineTaskOutcome
+from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     parse_glm_ocr_blocks_payload,
@@ -41,14 +42,15 @@ class DocumentOcrService:
         self.session_factory = session_factory
         self.settings = settings or get_settings()
         self.runtime_manager = runtime_manager or OcrRuntimeManager(self.settings)
-        self.stage_recorder = OcrStageRecorder(
+
+    async def process_document(self, document_id: UUID) -> PipelineTaskOutcome:
+        recorder = ocr_stage_recorder(
             self.session_factory,
             self.settings,
+            document_id=document_id,
             logger=logger,
             logger_name=__name__,
         )
-
-    async def process_document(self, document_id: UUID) -> PipelineTaskOutcome:
         current_stage = "load_source_pdf"
         stage_start = perf_counter()
         try:
@@ -56,8 +58,7 @@ class DocumentOcrService:
 
             current_stage = "runtime_ensure"
             stage_start = perf_counter()
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="started",
                 message="OCR runtime ensure started.",
@@ -65,8 +66,7 @@ class DocumentOcrService:
             )
             await self.runtime_manager.ensure_runtime_async()
 
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="ready",
                 message="OCR runtime ready.",
@@ -76,8 +76,7 @@ class DocumentOcrService:
 
             current_stage = "parse"
             stage_start = perf_counter()
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="started",
                 message="OCR parse started.",
@@ -86,8 +85,7 @@ class DocumentOcrService:
                 self._run_ocr_with_tempfile, source_pdf
             )
             parse_payload = _parse_summary_payload(markdown, blocks)
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="succeeded",
                 message="OCR parse succeeded.",
@@ -97,18 +95,16 @@ class DocumentOcrService:
 
             current_stage = "storage"
             stage_start = perf_counter()
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="started",
                 message="OCR storage started.",
                 payload_json=parse_payload,
             )
             alignment_rebuilt = await self._store_success(
-                document_id, markdown, blocks, source_pdf
+                document_id, markdown, blocks, source_pdf, recorder
             )
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="completed",
                 message="OCR storage completed.",
@@ -121,8 +117,7 @@ class DocumentOcrService:
         except DocumentPipelineDocumentMissing:
             return PipelineTaskOutcome.SKIPPED
         except Exception as exc:
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage=current_stage,
                 status="failed",
                 message=f"OCR {current_stage} failed.",
@@ -183,6 +178,7 @@ class DocumentOcrService:
         markdown: str,
         blocks: OcrBlocksPayload,
         source_pdf: bytes,
+        recorder: PipelineStageRecorder,
     ) -> bool:
         async with self.session_factory() as session:
             document = await DocumentPipelineStateService(session).store_ocr_success(
@@ -192,8 +188,7 @@ class DocumentOcrService:
             )
             alignment_rebuilt = False
             alignment_start = perf_counter()
-            await self.stage_recorder.record(
-                document_id=document_id,
+            await recorder.record(
                 stage="alignment_rebuild",
                 status="started",
                 message="OCR alignment rebuild started.",
@@ -214,8 +209,7 @@ class DocumentOcrService:
                     document_id,
                     exc_info=True,
                 )
-                await self.stage_recorder.record(
-                    document_id=document_id,
+                await recorder.record(
                     stage="alignment_rebuild",
                     status="warning",
                     message="OCR alignment rebuild failed; storing OCR without alignment.",
@@ -228,8 +222,7 @@ class DocumentOcrService:
                 )
             else:
                 if alignment_rebuilt:
-                    await self.stage_recorder.record(
-                        document_id=document_id,
+                    await recorder.record(
                         stage="alignment_rebuild",
                         status="completed",
                         message="OCR alignment rebuild completed.",
@@ -240,8 +233,7 @@ class DocumentOcrService:
                 else:
                     error_type = _alignment_error_type(alignment_result)
                     error_message = _alignment_error_message(alignment_result)
-                    await self.stage_recorder.record(
-                        document_id=document_id,
+                    await recorder.record(
                         stage="alignment_rebuild",
                         status="warning",
                         message=(

@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from decimal import Decimal, InvalidOperation
 from time import perf_counter
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -14,7 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.observability.context import get_correlation_context
 from app.observability.service import ObservabilityService
-from doc_processing.llm_io.litellm_client import normalize_litellm_usage
+from doc_processing.llm_io.usage import (
+    dict_or_none,
+    normalize_llm_usage,
+    response_metadata_cost,
+    safe_chat_response_metadata,
+)
 
 
 CHAT_LLM_OPERATION = "pdf_chat"
@@ -42,11 +46,11 @@ class ChatObservabilityRecorder:
     ) -> None:
         message = _response_ai_message(response)
         raw_usage = _message_raw_usage(message)
-        normalized_usage = normalize_litellm_usage(raw_usage)
-        raw_response_metadata = _safe_response_metadata(
+        normalized_usage = normalize_llm_usage(raw_usage)
+        raw_response_metadata = safe_chat_response_metadata(
             getattr(message, "response_metadata", None)
         )
-        cost_usd, cost_source = _metadata_cost(raw_response_metadata)
+        cost_usd, cost_source = response_metadata_cost(raw_response_metadata)
         await self._record_llm_usage(
             llm_call_id=llm_call_id,
             success=True,
@@ -55,9 +59,9 @@ class ChatObservabilityRecorder:
             duration_ms=duration_ms,
             cost_usd=cost_usd,
             cost_source=cost_source,
-            raw_usage_json=_dict_or_none(raw_usage),
+            raw_usage_json=dict_or_none(raw_usage),
             raw_response_metadata_json=raw_response_metadata,
-            **normalized_usage,
+            **normalized_usage.as_record_kwargs(),
         )
 
     async def record_model_failure(
@@ -215,124 +219,3 @@ def _model_name(
             if isinstance(value, str) and value:
                 return value
     return None
-
-
-def _safe_response_metadata(metadata: Any) -> dict[str, Any] | None:
-    if not isinstance(metadata, Mapping):
-        return None
-    safe: dict[str, Any] = {}
-    for key in (
-        "id",
-        "object",
-        "created",
-        "model",
-        "model_name",
-        "model_provider",
-        "provider",
-        "system_fingerprint",
-        "finish_reason",
-        "response_cost",
-        "cost",
-    ):
-        if key in metadata:
-            safe[key] = _json_safe(metadata[key])
-
-    for usage_key in ("token_usage", "usage"):
-        usage = _dict_or_none(metadata.get(usage_key))
-        if usage is not None:
-            safe[usage_key] = usage
-
-    hidden_params = _dict_or_none(
-        metadata.get("_hidden_params") or metadata.get("hidden_params")
-    )
-    if hidden_params is not None:
-        safe_hidden = {
-            key: hidden_params[key]
-            for key in (
-                "response_cost",
-                "cache_hit",
-                "custom_llm_provider",
-                "model_id",
-            )
-            if key in hidden_params
-        }
-        if safe_hidden:
-            safe["hidden_params"] = safe_hidden
-
-    return safe or None
-
-
-def _metadata_cost(
-    metadata: Mapping[str, Any] | None,
-) -> tuple[Decimal | None, str]:
-    if metadata is None:
-        return None, "unavailable"
-    for path in (
-        ("hidden_params", "response_cost"),
-        ("response_cost",),
-        ("cost",),
-    ):
-        value: Any = metadata
-        found = True
-        for key in path:
-            if isinstance(value, Mapping) and key in value:
-                value = value[key]
-                continue
-            found = False
-            break
-        if found:
-            cost = _decimal_value(value)
-            if cost is not None:
-                return cost, "response_metadata"
-    return None, "unavailable"
-
-
-def _dict_or_none(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return {str(key): _json_safe(item) for key, item in dumped.items()}
-    if hasattr(value, "__dict__"):
-        return {
-            str(key): _json_safe(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    return None
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return {str(key): _json_safe(item) for key, item in dumped.items()}
-    if hasattr(value, "__dict__"):
-        return {
-            str(key): _json_safe(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    if isinstance(value, list):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, tuple):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, UUID | Decimal):
-        return str(value)
-    if isinstance(value, str | int | float | bool) or value is None:
-        return value
-    return str(value)
-
-
-def _decimal_value(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None

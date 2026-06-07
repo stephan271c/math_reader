@@ -65,6 +65,27 @@ class _RecordingObserver:
         self.events.append(kwargs)
 
 
+def _terminal_chunk_events(events: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [
+        event
+        for event in events
+        if event["stage"] == "llm_chunk_request"
+        and event["status"] in {"completed", "failed"}
+    ]
+
+
+def _single_terminal_chunk_event(
+    events: list[dict[str, object]],
+) -> dict[str, object]:
+    terminal_events = _terminal_chunk_events(events)
+    assert len(terminal_events) == 1
+    terminal_llm_call_ids = {
+        event["payload_json"]["llm_call_id"] for event in terminal_events
+    }
+    assert len(terminal_llm_call_ids) == 1
+    return terminal_events[0]
+
+
 async def test_llm_extraction_observer_records_cache_and_chunk_events(
     monkeypatch,
 ) -> None:
@@ -146,7 +167,7 @@ async def test_llm_extraction_observer_records_cache_and_chunk_events(
     assert request_events[0]["payload_json"]["chunk_index"] == 2
     assert request_events[0]["payload_json"]["chunk_total"] == 2
     assert request_events[0]["payload_json"]["provider"] == "openrouter"
-    assert request_events[1]["payload_json"]["statement_count"] == 1
+    assert "statement_count" not in request_events[1]["payload_json"]
     assert request_kwargs[0]["observability_metadata"]["chunk"]["chunk_id"] == (
         "chunk_002"
     )
@@ -460,6 +481,132 @@ async def test_statement_pipeline_records_extraction_pipeline_failed_after_plann
     assert "extraction_pipeline.failed" in event_types
 
 
+async def test_provider_success_then_normalization_failure_records_completed_terminal(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "not valid extraction json"},
+                }
+            ]
+        }
+
+    def fail_normalize(*args, **kwargs):
+        raise ValueError("normalization failed")
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        fail_normalize,
+    )
+
+    with pytest.raises(ValueError, match="normalization failed"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text="Theorem 1. Test.",
+            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(
+                    api_key="key",
+                    base_url="https://example.test",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                )
+            ),
+            observer=observer,
+        )
+
+    terminal_event = _single_terminal_chunk_event(observer.events)
+    assert terminal_event["status"] == "completed"
+    assert terminal_event["payload_json"]["finish_reason"] == "stop"
+    assert terminal_event["payload_json"]["raw_response_chars"] == len(
+        "not valid extraction json"
+    )
+    event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
+    assert "llm_chunk_request.failed" not in event_types
+    assert "extraction_pipeline.failed" in event_types
+
+
+async def test_provider_success_then_cache_failure_records_completed_terminal(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {}
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            raise RuntimeError("cache store failed")
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": '{"response": []}'},
+                }
+            ]
+        }
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+
+    with pytest.raises(RuntimeError, match="cache store failed"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text="Theorem 1. Test.",
+            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(
+                    api_key="key",
+                    base_url="https://example.test",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                )
+            ),
+            extraction_cache=_FakeCache(),
+            observer=observer,
+        )
+
+    terminal_event = _single_terminal_chunk_event(observer.events)
+    assert terminal_event["status"] == "completed"
+    event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
+    assert "llm_chunk_request.failed" not in event_types
+    assert "extraction_pipeline.failed" in event_types
+
+
 async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
     monkeypatch,
 ) -> None:
@@ -481,7 +628,7 @@ async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
         fail_send_llm_request,
     )
 
-    with pytest.raises(RuntimeError, match="provider failed"):
+    with pytest.raises(RuntimeError, match="provider failed") as exc_info:
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text="Theorem 1. Test.",
@@ -498,6 +645,9 @@ async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
             observer=observer,
         )
 
+    assert not hasattr(exc_info.value, "_statement_extraction_llm_chunk_request_failed")
+    terminal_event = _single_terminal_chunk_event(observer.events)
+    assert terminal_event["status"] == "failed"
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert "llm_chunk_request.failed" in event_types
-    assert "extraction_pipeline.failed" not in event_types
+    assert "extraction_pipeline.failed" in event_types

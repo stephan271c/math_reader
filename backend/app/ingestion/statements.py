@@ -14,10 +14,15 @@ from app.document_pipeline.state import (
 )
 from app.documents.repository import DocumentsRepository
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
-from app.ingestion.statement_observability import StatementExtractionStageRecorder
+from app.ingestion.statement_observability import (
+    StatementLlmUsageRecorder,
+    statement_stage_recorder,
+)
+from app.observability.stage_recorder import PipelineStageRecorder
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
 from doc_processing.llm_io.litellm_client import bind_litellm_usage_observer
 
 
@@ -42,12 +47,18 @@ class StatementExtractionService:
         extraction_payloads: list[dict] | None = None,
         force_refresh: bool = False,
     ) -> dict:
-        stage_recorder = StatementExtractionStageRecorder(
+        stage_recorder = statement_stage_recorder(
             self.session_factory,
             self.settings,
             document_id=document_id,
             logger=logger,
             logger_name=__name__,
+        )
+        usage_recorder = StatementLlmUsageRecorder(
+            self.session_factory,
+            self.settings,
+            document_id=document_id,
+            logger=logger,
         )
         load_start = perf_counter()
         try:
@@ -67,10 +78,13 @@ class StatementExtractionService:
                         f"Document {document_id} does not have OCR blocks available."
                     )
                 ocr_markdown = document.artifact.ocr_markdown
-                ocr_blocks_json = document.artifact.ocr_blocks_json
+                ocr_blocks = parse_glm_ocr_blocks_payload(
+                    document.artifact.ocr_blocks_json
+                )
                 source_pdf = document.artifact.source_pdf
         except Exception as exc:
-            await stage_recorder.record_failure(
+            await _record_failure(
+                stage_recorder,
                 stage="source_ocr",
                 message="Statement extraction source OCR load failed.",
                 exc=exc,
@@ -84,8 +98,8 @@ class StatementExtractionService:
             duration_ms=_duration_ms(load_start),
             payload_json={
                 "markdown_char_count": len(ocr_markdown),
-                "page_count": len(ocr_blocks_json),
-                "block_count": sum(len(page) for page in ocr_blocks_json),
+                "page_count": len(ocr_blocks),
+                "block_count": sum(len(page) for page in ocr_blocks),
                 "source_pdf_byte_count": len(source_pdf) if source_pdf else None,
             },
         )
@@ -110,13 +124,13 @@ class StatementExtractionService:
             )
 
         with bind_litellm_usage_observer(
-            stage_recorder.record_llm_usage,
+            usage_recorder.record_llm_usage,
             operation="statement_extraction",
         ):
             result = await run_statement_pipeline_async(
                 document_id=str(document_id),
                 markdown_text=ocr_markdown,
-                ocr_blocks=ocr_blocks_json,
+                ocr_blocks=ocr_blocks,
                 source_pdf=source_pdf,
                 config=config,
                 extraction_payloads=extraction_payloads,
@@ -145,7 +159,8 @@ class StatementExtractionService:
                     result["resolved_statements"].get("statements", [])
                 )
         except Exception as exc:
-            await stage_recorder.record_failure(
+            await _record_failure(
+                stage_recorder,
                 stage="resolved_statements",
                 message="Statement extraction resolved statement storage failed.",
                 exc=exc,
@@ -164,3 +179,25 @@ class StatementExtractionService:
 
 def _duration_ms(start: float) -> int:
     return max(0, round((perf_counter() - start) * 1000))
+
+
+async def _record_failure(
+    recorder: PipelineStageRecorder,
+    *,
+    stage: str,
+    message: str,
+    exc: BaseException,
+    duration_ms: int | None = None,
+    payload_json: dict | None = None,
+    level: str = "error",
+) -> None:
+    await recorder.record(
+        stage=stage,
+        status="failed",
+        message=message,
+        level=level,
+        duration_ms=duration_ms,
+        error_type=type(exc).__name__,
+        error_message=str(exc),
+        payload_json=payload_json,
+    )

@@ -23,7 +23,12 @@ from app.rag.drafts import (
     RagIndexingDraft,
     rag_indexing_draft_from_chunking_result,
 )
-from app.rag.observability import RagStageRecorder
+from app.observability.stage_recorder import (
+    PipelineStageRecorder,
+    duration_ms,
+    run_observed_stage,
+)
+from app.rag.observability import rag_stage_recorder
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -61,7 +66,7 @@ class RAGIndexingService:
         document_id: UUID,
         config: RAGChunkingConfig,
     ) -> RagIndexingDraft:
-        recorder = RagStageRecorder(
+        recorder = rag_stage_recorder(
             self.session_factory,
             self.settings,
             document_id=document_id,
@@ -93,7 +98,7 @@ class RAGIndexingService:
         self,
         *,
         document_id: UUID,
-        recorder: RagStageRecorder,
+        recorder: PipelineStageRecorder,
     ) -> RAGIndexingInput:
         stage = "input_load"
         await recorder.record(
@@ -109,7 +114,7 @@ class RAGIndexingService:
                 stage=stage,
                 status="skipped",
                 message="RAG input load skipped because the document is missing.",
-                duration_ms=_duration_ms(started_at),
+                duration_ms=duration_ms(started_at),
                 payload_json={"missing_document": True},
             )
             raise
@@ -119,7 +124,7 @@ class RAGIndexingService:
                 status="failed",
                 message="RAG input load failed.",
                 level="error",
-                duration_ms=_duration_ms(started_at),
+                duration_ms=duration_ms(started_at),
                 error_type=type(exc).__name__,
                 error_message=str(exc),
             )
@@ -129,7 +134,7 @@ class RAGIndexingService:
             stage=stage,
             status="completed",
             message="RAG input load completed.",
-            duration_ms=_duration_ms(started_at),
+            duration_ms=duration_ms(started_at),
         )
         return indexing_input
 
@@ -138,90 +143,50 @@ class RAGIndexingService:
         *,
         indexing_input: RAGIndexingInput,
         config: RAGChunkingConfig,
-        recorder: RagStageRecorder,
+        recorder: PipelineStageRecorder,
     ) -> RagIndexingDraft:
         stage = "chunking"
-        await recorder.record(
+        return await run_observed_stage(
+            recorder=recorder,
             stage=stage,
-            status="started",
-            message="RAG chunking started.",
+            started_message="RAG chunking started.",
+            completed_message="RAG chunking completed.",
+            operation=lambda: self._build_rag_result(indexing_input, config),
+            completed_payload=_chunk_payload,
+            failed_message="RAG chunking failed.",
         )
-        started_at = perf_counter()
-        try:
-            result = self._build_rag_result(indexing_input, config)
-        except Exception as exc:
-            await recorder.record(
-                stage=stage,
-                status="failed",
-                message="RAG chunking failed.",
-                level="error",
-                duration_ms=_duration_ms(started_at),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            raise
-
-        await recorder.record(
-            stage=stage,
-            status="completed",
-            message="RAG chunking completed.",
-            duration_ms=_duration_ms(started_at),
-            payload_json=_chunk_payload(result),
-        )
-        return result
 
     async def _embed_chunks_observed(
         self,
         *,
         chunks: Sequence[RagChunkDraft],
-        recorder: RagStageRecorder,
+        recorder: PipelineStageRecorder,
     ) -> list[list[float]]:
         stage = "embedding"
         chunk_count = len(chunks)
         embedding_model = self.settings.embedding_model_name
-        await recorder.record(
+        started_payload = {
+            "chunk_count": chunk_count,
+            "embedding_model": embedding_model,
+        }
+        return await run_observed_stage(
+            recorder=recorder,
             stage=stage,
-            status="started",
-            message="RAG embedding started.",
-            payload_json={
-                "chunk_count": chunk_count,
-                "embedding_model": embedding_model,
-            },
-        )
-        started_at = perf_counter()
-        try:
-            embeddings = await self._embed_chunks(
+            started_message="RAG embedding started.",
+            completed_message="RAG embedding completed.",
+            operation=lambda: self._embed_chunks(
                 chunks,
                 embedding_model=embedding_model,
-            )
-        except Exception as exc:
-            await recorder.record(
-                stage=stage,
-                status="failed",
-                message="RAG embedding failed.",
-                level="error",
-                duration_ms=_duration_ms(started_at),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json={
-                    "chunk_count": chunk_count,
-                    "embedding_model": embedding_model,
-                },
-            )
-            raise
-
-        await recorder.record(
-            stage=stage,
-            status="completed",
-            message="RAG embedding completed.",
-            duration_ms=_duration_ms(started_at),
-            payload_json={
+            ),
+            started_payload=started_payload,
+            completed_payload=lambda embeddings: {
                 "chunk_count": chunk_count,
                 "embedding_count": len(embeddings),
                 "embedding_model": embedding_model,
             },
+            failed_message="RAG embedding failed.",
+            failed_payload=started_payload,
         )
-        return embeddings
 
     async def _store_rag_result_observed(
         self,
@@ -229,7 +194,7 @@ class RAGIndexingService:
         document_id: UUID,
         result: RagIndexingDraft,
         embeddings: list[list[float]],
-        recorder: RagStageRecorder,
+        recorder: PipelineStageRecorder,
     ) -> None:
         stage = "vector_write"
         payload = {
@@ -256,7 +221,7 @@ class RAGIndexingService:
                 stage=stage,
                 status="skipped",
                 message="RAG vector write skipped because the document is missing.",
-                duration_ms=_duration_ms(started_at),
+                duration_ms=duration_ms(started_at),
                 payload_json={**payload, "missing_document": True},
             )
             raise
@@ -266,7 +231,7 @@ class RAGIndexingService:
                 status="failed",
                 message="RAG vector write failed.",
                 level="error",
-                duration_ms=_duration_ms(started_at),
+                duration_ms=duration_ms(started_at),
                 error_type=type(exc).__name__,
                 error_message=str(exc),
                 payload_json=payload,
@@ -277,7 +242,7 @@ class RAGIndexingService:
             stage=stage,
             status="completed",
             message="RAG vector write completed.",
-            duration_ms=_duration_ms(started_at),
+            duration_ms=duration_ms(started_at),
             payload_json=payload,
         )
 
@@ -366,10 +331,6 @@ class RAGIndexingService:
                 document_id
             )
             await session.commit()
-
-
-def _duration_ms(started_at: float) -> int:
-    return max(0, round((perf_counter() - started_at) * 1000))
 
 
 def _chunk_payload(result: RagIndexingDraft) -> dict[str, int]:

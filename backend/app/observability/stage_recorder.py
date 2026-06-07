@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+import inspect
+import logging
+from time import perf_counter
+from typing import Any, TypeVar
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings
+from app.observability.context import get_correlation_context
+from app.observability.service import ObservabilityService
+
+
+@dataclass(frozen=True, slots=True)
+class StageRecorderConfig:
+    pipeline_phase: str
+    event_type_prefix: str
+    stage_log_extra_key: str
+    db_failure_message: str
+    include_duration_and_error_in_payload: bool = False
+
+
+class PipelineStageRecorder:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        *,
+        document_id: UUID,
+        logger: logging.Logger,
+        logger_name: str,
+        config: StageRecorderConfig,
+    ) -> None:
+        self.session_factory = session_factory
+        self.settings = settings
+        self.document_id = document_id
+        self.logger = logger
+        self.logger_name = logger_name
+        self.config = config
+
+    async def record(
+        self,
+        *,
+        stage: str,
+        status: str,
+        message: str,
+        level: str = "info",
+        duration_ms: int | None = None,
+        error_type: str | None = None,
+        error_message: str | None = None,
+        payload_json: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
+    ) -> None:
+        payload = {"stage": stage, "status": status}
+        if self.config.include_duration_and_error_in_payload:
+            if duration_ms is not None:
+                payload["duration_ms"] = duration_ms
+            if error_type is not None:
+                payload["error_type"] = error_type
+            if error_message is not None:
+                payload["error_message"] = error_message
+        payload.update(payload_json or {})
+
+        correlation = self._correlation()
+        log_extra = {
+            **correlation,
+            self.config.stage_log_extra_key: stage,
+            "pipeline_status": status,
+            "duration_ms": duration_ms,
+            "error_type": error_type,
+            "error_message": error_message,
+        }
+        self.logger.log(_log_level(level), message, extra=log_extra)
+
+        service = ObservabilityService(self.session_factory, self.settings)
+        event_kwargs = {
+            "level": level,
+            "event_type": f"{self.config.event_type_prefix}.{stage}.{status}",
+            "message": message,
+            "logger_name": self.logger_name,
+            "status": status,
+            "duration_ms": duration_ms,
+            "error_type": error_type,
+            "error_message": error_message,
+            "payload_json": payload,
+            "correlation": correlation,
+        }
+        try:
+            if session is not None:
+                await service.record_event_in_session(session=session, **event_kwargs)
+                return
+            await service.record_event(**event_kwargs)
+        except Exception:
+            self.logger.warning(self.config.db_failure_message, exc_info=True)
+
+    def _correlation(self) -> dict[str, Any]:
+        context = get_correlation_context()
+        return {
+            "request_id": context.get("request_id"),
+            "parent_request_id": context.get("parent_request_id"),
+            "celery_task_id": context.get("celery_task_id"),
+            "document_id": self.document_id,
+            "project_id": context.get("project_id"),
+            "thread_id": context.get("thread_id"),
+            "chat_message_id": context.get("chat_message_id"),
+            "chat_turn_id": context.get("chat_turn_id"),
+            "pipeline_phase": self.config.pipeline_phase,
+        }
+
+
+T = TypeVar("T")
+
+
+async def run_observed_stage(
+    *,
+    recorder: PipelineStageRecorder,
+    stage: str,
+    started_message: str,
+    completed_message: str,
+    operation: Callable[[], Awaitable[T] | T],
+    completed_status: str = "completed",
+    started_payload: dict[str, Any] | None = None,
+    completed_payload: Callable[[T], dict[str, Any] | None]
+    | dict[str, Any]
+    | None = None,
+    failed_message: str | None = None,
+    failed_payload: dict[str, Any] | None = None,
+) -> T:
+    await recorder.record(
+        stage=stage,
+        status="started",
+        message=started_message,
+        payload_json=started_payload,
+    )
+    started_at = perf_counter()
+    try:
+        result = operation()
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception as exc:
+        await recorder.record(
+            stage=stage,
+            status="failed",
+            message=failed_message
+            or f"{started_message.removesuffix(' started.')} failed.",
+            level="error",
+            duration_ms=duration_ms(started_at),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            payload_json=failed_payload,
+        )
+        raise
+
+    payload = _completed_payload(completed_payload, result)
+    await recorder.record(
+        stage=stage,
+        status=completed_status,
+        message=completed_message,
+        duration_ms=duration_ms(started_at),
+        payload_json=payload,
+    )
+    return result
+
+
+def duration_ms(started_at: float) -> int:
+    return max(0, round((perf_counter() - started_at) * 1000))
+
+
+def _completed_payload(
+    completed_payload: Callable[[T], dict[str, Any] | None] | Mapping[str, Any] | None,
+    result: T,
+) -> dict[str, Any] | None:
+    if completed_payload is None:
+        return None
+    if callable(completed_payload):
+        return completed_payload(result)
+    return dict(completed_payload)
+
+
+def _log_level(level: str) -> int:
+    if level == "error":
+        return logging.ERROR
+    if level == "warning":
+        return logging.WARNING
+    if level == "debug":
+        return logging.DEBUG
+    return logging.INFO

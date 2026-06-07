@@ -18,7 +18,11 @@ from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from litellm import acompletion, completion
 
-from doc_processing.llm_io.litellm_client import normalize_litellm_usage
+from doc_processing.llm_io.usage import (
+    dict_or_none,
+    langchain_usage_metadata_from_raw_usage,
+    safe_zai_response_metadata,
+)
 
 
 class ZaiChatModel(BaseChatModel):
@@ -314,7 +318,7 @@ def _message_from_zai_response(message: Any) -> AIMessage:
 
 def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
     usage = _attr(chunk, "usage")
-    usage_metadata = _usage_metadata_from_raw_usage(usage)
+    usage_metadata = langchain_usage_metadata_from_raw_usage(usage)
     choices = _attr(chunk, "choices") or []
     if not choices:
         if usage_metadata is not None or usage is not None:
@@ -378,10 +382,10 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
 
 def _attach_zai_response_observability(message: AIMessage, response: Any) -> None:
     usage = _attr(response, "usage")
-    usage_metadata = _usage_metadata_from_raw_usage(usage)
+    usage_metadata = langchain_usage_metadata_from_raw_usage(usage)
     if usage_metadata is not None:
         message.usage_metadata = usage_metadata
-    metadata = _safe_zai_response_metadata(response, usage=usage)
+    metadata = safe_zai_response_metadata(response, usage=usage)
     if metadata:
         message.response_metadata = metadata
 
@@ -393,70 +397,11 @@ def _attach_zai_chunk_usage(
 ) -> None:
     if usage_metadata is not None:
         message.usage_metadata = usage_metadata
-    raw_usage = _dict_or_none(usage)
+    raw_usage = dict_or_none(usage)
     if raw_usage is not None:
         metadata = dict(getattr(message, "response_metadata", {}) or {})
         metadata["token_usage"] = raw_usage
         message.response_metadata = metadata
-
-
-def _usage_metadata_from_raw_usage(usage: Any) -> dict[str, Any] | None:
-    normalized = normalize_litellm_usage(usage)
-    input_tokens = normalized["input_tokens"]
-    output_tokens = normalized["output_tokens"]
-    total_tokens = normalized["total_tokens"]
-    if input_tokens is None or output_tokens is None or total_tokens is None:
-        return None
-
-    usage_metadata: dict[str, Any] = {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-    }
-    if normalized["cached_input_tokens"] is not None:
-        usage_metadata["input_token_details"] = {
-            "cache_read": normalized["cached_input_tokens"]
-        }
-    if normalized["reasoning_tokens"] is not None:
-        usage_metadata["output_token_details"] = {
-            "reasoning": normalized["reasoning_tokens"]
-        }
-    return usage_metadata
-
-
-def _safe_zai_response_metadata(
-    response: Any,
-    *,
-    usage: Any,
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {}
-    for key in ("id", "object", "created", "model", "system_fingerprint"):
-        value = _attr(response, key)
-        if value is not None:
-            metadata[key] = _json_safe(value)
-
-    raw_usage = _dict_or_none(usage)
-    if raw_usage is not None:
-        metadata["token_usage"] = raw_usage
-
-    hidden_params = _dict_or_none(
-        _attr(response, "_hidden_params") or _attr(response, "hidden_params")
-    )
-    if hidden_params is not None:
-        safe_hidden = {
-            key: hidden_params[key]
-            for key in (
-                "response_cost",
-                "cache_hit",
-                "custom_llm_provider",
-                "model_id",
-            )
-            if key in hidden_params
-        }
-        if safe_hidden:
-            metadata["hidden_params"] = safe_hidden
-
-    return metadata
 
 
 def _langchain_tool_call_from_response(tool_call: Any) -> dict[str, Any] | None:
@@ -504,46 +449,6 @@ def _parse_arguments(arguments: object) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
-
-
-def _dict_or_none(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return {str(key): _json_safe(item) for key, item in dumped.items()}
-    if hasattr(value, "__dict__"):
-        return {
-            str(key): _json_safe(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    return None
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return {str(key): _json_safe(item) for key, item in dumped.items()}
-    if hasattr(value, "__dict__"):
-        return {
-            str(key): _json_safe(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    if isinstance(value, list):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, tuple):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, str | int | float | bool) or value is None:
-        return value
-    return str(value)
 
 
 def _attr(obj: Any, name: str) -> Any:

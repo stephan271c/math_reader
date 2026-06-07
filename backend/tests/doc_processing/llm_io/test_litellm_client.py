@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.litellm_client import (
-    _completion_cost,
     bind_litellm_usage_observer,
-    normalize_litellm_usage,
     send_llm_request,
 )
 
@@ -208,104 +205,6 @@ async def test_send_llm_request_preserves_novita_text_messages(
         {"role": "system", "content": "system"},
         {"role": "user", "content": "content"},
     ]
-
-
-def test_normalize_litellm_usage_handles_cached_and_reasoning_tokens() -> None:
-    assert normalize_litellm_usage(
-        {
-            "prompt_tokens": 10,
-            "prompt_tokens_details": {"cached_tokens": 4},
-            "completion_tokens": 6,
-            "completion_tokens_details": {"reasoning_tokens": 2},
-            "total_tokens": 16,
-        }
-    ) == {
-        "input_tokens": 10,
-        "cached_input_tokens": 4,
-        "output_tokens": 6,
-        "reasoning_tokens": 2,
-        "total_tokens": 16,
-    }
-
-
-def test_normalize_litellm_usage_handles_object_shaped_usage() -> None:
-    usage = SimpleNamespace(
-        prompt_tokens=10,
-        prompt_tokens_details=SimpleNamespace(cached_tokens=4),
-        completion_tokens=6,
-        completion_tokens_details=SimpleNamespace(reasoning_tokens=2),
-        total_tokens=16,
-    )
-
-    assert normalize_litellm_usage(usage) == {
-        "input_tokens": 10,
-        "cached_input_tokens": 4,
-        "output_tokens": 6,
-        "reasoning_tokens": 2,
-        "total_tokens": 16,
-    }
-
-
-def test_normalize_litellm_usage_handles_mixed_nested_usage() -> None:
-    assert normalize_litellm_usage(
-        {
-            "input_tokens": 12,
-            "input_tokens_details": SimpleNamespace(cached_tokens=5),
-            "output_tokens": 8,
-            "output_tokens_details": SimpleNamespace(reasoning_tokens=3),
-        }
-    ) == {
-        "input_tokens": 12,
-        "cached_input_tokens": 5,
-        "output_tokens": 8,
-        "reasoning_tokens": 3,
-        "total_tokens": 20,
-    }
-
-
-def test_normalize_litellm_usage_handles_langchain_token_details() -> None:
-    assert normalize_litellm_usage(
-        {
-            "input_tokens": 11,
-            "output_tokens": 5,
-            "total_tokens": 16,
-            "input_token_details": {"cache_read": 4},
-            "output_token_details": {"reasoning": 3},
-        }
-    ) == {
-        "input_tokens": 11,
-        "cached_input_tokens": 4,
-        "output_tokens": 5,
-        "reasoning_tokens": 3,
-        "total_tokens": 16,
-    }
-
-
-def test_normalize_litellm_usage_tolerates_missing_and_partial_usage() -> None:
-    assert normalize_litellm_usage(None) == {
-        "input_tokens": None,
-        "cached_input_tokens": None,
-        "output_tokens": None,
-        "reasoning_tokens": None,
-        "total_tokens": None,
-    }
-    assert normalize_litellm_usage({"prompt_tokens": 3}) == {
-        "input_tokens": 3,
-        "cached_input_tokens": None,
-        "output_tokens": None,
-        "reasoning_tokens": None,
-        "total_tokens": None,
-    }
-
-
-def test_completion_cost_known_model_without_usage_is_unavailable() -> None:
-    completion = {
-        "id": "completion-id",
-        "model": "gpt-4o-mini",
-        "choices": [],
-    }
-
-    assert _completion_cost(completion, completion) == (None, "unavailable")
 
 
 async def test_send_llm_request_records_success_usage_event(

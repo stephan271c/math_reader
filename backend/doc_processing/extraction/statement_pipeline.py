@@ -14,7 +14,6 @@ from .extraction_runner import (
     ProgressCallback,
     StatementExtractionCache,
     _run_extraction_async,
-    is_llm_chunk_request_failure,
 )
 from .observability import (
     StatementPipelineObserver,
@@ -122,18 +121,17 @@ async def run_statement_pipeline_async(
             config=config.enrichment,
         )
     except Exception as exc:
-        if not is_llm_chunk_request_failure(exc):
-            await notify_statement_observer(
-                observer,
-                stage="extraction_pipeline",
-                status="failed",
-                message="Statement extraction pipeline failed.",
-                level="error",
-                duration_ms=duration_ms(extraction_start),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json={"chunk_count": len(chunks)},
-            )
+        await notify_statement_observer(
+            observer,
+            stage="extraction_pipeline",
+            status="failed",
+            message="Statement extraction pipeline failed.",
+            level="error",
+            duration_ms=duration_ms(extraction_start),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            payload_json={"chunk_count": len(chunks)},
+        )
         raise
     return {
         "chunking": chunking,
