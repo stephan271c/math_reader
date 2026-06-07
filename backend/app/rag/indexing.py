@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 import logging
-from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -24,8 +23,8 @@ from app.rag.drafts import (
     rag_indexing_draft_from_chunking_result,
 )
 from app.observability.stage_recorder import (
+    ObservedStageExceptionStatus,
     PipelineStageRecorder,
-    duration_ms,
     run_observed_stage,
 )
 from app.rag.observability import rag_stage_recorder
@@ -100,43 +99,22 @@ class RAGIndexingService:
         document_id: UUID,
         recorder: PipelineStageRecorder,
     ) -> RAGIndexingInput:
-        stage = "input_load"
-        await recorder.record(
-            stage=stage,
-            status="started",
-            message="RAG input load started.",
+        return await run_observed_stage(
+            recorder=recorder,
+            stage="input_load",
+            started_message="RAG input load started.",
+            completed_message="RAG input load completed.",
+            operation=lambda: self._load_indexing_input(document_id),
+            failed_message="RAG input load failed.",
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=DocumentPipelineDocumentMissing,
+                    status="skipped",
+                    message="RAG input load skipped because the document is missing.",
+                    payload={"missing_document": True},
+                ),
+            ),
         )
-        started_at = perf_counter()
-        try:
-            indexing_input = await self._load_indexing_input(document_id)
-        except DocumentPipelineDocumentMissing:
-            await recorder.record(
-                stage=stage,
-                status="skipped",
-                message="RAG input load skipped because the document is missing.",
-                duration_ms=duration_ms(started_at),
-                payload_json={"missing_document": True},
-            )
-            raise
-        except Exception as exc:
-            await recorder.record(
-                stage=stage,
-                status="failed",
-                message="RAG input load failed.",
-                level="error",
-                duration_ms=duration_ms(started_at),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            raise
-
-        await recorder.record(
-            stage=stage,
-            status="completed",
-            message="RAG input load completed.",
-            duration_ms=duration_ms(started_at),
-        )
-        return indexing_input
 
     async def _build_rag_result_observed(
         self,
@@ -203,47 +181,28 @@ class RAGIndexingService:
             "vector_write_count": len(embeddings),
             "upsert_count": len(embeddings),
         }
-        await recorder.record(
+        await run_observed_stage(
+            recorder=recorder,
             stage=stage,
-            status="started",
-            message="RAG vector write started.",
-            payload_json=payload,
-        )
-        started_at = perf_counter()
-        try:
-            await self._store_rag_result(
+            started_message="RAG vector write started.",
+            completed_message="RAG vector write completed.",
+            operation=lambda: self._store_rag_result(
                 document_id=document_id,
                 result=result,
                 embeddings=embeddings,
-            )
-        except DocumentPipelineDocumentMissing:
-            await recorder.record(
-                stage=stage,
-                status="skipped",
-                message="RAG vector write skipped because the document is missing.",
-                duration_ms=duration_ms(started_at),
-                payload_json={**payload, "missing_document": True},
-            )
-            raise
-        except Exception as exc:
-            await recorder.record(
-                stage=stage,
-                status="failed",
-                message="RAG vector write failed.",
-                level="error",
-                duration_ms=duration_ms(started_at),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json=payload,
-            )
-            raise
-
-        await recorder.record(
-            stage=stage,
-            status="completed",
-            message="RAG vector write completed.",
-            duration_ms=duration_ms(started_at),
-            payload_json=payload,
+            ),
+            started_payload=payload,
+            completed_payload=payload,
+            failed_message="RAG vector write failed.",
+            failed_payload=payload,
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=DocumentPipelineDocumentMissing,
+                    status="skipped",
+                    message="RAG vector write skipped because the document is missing.",
+                    payload=lambda _exc: {**payload, "missing_document": True},
+                ),
+            ),
         )
 
     async def _load_indexing_input(self, document_id: UUID) -> RAGIndexingInput:

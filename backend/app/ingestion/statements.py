@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
-from time import perf_counter
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,15 +19,31 @@ from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
     statement_stage_recorder,
 )
-from app.observability.stage_recorder import PipelineStageRecorder
+from app.observability.stage_recorder import run_observed_stage
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
-from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
+from doc_processing.layout.bbox_index import (
+    OcrBlocksPayload,
+    parse_glm_ocr_blocks_payload,
+)
 from doc_processing.llm_io.litellm_client import bind_litellm_usage_observer
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceOcrLoadResult:
+    ocr_markdown: str
+    ocr_blocks: OcrBlocksPayload
+    source_pdf: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedStatementStoreResult:
+    result: dict[str, Any]
+    statement_count: int
 
 
 class StatementExtractionService:
@@ -60,48 +77,16 @@ class StatementExtractionService:
             document_id=document_id,
             logger=logger,
         )
-        load_start = perf_counter()
-        try:
-            async with self.session_factory() as session:
-                repository = DocumentsRepository(session)
-                document = await repository.get(document_id)
-                if document is None:
-                    raise DocumentPipelineDocumentMissing(
-                        f"Document {document_id} was not found."
-                    )
-                if document.artifact is None or not document.artifact.ocr_markdown:
-                    raise ValueError(
-                        f"Document {document_id} does not have OCR markdown available."
-                    )
-                if document.artifact.ocr_blocks_json is None:
-                    raise ValueError(
-                        f"Document {document_id} does not have OCR blocks available."
-                    )
-                ocr_markdown = document.artifact.ocr_markdown
-                ocr_blocks = parse_glm_ocr_blocks_payload(
-                    document.artifact.ocr_blocks_json
-                )
-                source_pdf = document.artifact.source_pdf
-        except Exception as exc:
-            await _record_failure(
-                stage_recorder,
-                stage="source_ocr",
-                message="Statement extraction source OCR load failed.",
-                exc=exc,
-                duration_ms=_duration_ms(load_start),
-            )
-            raise
-        await stage_recorder.record(
+        source_ocr = await run_observed_stage(
+            recorder=stage_recorder,
             stage="source_ocr",
-            status="loaded",
-            message="Statement extraction source OCR loaded.",
-            duration_ms=_duration_ms(load_start),
-            payload_json={
-                "markdown_char_count": len(ocr_markdown),
-                "page_count": len(ocr_blocks),
-                "block_count": sum(len(page) for page in ocr_blocks),
-                "source_pdf_byte_count": len(source_pdf) if source_pdf else None,
-            },
+            started_status=None,
+            started_message="Statement extraction source OCR load started.",
+            completed_status="loaded",
+            completed_message="Statement extraction source OCR loaded.",
+            operation=lambda: self._load_source_ocr(document_id),
+            completed_payload=_source_ocr_loaded_payload,
+            failed_message="Statement extraction source OCR load failed.",
         )
 
         async def report_progress(completed: int, total: int) -> None:
@@ -129,9 +114,9 @@ class StatementExtractionService:
         ):
             result = await run_statement_pipeline_async(
                 document_id=str(document_id),
-                markdown_text=ocr_markdown,
-                ocr_blocks=ocr_blocks,
-                source_pdf=source_pdf,
+                markdown_text=source_ocr.ocr_markdown,
+                ocr_blocks=source_ocr.ocr_blocks,
+                source_pdf=source_ocr.source_pdf,
                 config=config,
                 extraction_payloads=extraction_payloads,
                 extraction_cache=DocumentStatementExtractionCache(
@@ -142,62 +127,80 @@ class StatementExtractionService:
                 progress_callback=report_progress,
                 observer=stage_recorder,
             )
-        store_start = perf_counter()
-        try:
-            async with self.session_factory() as session:
-                result = dict(result)
-                app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
-                    result["resolved_statements"]
-                )
-                await DocumentPipelineStateService(session).store_statement_success(
-                    document_id=document_id,
-                    app_resolved_statements=app_resolved_statements,
-                )
-                result["resolved_statements"] = app_resolved_statements.as_dict()
-                await session.commit()
-                statement_count = len(
-                    result["resolved_statements"].get("statements", [])
-                )
-        except Exception as exc:
-            await _record_failure(
-                stage_recorder,
-                stage="resolved_statements",
-                message="Statement extraction resolved statement storage failed.",
-                exc=exc,
-                duration_ms=_duration_ms(store_start),
-            )
-            raise
-        await stage_recorder.record(
+        stored = await run_observed_stage(
+            recorder=stage_recorder,
             stage="resolved_statements",
-            status="stored",
-            message="Statement extraction resolved statements stored.",
-            duration_ms=_duration_ms(store_start),
-            payload_json={"statement_count": statement_count},
+            started_status=None,
+            started_message="Statement extraction resolved statement storage started.",
+            completed_status="stored",
+            completed_message="Statement extraction resolved statements stored.",
+            operation=lambda: self._store_resolved_statements(
+                document_id=document_id,
+                result=result,
+            ),
+            completed_payload=lambda value: {"statement_count": value.statement_count},
+            failed_message="Statement extraction resolved statement storage failed.",
         )
-        return result
+        return stored.result
+
+    async def _load_source_ocr(self, document_id: UUID) -> _SourceOcrLoadResult:
+        async with self.session_factory() as session:
+            repository = DocumentsRepository(session)
+            document = await repository.get(document_id)
+            if document is None:
+                raise DocumentPipelineDocumentMissing(
+                    f"Document {document_id} was not found."
+                )
+            if document.artifact is None or not document.artifact.ocr_markdown:
+                raise ValueError(
+                    f"Document {document_id} does not have OCR markdown available."
+                )
+            if document.artifact.ocr_blocks_json is None:
+                raise ValueError(
+                    f"Document {document_id} does not have OCR blocks available."
+                )
+            return _SourceOcrLoadResult(
+                ocr_markdown=document.artifact.ocr_markdown,
+                ocr_blocks=parse_glm_ocr_blocks_payload(
+                    document.artifact.ocr_blocks_json
+                ),
+                source_pdf=document.artifact.source_pdf,
+            )
+
+    async def _store_resolved_statements(
+        self,
+        *,
+        document_id: UUID,
+        result: dict[str, Any],
+    ) -> _ResolvedStatementStoreResult:
+        async with self.session_factory() as session:
+            updated_result = dict(result)
+            app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
+                updated_result["resolved_statements"]
+            )
+            await DocumentPipelineStateService(session).store_statement_success(
+                document_id=document_id,
+                app_resolved_statements=app_resolved_statements,
+            )
+            updated_result["resolved_statements"] = app_resolved_statements.as_dict()
+            await session.commit()
+            statement_count = len(
+                updated_result["resolved_statements"].get("statements", [])
+            )
+            return _ResolvedStatementStoreResult(
+                result=updated_result,
+                statement_count=statement_count,
+            )
 
 
-def _duration_ms(start: float) -> int:
-    return max(0, round((perf_counter() - start) * 1000))
-
-
-async def _record_failure(
-    recorder: PipelineStageRecorder,
-    *,
-    stage: str,
-    message: str,
-    exc: BaseException,
-    duration_ms: int | None = None,
-    payload_json: dict | None = None,
-    level: str = "error",
-) -> None:
-    await recorder.record(
-        stage=stage,
-        status="failed",
-        message=message,
-        level=level,
-        duration_ms=duration_ms,
-        error_type=type(exc).__name__,
-        error_message=str(exc),
-        payload_json=payload_json,
-    )
+def _source_ocr_loaded_payload(
+    source_ocr: _SourceOcrLoadResult,
+) -> dict[str, int | None]:
+    return {
+        "markdown_char_count": len(source_ocr.ocr_markdown),
+        "page_count": len(source_ocr.ocr_blocks),
+        "block_count": sum(len(page) for page in source_ocr.ocr_blocks),
+        "source_pdf_byte_count": (
+            len(source_ocr.source_pdf) if source_ocr.source_pdf else None
+        ),
+    }

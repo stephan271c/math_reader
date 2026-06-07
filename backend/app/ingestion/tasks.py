@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -31,6 +30,7 @@ from app.observability.pipeline import (
     record_enqueued_pipeline_task,
     run_pipeline_task_lifecycle,
 )
+from app.observability.stage_recorder import run_observed_stage
 from app.rag.tasks import async_enqueue_document_rag
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -214,32 +214,21 @@ async def process_document_statements(
         logger=logger,
         logger_name=__name__,
     )
-    await stage_recorder.record(
-        stage="rag_enqueue",
-        status="attempted",
-        message="Statement extraction RAG enqueue attempted.",
-    )
-    enqueue_start = perf_counter()
     try:
-        await async_enqueue_document_rag(document_uuid)
-    except Exception as exc:
-        await stage_recorder.record(
+        await run_observed_stage(
+            recorder=stage_recorder,
             stage="rag_enqueue",
-            status="failed",
-            message="Statement extraction RAG enqueue failed.",
-            level="error",
-            duration_ms=max(0, round((perf_counter() - enqueue_start) * 1000)),
-            error_type=type(exc).__name__,
-            error_message=str(exc),
+            started_status="attempted",
+            started_message="Statement extraction RAG enqueue attempted.",
+            completed_status="succeeded",
+            completed_message="Statement extraction RAG enqueue succeeded.",
+            operation=lambda: async_enqueue_document_rag(document_uuid),
+            failed_message="Statement extraction RAG enqueue failed.",
         )
+    except Exception:
         if not await _mark_indexing_failed(resolved_session_factory, document_uuid):
             return PipelineTaskOutcome.SKIPPED
         raise
-    await stage_recorder.record(
-        stage="rag_enqueue",
-        status="succeeded",
-        message="Statement extraction RAG enqueue succeeded.",
-    )
     return PipelineTaskOutcome.COMPLETED
 
 

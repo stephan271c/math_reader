@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 import inspect
 import logging
@@ -22,6 +22,17 @@ class StageRecorderConfig:
     stage_log_extra_key: str
     db_failure_message: str
     include_duration_and_error_in_payload: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedStageExceptionStatus:
+    exception_type: type[Exception]
+    status: str
+    message: str | Callable[[Exception], str]
+    level: str = "info"
+    payload: (
+        Mapping[str, Any] | Callable[[Exception], Mapping[str, Any] | None] | None
+    ) = None
 
 
 class PipelineStageRecorder:
@@ -123,25 +134,39 @@ async def run_observed_stage(
     completed_message: str,
     operation: Callable[[], Awaitable[T] | T],
     completed_status: str = "completed",
-    started_payload: dict[str, Any] | None = None,
+    started_status: str | None = "started",
+    started_payload: Mapping[str, Any] | None = None,
     completed_payload: Callable[[T], dict[str, Any] | None]
-    | dict[str, Any]
+    | Mapping[str, Any]
     | None = None,
     failed_message: str | None = None,
-    failed_payload: dict[str, Any] | None = None,
+    failed_payload: Mapping[str, Any] | None = None,
+    exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T:
-    await recorder.record(
-        stage=stage,
-        status="started",
-        message=started_message,
-        payload_json=started_payload,
-    )
+    if started_status is not None:
+        await recorder.record(
+            stage=stage,
+            status=started_status,
+            message=started_message,
+            payload_json=_payload_snapshot(started_payload),
+        )
     started_at = perf_counter()
     try:
         result = operation()
         if inspect.isawaitable(result):
             result = await result
     except Exception as exc:
+        policy = _exception_status(exception_statuses, exc)
+        if policy is not None:
+            await recorder.record(
+                stage=stage,
+                status=policy.status,
+                message=_policy_message(policy, exc),
+                level=policy.level,
+                duration_ms=duration_ms(started_at),
+                payload_json=_policy_payload(policy, exc),
+            )
+            raise
         await recorder.record(
             stage=stage,
             status="failed",
@@ -151,7 +176,7 @@ async def run_observed_stage(
             duration_ms=duration_ms(started_at),
             error_type=type(exc).__name__,
             error_message=str(exc),
-            payload_json=failed_payload,
+            payload_json=_payload_snapshot(failed_payload),
         )
         raise
 
@@ -177,8 +202,44 @@ def _completed_payload(
     if completed_payload is None:
         return None
     if callable(completed_payload):
-        return completed_payload(result)
-    return dict(completed_payload)
+        return _payload_snapshot(completed_payload(result))
+    return _payload_snapshot(completed_payload)
+
+
+def _exception_status(
+    exception_statuses: Sequence[ObservedStageExceptionStatus],
+    exc: Exception,
+) -> ObservedStageExceptionStatus | None:
+    for policy in exception_statuses:
+        if isinstance(exc, policy.exception_type):
+            return policy
+    return None
+
+
+def _policy_message(
+    policy: ObservedStageExceptionStatus,
+    exc: Exception,
+) -> str:
+    if callable(policy.message):
+        return policy.message(exc)
+    return policy.message
+
+
+def _policy_payload(
+    policy: ObservedStageExceptionStatus,
+    exc: Exception,
+) -> dict[str, Any] | None:
+    if policy.payload is None:
+        return None
+    if callable(policy.payload):
+        return _payload_snapshot(policy.payload(exc))
+    return _payload_snapshot(policy.payload)
+
+
+def _payload_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if payload is None:
+        return None
+    return dict(payload)
 
 
 def _log_level(level: str) -> int:

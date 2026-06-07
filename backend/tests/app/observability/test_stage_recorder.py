@@ -3,9 +3,24 @@ from __future__ import annotations
 import logging
 from uuid import uuid4
 
+import pytest
+
 from app.core.config import Settings
 from app.observability.context import bind_correlation_context
-from app.observability.stage_recorder import PipelineStageRecorder, StageRecorderConfig
+from app.observability.stage_recorder import (
+    ObservedStageExceptionStatus,
+    PipelineStageRecorder,
+    StageRecorderConfig,
+    run_observed_stage,
+)
+
+
+class _StageCallRecorder:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def record(self, **kwargs) -> None:
+        self.calls.append(kwargs)
 
 
 async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
@@ -197,3 +212,167 @@ async def test_stage_recorder_rag_payload_duration_and_error_copy_is_configured(
     assert calls[1]["payload_json"]["duration_ms"] == 4
     assert calls[1]["payload_json"]["error_type"] == "ValueError"
     assert calls[1]["payload_json"]["error_message"] == "bad input"
+
+
+async def test_run_observed_stage_records_success_and_copies_payload_mappings() -> None:
+    recorder = _StageCallRecorder()
+    started_payload = {"attempt": 1}
+    completed_payload = {"count": 2}
+
+    result = await run_observed_stage(
+        recorder=recorder,
+        stage="sample",
+        started_message="Sample started.",
+        completed_message="Sample completed.",
+        operation=lambda: "ok",
+        started_payload=started_payload,
+        completed_payload=completed_payload,
+    )
+
+    started_payload["attempt"] = 99
+    completed_payload["count"] = 99
+
+    assert result == "ok"
+    assert [call["status"] for call in recorder.calls] == ["started", "completed"]
+    assert recorder.calls[0]["payload_json"] == {"attempt": 1}
+    assert recorder.calls[0]["payload_json"] is not started_payload
+    assert recorder.calls[1]["payload_json"] == {"count": 2}
+    assert recorder.calls[1]["payload_json"] is not completed_payload
+    assert isinstance(recorder.calls[1]["duration_ms"], int)
+
+
+async def test_run_observed_stage_records_failed_and_copies_failed_payload() -> None:
+    recorder = _StageCallRecorder()
+    failed_payload = {"chunk_count": 2}
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="sample",
+            started_message="Sample started.",
+            completed_message="Sample completed.",
+            operation=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+            failed_message="Sample failed.",
+            failed_payload=failed_payload,
+        )
+
+    failed_payload["chunk_count"] = 99
+
+    assert [call["status"] for call in recorder.calls] == ["started", "failed"]
+    failed = recorder.calls[1]
+    assert failed["message"] == "Sample failed."
+    assert failed["level"] == "error"
+    assert failed["error_type"] == "RuntimeError"
+    assert failed["error_message"] == "boom"
+    assert failed["payload_json"] == {"chunk_count": 2}
+    assert failed["payload_json"] is not failed_payload
+    assert isinstance(failed["duration_ms"], int)
+
+
+async def test_run_observed_stage_uses_first_matching_exception_policy() -> None:
+    recorder = _StageCallRecorder()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="sample",
+            started_message="Sample started.",
+            completed_message="Sample completed.",
+            operation=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=Exception,
+                    status="broad",
+                    message="Broad policy matched.",
+                    level="warning",
+                ),
+                ObservedStageExceptionStatus(
+                    exception_type=RuntimeError,
+                    status="specific",
+                    message="Specific policy matched.",
+                ),
+            ),
+        )
+
+    assert [call["status"] for call in recorder.calls] == ["started", "broad"]
+    policy_event = recorder.calls[1]
+    assert policy_event["message"] == "Broad policy matched."
+    assert policy_event["level"] == "warning"
+    assert "error_type" not in policy_event
+    assert "error_message" not in policy_event
+
+
+async def test_run_observed_stage_policy_payload_callback_is_copied() -> None:
+    class _MissingDocument(Exception):
+        pass
+
+    recorder = _StageCallRecorder()
+    policy_payload = {"missing_document": True}
+
+    def payload_callback(exc: Exception) -> dict[str, bool]:
+        assert isinstance(exc, _MissingDocument)
+        return policy_payload
+
+    with pytest.raises(_MissingDocument, match="gone"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="input_load",
+            started_message="Input load started.",
+            completed_message="Input load completed.",
+            operation=lambda: (_ for _ in ()).throw(_MissingDocument("gone")),
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=_MissingDocument,
+                    status="skipped",
+                    message=lambda exc: f"Skipped: {exc}",
+                    payload=payload_callback,
+                ),
+            ),
+        )
+
+    policy_payload["missing_document"] = False
+
+    skipped = recorder.calls[1]
+    assert skipped["status"] == "skipped"
+    assert skipped["level"] == "info"
+    assert skipped["message"] == "Skipped: gone"
+    assert skipped["payload_json"] == {"missing_document": True}
+    assert skipped["payload_json"] is not policy_payload
+    assert "error_type" not in skipped
+    assert "error_message" not in skipped
+    assert isinstance(skipped["duration_ms"], int)
+
+
+async def test_run_observed_stage_supports_configurable_initial_status() -> None:
+    recorder = _StageCallRecorder()
+
+    await run_observed_stage(
+        recorder=recorder,
+        stage="rag_enqueue",
+        started_status="attempted",
+        started_message="RAG enqueue attempted.",
+        completed_status="succeeded",
+        completed_message="RAG enqueue succeeded.",
+        operation=lambda: None,
+    )
+
+    assert [call["status"] for call in recorder.calls] == ["attempted", "succeeded"]
+    assert recorder.calls[0]["message"] == "RAG enqueue attempted."
+    assert recorder.calls[1]["message"] == "RAG enqueue succeeded."
+
+
+async def test_run_observed_stage_can_skip_initial_event() -> None:
+    recorder = _StageCallRecorder()
+
+    await run_observed_stage(
+        recorder=recorder,
+        stage="source_ocr",
+        started_status=None,
+        started_message="Source OCR load started.",
+        completed_status="loaded",
+        completed_message="Source OCR loaded.",
+        operation=lambda: None,
+    )
+
+    assert [call["status"] for call in recorder.calls] == ["loaded"]
+    assert isinstance(recorder.calls[0]["duration_ms"], int)

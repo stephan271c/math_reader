@@ -149,10 +149,15 @@ async def test_statement_extraction_service_records_internal_observability_event
         for event in await _statement_observability_events(session_factory, document_id)
     }
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
+    assert "document_pipeline.statement_extraction.source_ocr.started" not in by_type
     assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
     assert "document_pipeline.statement_extraction.progress.updated" in by_type
     assert (
         "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
+    )
+    assert (
+        "document_pipeline.statement_extraction.resolved_statements.started"
+        not in by_type
     )
 
     source_event = by_type["document_pipeline.statement_extraction.source_ocr.loaded"]
