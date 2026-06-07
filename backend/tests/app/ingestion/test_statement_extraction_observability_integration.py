@@ -149,17 +149,21 @@ async def test_statement_extraction_service_records_internal_observability_event
         for event in await _statement_observability_events(session_factory, document_id)
     }
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
-    assert "document_pipeline.statement_extraction.source_ocr.started" not in by_type
+    assert "document_pipeline.statement_extraction.source_ocr.started" in by_type
     assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
     assert "document_pipeline.statement_extraction.progress.updated" in by_type
     assert (
         "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
     )
     assert (
-        "document_pipeline.statement_extraction.resolved_statements.started"
-        not in by_type
+        "document_pipeline.statement_extraction.resolved_statements.started" in by_type
     )
 
+    source_started = by_type[
+        "document_pipeline.statement_extraction.source_ocr.started"
+    ]
+    assert source_started.payload_json["stage"] == "source_ocr"
+    assert source_started.payload_json["status"] == "started"
     source_event = by_type["document_pipeline.statement_extraction.source_ocr.loaded"]
     assert source_event.payload_json["markdown_char_count"] == len(
         f"# Doc\n\n{statement_text}"
@@ -181,6 +185,11 @@ async def test_statement_extraction_service_records_internal_observability_event
         "document_pipeline.statement_extraction.resolved_statements.stored"
     ]
     assert stored_event.payload_json["statement_count"] == 1
+    resolved_started = by_type[
+        "document_pipeline.statement_extraction.resolved_statements.started"
+    ]
+    assert resolved_started.payload_json["stage"] == "resolved_statements"
+    assert resolved_started.payload_json["status"] == "started"
 
 
 async def test_statement_extraction_service_records_joinable_chunk_usage(
@@ -471,6 +480,7 @@ async def test_statement_extraction_service_records_source_ocr_failed(
         event.event_type: event
         for event in await _statement_observability_events(session_factory, document_id)
     }
+    assert "document_pipeline.statement_extraction.source_ocr.started" in by_type
     failure = by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failure.level == "error"
     assert failure.error_type == "ValueError"
@@ -512,6 +522,7 @@ async def test_statement_extraction_service_rejects_malformed_ocr_blocks_before_
         event.event_type: event
         for event in await _statement_observability_events(session_factory, document_id)
     }
+    assert "document_pipeline.statement_extraction.source_ocr.started" in by_type
     failure = by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failure.error_type == "ValueError"
     assert "document_pipeline.statement_extraction.source_ocr.loaded" not in by_type
@@ -681,6 +692,9 @@ async def test_statement_extraction_service_records_resolved_statements_failed(
         event.event_type: event
         for event in await _statement_observability_events(session_factory, document_id)
     }
+    assert (
+        "document_pipeline.statement_extraction.resolved_statements.started" in by_type
+    )
     failure = by_type[
         "document_pipeline.statement_extraction.resolved_statements.failed"
     ]

@@ -18,6 +18,7 @@ from app.observability.stage_recorder import (
 class _StageCallRecorder:
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        self.logger = logging.getLogger("tests.stage_recorder")
 
     async def record(self, **kwargs) -> None:
         self.calls.append(kwargs)
@@ -218,13 +219,18 @@ async def test_run_observed_stage_records_success_and_copies_payload_mappings() 
     recorder = _StageCallRecorder()
     started_payload = {"attempt": 1}
     completed_payload = {"count": 2}
+    statuses_seen_by_operation: list[str] = []
+
+    def operation() -> str:
+        statuses_seen_by_operation.extend(call["status"] for call in recorder.calls)
+        return "ok"
 
     result = await run_observed_stage(
         recorder=recorder,
         stage="sample",
         started_message="Sample started.",
         completed_message="Sample completed.",
-        operation=lambda: "ok",
+        operation=operation,
         started_payload=started_payload,
         completed_payload=completed_payload,
     )
@@ -233,6 +239,7 @@ async def test_run_observed_stage_records_success_and_copies_payload_mappings() 
     completed_payload["count"] = 99
 
     assert result == "ok"
+    assert statuses_seen_by_operation == ["started"]
     assert [call["status"] for call in recorder.calls] == ["started", "completed"]
     assert recorder.calls[0]["payload_json"] == {"attempt": 1}
     assert recorder.calls[0]["payload_json"] is not started_payload
@@ -343,6 +350,108 @@ async def test_run_observed_stage_policy_payload_callback_is_copied() -> None:
     assert isinstance(skipped["duration_ms"], int)
 
 
+async def test_run_observed_stage_policy_message_callback_failure_preserves_original_exception(
+    caplog,
+) -> None:
+    class _OriginalError(Exception):
+        pass
+
+    recorder = _StageCallRecorder()
+
+    def message_callback(exc: Exception) -> str:
+        assert isinstance(exc, _OriginalError)
+        raise RuntimeError("message failed")
+
+    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
+        with pytest.raises(_OriginalError, match="original"):
+            await run_observed_stage(
+                recorder=recorder,
+                stage="input_load",
+                started_message="Input load started.",
+                completed_message="Input load completed.",
+                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+                exception_statuses=(
+                    ObservedStageExceptionStatus(
+                        exception_type=_OriginalError,
+                        status="skipped",
+                        message=message_callback,
+                    ),
+                ),
+            )
+
+    assert [call["status"] for call in recorder.calls] == ["started"]
+    assert "Failed to record observed stage exception policy event." in caplog.text
+
+
+async def test_run_observed_stage_policy_payload_callback_failure_preserves_original_exception(
+    caplog,
+) -> None:
+    class _OriginalError(Exception):
+        pass
+
+    recorder = _StageCallRecorder()
+
+    def payload_callback(exc: Exception) -> dict[str, bool]:
+        assert isinstance(exc, _OriginalError)
+        raise RuntimeError("payload failed")
+
+    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
+        with pytest.raises(_OriginalError, match="original"):
+            await run_observed_stage(
+                recorder=recorder,
+                stage="vector_write",
+                started_message="Vector write started.",
+                completed_message="Vector write completed.",
+                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+                exception_statuses=(
+                    ObservedStageExceptionStatus(
+                        exception_type=_OriginalError,
+                        status="skipped",
+                        message="Vector write skipped.",
+                        payload=payload_callback,
+                    ),
+                ),
+            )
+
+    assert [call["status"] for call in recorder.calls] == ["started"]
+    assert "Failed to record observed stage exception policy event." in caplog.text
+
+
+async def test_run_observed_stage_policy_record_failure_preserves_original_exception(
+    caplog,
+) -> None:
+    class _OriginalError(Exception):
+        pass
+
+    class _FailingPolicyRecorder(_StageCallRecorder):
+        async def record(self, **kwargs) -> None:
+            if kwargs["status"] == "skipped":
+                raise RuntimeError("record failed")
+            await super().record(**kwargs)
+
+    recorder = _FailingPolicyRecorder()
+
+    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
+        with pytest.raises(_OriginalError, match="original"):
+            await run_observed_stage(
+                recorder=recorder,
+                stage="input_load",
+                started_message="Input load started.",
+                completed_message="Input load completed.",
+                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+                exception_statuses=(
+                    ObservedStageExceptionStatus(
+                        exception_type=_OriginalError,
+                        status="skipped",
+                        message="Input load skipped.",
+                    ),
+                ),
+            )
+
+    assert [call["status"] for call in recorder.calls] == ["started"]
+    assert "Failed to record observed stage exception policy event." in caplog.text
+
+
 async def test_run_observed_stage_supports_configurable_initial_status() -> None:
     recorder = _StageCallRecorder()
 
@@ -359,20 +468,3 @@ async def test_run_observed_stage_supports_configurable_initial_status() -> None
     assert [call["status"] for call in recorder.calls] == ["attempted", "succeeded"]
     assert recorder.calls[0]["message"] == "RAG enqueue attempted."
     assert recorder.calls[1]["message"] == "RAG enqueue succeeded."
-
-
-async def test_run_observed_stage_can_skip_initial_event() -> None:
-    recorder = _StageCallRecorder()
-
-    await run_observed_stage(
-        recorder=recorder,
-        stage="source_ocr",
-        started_status=None,
-        started_message="Source OCR load started.",
-        completed_status="loaded",
-        completed_message="Source OCR loaded.",
-        operation=lambda: None,
-    )
-
-    assert [call["status"] for call in recorder.calls] == ["loaded"]
-    assert isinstance(recorder.calls[0]["duration_ms"], int)

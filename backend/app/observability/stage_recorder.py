@@ -134,7 +134,7 @@ async def run_observed_stage(
     completed_message: str,
     operation: Callable[[], Awaitable[T] | T],
     completed_status: str = "completed",
-    started_status: str | None = "started",
+    started_status: str = "started",
     started_payload: Mapping[str, Any] | None = None,
     completed_payload: Callable[[T], dict[str, Any] | None]
     | Mapping[str, Any]
@@ -143,13 +143,12 @@ async def run_observed_stage(
     failed_payload: Mapping[str, Any] | None = None,
     exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T:
-    if started_status is not None:
-        await recorder.record(
-            stage=stage,
-            status=started_status,
-            message=started_message,
-            payload_json=_payload_snapshot(started_payload),
-        )
+    await recorder.record(
+        stage=stage,
+        status=started_status,
+        message=started_message,
+        payload_json=_payload_snapshot(started_payload),
+    )
     started_at = perf_counter()
     try:
         result = operation()
@@ -158,14 +157,20 @@ async def run_observed_stage(
     except Exception as exc:
         policy = _exception_status(exception_statuses, exc)
         if policy is not None:
-            await recorder.record(
-                stage=stage,
-                status=policy.status,
-                message=_policy_message(policy, exc),
-                level=policy.level,
-                duration_ms=duration_ms(started_at),
-                payload_json=_policy_payload(policy, exc),
-            )
+            try:
+                await recorder.record(
+                    stage=stage,
+                    status=policy.status,
+                    message=_policy_message(policy, exc),
+                    level=policy.level,
+                    duration_ms=duration_ms(started_at),
+                    payload_json=_policy_payload(policy, exc),
+                )
+            except Exception:
+                recorder.logger.warning(
+                    "Failed to record observed stage exception policy event.",
+                    exc_info=True,
+                )
             raise
         await recorder.record(
             stage=stage,

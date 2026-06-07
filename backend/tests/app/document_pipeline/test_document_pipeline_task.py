@@ -507,6 +507,12 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     by_type = {event.event_type: event for event in events}
     assert "document_pipeline.statement_extraction.rag_enqueue.attempted" in by_type
     assert "document_pipeline.statement_extraction.rag_enqueue.succeeded" in by_type
+    assert (
+        by_type[
+            "document_pipeline.statement_extraction.rag_enqueue.succeeded"
+        ].duration_ms
+        is not None
+    )
 
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(
@@ -745,6 +751,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         assert failure.level == "error"
         assert failure.error_type == "ConnectionError"
         assert failure.error_message == "Redis is unavailable."
+        assert failure.duration_ms is not None
 
 
 async def test_process_document_ocr_task_noops_when_document_was_deleted(

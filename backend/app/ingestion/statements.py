@@ -80,7 +80,6 @@ class StatementExtractionService:
         source_ocr = await run_observed_stage(
             recorder=stage_recorder,
             stage="source_ocr",
-            started_status=None,
             started_message="Statement extraction source OCR load started.",
             completed_status="loaded",
             completed_message="Statement extraction source OCR loaded.",
@@ -130,7 +129,6 @@ class StatementExtractionService:
         stored = await run_observed_stage(
             recorder=stage_recorder,
             stage="resolved_statements",
-            started_status=None,
             started_message="Statement extraction resolved statement storage started.",
             completed_status="stored",
             completed_message="Statement extraction resolved statements stored.",
