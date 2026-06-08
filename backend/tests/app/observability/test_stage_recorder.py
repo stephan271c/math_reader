@@ -35,8 +35,8 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        async def record_event(self, **kwargs) -> None:
-            calls.append(kwargs)
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
 
     monkeypatch.setattr(
         "app.observability.stage_recorder.ObservabilityService",
@@ -67,11 +67,11 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
                 duration_ms=12,
             )
 
-    assert calls[0]["event_type"] == "document_pipeline.rag.chunking.completed"
-    assert calls[0]["correlation"]["request_id"] == "request-1"
-    assert calls[0]["correlation"]["document_id"] == document_id
-    assert calls[0]["correlation"]["pipeline_phase"] == "rag"
-    assert calls[0]["payload_json"] == {"stage": "chunking", "status": "completed"}
+    assert calls[0].event_type == "document_pipeline.rag.chunking.completed"
+    assert calls[0].correlation.request_id == "request-1"
+    assert calls[0].correlation.document_id == document_id
+    assert calls[0].correlation.pipeline_phase == "rag"
+    assert calls[0].payload_json == {"stage": "chunking", "status": "completed"}
     assert caplog.records[0].rag_stage == "chunking"
     assert caplog.records[0].pipeline_status == "completed"
     assert caplog.records[0].duration_ms == 12
@@ -87,7 +87,7 @@ async def test_stage_recorder_uses_supplied_session(
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        async def record_event_in_session(self, **kwargs) -> None:
+        async def record_event_record_in_session(self, **kwargs) -> None:
             calls.append(kwargs)
 
     monkeypatch.setattr(
@@ -117,7 +117,10 @@ async def test_stage_recorder_uses_supplied_session(
     )
 
     assert calls[0]["session"] is supplied_session
-    assert calls[0]["event_type"] == "document_pipeline.ocr.alignment_rebuild.completed"
+    assert (
+        calls[0]["record"].event_type
+        == "document_pipeline.ocr.alignment_rebuild.completed"
+    )
 
 
 async def test_stage_recorder_swallow_db_failures(
@@ -129,7 +132,7 @@ async def test_stage_recorder_swallow_db_failures(
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        async def record_event(self, **kwargs) -> None:
+        async def record_event_record(self, record) -> None:
             raise RuntimeError("db unavailable")
 
     monkeypatch.setattr(
@@ -170,8 +173,8 @@ async def test_stage_recorder_rag_payload_duration_and_error_copy_is_configured(
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        async def record_event(self, **kwargs) -> None:
-            calls.append(kwargs)
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
 
     monkeypatch.setattr(
         "app.observability.stage_recorder.ObservabilityService",
@@ -209,10 +212,10 @@ async def test_stage_recorder_rag_payload_duration_and_error_copy_is_configured(
             error_message="bad input",
         )
 
-    assert "duration_ms" not in calls[0]["payload_json"]
-    assert calls[1]["payload_json"]["duration_ms"] == 4
-    assert calls[1]["payload_json"]["error_type"] == "ValueError"
-    assert calls[1]["payload_json"]["error_message"] == "bad input"
+    assert "duration_ms" not in calls[0].payload_json
+    assert calls[1].payload_json["duration_ms"] == 4
+    assert calls[1].payload_json["error_type"] == "ValueError"
+    assert calls[1].payload_json["error_message"] == "bad input"
 
 
 async def test_run_observed_stage_records_success_and_copies_payload_mappings() -> None:

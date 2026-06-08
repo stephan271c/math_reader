@@ -36,14 +36,11 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
     )
 
     document_id = uuid4()
-    extraction_config = {
-        "api_key": "test-key",
-        "model": "test-model",
-        "base_url": "https://example.test",
-    }
-    enqueue_document_ocr(document_id, extraction_config)
+    extraction_config_id = str(uuid4())
+    enqueue_document_ocr(document_id, extraction_config_id)
 
-    assert captured["args"] == [str(document_id), extraction_config]
+    assert captured["args"] == [str(document_id), extraction_config_id]
+    assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
 
@@ -66,11 +63,13 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
 
-    async def fake_enqueue_document_statements(document_id, extraction_config) -> None:
+    async def fake_enqueue_document_statements(
+        document_id, extraction_config_id
+    ) -> None:
         captured.update(
             {
                 "enqueued_document_id": document_id,
-                "extraction_config": extraction_config,
+                "extraction_config_id": extraction_config_id,
             }
         )
 
@@ -80,16 +79,12 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
     )
 
     document_id = uuid4()
-    extraction_config = {
-        "api_key": "test-key",
-        "model": "test-model",
-        "base_url": "https://example.test",
-    }
-    process_document_ocr_task.run(str(document_id), extraction_config)
+    extraction_config_id = str(uuid4())
+    process_document_ocr_task.run(str(document_id), extraction_config_id)
 
     assert captured["document_id"] == document_id
     assert captured["enqueued_document_id"] == str(document_id)
-    assert captured["extraction_config"] == extraction_config
+    assert captured["extraction_config_id"] == extraction_config_id
 
 
 def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) -> None:
@@ -105,7 +100,9 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
 
-    async def fake_enqueue_document_statements(document_id, extraction_config) -> None:
+    async def fake_enqueue_document_statements(
+        document_id, extraction_config_id
+    ) -> None:
         captured.update({"enqueued": True})
 
     monkeypatch.setattr(
@@ -135,7 +132,9 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FailingService)
 
-    async def fake_enqueue_document_statements(document_id, extraction_config) -> None:
+    async def fake_enqueue_document_statements(
+        document_id, extraction_config_id
+    ) -> None:
         captured.update({"enqueued": True})
 
     monkeypatch.setattr(
@@ -187,7 +186,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
                 )
                 await session.commit()
 
-    async def fail_enqueue(document_id, extraction_config) -> None:
+    async def fail_enqueue(document_id, extraction_config_id) -> None:
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)
@@ -196,13 +195,9 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
         "app.ingestion.tasks.async_enqueue_document_statements", fail_enqueue
     )
 
-    extraction_config = {
-        "api_key": "test-key",
-        "model": "test-model",
-        "base_url": "https://example.test",
-    }
+    extraction_config_id = str(uuid4())
     try:
-        process_document_ocr_task.run(str(document_id), extraction_config)
+        process_document_ocr_task.run(str(document_id), extraction_config_id)
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."
     else:

@@ -125,7 +125,33 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "document_statement_labels",
         "observability_events",
         "llm_usage_events",
+        "extraction_pipeline_configs",
     }.issubset(tables)
+    extraction_config_columns = {
+        column["name"]
+        for column in inspector.get_columns("extraction_pipeline_configs")
+    }
+    assert {
+        "id",
+        "document_id",
+        "source",
+        "api_key",
+        "model",
+        "provider",
+        "base_url",
+        "chunk_limit",
+        "reasoning_effort",
+        "created_at",
+        "expires_at",
+        "consumed_at",
+    }.issubset(extraction_config_columns)
+    extraction_config_indexes = {
+        index["name"] for index in inspector.get_indexes("extraction_pipeline_configs")
+    }
+    assert {
+        "ix_extraction_pipeline_configs_document_id",
+        "ix_extraction_pipeline_configs_expires_at",
+    }.issubset(extraction_config_indexes)
     observability_columns = {
         column["name"] for column in inspector.get_columns("observability_events")
     }

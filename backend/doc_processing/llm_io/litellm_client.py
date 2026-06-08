@@ -81,12 +81,18 @@ async def send_llm_request(
     *,
     llm_call_id: str | None = None,
     observability_metadata: dict[str, Any] | None = None,
+    usage_observer: LlmUsageObserver | None = None,
+    usage_operation: str | None = None,
 ) -> dict:
     """Send a request to the OpenAI-compatible endpoint with retries."""
     acompletion, APIConnectionError, APIError, RateLimitError = _load_litellm_runtime()
     retry_delay = INITIAL_RETRY_DELAY
     llm_call_id = llm_call_id or f"llm_{uuid4()}"
     request_start = perf_counter()
+    operation_context = _operation_context(
+        usage_observer=usage_observer,
+        usage_operation=usage_operation,
+    )
 
     for attempt in range(MAX_RETRIES):
         try:
@@ -107,7 +113,7 @@ async def send_llm_request(
             completion_dump = _completion_model_dump(completion)
             await _record_litellm_usage(
                 llm_call_id=llm_call_id,
-                operation_context=_llm_usage_observer_context.get(),
+                operation_context=operation_context,
                 success=True,
                 duration_ms=_duration_ms(request_start),
                 provider=client.custom_llm_provider,
@@ -138,7 +144,7 @@ async def send_llm_request(
                 continue
             await _record_litellm_failure(
                 llm_call_id=llm_call_id,
-                operation_context=_llm_usage_observer_context.get(),
+                operation_context=operation_context,
                 duration_ms=_duration_ms(request_start),
                 provider=client.custom_llm_provider,
                 model=model,
@@ -161,7 +167,7 @@ async def send_llm_request(
                 continue
             await _record_litellm_failure(
                 llm_call_id=llm_call_id,
-                operation_context=_llm_usage_observer_context.get(),
+                operation_context=operation_context,
                 duration_ms=_duration_ms(request_start),
                 provider=client.custom_llm_provider,
                 model=model,
@@ -184,7 +190,7 @@ async def send_llm_request(
                 continue
             await _record_litellm_failure(
                 llm_call_id=llm_call_id,
-                operation_context=_llm_usage_observer_context.get(),
+                operation_context=operation_context,
                 duration_ms=_duration_ms(request_start),
                 provider=client.custom_llm_provider,
                 model=model,
@@ -207,7 +213,7 @@ async def send_llm_request(
                 continue
             await _record_litellm_failure(
                 llm_call_id=llm_call_id,
-                operation_context=_llm_usage_observer_context.get(),
+                operation_context=operation_context,
                 duration_ms=_duration_ms(request_start),
                 provider=client.custom_llm_provider,
                 model=model,
@@ -253,6 +259,19 @@ async def _record_litellm_usage(
         observability_metadata_json=observability_metadata,
         **normalized_usage.as_record_kwargs(),
     )
+
+
+def _operation_context(
+    *,
+    usage_observer: LlmUsageObserver | None,
+    usage_operation: str | None,
+) -> LlmUsageObserverContext | None:
+    if usage_observer is not None and usage_operation:
+        return LlmUsageObserverContext(
+            observer=usage_observer,
+            operation=usage_operation,
+        )
+    return _llm_usage_observer_context.get()
 
 
 async def _record_litellm_failure(

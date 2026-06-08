@@ -7,6 +7,7 @@ from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.llm_io.litellm_client import LlmUsageObserver
 
 from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
@@ -17,6 +18,7 @@ from .extraction_runner import (
 )
 from .observability import (
     StatementPipelineObserver,
+    StatementPipelineTelemetryRecord,
     duration_ms,
     notify_statement_observer,
 )
@@ -37,6 +39,8 @@ async def run_statement_pipeline_async(
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
+    usage_observer: LlmUsageObserver | None = None,
+    usage_operation: str | None = None,
 ) -> dict[str, Any]:
     chunk_planning_start = perf_counter()
     try:
@@ -47,14 +51,15 @@ async def run_statement_pipeline_async(
     except Exception as exc:
         await notify_statement_observer(
             observer,
-            stage="chunks_planned",
-            status="failed",
-            message="Statement extraction chunk planning failed.",
-            level="error",
-            duration_ms=duration_ms(chunk_planning_start),
-            error_type=type(exc).__name__,
-            error_message=str(exc),
-            payload_json={"chunk_limit": config.extraction_chunk_limit},
+            StatementPipelineTelemetryRecord(
+                stage="chunks_planned",
+                status="failed",
+                level="error",
+                duration_ms=duration_ms(chunk_planning_start),
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                payload_json={"chunk_limit": config.extraction_chunk_limit},
+            ),
         )
         raise
     chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
@@ -73,17 +78,18 @@ async def run_statement_pipeline_async(
     }
     await notify_statement_observer(
         observer,
-        stage="chunks_planned",
-        status="completed",
-        message="Statement extraction chunks planned.",
-        payload_json={
-            "chunk_count": len(chunks),
-            "chunk_limit": config.extraction_chunk_limit,
-            "total_chunk_chars": sum(chunk_char_counts),
-            "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
-            "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
-            "chunk_ids": [chunk.chunk_id for chunk in chunks],
-        },
+        StatementPipelineTelemetryRecord(
+            stage="chunks_planned",
+            status="completed",
+            payload_json={
+                "chunk_count": len(chunks),
+                "chunk_limit": config.extraction_chunk_limit,
+                "total_chunk_chars": sum(chunk_char_counts),
+                "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
+                "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
+                "chunk_ids": [chunk.chunk_id for chunk in chunks],
+            },
+        ),
     )
     if progress_callback is not None:
         try:
@@ -111,6 +117,8 @@ async def run_statement_pipeline_async(
             force_refresh=force_refresh,
             progress_callback=progress_callback,
             observer=observer,
+            usage_observer=usage_observer,
+            usage_operation=usage_operation,
         )
         resolved_statements, enrichment = run_enrichment(
             document_id=document_id,
@@ -123,14 +131,15 @@ async def run_statement_pipeline_async(
     except Exception as exc:
         await notify_statement_observer(
             observer,
-            stage="extraction_pipeline",
-            status="failed",
-            message="Statement extraction pipeline failed.",
-            level="error",
-            duration_ms=duration_ms(extraction_start),
-            error_type=type(exc).__name__,
-            error_message=str(exc),
-            payload_json={"chunk_count": len(chunks)},
+            StatementPipelineTelemetryRecord(
+                stage="extraction_pipeline",
+                status="failed",
+                level="error",
+                duration_ms=duration_ms(extraction_start),
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                payload_json={"chunk_count": len(chunks)},
+            ),
         )
         raise
     return {
@@ -153,6 +162,8 @@ def run_statement_pipeline(
     force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
+    usage_observer: LlmUsageObserver | None = None,
+    usage_operation: str | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -166,6 +177,8 @@ def run_statement_pipeline(
             force_refresh=force_refresh,
             progress_callback=progress_callback,
             observer=observer,
+            usage_observer=usage_observer,
+            usage_operation=usage_operation,
         )
     )
 
@@ -179,11 +192,12 @@ async def _record_progress_failure(
 ) -> None:
     await notify_statement_observer(
         observer,
-        stage="progress",
-        status="failed",
-        message="Statement extraction progress callback failed.",
-        level="warning",
-        error_type=type(exc).__name__,
-        error_message=str(exc),
-        payload_json={"completed": completed, "total": total},
+        StatementPipelineTelemetryRecord(
+            stage="progress",
+            status="failed",
+            level="warning",
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            payload_json={"completed": completed, "total": total},
+        ),
     )

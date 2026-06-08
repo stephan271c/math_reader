@@ -13,14 +13,27 @@ from app.core.config import Settings, get_settings
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.db.session import get_session_factory
+from app.ingestion.maintenance import (
+    best_effort_prune_extraction_pipeline_configs_once_per_day,
+)
 from app.ingestion.runtime import OcrRuntimeManager
 from app.observability.logging import configure_logging
+from app.observability.maintenance import (
+    best_effort_prune_observability_logs_once_per_day,
+)
 from app.observability.middleware import request_timing_middleware
 from app.observability.service import ObservabilityService
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    await best_effort_prune_observability_logs_once_per_day(
+        get_session_factory(),
+        app.state.settings,
+    )
+    await best_effort_prune_extraction_pipeline_configs_once_per_day(
+        get_session_factory()
+    )
     await start_pdf_chat_agent(app)
     try:
         runtime_manager: OcrRuntimeManager | None = getattr(

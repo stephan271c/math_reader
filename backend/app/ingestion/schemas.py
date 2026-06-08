@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 from litellm import LITELLM_CHAT_PROVIDERS
@@ -11,6 +12,7 @@ from app.core.config import Settings
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
+ExtractionConfigSource = Literal["request", "environment"]
 
 
 class ExtractionPipelineConfig(BaseModel):
@@ -50,6 +52,7 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     base_url: str = Field(min_length=1)
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
+    source: ExtractionConfigSource = Field(default="request", exclude=True)
 
     @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")
     @classmethod
@@ -113,6 +116,7 @@ def resolve_extraction_pipeline_config(
                 if request_reasoning_effort is not None
                 else settings.app_extraction_llm_reasoning_effort
             ),
+            source="request",
         )
 
     has_env_config = any(
@@ -141,6 +145,7 @@ def resolve_extraction_pipeline_config(
             if request_reasoning_effort is not None
             else settings.app_extraction_llm_reasoning_effort
         ),
+        source="environment",
     )
 
 

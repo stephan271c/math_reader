@@ -8,12 +8,13 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.observability.context import get_correlation_context
+from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
 from app.observability.service import ObservabilityService
 from app.observability.stage_recorder import (
     PipelineStageRecorder,
     StageRecorderConfig,
 )
+from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
 
 
 STATEMENT_STAGE_RECORDER = StageRecorderConfig(
@@ -40,6 +41,35 @@ def statement_stage_recorder(
         logger_name=logger_name,
         config=STATEMENT_STAGE_RECORDER,
     )
+
+
+class StatementPipelineTelemetryAdapter:
+    def __init__(self, recorder: PipelineStageRecorder) -> None:
+        self.recorder = recorder
+
+    async def record(
+        self,
+        record: StatementPipelineTelemetryRecord,
+    ) -> None:
+        await self.recorder.record(
+            stage=record.stage,
+            status=record.status,
+            message=_statement_telemetry_message(
+                stage=record.stage,
+                status=record.status,
+            ),
+            level=record.level,
+            duration_ms=record.duration_ms,
+            error_type=record.error_type,
+            error_message=record.error_message,
+            payload_json=record.payload_json,
+        )
+
+
+def statement_pipeline_observer(
+    recorder: PipelineStageRecorder,
+) -> StatementPipelineTelemetryAdapter:
+    return StatementPipelineTelemetryAdapter(recorder)
 
 
 class StatementLlmUsageRecorder:
@@ -78,12 +108,13 @@ class StatementLlmUsageRecorder:
         raw_response_metadata_json: dict[str, Any] | None = None,
         observability_metadata_json: dict[str, Any] | None = None,
     ) -> None:
-        correlation = _statement_correlation(self.document_id)
-        correlation["llm_call_id"] = llm_call_id
+        correlation = _statement_correlation(self.document_id).merge(
+            llm_call_id=llm_call_id
+        )
         self.logger.info(
             "Statement extraction LiteLLM call recorded.",
             extra={
-                **correlation,
+                **correlation.to_logger_extra(),
                 "llm_operation": operation,
                 "llm_provider": provider,
                 "llm_model": model,
@@ -97,25 +128,27 @@ class StatementLlmUsageRecorder:
             await ObservabilityService(
                 self.session_factory,
                 self.settings,
-            ).record_llm_usage(
-                operation=operation,
-                success=success,
-                correlation=correlation,
-                provider=provider,
-                model=model,
-                input_tokens=input_tokens,
-                cached_input_tokens=cached_input_tokens,
-                output_tokens=output_tokens,
-                reasoning_tokens=reasoning_tokens,
-                total_tokens=total_tokens,
-                cost_usd=cost_usd,
-                cost_source=cost_source,
-                duration_ms=duration_ms,
-                error_type=error_type,
-                error_message=error_message,
-                raw_usage_json=raw_usage_json,
-                raw_response_metadata_json=raw_response_metadata_json,
-                observability_metadata_json=observability_metadata_json,
+            ).record_llm_usage_record(
+                LlmUsageRecord(
+                    operation=operation,
+                    success=success,
+                    correlation=correlation,
+                    provider=provider,
+                    model=model,
+                    input_tokens=input_tokens,
+                    cached_input_tokens=cached_input_tokens,
+                    output_tokens=output_tokens,
+                    reasoning_tokens=reasoning_tokens,
+                    total_tokens=total_tokens,
+                    cost_usd=cost_usd,
+                    cost_source=cost_source,
+                    duration_ms=duration_ms,
+                    error_type=error_type,
+                    error_message=error_message,
+                    raw_usage_json=raw_usage_json,
+                    raw_response_metadata_json=raw_response_metadata_json,
+                    observability_metadata_json=observability_metadata_json,
+                )
             )
         except Exception:
             self.logger.warning(
@@ -124,16 +157,33 @@ class StatementLlmUsageRecorder:
             )
 
 
-def _statement_correlation(document_id: UUID) -> dict[str, Any]:
-    context = get_correlation_context()
-    return {
-        "request_id": context.get("request_id"),
-        "parent_request_id": context.get("parent_request_id"),
-        "celery_task_id": context.get("celery_task_id"),
-        "document_id": document_id,
-        "project_id": context.get("project_id"),
-        "thread_id": context.get("thread_id"),
-        "chat_message_id": context.get("chat_message_id"),
-        "chat_turn_id": context.get("chat_turn_id"),
-        "pipeline_phase": "statement_extraction",
+def _statement_correlation(document_id: UUID) -> CorrelationSnapshot:
+    return CorrelationSnapshot.from_context().merge(
+        document_id=document_id,
+        pipeline_phase="statement_extraction",
+    )
+
+
+def _statement_telemetry_message(*, stage: str, status: str) -> str:
+    messages = {
+        ("chunks_planned", "completed"): "Statement extraction chunks planned.",
+        ("chunks_planned", "failed"): "Statement extraction chunk planning failed.",
+        ("llm_chunk_request", "started"): (
+            "Statement extraction LLM chunk request started."
+        ),
+        ("llm_chunk_request", "completed"): (
+            "Statement extraction LLM chunk request completed."
+        ),
+        ("llm_chunk_request", "failed"): (
+            "Statement extraction LLM chunk request failed."
+        ),
+        ("cache_summary", "completed"): (
+            "Statement extraction cache hit summary recorded."
+        ),
+        ("extraction_pipeline", "failed"): "Statement extraction pipeline failed.",
+        ("progress", "failed"): "Statement extraction progress callback failed.",
     }
+    return messages.get(
+        (stage, status),
+        f"Statement extraction {stage.replace('_', ' ')} {status}.",
+    )

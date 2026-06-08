@@ -46,6 +46,21 @@ services:
               count: 1
               capabilities: [gpu]
 
+  migrate:
+    image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+    working_dir: /workspace/backend
+    command: ["uv", "run", "alembic", "upgrade", "head"]
+    volumes:
+      - .:/workspace
+      - celery_backend_venv:/workspace/backend/.venv
+    environment:
+      UV_LINK_MODE: copy
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/math_reader
+      PYTHONPATH: /workspace/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   celery_worker:
     image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
     working_dir: /workspace/backend
@@ -74,6 +89,8 @@ services:
       OCR_MANAGE_CONTAINER: "false"
       OCR_API_HOST: "ocr"
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:

@@ -5,19 +5,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
+from app.observability.contracts import CORRELATION_FIELDS
 
-CORRELATION_FIELDS = (
-    "request_id",
-    "parent_request_id",
-    "celery_task_id",
-    "document_id",
-    "project_id",
-    "thread_id",
-    "chat_message_id",
-    "chat_turn_id",
-    "pipeline_phase",
-    "llm_call_id",
-)
 
 _correlation_context: ContextVar[dict[str, Any]] = ContextVar(
     "correlation_context",

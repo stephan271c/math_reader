@@ -13,6 +13,7 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
@@ -25,7 +26,10 @@ from tests.ocr_fixtures import canonical_ocr_payload
 
 
 async def test_upload_persists_document_and_artifact(
-    client, session_factory, pdf_bytes: bytes, captured_document_tasks
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -46,18 +50,20 @@ async def test_upload_persists_document_and_artifact(
     assert document["title"] == "Paper Title"
     assert document["status"] == "ocr_pending"
     assert project["id"] in document["project_ids"]
-    assert captured_document_tasks.ocr_payloads() == [
-        (
-            document["id"],
-            {
-                "api_key": "test-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 10000,
-            },
-        )
-    ]
+    assert len(captured_document_tasks.ocr_calls) == 1
+    config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+    await _assert_extraction_config_record(
+        session_factory,
+        config_id,
+        document_id=document["id"],
+        source="request",
+        api_key="test-key",
+        model="openrouter/owl-alpha",
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        chunk_limit=10000,
+    )
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -73,7 +79,11 @@ async def test_upload_persists_document_and_artifact(
 
 
 async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
-    client, pdf_bytes: bytes, monkeypatch, captured_document_tasks
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+    captured_document_tasks,
 ) -> None:
     monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
     monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
@@ -89,18 +99,20 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
         )
         assert response.status_code == 201
         document = response.json()
-        assert captured_document_tasks.ocr_payloads() == [
-            (
-                document["id"],
-                {
-                    "api_key": "env-key",
-                    "model": "env-model",
-                    "provider": "openrouter",
-                    "base_url": "https://env.test/v1",
-                    "chunk_limit": 30000,
-                },
-            )
-        ]
+        assert len(captured_document_tasks.ocr_calls) == 1
+        config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+        assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+        await _assert_extraction_config_record(
+            session_factory,
+            config_id,
+            document_id=document["id"],
+            source="environment",
+            api_key=None,
+            model="env-model",
+            provider="openrouter",
+            base_url="https://env.test/v1",
+            chunk_limit=30000,
+        )
     finally:
         get_settings.cache_clear()
 
@@ -174,7 +186,10 @@ async def test_upload_without_extraction_settings_enqueues_ocr_only(
 
 
 async def test_upload_extraction_settings_without_provider_defaults_openai(
-    client, pdf_bytes: bytes, captured_document_tasks
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -190,22 +205,27 @@ async def test_upload_extraction_settings_without_provider_defaults_openai(
 
     assert response.status_code == 201
     document = response.json()
-    assert captured_document_tasks.ocr_payloads() == [
-        (
-            document["id"],
-            {
-                "api_key": "test-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openai",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 30000,
-            },
-        )
-    ]
+    assert len(captured_document_tasks.ocr_calls) == 1
+    config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+    await _assert_extraction_config_record(
+        session_factory,
+        config_id,
+        document_id=document["id"],
+        source="request",
+        api_key="test-key",
+        model="openrouter/owl-alpha",
+        provider="openai",
+        base_url="https://openrouter.ai/api/v1",
+        chunk_limit=30000,
+    )
 
 
 async def test_upload_extraction_settings_with_blank_provider_defaults_openai(
-    client, pdf_bytes: bytes, captured_document_tasks
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
@@ -222,18 +242,20 @@ async def test_upload_extraction_settings_with_blank_provider_defaults_openai(
 
     assert response.status_code == 201
     document = response.json()
-    assert captured_document_tasks.ocr_payloads() == [
-        (
-            document["id"],
-            {
-                "api_key": "test-key",
-                "model": "openrouter/owl-alpha",
-                "provider": "openai",
-                "base_url": "https://openrouter.ai/api/v1",
-                "chunk_limit": 30000,
-            },
-        )
-    ]
+    assert len(captured_document_tasks.ocr_calls) == 1
+    config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+    await _assert_extraction_config_record(
+        session_factory,
+        config_id,
+        document_id=document["id"],
+        source="request",
+        api_key="test-key",
+        model="openrouter/owl-alpha",
+        provider="openai",
+        base_url="https://openrouter.ai/api/v1",
+        chunk_limit=30000,
+    )
 
 
 async def test_upload_with_partial_extraction_settings_returns_422(
@@ -353,9 +375,20 @@ async def test_retry_document_ocr_requeues_failed_document(
     )
     assert response.status_code == 200
     assert response.json()["status"] == "ocr_pending"
-    assert captured_document_tasks.ocr_payloads() == [
-        (document["id"], extraction_config)
-    ]
+    assert len(captured_document_tasks.ocr_calls) == 1
+    config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+    await _assert_extraction_config_record(
+        session_factory,
+        config_id,
+        document_id=document["id"],
+        source="request",
+        api_key="retry-key",
+        model=extraction_config["model"],
+        provider=extraction_config["provider"],
+        base_url=extraction_config["base_url"],
+        chunk_limit=extraction_config["chunk_limit"],
+    )
 
 
 async def test_resume_document_statements_enqueues_without_ocr(
@@ -399,9 +432,22 @@ async def test_resume_document_statements_enqueues_without_ocr(
     assert response.status_code == 200
     assert response.json()["status"] == "statements_pending"
     assert captured_document_tasks.ocr_calls == []
+    assert len(captured_document_tasks.statement_calls) == 1
+    config_id = captured_document_tasks.statement_calls[0].extraction_config_id
     assert captured_document_tasks.statement_payloads() == [
-        (document["id"], extraction_config, False)
+        (document["id"], config_id, False)
     ]
+    await _assert_extraction_config_record(
+        session_factory,
+        config_id,
+        document_id=document["id"],
+        source="request",
+        api_key="resume-key",
+        model=extraction_config["model"],
+        provider=extraction_config["provider"],
+        base_url=extraction_config["base_url"],
+        chunk_limit=extraction_config["chunk_limit"],
+    )
 
 
 async def test_resume_document_statements_reports_enqueue_failure(
@@ -581,9 +627,22 @@ async def test_resume_document_statements_passes_force_refresh(
     )
 
     assert response.status_code == 200
+    assert len(captured_document_tasks.statement_calls) == 1
+    config_id = captured_document_tasks.statement_calls[0].extraction_config_id
     assert captured_document_tasks.statement_payloads() == [
-        (document["id"], extraction_config, True)
+        (document["id"], config_id, True)
     ]
+    await _assert_extraction_config_record(
+        session_factory,
+        config_id,
+        document_id=document["id"],
+        source="request",
+        api_key="resume-key",
+        model=extraction_config["model"],
+        provider=extraction_config["provider"],
+        base_url=extraction_config["base_url"],
+        chunk_limit=extraction_config["chunk_limit"],
+    )
 
 
 async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
@@ -618,18 +677,20 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
         response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
 
         assert response.status_code == 200
-        assert captured_document_tasks.ocr_payloads() == [
-            (
-                document["id"],
-                {
-                    "api_key": "env-key",
-                    "model": "env-model",
-                    "provider": "openrouter",
-                    "base_url": "https://env.test/v1",
-                    "chunk_limit": 30000,
-                },
-            )
-        ]
+        assert len(captured_document_tasks.ocr_calls) == 1
+        config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+        assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+        await _assert_extraction_config_record(
+            session_factory,
+            config_id,
+            document_id=document["id"],
+            source="environment",
+            api_key=None,
+            model="env-model",
+            provider="openrouter",
+            base_url="https://env.test/v1",
+            chunk_limit=30000,
+        )
     finally:
         get_settings.cache_clear()
 
@@ -1548,3 +1609,30 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         assert alignment_page.alignment_version == SELECTION_ALIGNMENT_VERSION
         fragment = alignment_page.alignment_json["lines"][0]["markdown_fragments"][0]
         assert set(fragment) == {"markdown_offsets"}
+
+
+async def _assert_extraction_config_record(
+    session_factory,
+    config_id: str | None,
+    *,
+    document_id: str,
+    source: str,
+    api_key: str | None,
+    model: str,
+    provider: str,
+    base_url: str,
+    chunk_limit: int,
+) -> None:
+    assert config_id is not None
+    async with session_factory() as session:
+        record = await session.get(ExtractionPipelineConfigRecord, UUID(config_id))
+
+    assert record is not None
+    assert record.document_id == UUID(document_id)
+    assert record.source == source
+    assert record.api_key == api_key
+    assert record.model == model
+    assert record.provider == provider
+    assert record.base_url == base_url
+    assert record.chunk_limit == chunk_limit
+    assert record.expires_at is not None

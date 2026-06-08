@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import pytest
 
 from doc_processing.extraction.chunks import MarkdownChunk
@@ -8,6 +10,7 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import _run_llm_extraction
+from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 
@@ -61,8 +64,8 @@ class _RecordingObserver:
     def __init__(self) -> None:
         self.events: list[dict[str, object]] = []
 
-    async def record(self, **kwargs):
-        self.events.append(kwargs)
+    async def record(self, record: StatementPipelineTelemetryRecord):
+        self.events.append(asdict(record))
 
 
 def _terminal_chunk_events(events: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -93,8 +96,8 @@ async def test_llm_extraction_observer_records_cache_and_chunk_events(
     request_kwargs: list[dict[str, object]] = []
 
     class _Observer:
-        async def record(self, **kwargs):
-            events.append(kwargs)
+        async def record(self, record: StatementPipelineTelemetryRecord):
+            events.append(asdict(record))
 
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):

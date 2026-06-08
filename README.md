@@ -241,7 +241,36 @@ uv run python -m doc_processing.research_pipeline.s04_llm_inference.run_llm_refe
 # Full stack app setup
 From the top level directory:
 
-`docker compose up -d`
+```bash
+./scripts/dev.sh
+```
+
+The dev script starts Postgres, Redis, and OCR first, applies backend migrations
+from `backend/` with `uv run alembic upgrade head`, and only then starts the
+Celery worker, backend, and frontend.
+
+Press `Ctrl+C` to stop the frontend, backend, and Docker Compose services. To leave
+the Docker Compose services running after the frontend/backend stop:
+
+```bash
+DEV_KEEP_COMPOSE=1 ./scripts/dev.sh
+```
+
+Manual startup:
+
+```bash
+docker compose up -d
+```
+
+Plain Compose startup runs the `migrate` service before `celery_worker`, so workers
+do not start against a database missing the observability tables. To apply
+migrations manually from the host:
+
+```bash
+cd backend
+source .venv/bin/activate
+uv run alembic upgrade head
+```
 
 frontend:
 ```
@@ -254,3 +283,16 @@ Backend:
 cd backend
 uv run uvicorn app.main:app --reload --port 8000
 ```
+
+Observability retention:
+
+- `OBSERVABILITY_LOG_RETENTION_DAYS` defaults to `30`.
+- Set `OBSERVABILITY_LOG_RETENTION_DAYS` to an empty value, `none`, or `null`
+  to disable pruning.
+- Pruning deletes old rows from `observability_events` and `llm_usage_events`;
+  rows exactly at the cutoff are kept.
+- Pruning still runs when `DB_LOGGING_ENABLED=false`; that flag only disables new
+  DB-backed log writes.
+- The app runs best-effort pruning on startup at most once per day per process.
+- Manual pruning can be run from `backend/` with
+  `uv run python -m app.observability.maintenance`.

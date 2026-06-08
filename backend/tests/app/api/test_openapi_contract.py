@@ -79,6 +79,11 @@ def test_openapi_uses_stable_operation_ids(app) -> None:
             "post",
             "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
         ): "editChatMessageStream",
+        ("get", "/api/v1/observability/events"): "listObservabilityEvents",
+        (
+            "get",
+            "/api/v1/observability/usage-summary",
+        ): "getObservabilityUsageSummary",
     }
 
     for (method, path), operation_id in expected.items():

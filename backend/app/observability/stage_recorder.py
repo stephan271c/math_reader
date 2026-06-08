@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.observability.context import get_correlation_context
+from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
 from app.observability.service import ObservabilityService
 
 
@@ -78,7 +78,7 @@ class PipelineStageRecorder:
 
         correlation = self._correlation()
         log_extra = {
-            **correlation,
+            **correlation.to_logger_extra(),
             self.config.stage_log_extra_key: stage,
             "pipeline_status": status,
             "duration_ms": duration_ms,
@@ -88,39 +88,34 @@ class PipelineStageRecorder:
         self.logger.log(_log_level(level), message, extra=log_extra)
 
         service = ObservabilityService(self.session_factory, self.settings)
-        event_kwargs = {
-            "level": level,
-            "event_type": f"{self.config.event_type_prefix}.{stage}.{status}",
-            "message": message,
-            "logger_name": self.logger_name,
-            "status": status,
-            "duration_ms": duration_ms,
-            "error_type": error_type,
-            "error_message": error_message,
-            "payload_json": payload,
-            "correlation": correlation,
-        }
+        record = ObservabilityEventRecord(
+            level=level,
+            event_type=f"{self.config.event_type_prefix}.{stage}.{status}",
+            message=message,
+            logger_name=self.logger_name,
+            status=status,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_message=error_message,
+            payload_json=payload,
+            correlation=correlation,
+        )
         try:
             if session is not None:
-                await service.record_event_in_session(session=session, **event_kwargs)
+                await service.record_event_record_in_session(
+                    session=session,
+                    record=record,
+                )
                 return
-            await service.record_event(**event_kwargs)
+            await service.record_event_record(record)
         except Exception:
             self.logger.warning(self.config.db_failure_message, exc_info=True)
 
-    def _correlation(self) -> dict[str, Any]:
-        context = get_correlation_context()
-        return {
-            "request_id": context.get("request_id"),
-            "parent_request_id": context.get("parent_request_id"),
-            "celery_task_id": context.get("celery_task_id"),
-            "document_id": self.document_id,
-            "project_id": context.get("project_id"),
-            "thread_id": context.get("thread_id"),
-            "chat_message_id": context.get("chat_message_id"),
-            "chat_turn_id": context.get("chat_turn_id"),
-            "pipeline_phase": self.config.pipeline_phase,
-        }
+    def _correlation(self) -> CorrelationSnapshot:
+        return CorrelationSnapshot.from_context().merge(
+            document_id=self.document_id,
+            pipeline_phase=self.config.pipeline_phase,
+        )
 
 
 T = TypeVar("T")

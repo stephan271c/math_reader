@@ -82,7 +82,7 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
     )
 
     with bind_correlation_context(request_id="req_current"):
-        ingestion_tasks.enqueue_document_ocr(document_id, {"api_key": "key"})
+        ingestion_tasks.enqueue_document_ocr(document_id, "config-ref")
 
     assert calls == ["apply_async", "record_enqueue"]
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
@@ -134,10 +134,10 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
         (
             lambda document_id: ingestion_tasks.enqueue_document_statements(
                 document_id,
-                None,
+                "config-ref",
             ),
             ingestion_tasks.process_document_statements_task,
-            ["not-a-uuid", None],
+            ["not-a-uuid", "config-ref"],
             ingestion_tasks,
             "statement_extraction",
         ),
@@ -388,7 +388,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    extraction_config = {"api_key": "key", "model": "model"}
+    extraction_config_id = str(uuid4())
     captured: dict[str, object] = {}
 
     def fake_apply_async(*, args, queue, headers):
@@ -422,9 +422,13 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
     )
 
     with bind_correlation_context(request_id="req_current"):
-        await ingestion_tasks.async_enqueue_document_ocr(document_id, extraction_config)
+        await ingestion_tasks.async_enqueue_document_ocr(
+            document_id,
+            extraction_config_id,
+        )
 
-    assert captured["args"] == [str(document_id), extraction_config]
+    assert captured["args"] == [str(document_id), extraction_config_id]
+    assert "key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
     dispatch = captured["dispatch"]
@@ -439,7 +443,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    extraction_config = {"api_key": "key", "model": "model"}
+    extraction_config_id = str(uuid4())
     captured: dict[str, object] = {}
 
     def fake_apply_async(*, args, queue, headers):
@@ -474,10 +478,11 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
 
     with bind_correlation_context(request_id="req_current"):
         await ingestion_tasks.async_enqueue_document_statements(
-            document_id, extraction_config, force_refresh=True
+            document_id, extraction_config_id, force_refresh=True
         )
 
-    assert captured["args"] == [str(document_id), extraction_config, True]
+    assert captured["args"] == [str(document_id), extraction_config_id, True]
+    assert "key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
     dispatch = captured["dispatch"]

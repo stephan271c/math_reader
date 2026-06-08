@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime, timedelta
+import json
+import logging
+from typing import Sequence
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.db.session import get_session_factory
+from app.observability.repository import ObservabilityRepository
+
+
+logger = logging.getLogger(__name__)
+
+_last_startup_prune_date: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ObservabilityPruneResult:
+    enabled: bool
+    cutoff: datetime | None
+    observability_events_deleted: int
+    llm_usage_events_deleted: int
+
+
+async def prune_observability_logs(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+) -> ObservabilityPruneResult:
+    retention_days = settings.observability_log_retention_days
+    if retention_days is None:
+        return ObservabilityPruneResult(
+            enabled=False,
+            cutoff=None,
+            observability_events_deleted=0,
+            llm_usage_events_deleted=0,
+        )
+
+    cutoff = _as_utc(now or datetime.now(UTC)) - timedelta(days=retention_days)
+    async with session_factory() as session:
+        async with session.begin():
+            repository = ObservabilityRepository(session)
+            observability_events_deleted = (
+                await repository.delete_observability_events_before(cutoff)
+            )
+            llm_usage_events_deleted = await repository.delete_llm_usage_events_before(
+                cutoff
+            )
+
+    return ObservabilityPruneResult(
+        enabled=True,
+        cutoff=cutoff,
+        observability_events_deleted=observability_events_deleted,
+        llm_usage_events_deleted=llm_usage_events_deleted,
+    )
+
+
+async def best_effort_prune_observability_logs_once_per_day(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+) -> ObservabilityPruneResult | None:
+    global _last_startup_prune_date
+
+    run_date = _as_utc(now or datetime.now(UTC)).date()
+    if _last_startup_prune_date == run_date:
+        return None
+
+    _last_startup_prune_date = run_date
+    try:
+        result = await prune_observability_logs(
+            session_factory,
+            settings,
+            now=now,
+        )
+    except Exception:
+        logger.warning("Failed to prune observability logs.", exc_info=True)
+        return None
+
+    if result.enabled:
+        logger.info(
+            "Pruned observability logs before %s: observability_events=%s, "
+            "llm_usage_events=%s.",
+            result.cutoff.isoformat() if result.cutoff else None,
+            result.observability_events_deleted,
+            result.llm_usage_events_deleted,
+        )
+    else:
+        logger.info("Observability log retention is disabled.")
+    return result
+
+
+def reset_startup_prune_guard_for_tests() -> None:
+    global _last_startup_prune_date
+    _last_startup_prune_date = None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Prune old observability_events and llm_usage_events rows."
+    )
+    parser.add_argument(
+        "--now",
+        help="Optional ISO-8601 timestamp to use as the retention clock.",
+    )
+    return parser
+
+
+async def _run_cli(args: argparse.Namespace) -> ObservabilityPruneResult:
+    now = datetime.fromisoformat(args.now) if args.now else None
+    return await prune_observability_logs(
+        get_session_factory(),
+        get_settings(),
+        now=now,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    result = asyncio.run(_run_cli(args))
+    payload = asdict(result)
+    if result.cutoff is not None:
+        payload["cutoff"] = result.cutoff.isoformat()
+    print(json.dumps(payload, sort_keys=True))
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+if __name__ == "__main__":
+    main()

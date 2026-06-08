@@ -70,7 +70,7 @@ def test_observability_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> Non
     assert settings.request_timing_enabled is True
     assert settings.slow_request_threshold_ms == 1000
     assert settings.db_logging_enabled is True
-    assert settings.observability_log_retention_days is None
+    assert settings.observability_log_retention_days == 30
 
 
 def test_observability_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,6 +87,18 @@ def test_observability_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.slow_request_threshold_ms == 250
     assert settings.db_logging_enabled is False
     assert settings.observability_log_retention_days == 14
+
+
+@pytest.mark.parametrize("env_value", ["", "none", "null", "None", "NULL"])
+def test_observability_retention_can_be_disabled_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str,
+) -> None:
+    monkeypatch.setenv("OBSERVABILITY_LOG_RETENTION_DAYS", env_value)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.observability_log_retention_days is None
 
 
 def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,6 +148,7 @@ def test_resolve_extraction_config_uses_env_only() -> None:
     resolved = resolve_extraction_pipeline_config(None, settings=settings)
 
     assert resolved is not None
+    assert resolved.source == "environment"
     assert resolved.model_dump() == {
         "api_key": "env-key",
         "model": "env-model",
@@ -197,6 +210,7 @@ def test_resolve_extraction_config_uses_env_with_request_chunk_limit() -> None:
     )
 
     assert resolved is not None
+    assert resolved.source == "environment"
     assert resolved.model_dump() == {
         "api_key": "env-key",
         "model": "env-model",
@@ -231,6 +245,7 @@ def test_resolve_extraction_config_uses_frontend_only() -> None:
     )
 
     assert resolved is not None
+    assert resolved.source == "request"
     assert resolved.model_dump() == {
         "api_key": "user-key",
         "model": "user-model",

@@ -16,6 +16,7 @@ from app.observability.context import (
     bind_correlation_context,
     get_correlation_context,
 )
+from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
 from app.observability.service import ObservabilityService
 
 
@@ -179,6 +180,10 @@ async def record_pipeline_lifecycle_event(
     settings: Settings | None = None,
 ) -> None:
     payload = _event_payload(status=status, retry_attempt=retry_attempt)
+    correlation_snapshot = CorrelationSnapshot.from_context().merge(
+        correlation,
+        pipeline_phase=pipeline_phase,
+    )
     log_extra = {
         "duration_ms": duration_ms,
         "error_message": error_message,
@@ -186,7 +191,7 @@ async def record_pipeline_lifecycle_event(
         "pipeline_status": status,
         "retry_attempt": retry_attempt,
     }
-    log_extra.update(_log_correlation(correlation))
+    log_extra.update(_log_correlation(correlation_snapshot))
     logger.log(
         logging.ERROR if level == "error" else logging.INFO,
         _log_message(
@@ -201,18 +206,19 @@ async def record_pipeline_lifecycle_event(
             await ObservabilityService(
                 session_factory,
                 settings or get_settings(),
-            ).record_pipeline_event(
-                pipeline_phase=pipeline_phase,
-                event_type=_event_type(pipeline_phase, status),
-                message=message,
-                level=level,
-                logger_name=__name__,
-                status=status,
-                duration_ms=duration_ms,
-                error_type=error_type,
-                error_message=error_message,
-                correlation=correlation,
-                payload_json=payload,
+            ).record_event_record(
+                ObservabilityEventRecord(
+                    event_type=_event_type(pipeline_phase, status),
+                    message=message,
+                    level=level,
+                    logger_name=__name__,
+                    status=status,
+                    duration_ms=duration_ms,
+                    error_type=error_type,
+                    error_message=error_message,
+                    correlation=correlation_snapshot,
+                    payload_json=payload,
+                )
             )
     except Exception:
         logger.warning("Failed to record pipeline observability event.", exc_info=True)
@@ -367,13 +373,28 @@ def _document_uuid(document_id: UUID | str) -> UUID | None:
         return None
 
 
-def _log_correlation(correlation: Mapping[str, Any] | None) -> dict[str, Any]:
+def _log_correlation(
+    correlation: Mapping[str, Any] | CorrelationSnapshot | None,
+) -> dict[str, Any]:
+    if isinstance(correlation, CorrelationSnapshot):
+        return correlation.to_logger_extra(
+            allowed_fields=(
+                "document_id",
+                "celery_task_id",
+                "parent_request_id",
+                "pipeline_phase",
+            )
+        )
     correlation = correlation or {}
     return {
-        "document_id": correlation.get("document_id"),
-        "celery_task_id": correlation.get("celery_task_id"),
-        "parent_request_id": correlation.get("parent_request_id"),
-        "pipeline_phase": correlation.get("pipeline_phase"),
+        key: value
+        for key, value in {
+            "document_id": correlation.get("document_id"),
+            "celery_task_id": correlation.get("celery_task_id"),
+            "parent_request_id": correlation.get("parent_request_id"),
+            "pipeline_phase": correlation.get("pipeline_phase"),
+        }.items()
+        if value not in (None, "")
     }
 
 
@@ -386,16 +407,21 @@ async def _record_enqueue_event(
     payload_json: dict[str, Any],
     settings: Settings,
 ) -> None:
+    correlation_snapshot = CorrelationSnapshot.from_context().merge(
+        correlation,
+        pipeline_phase=pipeline_phase,
+    )
     async with task_session_factory_context() as session_factory:
-        await ObservabilityService(session_factory, settings).record_pipeline_event(
-            pipeline_phase=pipeline_phase,
-            event_type=event_type,
-            message=message,
-            level="info",
-            logger_name=__name__,
-            correlation=correlation,
-            status="enqueued",
-            payload_json=payload_json,
+        await ObservabilityService(session_factory, settings).record_event_record(
+            ObservabilityEventRecord(
+                event_type=event_type,
+                message=message,
+                level="info",
+                logger_name=__name__,
+                correlation=correlation_snapshot,
+                status="enqueued",
+                payload_json=payload_json,
+            )
         )
 
 

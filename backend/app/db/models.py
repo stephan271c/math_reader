@@ -8,6 +8,7 @@ from app.documents.models import (
     DocumentChatAnchor,
     DocumentStatementExtractionPart,
 )
+from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
@@ -22,6 +23,7 @@ __all__ = [
     "DocumentChatAnchor",
     "DocumentChunk",
     "DocumentStatementExtractionPart",
+    "ExtractionPipelineConfigRecord",
     "DocumentStatement",
     "DocumentStatementLabel",
     "LlmUsageEvent",

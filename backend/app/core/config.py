@@ -1,7 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
@@ -22,7 +23,7 @@ class Settings(BaseSettings):
     request_timing_enabled: bool = True
     slow_request_threshold_ms: int = Field(default=1000, ge=0)
     db_logging_enabled: bool = True
-    observability_log_retention_days: int | None = Field(default=None, ge=1)
+    observability_log_retention_days: int | None = Field(default=30, ge=1)
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     embedding_query_prompt_name: str | None = "web_search_query"
@@ -43,6 +44,7 @@ class Settings(BaseSettings):
     app_extraction_llm_provider: str | None = "openai"
     app_extraction_llm_base_url: str | None = None
     app_extraction_llm_reasoning_effort: str | None = None
+    extraction_pipeline_config_retention_hours: int = Field(default=24, ge=1)
     app_rag_chunk_max_chars: int = Field(default=4_000, ge=1)
     app_rag_min_chunk_chars: int = Field(default=1_000, ge=0)
     pdf_chat_test_mode: str | None = None
@@ -110,6 +112,13 @@ class Settings(BaseSettings):
     @property
     def ocr_build_script_path(self) -> Path:
         return WORKSPACE_ROOT / "scripts" / "build_glmocr_image.sh"
+
+    @field_validator("observability_log_retention_days", mode="before")
+    @classmethod
+    def _parse_optional_retention_days(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
+            return None
+        return value
 
 
 @lru_cache

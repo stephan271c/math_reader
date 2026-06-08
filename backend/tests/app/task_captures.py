@@ -1,20 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
 class OcrTaskCall:
     document_id: str
-    extraction_config: dict[str, Any] | None
+    extraction_config_id: str | None
     thread_id: int
 
 
 @dataclass(frozen=True, slots=True)
 class StatementTaskCall:
     document_id: str
-    extraction_config: dict[str, Any] | None
+    extraction_config_id: str | None
     force_refresh: bool
     thread_id: int
 
@@ -29,7 +28,7 @@ class CapturedDocumentTasks:
     def record_ocr(
         self,
         document_id: object,
-        extraction_config: dict[str, Any] | None = None,
+        extraction_config_id: str | None = None,
         *,
         thread_id: int,
     ) -> None:
@@ -38,7 +37,7 @@ class CapturedDocumentTasks:
         self.ocr_calls.append(
             OcrTaskCall(
                 document_id=str(document_id),
-                extraction_config=extraction_config,
+                extraction_config_id=extraction_config_id,
                 thread_id=thread_id,
             )
         )
@@ -46,7 +45,7 @@ class CapturedDocumentTasks:
     def record_statements(
         self,
         document_id: object,
-        extraction_config: dict[str, Any] | None = None,
+        extraction_config_id: str | None = None,
         force_refresh: bool = False,
         *,
         thread_id: int,
@@ -56,7 +55,7 @@ class CapturedDocumentTasks:
         self.statement_calls.append(
             StatementTaskCall(
                 document_id=str(document_id),
-                extraction_config=extraction_config,
+                extraction_config_id=extraction_config_id,
                 force_refresh=force_refresh,
                 thread_id=thread_id,
             )
@@ -77,11 +76,13 @@ class CapturedDocumentTasks:
         self.statement_calls.clear()
         self.clear_failures()
 
-    def ocr_payloads(self) -> list[tuple[str, dict[str, Any] | None]]:
-        return [(call.document_id, call.extraction_config) for call in self.ocr_calls]
-
-    def statement_payloads(self) -> list[tuple[str, dict[str, Any] | None, bool]]:
+    def ocr_payloads(self) -> list[tuple[str, str | None]]:
         return [
-            (call.document_id, call.extraction_config, call.force_refresh)
+            (call.document_id, call.extraction_config_id) for call in self.ocr_calls
+        ]
+
+    def statement_payloads(self) -> list[tuple[str, str | None, bool]]:
+        return [
+            (call.document_id, call.extraction_config_id, call.force_refresh)
             for call in self.statement_calls
         ]

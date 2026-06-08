@@ -17,6 +17,7 @@ from app.documents.repository import DocumentsRepository
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
+    statement_pipeline_observer,
     statement_stage_recorder,
 )
 from app.observability.stage_recorder import run_observed_stage
@@ -27,7 +28,6 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     parse_glm_ocr_blocks_payload,
 )
-from doc_processing.llm_io.litellm_client import bind_litellm_usage_observer
 
 
 logger = logging.getLogger(__name__)
@@ -107,25 +107,23 @@ class StatementExtractionService:
                 payload_json={"completed": completed, "total": total},
             )
 
-        with bind_litellm_usage_observer(
-            usage_recorder.record_llm_usage,
-            operation="statement_extraction",
-        ):
-            result = await run_statement_pipeline_async(
-                document_id=str(document_id),
-                markdown_text=source_ocr.ocr_markdown,
-                ocr_blocks=source_ocr.ocr_blocks,
-                source_pdf=source_ocr.source_pdf,
-                config=config,
-                extraction_payloads=extraction_payloads,
-                extraction_cache=DocumentStatementExtractionCache(
-                    self.session_factory,
-                    document_id=document_id,
-                ),
-                force_refresh=force_refresh,
-                progress_callback=report_progress,
-                observer=stage_recorder,
-            )
+        result = await run_statement_pipeline_async(
+            document_id=str(document_id),
+            markdown_text=source_ocr.ocr_markdown,
+            ocr_blocks=source_ocr.ocr_blocks,
+            source_pdf=source_ocr.source_pdf,
+            config=config,
+            extraction_payloads=extraction_payloads,
+            extraction_cache=DocumentStatementExtractionCache(
+                self.session_factory,
+                document_id=document_id,
+            ),
+            force_refresh=force_refresh,
+            progress_callback=report_progress,
+            observer=statement_pipeline_observer(stage_recorder),
+            usage_observer=usage_recorder.record_llm_usage,
+            usage_operation="statement_extraction",
+        )
         stored = await run_observed_stage(
             recorder=stage_recorder,
             stage="resolved_statements",

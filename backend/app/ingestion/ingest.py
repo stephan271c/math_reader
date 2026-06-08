@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -22,6 +23,9 @@ from app.documents.exceptions import (
 from app.documents.models import Document
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
+from app.ingestion.extraction_config_repository import (
+    ExtractionPipelineConfigRepository,
+)
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.tasks import enqueue_document_ocr, enqueue_document_statements
 from app.projects.repository import ProjectsRepository
@@ -80,12 +84,11 @@ class DocumentIngestService:
         *,
         extraction_config: ResolvedExtractionPipelineConfig | None = None,
     ) -> None:
-        payload = (
-            extraction_config.model_dump(exclude_none=True)
-            if extraction_config is not None
-            else None
+        config_id = await self._create_extraction_config_reference(
+            document_id,
+            extraction_config=extraction_config,
         )
-        await asyncio.to_thread(enqueue_document_ocr, document_id, payload)
+        await asyncio.to_thread(enqueue_document_ocr, document_id, config_id)
 
     async def mark_ocr_pending_for_retry(
         self,
@@ -169,10 +172,14 @@ class DocumentIngestService:
         extraction_config: ResolvedExtractionPipelineConfig,
         force_refresh: bool = False,
     ) -> None:
+        config_id = await self._create_extraction_config_reference(
+            document_id,
+            extraction_config=extraction_config,
+        )
         await asyncio.to_thread(
             enqueue_document_statements,
             document_id,
-            extraction_config.model_dump(exclude_none=True),
+            config_id,
             force_refresh,
         )
 
@@ -201,3 +208,23 @@ class DocumentIngestService:
 
         await self.projects.add_documents(project_id, document_ids)
         return documents
+
+    async def _create_extraction_config_reference(
+        self,
+        document_id: UUID,
+        *,
+        extraction_config: ResolvedExtractionPipelineConfig | None,
+    ) -> str | None:
+        if extraction_config is None:
+            return None
+
+        expires_at = datetime.now(UTC) + timedelta(
+            hours=self.settings.extraction_pipeline_config_retention_hours
+        )
+        record = await ExtractionPipelineConfigRepository(self.session).create(
+            document_id=document_id,
+            config=extraction_config,
+            expires_at=expires_at,
+        )
+        await self.session.commit()
+        return str(record.id)

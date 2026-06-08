@@ -11,7 +11,11 @@ from langchain_core.messages import AIMessage, BaseMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.observability.context import get_correlation_context
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    LlmUsageRecord,
+    ObservabilityEventRecord,
+)
 from app.observability.service import ObservabilityService
 from doc_processing.llm_io.usage import (
     dict_or_none,
@@ -92,16 +96,19 @@ class ChatObservabilityRecorder:
         )
 
     async def _record_llm_usage(self, **kwargs: Any) -> None:
-        correlation = get_correlation_context()
-        correlation["llm_call_id"] = kwargs.pop("llm_call_id")
+        correlation = CorrelationSnapshot.from_context().merge(
+            llm_call_id=kwargs.pop("llm_call_id")
+        )
         try:
             await ObservabilityService(
                 self.session_factory,
                 self.settings,
-            ).record_llm_usage(
-                operation=CHAT_LLM_OPERATION,
-                correlation=correlation,
-                **kwargs,
+            ).record_llm_usage_record(
+                LlmUsageRecord(
+                    operation=CHAT_LLM_OPERATION,
+                    correlation=correlation,
+                    **kwargs,
+                )
             )
         except Exception:
             logger.warning("Failed to record chat LLM usage event.", exc_info=True)
@@ -120,17 +127,19 @@ async def record_chat_stream_timing(
         return
     level = "error" if status == "failed" else "info"
     try:
-        await service.record_event(
-            event_type=CHAT_STREAM_EVENT_TYPE,
-            message=f"PDF chat stream {status}.",
-            level=level,
-            logger_name=__name__,
-            correlation=correlation,
-            status=status,
-            duration_ms=duration_ms,
-            error_type=error_type,
-            error_message=error_message,
-            payload_json={"status": status},
+        await service.record_event_record(
+            ObservabilityEventRecord(
+                event_type=CHAT_STREAM_EVENT_TYPE,
+                message=f"PDF chat stream {status}.",
+                level=level,
+                logger_name=__name__,
+                correlation=CorrelationSnapshot.from_context().merge(correlation),
+                status=status,
+                duration_ms=duration_ms,
+                error_type=error_type,
+                error_message=error_message,
+                payload_json={"status": status},
+            )
         )
     except Exception:
         logger.warning("Failed to record chat stream timing event.", exc_info=True)

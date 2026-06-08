@@ -52,21 +52,21 @@ def captured_document_tasks(
 ) -> CapturedDocumentTasks:
     captures = CapturedDocumentTasks()
 
-    def enqueue_ocr(document_id, extraction_config=None) -> None:
+    def enqueue_ocr(document_id, extraction_config_id=None) -> None:
         captures.record_ocr(
             document_id,
-            extraction_config,
+            extraction_config_id,
             thread_id=threading.get_ident(),
         )
 
     def enqueue_statements(
         document_id,
-        extraction_config=None,
+        extraction_config_id=None,
         force_refresh=False,
     ) -> None:
         captures.record_statements(
             document_id,
-            extraction_config,
+            extraction_config_id,
             force_refresh=force_refresh,
             thread_id=threading.get_ident(),
         )
