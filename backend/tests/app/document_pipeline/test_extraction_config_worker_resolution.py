@@ -15,6 +15,7 @@ from app.document_pipeline.state import (
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.models import ExtractionPipelineConfigRecord
+from app.ingestion.schemas import EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
 import app.ingestion.tasks as ingestion_tasks
 from app.ingestion.tasks import process_document_statements
 from app.observability.pipeline import EnqueuedPipelineTask
@@ -197,6 +198,16 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         chunk_limit=10000,
         reasoning_effort="high",
     )
+    expired_config_id = await _create_extraction_config_record(
+        session_factory,
+        document_id=document_id,
+        api_key="expired-key",
+        model="expired-model",
+        provider="openrouter",
+        base_url="https://expired.test/v1",
+        chunk_limit=10000,
+        expired=True,
+    )
     await process_document_statements(str(document_id), extraction_config_id)
 
     assert captured["document_id"] == document_id
@@ -214,8 +225,19 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        config_record = await session.get(
+            ExtractionPipelineConfigRecord,
+            UUID(extraction_config_id),
+        )
+        expired_record = await session.get(
+            ExtractionPipelineConfigRecord,
+            UUID(expired_config_id),
+        )
         assert document is not None
         assert document.status == DocumentStatus.chunks_pending
+        assert config_record is not None
+        assert config_record.consumed_at is not None
+        assert expired_record is None
         events = (
             await session.scalars(
                 select(ObservabilityEvent).where(
@@ -306,6 +328,66 @@ async def test_process_document_statements_resolves_env_secret_in_worker(
         )
         assert record is not None
         assert record.api_key is None
+
+
+async def test_process_document_statements_resolves_env_sentinel_without_row(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    captured: dict[str, object] = {}
+
+    class _FakeService:
+        def __init__(self, session_factory_arg) -> None:
+            pass
+
+        async def run_statement_extraction(
+            self, *, document_id: UUID, config, extraction_payloads=None
+        ):
+            captured["api_key"] = config.extraction.api_key
+            captured["model"] = config.extraction.model
+            captured["base_url"] = config.extraction.base_url
+            captured["chunk_limit"] = config.extraction_chunk_limit
+            return {"resolved_statements": {"statements": [], "summary": {}}}
+
+    monkeypatch.setattr(
+        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
+    monkeypatch.setattr(
+        "app.ingestion.tasks.async_enqueue_document_rag",
+        lambda document_id: _rag_dispatch(document_id),
+    )
+    monkeypatch.setattr(
+        ingestion_tasks,
+        "settings",
+        Settings(
+            _env_file=None,
+            app_extraction_llm_api_key="env-worker-key",
+            app_extraction_llm_model="env-model",
+            app_extraction_llm_provider="openrouter",
+            app_extraction_llm_base_url="https://env.test/v1",
+            app_extraction_chunk_max_chars=23456,
+        ),
+    )
+
+    await process_document_statements(
+        str(document_id),
+        EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL,
+    )
+
+    assert captured["api_key"] == "env-worker-key"
+    assert captured["model"] == "env-model"
+    assert captured["base_url"] == "https://env.test/v1"
+    assert captured["chunk_limit"] == 23456
+    async with session_factory() as session:
+        record = await session.scalar(
+            select(ExtractionPipelineConfigRecord).where(
+                ExtractionPipelineConfigRecord.document_id == document_id
+            )
+        )
+    assert record is None
 
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(

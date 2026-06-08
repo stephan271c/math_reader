@@ -19,8 +19,12 @@ from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
+from app.ingestion.maintenance import best_effort_prune_expired_extraction_configs
 from app.ingestion.runtime import OcrRuntimeManager
-from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+from app.ingestion.schemas import (
+    EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL,
+    ResolvedExtractionPipelineConfig,
+)
 from app.ingestion.statement_observability import statement_stage_recorder
 from app.ingestion.statements import StatementExtractionService
 from app.observability.pipeline import (
@@ -338,29 +342,59 @@ async def _resolve_extraction_config_reference(
     if extraction_config_id is None:
         raise ValueError("Statement extraction requires an extraction config id.")
 
+    if extraction_config_id == EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL:
+        return _environment_extraction_config(settings)
+
     config_uuid = UUID(str(extraction_config_id))
+    now = datetime.now(UTC)
     async with session_factory() as session:
-        record = await ExtractionPipelineConfigRepository(
-            session
-        ).get_valid_for_document(
+        repository = ExtractionPipelineConfigRepository(session)
+        record = await repository.get_valid_for_document(
             config_uuid,
             document_id=document_id,
-            now=datetime.now(UTC),
+            now=now,
         )
-    if record is None:
-        raise ValueError("Extraction config was not found or has expired.")
+        if record is None:
+            raise ValueError("Extraction config was not found or has expired.")
 
-    api_key = (
-        settings.app_extraction_llm_api_key
-        if record.source == "environment"
-        else record.api_key
+        api_key = (
+            settings.app_extraction_llm_api_key
+            if record.source == "environment"
+            else record.api_key
+        )
+        config = ResolvedExtractionPipelineConfig(
+            api_key=api_key,
+            model=record.model,
+            provider=record.provider,
+            base_url=record.base_url,
+            chunk_limit=record.chunk_limit,
+            reasoning_effort=record.reasoning_effort,
+            source=record.source,
+            handoff="database",
+        )
+        await repository.mark_consumed(
+            config_id=config_uuid,
+            consumed_at=now,
+        )
+        await session.commit()
+
+    await best_effort_prune_expired_extraction_configs(
+        session_factory,
+        now=datetime.now(UTC),
     )
+    return config
+
+
+def _environment_extraction_config(
+    settings: Settings,
+) -> ResolvedExtractionPipelineConfig:
     return ResolvedExtractionPipelineConfig(
-        api_key=api_key,
-        model=record.model,
-        provider=record.provider,
-        base_url=record.base_url,
-        chunk_limit=record.chunk_limit,
-        reasoning_effort=record.reasoning_effort,
-        source=record.source,
+        api_key=settings.app_extraction_llm_api_key,
+        model=settings.app_extraction_llm_model,
+        provider=settings.app_extraction_llm_provider or "openai",
+        base_url=settings.app_extraction_llm_base_url,
+        chunk_limit=settings.app_extraction_chunk_max_chars,
+        reasoning_effort=settings.app_extraction_llm_reasoning_effort,
+        source="environment",
+        handoff="environment_sentinel",
     )

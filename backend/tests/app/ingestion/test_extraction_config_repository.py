@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import select
 
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
-from app.ingestion.maintenance import prune_expired_extraction_pipeline_configs
+from app.ingestion.ingest import DocumentIngestService
+import app.ingestion.maintenance as extraction_config_maintenance
+from app.ingestion.maintenance import (
+    ExtractionConfigPruneResult,
+    prune_expired_extraction_pipeline_configs,
+)
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 
@@ -20,6 +28,7 @@ async def test_extraction_config_repository_stores_request_secret_with_expiry(
     now = datetime(2026, 6, 8, 12, 0, tzinfo=UTC)
 
     async with session_factory() as session:
+        session.add(_document(document_id, title="Doc"))
         repository = ExtractionPipelineConfigRepository(session)
         record = await repository.create(
             document_id=document_id,
@@ -53,6 +62,7 @@ async def test_extraction_config_repository_scopes_valid_lookup_to_document(
     now = datetime(2026, 6, 8, 12, 0, tzinfo=UTC)
 
     async with session_factory() as session:
+        session.add(_document(document_id, title="Doc"))
         repository = ExtractionPipelineConfigRepository(session)
         record = await repository.create(
             document_id=document_id,
@@ -90,13 +100,31 @@ async def test_extraction_config_cleanup_deletes_only_expired_rows(
     session_factory,
 ) -> None:
     now = datetime(2026, 6, 8, 12, 0, tzinfo=UTC)
+    old_document_id = uuid4()
+    current_document_id = uuid4()
+    new_document_id = uuid4()
 
     async with session_factory() as session:
         session.add_all(
             [
-                _record(expires_at=now - timedelta(seconds=1), model="old-model"),
-                _record(expires_at=now, model="current-model"),
-                _record(expires_at=now + timedelta(hours=1), model="new-model"),
+                _document(old_document_id, title="Old"),
+                _document(current_document_id, title="Current"),
+                _document(new_document_id, title="New"),
+                _record(
+                    document_id=old_document_id,
+                    expires_at=now - timedelta(seconds=1),
+                    model="old-model",
+                ),
+                _record(
+                    document_id=current_document_id,
+                    expires_at=now,
+                    model="current-model",
+                ),
+                _record(
+                    document_id=new_document_id,
+                    expires_at=now + timedelta(hours=1),
+                    model="new-model",
+                ),
             ]
         )
         await session.commit()
@@ -118,9 +146,188 @@ async def test_extraction_config_cleanup_deletes_only_expired_rows(
     assert sorted(remaining) == ["current-model", "new-model"]
 
 
-def _record(*, expires_at: datetime, model: str) -> ExtractionPipelineConfigRecord:
+async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=15,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.ocr_pending,
+            )
+        )
+        await session.commit()
+
+    def fail_enqueue(document_id, extraction_config_id=None) -> None:
+        raise ConnectionError("Redis is unavailable.")
+
+    async def fail_delete(self, *, config_id) -> int:
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr("app.ingestion.ingest.enqueue_document_ocr", fail_enqueue)
+    monkeypatch.setattr(
+        ExtractionPipelineConfigRepository,
+        "delete_config",
+        fail_delete,
+    )
+
+    async with session_factory() as session:
+        service = DocumentIngestService(session)
+        with pytest.raises(ConnectionError, match="Redis is unavailable"):
+            await service.enqueue_ocr_task(
+                document_id,
+                extraction_config=ResolvedExtractionPipelineConfig(
+                    api_key="request-key",
+                    model="request-model",
+                    provider="openrouter",
+                    base_url="https://request.test/v1",
+                    chunk_limit=10000,
+                    source="request",
+                ),
+            )
+
+
+async def test_enqueue_config_handoff_does_not_commit_caller_session(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    pending_document_id = uuid4()
+    queued_config_ids: list[str | None] = []
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=15,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.ocr_pending,
+            )
+        )
+        await session.commit()
+
+    def enqueue_ocr(document_id, extraction_config_id=None) -> None:
+        queued_config_ids.append(extraction_config_id)
+
+    monkeypatch.setattr("app.ingestion.ingest.enqueue_document_ocr", enqueue_ocr)
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=pending_document_id,
+                title="Unrelated pending doc",
+                original_filename="pending.pdf",
+                content_type="application/pdf",
+                file_size=15,
+                checksum_sha256="b" * 64,
+                status=DocumentStatus.uploaded,
+            )
+        )
+        service = DocumentIngestService(session, session_factory=session_factory)
+
+        await service.enqueue_ocr_task(
+            document_id,
+            extraction_config=ResolvedExtractionPipelineConfig(
+                api_key="request-key",
+                model="request-model",
+                provider="openrouter",
+                base_url="https://request.test/v1",
+                chunk_limit=10000,
+                source="request",
+            ),
+        )
+        await session.rollback()
+
+    async with session_factory() as session:
+        pending_document = await session.get(Document, pending_document_id)
+        handoff_record = await session.get(
+            ExtractionPipelineConfigRecord,
+            UUID(queued_config_ids[0] or ""),
+        )
+
+    assert pending_document is None
+    assert handoff_record is not None
+    assert handoff_record.document_id == document_id
+
+
+async def test_failed_startup_prune_does_not_advance_daily_guard(
+    session_factory,
+    monkeypatch,
+) -> None:
+    now = datetime(2026, 6, 8, 12, 0, tzinfo=UTC)
+    calls = 0
+    extraction_config_maintenance.reset_startup_prune_guard_for_tests()
+
+    async def fail_once(session_factory, *, now=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("database unavailable")
+        return ExtractionConfigPruneResult(
+            cutoff=now,
+            extraction_pipeline_configs_deleted=0,
+        )
+
+    monkeypatch.setattr(
+        extraction_config_maintenance,
+        "prune_expired_extraction_pipeline_configs",
+        fail_once,
+    )
+
+    first = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
+        session_factory,
+        now=now,
+    )
+    second = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
+        session_factory,
+        now=now,
+    )
+    third = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
+        session_factory,
+        now=now,
+    )
+
+    assert first is None
+    assert second == ExtractionConfigPruneResult(
+        cutoff=now,
+        extraction_pipeline_configs_deleted=0,
+    )
+    assert third is None
+    assert calls == 2
+    extraction_config_maintenance.reset_startup_prune_guard_for_tests()
+
+
+def _document(document_id: UUID, *, title: str) -> Document:
+    return Document(
+        id=document_id,
+        title=title,
+        original_filename=f"{title.lower()}.pdf",
+        content_type="application/pdf",
+        file_size=15,
+        checksum_sha256="a" * 64,
+        status=DocumentStatus.uploaded,
+    )
+
+
+def _record(
+    *,
+    document_id: UUID,
+    expires_at: datetime,
+    model: str,
+) -> ExtractionPipelineConfigRecord:
     return ExtractionPipelineConfigRecord(
-        document_id=uuid4(),
+        document_id=document_id,
         source="request",
         api_key="request-key",
         model=model,

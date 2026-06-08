@@ -149,6 +149,7 @@ def test_resolve_extraction_config_uses_env_only() -> None:
 
     assert resolved is not None
     assert resolved.source == "environment"
+    assert resolved.handoff == "environment_sentinel"
     assert resolved.model_dump() == {
         "api_key": "env-key",
         "model": "env-model",
@@ -211,6 +212,7 @@ def test_resolve_extraction_config_uses_env_with_request_chunk_limit() -> None:
 
     assert resolved is not None
     assert resolved.source == "environment"
+    assert resolved.handoff == "database"
     assert resolved.model_dump() == {
         "api_key": "env-key",
         "model": "env-model",
@@ -246,6 +248,7 @@ def test_resolve_extraction_config_uses_frontend_only() -> None:
 
     assert resolved is not None
     assert resolved.source == "request"
+    assert resolved.handoff == "database"
     assert resolved.model_dump() == {
         "api_key": "user-key",
         "model": "user-model",
@@ -269,6 +272,7 @@ def test_resolve_extraction_config_defaults_omitted_frontend_provider_to_openai(
     )
 
     assert resolved is not None
+    assert resolved.handoff == "database"
     assert resolved.model_dump() == {
         "api_key": "user-key",
         "model": "user-model",
@@ -314,6 +318,7 @@ def test_resolve_extraction_config_uses_request_reasoning_over_env() -> None:
     )
 
     assert resolved is not None
+    assert resolved.handoff == "database"
     assert resolved.model_dump() == {
         "api_key": "env-key",
         "model": "env-model",
@@ -337,6 +342,7 @@ def test_resolve_extraction_config_uses_env_reasoning_default() -> None:
     resolved = resolve_extraction_pipeline_config(None, settings=settings)
 
     assert resolved is not None
+    assert resolved.handoff == "environment_sentinel"
     assert resolved.reasoning_effort == "medium"
 
 

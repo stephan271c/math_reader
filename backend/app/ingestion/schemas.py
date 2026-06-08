@@ -13,6 +13,8 @@ _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 ExtractionConfigSource = Literal["request", "environment"]
+ExtractionConfigHandoff = Literal["none", "environment_sentinel", "database"]
+EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL = "environment"
 
 
 class ExtractionPipelineConfig(BaseModel):
@@ -53,6 +55,7 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
     source: ExtractionConfigSource = Field(default="request", exclude=True)
+    handoff: ExtractionConfigHandoff = Field(default="database", exclude=True)
 
     @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")
     @classmethod
@@ -80,15 +83,7 @@ def resolve_extraction_pipeline_config(
     *,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
-    has_request_llm_config = config is not None and any(
-        value is not None
-        for value in (
-            config.api_key,
-            config.model,
-            config.provider,
-            config.base_url,
-        )
-    )
+    has_request_api_key = config is not None and config.api_key is not None
     request_chunk_limit = (
         config.chunk_limit
         if config is not None and config.chunk_limit is not None
@@ -99,8 +94,18 @@ def resolve_extraction_pipeline_config(
         if config is not None and config.reasoning_effort is not None
         else None
     )
+    has_request_overrides = config is not None and any(
+        value is not None
+        for value in (
+            config.model,
+            config.provider,
+            config.base_url,
+            request_chunk_limit,
+            request_reasoning_effort,
+        )
+    )
 
-    if config is not None and has_request_llm_config:
+    if has_request_api_key:
         return ResolvedExtractionPipelineConfig(
             api_key=config.api_key,
             model=config.model,
@@ -117,6 +122,7 @@ def resolve_extraction_pipeline_config(
                 else settings.app_extraction_llm_reasoning_effort
             ),
             source="request",
+            handoff="database",
         )
 
     has_env_config = any(
@@ -132,9 +138,21 @@ def resolve_extraction_pipeline_config(
 
     return ResolvedExtractionPipelineConfig(
         api_key=settings.app_extraction_llm_api_key,
-        model=settings.app_extraction_llm_model,
-        provider=settings.app_extraction_llm_provider or "openai",
-        base_url=settings.app_extraction_llm_base_url,
+        model=(
+            config.model
+            if config is not None and config.model is not None
+            else settings.app_extraction_llm_model
+        ),
+        provider=(
+            config.provider
+            if config is not None and config.provider is not None
+            else settings.app_extraction_llm_provider or "openai"
+        ),
+        base_url=(
+            config.base_url
+            if config is not None and config.base_url is not None
+            else settings.app_extraction_llm_base_url
+        ),
         chunk_limit=(
             request_chunk_limit
             if request_chunk_limit is not None
@@ -146,6 +164,7 @@ def resolve_extraction_pipeline_config(
             else settings.app_extraction_llm_reasoning_effort
         ),
         source="environment",
+        handoff="database" if has_request_overrides else "environment_sentinel",
     )
 
 

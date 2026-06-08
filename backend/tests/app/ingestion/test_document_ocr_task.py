@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
+from app.ingestion.models import ExtractionPipelineConfigRecord
+from app.ingestion.schemas import EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
 from app.ingestion.tasks import enqueue_document_ocr, process_document_ocr_task
 import app.observability.pipeline as pipeline
 
@@ -81,7 +84,7 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
     )
 
     document_id = uuid4()
-    extraction_config_id = str(uuid4())
+    extraction_config_id = EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
     process_document_ocr_task.run(str(document_id), extraction_config_id)
 
     assert captured["document_id"] == document_id
@@ -173,8 +176,22 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
                     status=DocumentStatus.ocr_pending,
                 )
             )
+            session.add(
+                ExtractionPipelineConfigRecord(
+                    id=extraction_config_id,
+                    document_id=document_id,
+                    source="request",
+                    api_key="request-key",
+                    model="request-model",
+                    provider="openrouter",
+                    base_url="https://request.test/v1",
+                    chunk_limit=10000,
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
+                )
+            )
             await session.commit()
 
+    extraction_config_id = uuid4()
     asyncio.run(seed_document())
 
     class _FakeService:
@@ -197,9 +214,8 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
         "app.ingestion.tasks.async_enqueue_document_statements", fail_enqueue
     )
 
-    extraction_config_id = str(uuid4())
     try:
-        process_document_ocr_task.run(str(document_id), extraction_config_id)
+        process_document_ocr_task.run(str(document_id), str(extraction_config_id))
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."
     else:
@@ -210,5 +226,10 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
             document = await session.get(Document, document_id)
             assert document is not None
             assert document.status == DocumentStatus.statement_failed
+            record = await session.get(
+                ExtractionPipelineConfigRecord,
+                extraction_config_id,
+            )
+            assert record is not None
 
     asyncio.run(assert_status())

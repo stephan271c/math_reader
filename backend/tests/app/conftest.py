@@ -7,6 +7,7 @@ import threading
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import app.db.models  # noqa: F401
@@ -33,6 +34,8 @@ async def session_factory(
     get_session_factory.cache_clear()
 
     engine = create_async_engine(database_url)
+    if database_url.startswith("sqlite"):
+        event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
@@ -126,3 +129,12 @@ def app_factory(
 @pytest.fixture
 def pdf_bytes() -> bytes:
     return b"%PDF-1.4 scaffold test file"
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
+    del connection_record
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()

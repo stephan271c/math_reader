@@ -9,7 +9,7 @@ from uuid import uuid4
 from alembic import command
 from alembic.config import Config
 import sqlalchemy as sa
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect, select, text
 
 from app.chat.context.generated_metadata import (
     generated_context_metadata_from_persisted,
@@ -152,6 +152,16 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         "ix_extraction_pipeline_configs_document_id",
         "ix_extraction_pipeline_configs_expires_at",
     }.issubset(extraction_config_indexes)
+    extraction_config_foreign_keys = inspector.get_foreign_keys(
+        "extraction_pipeline_configs"
+    )
+    assert any(
+        foreign_key["referred_table"] == "documents"
+        and foreign_key["constrained_columns"] == ["document_id"]
+        and foreign_key["referred_columns"] == ["id"]
+        and foreign_key["options"].get("ondelete") == "CASCADE"
+        for foreign_key in extraction_config_foreign_keys
+    )
     observability_columns = {
         column["name"] for column in inspector.get_columns("observability_events")
     }
@@ -1737,3 +1747,112 @@ def test_document_chunks_search_text_migration_backfills_existing_chunks(
         ("chunk_001", "the rendered inequality alpha le beta appears here"),
         ("chunk_002", "the integer form a ring"),
     ]
+
+
+def test_extraction_pipeline_config_fk_cascades_on_document_delete(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    database_path = tmp_path / "migration-cascade.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "head")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4().hex
+    config_id = uuid4().hex
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+            connection.commit()
+
+            with connection.begin():
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO documents (
+                            id,
+                            title,
+                            original_filename,
+                            content_type,
+                            file_size,
+                            checksum_sha256,
+                            status,
+                            created_at,
+                            updated_at
+                        )
+                        VALUES (
+                            :document_id,
+                            'Cascade Doc',
+                            'cascade.pdf',
+                            'application/pdf',
+                            10,
+                            :checksum,
+                            'uploaded',
+                            :now,
+                            :now
+                        )
+                        """
+                    ),
+                    {
+                        "document_id": document_id,
+                        "checksum": "a" * 64,
+                        "now": "2026-06-08 12:00:00",
+                    },
+                )
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO extraction_pipeline_configs (
+                            id,
+                            document_id,
+                            source,
+                            api_key,
+                            model,
+                            provider,
+                            base_url,
+                            chunk_limit,
+                            expires_at
+                        )
+                        VALUES (
+                            :config_id,
+                            :document_id,
+                            'request',
+                            'request-key',
+                            'request-model',
+                            'openrouter',
+                            'https://request.test/v1',
+                            10000,
+                            :expires_at
+                        )
+                        """
+                    ),
+                    {
+                        "config_id": config_id,
+                        "document_id": document_id,
+                        "expires_at": "2026-06-08 13:00:00",
+                    },
+                )
+
+                connection.execute(
+                    text("DELETE FROM documents WHERE id = :document_id"),
+                    {"document_id": document_id},
+                )
+                remaining = connection.scalar(
+                    text(
+                        """
+                        SELECT COUNT(*)
+                        FROM extraction_pipeline_configs
+                        WHERE id = :config_id
+                        """
+                    ),
+                    {"config_id": config_id},
+                )
+
+        assert remaining == 0
+    finally:
+        engine.dispose()

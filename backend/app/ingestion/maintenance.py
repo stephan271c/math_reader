@@ -30,7 +30,7 @@ async def prune_expired_extraction_pipeline_configs(
     cutoff = _as_utc(now or datetime.now(UTC))
     async with session_factory() as session:
         async with session.begin():
-            deleted = await ExtractionPipelineConfigRepository(session).delete_expired(
+            deleted = await ExtractionPipelineConfigRepository(session).prune_expired(
                 now=cutoff
             )
     return ExtractionConfigPruneResult(
@@ -39,18 +39,11 @@ async def prune_expired_extraction_pipeline_configs(
     )
 
 
-async def best_effort_prune_extraction_pipeline_configs_once_per_day(
+async def best_effort_prune_expired_extraction_configs(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     now: datetime | None = None,
 ) -> ExtractionConfigPruneResult | None:
-    global _last_startup_prune_date
-
-    run_date = _as_utc(now or datetime.now(UTC)).date()
-    if _last_startup_prune_date == run_date:
-        return None
-
-    _last_startup_prune_date = run_date
     try:
         result = await prune_expired_extraction_pipeline_configs(
             session_factory,
@@ -65,6 +58,28 @@ async def best_effort_prune_extraction_pipeline_configs_once_per_day(
         result.cutoff.isoformat(),
         result.extraction_pipeline_configs_deleted,
     )
+    return result
+
+
+async def best_effort_prune_extraction_pipeline_configs_once_per_day(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime | None = None,
+) -> ExtractionConfigPruneResult | None:
+    global _last_startup_prune_date
+
+    run_date = _as_utc(now or datetime.now(UTC)).date()
+    if _last_startup_prune_date == run_date:
+        return None
+
+    result = await best_effort_prune_expired_extraction_configs(
+        session_factory,
+        now=now,
+    )
+    if result is None:
+        return None
+
+    _last_startup_prune_date = run_date
     return result
 
 

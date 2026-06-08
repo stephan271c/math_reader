@@ -13,6 +13,7 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.ingestion.schemas import EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
@@ -101,6 +102,45 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
         document = response.json()
         assert len(captured_document_tasks.ocr_calls) == 1
         config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+        assert config_id == EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
+        assert captured_document_tasks.ocr_payloads() == [
+            (document["id"], EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL)
+        ]
+        async with session_factory() as session:
+            record = await session.scalar(
+                select(ExtractionPipelineConfigRecord).where(
+                    ExtractionPipelineConfigRecord.document_id == UUID(document["id"])
+                )
+            )
+        assert record is None
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_upload_with_env_backed_override_stores_no_api_key(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+    captured_document_tasks,
+) -> None:
+    monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("APP_EXTRACTION_LLM_BASE_URL", "https://env.test/v1")
+    get_settings.cache_clear()
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    try:
+        response = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"extraction_chunk_limit": "12000"},
+        )
+        assert response.status_code == 201
+        document = response.json()
+        assert len(captured_document_tasks.ocr_calls) == 1
+        config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
         assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
         await _assert_extraction_config_record(
             session_factory,
@@ -111,7 +151,7 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
             model="env-model",
             provider="openrouter",
             base_url="https://env.test/v1",
-            chunk_limit=30000,
+            chunk_limit=12000,
         )
     finally:
         get_settings.cache_clear()
@@ -309,6 +349,38 @@ async def test_upload_reports_enqueue_failure_after_saving_document(
         assert artifact.source_pdf == pdf_bytes
 
 
+async def test_upload_ocr_enqueue_failure_deletes_new_extraction_config(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    captured_document_tasks.fail_ocr_with(ConnectionError("Redis is unavailable."))
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "extraction_api_key": "test-key",
+            "extraction_model": "openrouter/owl-alpha",
+            "extraction_provider": "openrouter",
+            "extraction_base_url": "https://openrouter.ai/api/v1",
+        },
+    )
+
+    assert response.status_code == 201
+    document = response.json()
+    assert document["status"] == "failed"
+    async with session_factory() as session:
+        record = await session.scalar(
+            select(ExtractionPipelineConfigRecord).where(
+                ExtractionPipelineConfigRecord.document_id == UUID(document["id"])
+            )
+        )
+    assert record is None
+
+
 async def test_retry_document_ocr_reports_enqueue_failure(
     client,
     session_factory,
@@ -499,6 +571,12 @@ async def test_resume_document_statements_reports_enqueue_failure(
         stored = await session.get(Document, UUID(document["id"]))
         assert stored is not None
         assert stored.status == DocumentStatus.statement_failed
+        record = await session.scalar(
+            select(ExtractionPipelineConfigRecord).where(
+                ExtractionPipelineConfigRecord.document_id == UUID(document["id"])
+            )
+        )
+        assert record is None
 
 
 async def test_resume_document_statements_is_idempotent_when_already_pending(
@@ -679,18 +757,17 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
         assert response.status_code == 200
         assert len(captured_document_tasks.ocr_calls) == 1
         config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-        assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
-        await _assert_extraction_config_record(
-            session_factory,
-            config_id,
-            document_id=document["id"],
-            source="environment",
-            api_key=None,
-            model="env-model",
-            provider="openrouter",
-            base_url="https://env.test/v1",
-            chunk_limit=30000,
-        )
+        assert config_id == EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
+        assert captured_document_tasks.ocr_payloads() == [
+            (document["id"], EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL)
+        ]
+        async with session_factory() as session:
+            record = await session.scalar(
+                select(ExtractionPipelineConfigRecord).where(
+                    ExtractionPipelineConfigRecord.document_id == UUID(document["id"])
+                )
+            )
+        assert record is None
     finally:
         get_settings.cache_clear()
 

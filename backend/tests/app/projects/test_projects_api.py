@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -15,6 +16,7 @@ from app.documents.models import (
     DocumentChatAnchor,
     DocumentStatementExtractionPart,
 )
+from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
@@ -119,6 +121,18 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         session.add(Project(id=other_project_id, name="Keep Me"))
         await _add_document_with_metadata(session, orphan_document_id, "Orphan")
         await _add_document_with_metadata(session, shared_document_id, "Shared")
+        session.add(
+            ExtractionPipelineConfigRecord(
+                document_id=orphan_document_id,
+                source="request",
+                api_key="request-key",
+                model="request-model",
+                provider="openrouter",
+                base_url="https://request.test/v1",
+                chunk_limit=10000,
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )
         session.add_all(
             [
                 ProjectDocument(
@@ -234,6 +248,14 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
         await _assert_document_metadata_count(session, orphan_document_id, 0)
+        assert (
+            await _count(
+                session,
+                ExtractionPipelineConfigRecord,
+                ExtractionPipelineConfigRecord.document_id == orphan_document_id,
+            )
+            == 0
+        )
         await _assert_document_metadata_count(session, shared_document_id, 1)
         assert (
             await _count(

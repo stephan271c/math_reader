@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.models import ExtractionPipelineConfigRecord
@@ -21,6 +21,7 @@ class ExtractionPipelineConfigRepository:
         config: ResolvedExtractionPipelineConfig,
         expires_at: datetime,
     ) -> ExtractionPipelineConfigRecord:
+        expires_at = _require_aware_utc(expires_at)
         record = ExtractionPipelineConfigRecord(
             document_id=document_id,
             source=config.source,
@@ -46,6 +47,7 @@ class ExtractionPipelineConfigRepository:
         document_id: UUID,
         now: datetime,
     ) -> ExtractionPipelineConfigRecord | None:
+        now = _require_aware_utc(now)
         return await self.session.scalar(
             select(ExtractionPipelineConfigRecord).where(
                 ExtractionPipelineConfigRecord.id == config_id,
@@ -54,10 +56,49 @@ class ExtractionPipelineConfigRepository:
             )
         )
 
-    async def delete_expired(self, *, now: datetime) -> int:
+    async def mark_consumed(
+        self,
+        *,
+        config_id: UUID,
+        consumed_at: datetime,
+    ) -> None:
+        consumed_at = _require_aware_utc(consumed_at)
+        await self.session.execute(
+            update(ExtractionPipelineConfigRecord)
+            .where(ExtractionPipelineConfigRecord.id == config_id)
+            .values(consumed_at=consumed_at)
+        )
+
+    async def delete_config(self, *, config_id: UUID) -> int:
+        result = await self.session.execute(
+            delete(ExtractionPipelineConfigRecord).where(
+                ExtractionPipelineConfigRecord.id == config_id
+            )
+        )
+        return result.rowcount or 0
+
+    async def delete_configs_for_document(self, *, document_id: UUID) -> int:
+        result = await self.session.execute(
+            delete(ExtractionPipelineConfigRecord).where(
+                ExtractionPipelineConfigRecord.document_id == document_id
+            )
+        )
+        return result.rowcount or 0
+
+    async def prune_expired(self, *, now: datetime) -> int:
+        now = _require_aware_utc(now)
         result = await self.session.execute(
             delete(ExtractionPipelineConfigRecord).where(
                 ExtractionPipelineConfigRecord.expires_at < now
             )
         )
         return result.rowcount or 0
+
+    async def delete_expired(self, *, now: datetime) -> int:
+        return await self.prune_expired(now=now)
+
+
+def _require_aware_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        raise ValueError("Extraction config timestamps must be timezone-aware.")
+    return value.astimezone(UTC)
