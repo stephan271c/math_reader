@@ -382,8 +382,13 @@ async def test_run_observed_stage_policy_message_callback_failure_preserves_orig
                 ),
             )
 
-    assert [call["status"] for call in recorder.calls] == ["started"]
-    assert "Failed to record observed stage exception policy event." in caplog.text
+    assert [call["status"] for call in recorder.calls] == ["started", "skipped"]
+    terminal = recorder.calls[1]
+    assert terminal["error_type"] == "_OriginalError"
+    assert terminal["error_message"] == "original"
+    assert terminal["payload_json"]["observability_policy_failed"] is True
+    assert terminal["payload_json"]["policy_error_type"] == "RuntimeError"
+    assert terminal["payload_json"]["policy_error_message"] == "message failed"
 
 
 async def test_run_observed_stage_policy_payload_callback_failure_preserves_original_exception(
@@ -416,8 +421,13 @@ async def test_run_observed_stage_policy_payload_callback_failure_preserves_orig
                 ),
             )
 
-    assert [call["status"] for call in recorder.calls] == ["started"]
-    assert "Failed to record observed stage exception policy event." in caplog.text
+    assert [call["status"] for call in recorder.calls] == ["started", "skipped"]
+    terminal = recorder.calls[1]
+    assert terminal["error_type"] == "_OriginalError"
+    assert terminal["error_message"] == "original"
+    assert terminal["payload_json"]["observability_policy_failed"] is True
+    assert terminal["payload_json"]["policy_error_type"] == "RuntimeError"
+    assert terminal["payload_json"]["policy_error_message"] == "payload failed"
 
 
 async def test_run_observed_stage_policy_record_failure_preserves_original_exception(

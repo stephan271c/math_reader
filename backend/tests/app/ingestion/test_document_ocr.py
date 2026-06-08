@@ -11,6 +11,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
 from app.observability.context import bind_correlation_context
 from app.observability.models import ObservabilityEvent
+from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
@@ -24,6 +25,11 @@ class _FakeRuntimeManager:
 
     async def ensure_runtime_async(self) -> None:
         self.calls += 1
+
+
+class _FailingRuntimeManager:
+    async def ensure_runtime_async(self) -> None:
+        raise RuntimeError("runtime failed")
 
 
 class _FakeParseResult:
@@ -345,6 +351,84 @@ async def test_document_ocr_service_records_load_failure_for_missing_source_pdf(
     failure = by_type["document_pipeline.ocr.load_source_pdf.failed"]
     assert failure.error_type == "ValueError"
     assert failure.payload_json["stage"] == "load_source_pdf"
+
+
+async def test_document_ocr_service_skips_missing_document_without_events(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+
+    outcome = await DocumentOcrService(session_factory).process_document(document_id)
+
+    assert outcome == PipelineTaskOutcome.SKIPPED
+    assert await _events_for_document(session_factory, document_id) == []
+
+
+async def test_document_ocr_service_records_runtime_ensure_failure(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FailingRuntimeManager(),
+    )
+
+    with pytest.raises(RuntimeError, match="runtime failed"):
+        await service.process_document(document_id)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.failed
+
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.runtime_ensure.started" in by_type
+    assert "document_pipeline.ocr.runtime_ensure.failed" in by_type
+    assert "document_pipeline.ocr.parse.started" not in by_type
+    failure = by_type["document_pipeline.ocr.runtime_ensure.failed"]
+    assert failure.error_type == "RuntimeError"
+    assert failure.error_message == "runtime failed"
+    assert failure.payload_json["stage"] == "runtime_ensure"
+
+
+async def test_document_ocr_service_records_storage_failure(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    async def fail_store_success(self, *args, **kwargs):
+        raise RuntimeError("storage failed")
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(DocumentOcrService, "_store_success", fail_store_success)
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    with pytest.raises(RuntimeError, match="storage failed"):
+        await service.process_document(document_id)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.failed
+
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.storage.started" in by_type
+    assert "document_pipeline.ocr.storage.failed" in by_type
+    failure = by_type["document_pipeline.ocr.storage.failed"]
+    assert failure.error_type == "RuntimeError"
+    assert failure.error_message == "storage failed"
+    assert failure.payload_json["stage"] == "storage"
 
 
 async def test_document_ocr_service_records_alignment_warning_without_failing_ocr(

@@ -171,6 +171,31 @@ async def test_llm_extraction_observer_records_cache_and_chunk_events(
     assert request_events[0]["payload_json"]["chunk_total"] == 2
     assert request_events[0]["payload_json"]["provider"] == "openrouter"
     assert "statement_count" not in request_events[1]["payload_json"]
+    normalization_events = [
+        event for event in events if event["stage"] == "llm_chunk_normalization"
+    ]
+    assert [event["status"] for event in normalization_events] == [
+        "started",
+        "completed",
+    ]
+    assert normalization_events[0]["payload_json"]["chunk_id"] == "chunk_002"
+    assert (
+        normalization_events[0]["payload_json"]["llm_call_id"]
+        == (request_events[0]["payload_json"]["llm_call_id"])
+    )
+    cache_write_events = [
+        event for event in events if event["stage"] == "extraction_cache_write"
+    ]
+    assert [event["status"] for event in cache_write_events] == [
+        "started",
+        "completed",
+    ]
+    assert cache_write_events[0]["payload_json"]["chunk_id"] == "chunk_002"
+    assert (
+        cache_write_events[0]["payload_json"]["llm_call_id"]
+        == (request_events[0]["payload_json"]["llm_call_id"])
+    )
+    assert "run_key_sha256" in cache_write_events[0]["payload_json"]
     assert request_kwargs[0]["observability_metadata"]["chunk"]["chunk_id"] == (
         "chunk_002"
     )
@@ -550,7 +575,21 @@ async def test_provider_success_then_normalization_failure_records_completed_ter
     assert "statement_count" not in terminal_event["payload_json"]
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert "llm_chunk_request.failed" not in event_types
+    assert "llm_chunk_normalization.started" in event_types
+    assert "llm_chunk_normalization.failed" in event_types
     assert "extraction_pipeline.failed" in event_types
+    normalization_failure = next(
+        event
+        for event in observer.events
+        if event["stage"] == "llm_chunk_normalization" and event["status"] == "failed"
+    )
+    assert normalization_failure["payload_json"]["chunk_id"] == "chunk_001"
+    assert (
+        normalization_failure["payload_json"]["llm_call_id"]
+        == (terminal_event["payload_json"]["llm_call_id"])
+    )
+    assert normalization_failure["error_type"] == "ValueError"
+    assert "not valid" not in str(normalization_failure["payload_json"])
 
 
 async def test_provider_success_then_cache_failure_records_completed_terminal(
@@ -613,7 +652,22 @@ async def test_provider_success_then_cache_failure_records_completed_terminal(
     assert terminal_event["status"] == "completed"
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert "llm_chunk_request.failed" not in event_types
+    assert "llm_chunk_normalization.completed" in event_types
+    assert "extraction_cache_write.started" in event_types
+    assert "extraction_cache_write.failed" in event_types
     assert "extraction_pipeline.failed" in event_types
+    cache_failure = next(
+        event
+        for event in observer.events
+        if event["stage"] == "extraction_cache_write" and event["status"] == "failed"
+    )
+    assert cache_failure["payload_json"]["chunk_id"] == "chunk_001"
+    assert (
+        cache_failure["payload_json"]["llm_call_id"]
+        == (terminal_event["payload_json"]["llm_call_id"])
+    )
+    assert cache_failure["error_type"] == "RuntimeError"
+    assert "run_key_sha256" in cache_failure["payload_json"]
 
 
 async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(

@@ -181,6 +181,44 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     assert "document_pipeline.rag.chunking.started" not in event_by_type
 
 
+async def test_rag_input_load_rejects_malformed_ocr_blocks_before_chunking(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown="Theorem 1. A compact statement.",
+        blocks={"not": "pages"},
+        index_statements=True,
+    )
+
+    service = RAGIndexingService(
+        session_factory,
+        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+    )
+
+    with pytest.raises(ValueError, match="OCR payload must be a list of pages"):
+        await service.run_rag_chunking(
+            document_id=document_id,
+            config=RAGChunkingConfig(max_chars=120),
+        )
+
+    events = await _events_for_document(session_factory, document_id)
+    event_by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.rag.input_load.started" in event_by_type
+    failed = event_by_type["document_pipeline.rag.input_load.failed"]
+    assert failed.error_type == "ValueError"
+    assert failed.payload_json["error_type"] == "ValueError"
+    assert "document_pipeline.rag.chunking.started" not in event_by_type
+
+    async with session_factory() as session:
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+    assert chunk is None
+
+
 async def test_rag_input_load_missing_document_records_skipped_not_failed(
     session_factory,
 ) -> None:

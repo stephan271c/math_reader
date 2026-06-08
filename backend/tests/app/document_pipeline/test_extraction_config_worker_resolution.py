@@ -17,8 +17,10 @@ from app.documents.models import Document, DocumentArtifact
 from app.ingestion.models import ExtractionPipelineConfigRecord
 import app.ingestion.tasks as ingestion_tasks
 from app.ingestion.tasks import process_document_statements
+from app.observability.pipeline import EnqueuedPipelineTask
 from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
+from app.statement_index.sanitization import AppResolvedStatements
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -44,6 +46,15 @@ async def _seed_document(
         session.add(document)
         session.add(artifact)
         await session.commit()
+
+
+def _rag_dispatch(document_id: UUID | str) -> EnqueuedPipelineTask:
+    return EnqueuedPipelineTask(
+        pipeline_phase="rag",
+        document_id=document_id,
+        celery_task_id="rag-task-id",
+        parent_request_id="req_parent",
+    )
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(
@@ -89,8 +100,9 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
 
-    async def fake_enqueue_document_rag(queued_document_id) -> None:
+    async def fake_enqueue_document_rag(queued_document_id) -> EnqueuedPipelineTask:
         captured.update({"queued_document_id": queued_document_id})
+        return _rag_dispatch(queued_document_id)
 
     monkeypatch.setattr(
         "app.ingestion.tasks.async_enqueue_document_rag",
@@ -166,8 +178,9 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     )
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
 
-    async def fake_enqueue_document_rag(queued_document_id) -> None:
+    async def fake_enqueue_document_rag(queued_document_id) -> EnqueuedPipelineTask:
         captured.update({"queued_document_id": queued_document_id})
+        return _rag_dispatch(queued_document_id)
 
     monkeypatch.setattr(
         "app.ingestion.tasks.async_enqueue_document_rag",
@@ -221,6 +234,15 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         ].duration_ms
         is not None
     )
+    assert by_type[
+        "document_pipeline.statement_extraction.rag_enqueue.succeeded"
+    ].payload_json == {
+        "stage": "rag_enqueue",
+        "status": "succeeded",
+        "child_celery_task_id": "rag-task-id",
+        "child_pipeline_phase": "rag",
+        "parent_request_id": "req_parent",
+    }
 
 
 async def test_process_document_statements_resolves_env_secret_in_worker(
@@ -249,7 +271,7 @@ async def test_process_document_statements_resolves_env_secret_in_worker(
     monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
     monkeypatch.setattr(
         "app.ingestion.tasks.async_enqueue_document_rag",
-        lambda document_id: None,
+        lambda document_id: _rag_dispatch(document_id),
     )
     monkeypatch.setattr(
         ingestion_tasks,
@@ -506,12 +528,16 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         async def run_statement_extraction(
             self, *, document_id: UUID, config, extraction_payloads=None
         ):
+            payload = {"statements": [], "summary": {}}
             async with self.session_factory() as session:
-                await DocumentPipelineStateService(session).update_status(
-                    document_id, DocumentStatus.chunks_pending
+                await DocumentPipelineStateService(session).store_statement_success(
+                    document_id=document_id,
+                    app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                        payload
+                    ),
                 )
                 await session.commit()
-            return {"resolved_statements": {"statements": [], "summary": {}}}
+            return {"resolved_statements": payload}
 
     async def fail_enqueue(document_id) -> None:
         raise ConnectionError("Redis is unavailable.")
@@ -555,9 +581,8 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.indexing_failed
-        assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
-        assert chunk is not None
-        assert chunk.text == "Old chunk text."
+        assert artifact.rag_manifest_json is None
+        assert chunk is None
         by_type = {event.event_type: event for event in events}
         failure = by_type["document_pipeline.statement_extraction.rag_enqueue.failed"]
         assert failure.level == "error"

@@ -30,7 +30,10 @@ from app.observability.stage_recorder import (
 from app.rag.observability import rag_stage_recorder
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.bbox_index import (
+    OcrBlocksPayload,
+    parse_glm_ocr_blocks_payload,
+)
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
@@ -234,7 +237,9 @@ class RAGIndexingService:
                 document_id=document_id,
                 markdown_text=document.artifact.ocr_markdown,
                 resolved_payload=deepcopy(resolved_payload),
-                ocr_blocks=deepcopy(document.artifact.ocr_blocks_json),
+                ocr_blocks=parse_glm_ocr_blocks_payload(
+                    document.artifact.ocr_blocks_json
+                ),
                 source_pdf=document.artifact.source_pdf,
                 source_ocr_markdown_sha256=document.artifact.ocr_markdown_sha256,
                 source_ocr_blocks_sha256=document.artifact.ocr_blocks_sha256,

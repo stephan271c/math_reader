@@ -25,13 +25,9 @@ from app.ingestion.statement_observability import statement_stage_recorder
 from app.ingestion.statements import StatementExtractionService
 from app.observability.pipeline import (
     EnqueuedPipelineTask,
+    PipelineTaskDispatcher,
+    PipelineTaskDispatchSpec,
     PipelineTaskOutcome,
-    async_record_enqueued_pipeline_task,
-    celery_task_id,
-    current_parent_request_id,
-    ensure_no_running_event_loop_for_sync_enqueue,
-    pipeline_task_headers,
-    record_enqueued_pipeline_task,
     run_pipeline_task_lifecycle,
 )
 from app.observability.stage_recorder import run_observed_stage
@@ -44,6 +40,7 @@ from doc_processing.extraction.contracts import (
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+pipeline_task_dispatcher = PipelineTaskDispatcher()
 
 
 async def _mark_statement_failed(
@@ -121,36 +118,33 @@ def process_document_ocr_task(
     )
 
 
+OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
+    pipeline_phase="ocr",
+    task=process_document_ocr_task,
+    queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+)
+
+
 def enqueue_document_ocr(
     document_id: UUID | str, extraction_config_id: str | None = None
-) -> None:
-    ensure_no_running_event_loop_for_sync_enqueue("enqueue_document_ocr")
-    dispatch = _dispatch_document_ocr(document_id, extraction_config_id)
-    record_enqueued_pipeline_task(dispatch, settings=settings)
+) -> EnqueuedPipelineTask:
+    return pipeline_task_dispatcher.dispatch_and_record_sync(
+        spec=OCR_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=[str(document_id), extraction_config_id],
+        function_name="enqueue_document_ocr",
+        settings=settings,
+    )
 
 
 async def async_enqueue_document_ocr(
     document_id: UUID | str, extraction_config_id: str | None = None
-) -> None:
-    dispatch = _dispatch_document_ocr(document_id, extraction_config_id)
-    await async_record_enqueued_pipeline_task(dispatch, settings=settings)
-
-
-def _dispatch_document_ocr(
-    document_id: UUID | str,
-    extraction_config_id: str | None,
 ) -> EnqueuedPipelineTask:
-    parent_request_id = current_parent_request_id()
-    result = process_document_ocr_task.apply_async(
-        args=[str(document_id), extraction_config_id],
-        queue=DOCUMENT_PIPELINE_QUEUE_NAME,
-        headers=pipeline_task_headers(parent_request_id),
-    )
-    return EnqueuedPipelineTask(
-        pipeline_phase="ocr",
+    return await pipeline_task_dispatcher.dispatch_and_record(
+        spec=OCR_PIPELINE_DISPATCH,
         document_id=document_id,
-        celery_task_id=celery_task_id(result),
-        parent_request_id=parent_request_id,
+        args=[str(document_id), extraction_config_id],
+        settings=settings,
     )
 
 
@@ -225,6 +219,7 @@ async def process_document_statements(
             completed_status="succeeded",
             completed_message="Statement extraction RAG enqueue succeeded.",
             operation=lambda: async_enqueue_document_rag(document_uuid),
+            completed_payload=_rag_enqueue_completed_payload,
             failed_message="Statement extraction RAG enqueue failed.",
         )
     except Exception:
@@ -274,49 +269,63 @@ def process_document_statements_task(
     )
 
 
+STATEMENT_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
+    pipeline_phase="statement_extraction",
+    task=process_document_statements_task,
+    queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+)
+
+
 def enqueue_document_statements(
     document_id: UUID | str,
     extraction_config_id: str,
     force_refresh: bool = False,
-) -> None:
-    ensure_no_running_event_loop_for_sync_enqueue("enqueue_document_statements")
-    dispatch = _dispatch_document_statements(
-        document_id, extraction_config_id, force_refresh
+) -> EnqueuedPipelineTask:
+    return pipeline_task_dispatcher.dispatch_and_record_sync(
+        spec=STATEMENT_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=_document_statements_args(
+            document_id, extraction_config_id, force_refresh
+        ),
+        function_name="enqueue_document_statements",
+        settings=settings,
     )
-    record_enqueued_pipeline_task(dispatch, settings=settings)
 
 
 async def async_enqueue_document_statements(
     document_id: UUID | str,
     extraction_config_id: str,
     force_refresh: bool = False,
-) -> None:
-    dispatch = _dispatch_document_statements(
-        document_id, extraction_config_id, force_refresh
+) -> EnqueuedPipelineTask:
+    return await pipeline_task_dispatcher.dispatch_and_record(
+        spec=STATEMENT_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=_document_statements_args(
+            document_id, extraction_config_id, force_refresh
+        ),
+        settings=settings,
     )
-    await async_record_enqueued_pipeline_task(dispatch, settings=settings)
 
 
-def _dispatch_document_statements(
+def _document_statements_args(
     document_id: UUID | str,
     extraction_config_id: str,
     force_refresh: bool,
-) -> EnqueuedPipelineTask:
-    parent_request_id = current_parent_request_id()
-    args: list[object] = [str(document_id), extraction_config_id]
+) -> list[Any]:
+    args: list[Any] = [str(document_id), extraction_config_id]
     if force_refresh:
         args.append(force_refresh)
-    result = process_document_statements_task.apply_async(
-        args=args,
-        queue=DOCUMENT_PIPELINE_QUEUE_NAME,
-        headers=pipeline_task_headers(parent_request_id),
-    )
-    return EnqueuedPipelineTask(
-        pipeline_phase="statement_extraction",
-        document_id=document_id,
-        celery_task_id=celery_task_id(result),
-        parent_request_id=parent_request_id,
-    )
+    return args
+
+
+def _rag_enqueue_completed_payload(
+    dispatch: EnqueuedPipelineTask,
+) -> dict[str, str | None]:
+    return {
+        "child_celery_task_id": dispatch.celery_task_id,
+        "child_pipeline_phase": dispatch.pipeline_phase,
+        "parent_request_id": dispatch.parent_request_id,
+    }
 
 
 async def _resolve_extraction_config_reference(

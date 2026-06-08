@@ -493,7 +493,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert alignment_pages == []
 
 
-async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
+async def test_statement_rerun_clears_existing_rag_until_reindex(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -589,13 +589,11 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.chunks_pending
-        assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
+        assert artifact.rag_manifest_json is None
         assert [statement.statement_text for statement in statements] == [
             "New statement."
         ]
-        assert [(chunk.chunk_id, chunk.text) for chunk in chunks] == [
-            ("chunk_001", "Old chunk text.")
-        ]
+        assert chunks == []
 
         retrieval_results = await RetrievalService(session).retrieve(
             query="old chunk",
@@ -603,14 +601,13 @@ async def test_statement_rerun_keeps_existing_rag_available_until_reindex(
             document_id=document_id,
             limit=1,
         )
-        assert [(item.chunk_id, item.text) for item in retrieval_results] == [
-            ("chunk_001", "Old chunk text.")
-        ]
+        assert retrieval_results == []
 
 
 async def test_document_pipeline_service_stores_rag_chunks(
     session_factory, monkeypatch
 ) -> None:
+    project_id = uuid4()
     document_id = uuid4()
     statement = "Theorem 1. For every epsilon there exists delta."
     document = pymupdf.open()
@@ -675,6 +672,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
         "app.rag.indexing.embed_texts",
         lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
     )
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1] * 1024)
 
     service = RAGIndexingService(session_factory)
     result = await service.run_rag_chunking(
@@ -769,6 +767,19 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert statement_chunk.page_end_index == 0
         assert statement_chunk.pdf_regions_json == [expected_pdf_region]
         assert statement_chunk.line_regions_json == [expected_line_region]
+
+        session.add(Project(id=project_id, name="Project"))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        await session.flush()
+        retrieval_results = await RetrievalService(session).retrieve(
+            query="epsilon delta closing",
+            project_id=project_id,
+            document_id=document_id,
+            limit=1,
+        )
+        assert [(item.chunk_id, item.text) for item in retrieval_results] == [
+            ("chunk_002", statement_chunk.text)
+        ]
 
 
 async def test_rag_chunking_fails_without_statement_rows(

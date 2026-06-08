@@ -75,18 +75,15 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
         "apply_async",
         fake_apply_async,
     )
-    monkeypatch.setattr(
-        ingestion_tasks,
-        "record_enqueued_pipeline_task",
-        fake_record_enqueue,
-    )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
     with bind_correlation_context(request_id="req_current"):
-        ingestion_tasks.enqueue_document_ocr(document_id, "config-ref")
+        result = ingestion_tasks.enqueue_document_ocr(document_id, "config-ref")
 
     assert calls == ["apply_async", "record_enqueue"]
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
     dispatch = captured["dispatch"]
+    assert result is dispatch
     assert isinstance(dispatch, EnqueuedPipelineTask)
     assert dispatch.document_id == document_id
     assert dispatch.celery_task_id == "celery-result-id"
@@ -109,11 +106,7 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
         "apply_async",
         fail_apply_async,
     )
-    monkeypatch.setattr(
-        ingestion_tasks,
-        "record_enqueued_pipeline_task",
-        record_enqueue,
-    )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", record_enqueue)
 
     with pytest.raises(ConnectionError, match="redis unavailable"):
         ingestion_tasks.enqueue_document_ocr(uuid4(), None)
@@ -122,13 +115,12 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("enqueue", "task_path", "expected_args", "record_path", "phase"),
+    ("enqueue", "task_path", "expected_args", "phase"),
     [
         (
             ingestion_tasks.enqueue_document_ocr,
             ingestion_tasks.process_document_ocr_task,
             ["not-a-uuid", None],
-            ingestion_tasks,
             "ocr",
         ),
         (
@@ -138,14 +130,12 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
             ),
             ingestion_tasks.process_document_statements_task,
             ["not-a-uuid", "config-ref"],
-            ingestion_tasks,
             "statement_extraction",
         ),
         (
             rag_tasks.enqueue_document_rag,
             rag_tasks.process_document_rag_task,
             ["not-a-uuid"],
-            rag_tasks,
             "rag",
         ),
     ],
@@ -155,7 +145,6 @@ def test_malformed_document_id_does_not_block_enqueue(
     enqueue,
     task_path,
     expected_args,
-    record_path,
     phase,
 ) -> None:
     calls: list[str] = []
@@ -171,9 +160,7 @@ def test_malformed_document_id_does_not_block_enqueue(
         captured["dispatch"] = dispatch
 
     monkeypatch.setattr(task_path, "apply_async", fake_apply_async)
-    monkeypatch.setattr(
-        record_path, "record_enqueued_pipeline_task", fake_record_enqueue
-    )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
     enqueue("not-a-uuid")
 
@@ -282,12 +269,11 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
 
 
 @pytest.mark.parametrize(
-    ("enqueue", "task_path", "record_path", "helper_name"),
+    ("enqueue", "task_path", "helper_name"),
     [
         (
             lambda document_id: ingestion_tasks.enqueue_document_ocr(document_id, None),
             ingestion_tasks.process_document_ocr_task,
-            ingestion_tasks,
             "enqueue_document_ocr",
         ),
         (
@@ -296,13 +282,11 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 None,
             ),
             ingestion_tasks.process_document_statements_task,
-            ingestion_tasks,
             "enqueue_document_statements",
         ),
         (
             rag_tasks.enqueue_document_rag,
             rag_tasks.process_document_rag_task,
-            rag_tasks,
             "enqueue_document_rag",
         ),
     ],
@@ -311,7 +295,6 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
     monkeypatch,
     enqueue,
     task_path,
-    record_path,
     helper_name,
 ) -> None:
     calls: list[str] = []
@@ -323,9 +306,7 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
         calls.append("record_enqueue")
 
     monkeypatch.setattr(task_path, "apply_async", fake_apply_async)
-    monkeypatch.setattr(
-        record_path, "record_enqueued_pipeline_task", fake_record_enqueue
-    )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
     with pytest.raises(RuntimeError) as exc_info:
         enqueue(uuid4())
@@ -359,24 +340,19 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
         "apply_async",
         fake_apply_async,
     )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fail_sync_recording)
     monkeypatch.setattr(
-        rag_tasks,
-        "record_enqueued_pipeline_task",
-        fail_sync_recording,
-    )
-    monkeypatch.setattr(
-        rag_tasks,
-        "async_record_enqueued_pipeline_task",
-        fake_async_recording,
+        pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
     with bind_correlation_context(request_id="req_current"):
-        await rag_tasks.async_enqueue_document_rag(document_id)
+        result = await rag_tasks.async_enqueue_document_rag(document_id)
 
     assert captured["args"] == [str(document_id)]
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
     dispatch = captured["dispatch"]
+    assert result is dispatch
     assert isinstance(dispatch, EnqueuedPipelineTask)
     assert dispatch.document_id == document_id
     assert dispatch.celery_task_id == "celery-result-id"
@@ -410,19 +386,13 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         "apply_async",
         fake_apply_async,
     )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fail_sync_recording)
     monkeypatch.setattr(
-        ingestion_tasks,
-        "record_enqueued_pipeline_task",
-        fail_sync_recording,
-    )
-    monkeypatch.setattr(
-        ingestion_tasks,
-        "async_record_enqueued_pipeline_task",
-        fake_async_recording,
+        pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
     with bind_correlation_context(request_id="req_current"):
-        await ingestion_tasks.async_enqueue_document_ocr(
+        result = await ingestion_tasks.async_enqueue_document_ocr(
             document_id,
             extraction_config_id,
         )
@@ -432,6 +402,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
     dispatch = captured["dispatch"]
+    assert result is dispatch
     assert isinstance(dispatch, EnqueuedPipelineTask)
     assert dispatch.document_id == document_id
     assert dispatch.celery_task_id == "celery-result-id"
@@ -465,19 +436,13 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         "apply_async",
         fake_apply_async,
     )
+    monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fail_sync_recording)
     monkeypatch.setattr(
-        ingestion_tasks,
-        "record_enqueued_pipeline_task",
-        fail_sync_recording,
-    )
-    monkeypatch.setattr(
-        ingestion_tasks,
-        "async_record_enqueued_pipeline_task",
-        fake_async_recording,
+        pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
     with bind_correlation_context(request_id="req_current"):
-        await ingestion_tasks.async_enqueue_document_statements(
+        result = await ingestion_tasks.async_enqueue_document_statements(
             document_id, extraction_config_id, force_refresh=True
         )
 
@@ -486,6 +451,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
     dispatch = captured["dispatch"]
+    assert result is dispatch
     assert isinstance(dispatch, EnqueuedPipelineTask)
     assert dispatch.document_id == document_id
     assert dispatch.celery_task_id == "celery-result-id"

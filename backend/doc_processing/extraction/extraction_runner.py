@@ -132,6 +132,30 @@ def _chunk_observability_payload(
     }
 
 
+def _llm_post_provider_payload(
+    *,
+    chunk: MarkdownChunk,
+    idx: int,
+    total: int,
+    llm_call_id: str,
+    model: str,
+    provider: str,
+    completion: dict[str, Any] | None = None,
+    run_key: str | None = None,
+) -> dict[str, Any]:
+    payload = {
+        **_chunk_observability_payload(chunk=chunk, idx=idx, total=total),
+        "llm_call_id": llm_call_id,
+        "model": model,
+        "provider": provider,
+    }
+    if completion is not None:
+        payload.update(safe_provider_completion_summary(completion))
+    if run_key is not None:
+        payload["run_key_sha256"] = hashlib.sha256(run_key.encode("utf-8")).hexdigest()
+    return payload
+
+
 async def _record_progress_failure(
     observer: StatementPipelineObserver | None,
     *,
@@ -222,13 +246,99 @@ async def _extract_markdown_chunk(
             },
         ),
     )
-    payload = normalize_extraction_completion(Path(f"{chunk.chunk_id}.md"), completion)
+    normalization_start = perf_counter()
+    normalization_payload = _llm_post_provider_payload(
+        chunk=chunk,
+        idx=idx,
+        total=total,
+        llm_call_id=llm_call_id,
+        model=model,
+        provider=provider,
+        completion=completion,
+    )
+    await notify_statement_observer(
+        observer,
+        StatementPipelineTelemetryRecord(
+            stage="llm_chunk_normalization",
+            status="started",
+            payload_json=normalization_payload,
+        ),
+    )
+    try:
+        payload = normalize_extraction_completion(
+            Path(f"{chunk.chunk_id}.md"), completion
+        )
+    except Exception as exc:
+        await notify_statement_observer(
+            observer,
+            StatementPipelineTelemetryRecord(
+                stage="llm_chunk_normalization",
+                status="failed",
+                level="error",
+                duration_ms=duration_ms(normalization_start),
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                payload_json=normalization_payload,
+            ),
+        )
+        raise
+    await notify_statement_observer(
+        observer,
+        StatementPipelineTelemetryRecord(
+            stage="llm_chunk_normalization",
+            status="completed",
+            duration_ms=duration_ms(normalization_start),
+            payload_json=normalization_payload,
+        ),
+    )
     payload["source_file"] = f"{chunk.chunk_id}.md"
     if extraction_cache is not None and run_key is not None:
-        await extraction_cache.store_part(
-            run_key=run_key,
+        cache_start = perf_counter()
+        cache_payload = _llm_post_provider_payload(
             chunk=chunk,
-            payload=payload,
+            idx=idx,
+            total=total,
+            llm_call_id=llm_call_id,
+            model=model,
+            provider=provider,
+            run_key=run_key,
+        )
+        await notify_statement_observer(
+            observer,
+            StatementPipelineTelemetryRecord(
+                stage="extraction_cache_write",
+                status="started",
+                payload_json=cache_payload,
+            ),
+        )
+        try:
+            await extraction_cache.store_part(
+                run_key=run_key,
+                chunk=chunk,
+                payload=payload,
+            )
+        except Exception as exc:
+            await notify_statement_observer(
+                observer,
+                StatementPipelineTelemetryRecord(
+                    stage="extraction_cache_write",
+                    status="failed",
+                    level="error",
+                    duration_ms=duration_ms(cache_start),
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                    payload_json=cache_payload,
+                ),
+            )
+            raise
+        await notify_statement_observer(
+            observer,
+            StatementPipelineTelemetryRecord(
+                stage="extraction_cache_write",
+                status="completed",
+                duration_ms=duration_ms(cache_start),
+                payload_json=cache_payload,
+            ),
         )
     return payload
 

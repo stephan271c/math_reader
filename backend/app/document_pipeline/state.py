@@ -174,10 +174,14 @@ class DocumentPipelineStateService:
         artifact = await DocumentArtifactRepository(
             self.session
         ).get_or_create_artifact(document_id)
+        artifact.rag_manifest_json = None
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
             ocr_markdown=artifact.ocr_markdown,
+        )
+        await self.session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
         document.status = status
         document.processing_progress_json = None

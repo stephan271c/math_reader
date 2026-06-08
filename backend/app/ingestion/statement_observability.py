@@ -177,6 +177,24 @@ def _statement_telemetry_message(*, stage: str, status: str) -> str:
         ("llm_chunk_request", "failed"): (
             "Statement extraction LLM chunk request failed."
         ),
+        ("llm_chunk_normalization", "started"): (
+            "Statement extraction LLM chunk normalization started."
+        ),
+        ("llm_chunk_normalization", "completed"): (
+            "Statement extraction LLM chunk normalization completed."
+        ),
+        ("llm_chunk_normalization", "failed"): (
+            "Statement extraction LLM chunk normalization failed."
+        ),
+        ("extraction_cache_write", "started"): (
+            "Statement extraction cache write started."
+        ),
+        ("extraction_cache_write", "completed"): (
+            "Statement extraction cache write completed."
+        ),
+        ("extraction_cache_write", "failed"): (
+            "Statement extraction cache write failed."
+        ),
         ("cache_summary", "completed"): (
             "Statement extraction cache hit summary recorded."
         ),

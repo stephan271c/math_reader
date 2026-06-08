@@ -11,10 +11,9 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from app.ingestion.ocr import DocumentOcrService
 import app.ingestion.tasks as ingestion_tasks
+import app.observability.pipeline as pipeline
 import app.rag.tasks as rag_tasks
-from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
-from app.rag.retrieval import RetrievalService
 from app.rag.tasks import (
     enqueue_document_rag,
     process_document_rag,
@@ -64,18 +63,19 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_enqueued_pipeline_task",
-        lambda *args, **kwargs: None,
+        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    enqueue_document_ocr(document_id, extraction_config_id)
+    dispatch = enqueue_document_ocr(document_id, extraction_config_id)
 
     assert captured["args"] == [str(document_id), extraction_config_id]
     assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
+    assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
+    assert dispatch.pipeline_phase == "ocr"
 
 
 def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
@@ -90,18 +90,19 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
         process_document_statements_task, "apply_async", fake_apply_async
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_enqueued_pipeline_task",
-        lambda *args, **kwargs: None,
+        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    enqueue_document_statements(document_id, extraction_config_id)
+    dispatch = enqueue_document_statements(document_id, extraction_config_id)
 
     assert captured["args"] == [str(document_id), extraction_config_id]
     assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
+    assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
+    assert dispatch.pipeline_phase == "statement_extraction"
 
 
 def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
@@ -114,16 +115,17 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        "app.rag.tasks.record_enqueued_pipeline_task",
-        lambda *args, **kwargs: None,
+        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
-    enqueue_document_rag(document_id)
+    dispatch = enqueue_document_rag(document_id)
 
     assert captured["args"] == [str(document_id)]
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
+    assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
+    assert dispatch.pipeline_phase == "rag"
 
 
 @pytest.mark.parametrize(
@@ -177,12 +179,7 @@ def test_imported_task_modules_ignore_queue_env_vars(
         rag_tasks.process_document_rag_task, "apply_async", capture_rag_task
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_enqueued_pipeline_task",
-        lambda *args, **kwargs: None,
-    )
-    monkeypatch.setattr(
-        "app.rag.tasks.record_enqueued_pipeline_task",
-        lambda *args, **kwargs: None,
+        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
@@ -360,7 +357,6 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
 async def test_process_document_rag_task_marks_indexing_pending_before_delegating(
     session_factory, monkeypatch
 ) -> None:
-    project_id = uuid4()
     document_id = uuid4()
     await _seed_document(
         session_factory, document_id, status=DocumentStatus.statements_ready
@@ -369,8 +365,6 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
-        session.add(Project(id=project_id, name="Project"))
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
         session.add(
             DocumentChunk(
                 document_id=document_id,
@@ -396,21 +390,11 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
                 captured["config_max_chars"] = config.max_chars
                 captured["config_min_chunk_chars"] = config.min_chunk_chars
                 captured["status_when_service_called"] = document.status
-                retrieval_results = await RetrievalService(session).retrieve(
-                    query="old chunk",
-                    project_id=project_id,
-                    document_id=document_id,
-                    limit=1,
-                )
-                captured["retrieved_chunk_ids"] = [
-                    item.chunk_id for item in retrieval_results
-                ]
             return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
 
     captured: dict[str, object] = {}
     monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
     monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
 
     await process_document_rag(str(document_id))
 
@@ -420,7 +404,6 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         "config_max_chars": 4000,
         "config_min_chunk_chars": 1000,
         "status_when_service_called": DocumentStatus.indexing_pending,
-        "retrieved_chunk_ids": ["chunk_001"],
     }
     async with session_factory() as session:
         document = await session.get(Document, document_id)

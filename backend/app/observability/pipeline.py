@@ -33,6 +33,13 @@ class EnqueuedPipelineTask:
     parent_request_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class PipelineTaskDispatchSpec:
+    pipeline_phase: str
+    task: Any
+    queue: str
+
+
 class PipelineTaskOutcome(StrEnum):
     COMPLETED = "completed"
     SKIPPED = "skipped"
@@ -69,6 +76,54 @@ def ensure_no_running_event_loop_for_sync_enqueue(function_name: str) -> None:
 def celery_task_id(celery_request: object | None) -> str | None:
     task_id = getattr(celery_request, "id", None)
     return task_id if isinstance(task_id, str) and task_id else None
+
+
+class PipelineTaskDispatcher:
+    def dispatch(
+        self,
+        *,
+        spec: PipelineTaskDispatchSpec,
+        document_id: UUID | str,
+        args: list[Any],
+    ) -> EnqueuedPipelineTask:
+        parent_request_id = current_parent_request_id()
+        result = spec.task.apply_async(
+            args=args,
+            queue=spec.queue,
+            headers=pipeline_task_headers(parent_request_id),
+        )
+        return EnqueuedPipelineTask(
+            pipeline_phase=spec.pipeline_phase,
+            document_id=document_id,
+            celery_task_id=celery_task_id(result),
+            parent_request_id=parent_request_id,
+        )
+
+    async def dispatch_and_record(
+        self,
+        *,
+        spec: PipelineTaskDispatchSpec,
+        document_id: UUID | str,
+        args: list[Any],
+        settings: Settings | None = None,
+    ) -> EnqueuedPipelineTask:
+        dispatch = self.dispatch(spec=spec, document_id=document_id, args=args)
+        await async_record_enqueued_pipeline_task(dispatch, settings=settings)
+        return dispatch
+
+    def dispatch_and_record_sync(
+        self,
+        *,
+        spec: PipelineTaskDispatchSpec,
+        document_id: UUID | str,
+        args: list[Any],
+        function_name: str,
+        settings: Settings | None = None,
+    ) -> EnqueuedPipelineTask:
+        ensure_no_running_event_loop_for_sync_enqueue(function_name)
+        dispatch = self.dispatch(spec=spec, document_id=document_id, args=args)
+        record_enqueued_pipeline_task(dispatch, settings=settings)
+        return dispatch
 
 
 def celery_retry_attempt(celery_request: object | None) -> int | None:

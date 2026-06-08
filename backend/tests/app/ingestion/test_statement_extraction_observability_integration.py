@@ -79,6 +79,15 @@ def _chunk_events(events: list[ObservabilityEvent]) -> list[ObservabilityEvent]:
     ]
 
 
+def _single_event(
+    events: list[ObservabilityEvent],
+    event_type: str,
+) -> ObservabilityEvent:
+    matches = [event for event in events if event.event_type == event_type]
+    assert len(matches) == 1
+    return matches[0]
+
+
 def _single_terminal_chunk_event(
     events: list[ObservabilityEvent],
 ) -> ObservabilityEvent:
@@ -261,6 +270,21 @@ async def test_statement_extraction_service_records_joinable_chunk_usage(
     assert terminal_event.status == "completed"
     chunk_call_ids = {event.payload_json["llm_call_id"] for event in chunk_events}
     assert chunk_call_ids == {usage_event.llm_call_id}
+    normalization_completed = _single_event(
+        stage_events,
+        "document_pipeline.statement_extraction.llm_chunk_normalization.completed",
+    )
+    cache_completed = _single_event(
+        stage_events,
+        "document_pipeline.statement_extraction.extraction_cache_write.completed",
+    )
+    assert normalization_completed.payload_json["chunk_id"] == "chunk_001"
+    assert cache_completed.payload_json["chunk_id"] == "chunk_001"
+    assert (
+        normalization_completed.payload_json["llm_call_id"] == usage_event.llm_call_id
+    )
+    assert cache_completed.payload_json["llm_call_id"] == usage_event.llm_call_id
+    assert "run_key_sha256" in cache_completed.payload_json
     assert usage_event.observability_metadata_json == {
         "chunk": {
             "chunk_id": "chunk_001",
@@ -349,7 +373,17 @@ async def test_statement_extraction_service_joins_successful_usage_when_normaliz
     terminal_event = _single_terminal_chunk_event(stage_events)
     assert terminal_event.status == "completed"
     assert usage_event.llm_call_id == terminal_event.payload_json["llm_call_id"]
+    normalization_failed = _single_event(
+        stage_events,
+        "document_pipeline.statement_extraction.llm_chunk_normalization.failed",
+    )
+    assert normalization_failed.payload_json["chunk_id"] == "chunk_001"
+    assert normalization_failed.payload_json["llm_call_id"] == usage_event.llm_call_id
     event_types = {event.event_type for event in stage_events}
+    assert (
+        "document_pipeline.statement_extraction.llm_chunk_request.failed"
+        not in event_types
+    )
     assert (
         "document_pipeline.statement_extraction.extraction_pipeline.failed"
         in event_types
@@ -440,6 +474,12 @@ async def test_statement_extraction_service_joins_successful_usage_when_cache_st
     terminal_event = _single_terminal_chunk_event(stage_events)
     assert terminal_event.status == "completed"
     assert usage_event.llm_call_id == terminal_event.payload_json["llm_call_id"]
+    cache_failed = _single_event(
+        stage_events,
+        "document_pipeline.statement_extraction.extraction_cache_write.failed",
+    )
+    assert cache_failed.payload_json["chunk_id"] == "chunk_001"
+    assert cache_failed.payload_json["llm_call_id"] == usage_event.llm_call_id
     event_types = {event.event_type for event in stage_events}
     assert (
         "document_pipeline.statement_extraction.llm_chunk_request.failed"

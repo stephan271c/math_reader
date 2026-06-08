@@ -8,6 +8,7 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.ingestion.tasks import enqueue_document_ocr, process_document_ocr_task
+import app.observability.pipeline as pipeline
 
 
 def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
@@ -31,18 +32,19 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        "app.ingestion.tasks.record_enqueued_pipeline_task",
-        lambda *args, **kwargs: None,
+        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    enqueue_document_ocr(document_id, extraction_config_id)
+    dispatch = enqueue_document_ocr(document_id, extraction_config_id)
 
     assert captured["args"] == [str(document_id), extraction_config_id]
     assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
+    assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
+    assert dispatch.pipeline_phase == "ocr"
 
 
 def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
