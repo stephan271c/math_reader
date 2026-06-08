@@ -142,9 +142,10 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
+  # Stop stale workers before infra startup so they cannot process jobs before migrations.
+  stop_celery_worker
   log "Starting Docker Compose infrastructure services..."
   (cd "$ROOT" && docker compose up -d postgres redis ocr)
-  stop_celery_worker
 
   wait_for_postgres
   wait_for_redis

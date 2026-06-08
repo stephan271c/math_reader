@@ -74,7 +74,6 @@ async def best_effort_prune_observability_logs_once_per_day(
     if _last_startup_prune_date == run_date:
         return None
 
-    _last_startup_prune_date = run_date
     try:
         result = await prune_observability_logs(
             session_factory,
@@ -85,6 +84,7 @@ async def best_effort_prune_observability_logs_once_per_day(
         logger.warning("Failed to prune observability logs.", exc_info=True)
         return None
 
+    _last_startup_prune_date = run_date
     if result.enabled:
         logger.info(
             "Pruned observability logs before %s: observability_events=%s, "
@@ -109,17 +109,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--now",
-        help="Optional ISO-8601 timestamp to use as the retention clock.",
+        type=_parse_cli_now,
+        help=(
+            "Optional timezone-aware ISO-8601 timestamp to use as the retention "
+            "clock, for example 2026-02-01T12:00:00+00:00."
+        ),
     )
     return parser
 
 
 async def _run_cli(args: argparse.Namespace) -> ObservabilityPruneResult:
-    now = datetime.fromisoformat(args.now) if args.now else None
     return await prune_observability_logs(
         get_session_factory(),
         get_settings(),
-        now=now,
+        now=args.now,
     )
 
 
@@ -136,6 +139,20 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def _parse_cli_now(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "--now must be an ISO-8601 timestamp."
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise argparse.ArgumentTypeError(
+            "--now must include a timezone offset, for example +00:00."
+        )
+    return parsed
 
 
 if __name__ == "__main__":

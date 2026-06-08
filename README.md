@@ -245,9 +245,10 @@ From the top level directory:
 ./scripts/dev.sh
 ```
 
-The dev script starts Postgres, Redis, and OCR first, applies backend migrations
-from `backend/` with `uv run alembic upgrade head`, and only then starts the
-Celery worker, backend, and frontend.
+This script is the canonical local startup and migration path. It stops any
+existing Celery worker first, starts Postgres, Redis, and OCR, applies backend
+migrations from `backend/` with `uv run alembic upgrade head`, and only then
+starts the Celery worker, backend, and frontend.
 
 Press `Ctrl+C` to stop the frontend, backend, and Docker Compose services. To leave
 the Docker Compose services running after the frontend/backend stop:
@@ -256,21 +257,19 @@ the Docker Compose services running after the frontend/backend stop:
 DEV_KEEP_COMPOSE=1 ./scripts/dev.sh
 ```
 
-Manual startup:
+Manual startup is available for targeted debugging, but keep migrations
+host-owned and current before starting workers:
 
 ```bash
-docker compose up -d
-```
-
-Plain Compose startup runs the `migrate` service before `celery_worker`, so workers
-do not start against a database missing the observability tables. To apply
-migrations manually from the host:
-
-```bash
+docker compose up -d postgres redis ocr
 cd backend
 source .venv/bin/activate
 uv run alembic upgrade head
 ```
+
+The Compose `migrate` service remains a manual safety net for developers who
+directly run Compose-managed Celery. It is not the primary local startup path.
+Do not start `celery_worker` directly unless migrations are known to be current.
 
 frontend:
 ```
@@ -293,6 +292,10 @@ Observability retention:
   rows exactly at the cutoff are kept.
 - Pruning still runs when `DB_LOGGING_ENABLED=false`; that flag only disables new
   DB-backed log writes.
-- The app runs best-effort pruning on startup at most once per day per process.
+- The app schedules best-effort pruning and extraction config cleanup in the
+  background on startup, at most once per day per process, so API readiness does
+  not wait on retention deletes.
 - Manual pruning can be run from `backend/` with
   `uv run python -m app.observability.maintenance`.
+- Manual `--now` cutoffs must include a timezone offset, for example
+  `--now 2026-02-01T12:00:00+00:00`.

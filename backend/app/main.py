@@ -1,4 +1,10 @@
-from contextlib import asynccontextmanager
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable
+from contextlib import asynccontextmanager, suppress
+import logging
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,17 +31,40 @@ from app.observability.middleware import request_timing_middleware
 from app.observability.service import ObservabilityService
 
 
+logger = logging.getLogger(__name__)
+
+
+async def _run_startup_maintenance(app: FastAPI) -> None:
+    session_factory = get_session_factory()
+    await _run_startup_maintenance_step(
+        "observability log retention",
+        best_effort_prune_observability_logs_once_per_day(
+            session_factory,
+            app.state.settings,
+        ),
+    )
+    await _run_startup_maintenance_step(
+        "extraction pipeline config cleanup",
+        best_effort_prune_extraction_pipeline_configs_once_per_day(session_factory),
+    )
+    logger.info("Startup maintenance completed.")
+
+
+async def _run_startup_maintenance_step(
+    name: str,
+    awaitable: Awaitable[Any],
+) -> None:
+    try:
+        await awaitable
+    except Exception:
+        logger.warning("Startup maintenance step failed: %s.", name, exc_info=True)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    await best_effort_prune_observability_logs_once_per_day(
-        get_session_factory(),
-        app.state.settings,
-    )
-    await best_effort_prune_extraction_pipeline_configs_once_per_day(
-        get_session_factory()
-    )
-    await start_pdf_chat_agent(app)
+    startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
     try:
+        await start_pdf_chat_agent(app)
         runtime_manager: OcrRuntimeManager | None = getattr(
             app.state,
             "ocr_runtime_manager",
@@ -45,6 +74,10 @@ async def _lifespan(app: FastAPI):
             await runtime_manager.ensure_runtime_async(verify_generation=False)
         yield
     finally:
+        if not startup_maintenance_task.done():
+            startup_maintenance_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await startup_maintenance_task
         await close_pdf_chat_agent(app)
 
 

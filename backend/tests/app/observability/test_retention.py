@@ -6,10 +6,14 @@ import logging
 from uuid import uuid4
 
 from sqlalchemy import func, select
+import pytest
 
 from app.core.config import Settings
+import app.observability.maintenance as observability_maintenance
 from app.observability.maintenance import (
+    ObservabilityPruneResult,
     best_effort_prune_observability_logs_once_per_day,
+    build_parser,
     prune_observability_logs,
     reset_startup_prune_guard_for_tests,
 )
@@ -174,6 +178,71 @@ async def test_best_effort_prune_runs_once_per_day_per_process(
 
     assert events == ["old_event_2"]
     reset_startup_prune_guard_for_tests()
+
+
+async def test_failed_best_effort_prune_does_not_advance_daily_guard(
+    session_factory,
+    monkeypatch,
+) -> None:
+    reset_startup_prune_guard_for_tests()
+    now = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
+    calls = 0
+
+    async def fail_once(session_factory, settings, *, now=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("database unavailable")
+        return ObservabilityPruneResult(
+            enabled=True,
+            cutoff=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
+            observability_events_deleted=0,
+            llm_usage_events_deleted=0,
+        )
+
+    monkeypatch.setattr(
+        observability_maintenance,
+        "prune_observability_logs",
+        fail_once,
+    )
+
+    first = await observability_maintenance.best_effort_prune_observability_logs_once_per_day(
+        session_factory,
+        Settings(_env_file=None, observability_log_retention_days=30),
+        now=now,
+    )
+    second = await observability_maintenance.best_effort_prune_observability_logs_once_per_day(
+        session_factory,
+        Settings(_env_file=None, observability_log_retention_days=30),
+        now=now,
+    )
+    third = await observability_maintenance.best_effort_prune_observability_logs_once_per_day(
+        session_factory,
+        Settings(_env_file=None, observability_log_retention_days=30),
+        now=now,
+    )
+
+    assert first is None
+    assert second == ObservabilityPruneResult(
+        enabled=True,
+        cutoff=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
+        observability_events_deleted=0,
+        llm_usage_events_deleted=0,
+    )
+    assert third is None
+    assert calls == 2
+    reset_startup_prune_guard_for_tests()
+
+
+def test_retention_cli_rejects_naive_now_timestamp() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--now", "2026-02-01T12:00:00"])
+
+
+def test_retention_cli_accepts_timezone_aware_now_timestamp() -> None:
+    args = build_parser().parse_args(["--now", "2026-02-01T12:00:00+00:00"])
+
+    assert args.now == datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 
 
 def _event(event_type: str, created_at: datetime) -> ObservabilityEvent:
