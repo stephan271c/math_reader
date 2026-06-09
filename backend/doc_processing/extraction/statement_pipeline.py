@@ -22,6 +22,7 @@ from .observability import (
     StatementTelemetryStatus,
     duration_ms,
     notify_statement_event,
+    observe_statement_stage,
 )
 from .region_enrichment import run_enrichment
 
@@ -100,8 +101,7 @@ async def run_statement_pipeline_async(
                 total=len(chunks),
             )
 
-    extraction_start = perf_counter()
-    try:
+    async def extract_and_enrich() -> tuple[dict[str, Any], dict[str, Any], Any]:
         extraction, parts = await _run_extraction_async(
             chunks,
             config.extraction,
@@ -122,17 +122,16 @@ async def run_statement_pipeline_async(
             parts=parts,
             config=config.enrichment,
         )
-    except Exception as exc:
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-            status=StatementTelemetryStatus.FAILED,
-            level="error",
-            duration_ms=duration_ms(extraction_start),
-            error=exc,
-            payload_json={"chunk_count": len(chunks)},
-        )
-        raise
+        return extraction, enrichment, resolved_statements
+
+    extraction, enrichment, resolved_statements = await observe_statement_stage(
+        observer,
+        stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
+        payload_json={"chunk_count": len(chunks)},
+        operation=extract_and_enrich,
+        emit_started=False,
+        emit_completed=False,
+    )
     return {
         "chunking": chunking,
         "extraction": extraction,

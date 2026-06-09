@@ -8,7 +8,6 @@ import inspect
 import json
 import logging
 from pathlib import Path
-from time import perf_counter
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -25,8 +24,8 @@ from .observability import (
     StatementPipelineObserver,
     StatementTelemetryStage,
     StatementTelemetryStatus,
-    duration_ms,
     notify_statement_event,
+    observe_statement_stage,
 )
 
 logger = logging.getLogger(__name__)
@@ -190,7 +189,6 @@ async def _extract_markdown_chunk(
     usage_observer: LlmUsageObserver | None = None,
 ) -> dict[str, Any]:
     logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
-    request_start = perf_counter()
     llm_call_id = f"llm_{uuid4()}"
     chunk_payload = _chunk_observability_payload(chunk=chunk, idx=idx, total=total)
     request_payload = {
@@ -199,14 +197,11 @@ async def _extract_markdown_chunk(
         "model": model,
         "provider": provider,
     }
-    await notify_statement_event(
+    completion = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
-        status=StatementTelemetryStatus.STARTED,
         payload_json=request_payload,
-    )
-    try:
-        completion = await send_llm_request(
+        operation=lambda: send_llm_request(
             client,
             chunk.source_text,
             system_prompt,
@@ -214,29 +209,12 @@ async def _extract_markdown_chunk(
             llm_call_id=llm_call_id,
             observability_metadata={"chunk": chunk_payload},
             usage_observer=usage_observer,
-        )
-    except Exception as exc:
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
-            status=StatementTelemetryStatus.FAILED,
-            level="error",
-            duration_ms=duration_ms(request_start),
-            error=exc,
-            payload_json=request_payload,
-        )
-        raise
-    await notify_statement_event(
-        observer,
-        stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
-        status=StatementTelemetryStatus.COMPLETED,
-        duration_ms=duration_ms(request_start),
-        payload_json={
+        ),
+        completed_payload_json=lambda result: {
             **request_payload,
-            **safe_provider_completion_summary(completion),
+            **safe_provider_completion_summary(result),
         },
     )
-    normalization_start = perf_counter()
     normalization_payload = _llm_post_provider_payload(
         chunk=chunk,
         idx=idx,
@@ -246,37 +224,16 @@ async def _extract_markdown_chunk(
         provider=provider,
         completion=completion,
     )
-    await notify_statement_event(
+    payload = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.LLM_CHUNK_NORMALIZATION,
-        status=StatementTelemetryStatus.STARTED,
         payload_json=normalization_payload,
-    )
-    try:
-        payload = normalize_extraction_completion(
+        operation=lambda: normalize_extraction_completion(
             Path(f"{chunk.chunk_id}.md"), completion
-        )
-    except Exception as exc:
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.LLM_CHUNK_NORMALIZATION,
-            status=StatementTelemetryStatus.FAILED,
-            level="error",
-            duration_ms=duration_ms(normalization_start),
-            error=exc,
-            payload_json=normalization_payload,
-        )
-        raise
-    await notify_statement_event(
-        observer,
-        stage=StatementTelemetryStage.LLM_CHUNK_NORMALIZATION,
-        status=StatementTelemetryStatus.COMPLETED,
-        duration_ms=duration_ms(normalization_start),
-        payload_json=normalization_payload,
+        ),
     )
     payload["source_file"] = f"{chunk.chunk_id}.md"
     if extraction_cache is not None and run_key is not None:
-        cache_start = perf_counter()
         cache_payload = _llm_post_provider_payload(
             chunk=chunk,
             idx=idx,
@@ -286,35 +243,15 @@ async def _extract_markdown_chunk(
             provider=provider,
             run_key=run_key,
         )
-        await notify_statement_event(
+        await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.EXTRACTION_CACHE_WRITE,
-            status=StatementTelemetryStatus.STARTED,
             payload_json=cache_payload,
-        )
-        try:
-            await extraction_cache.store_part(
+            operation=lambda: extraction_cache.store_part(
                 run_key=run_key,
                 chunk=chunk,
                 payload=payload,
-            )
-        except Exception as exc:
-            await notify_statement_event(
-                observer,
-                stage=StatementTelemetryStage.EXTRACTION_CACHE_WRITE,
-                status=StatementTelemetryStatus.FAILED,
-                level="error",
-                duration_ms=duration_ms(cache_start),
-                error=exc,
-                payload_json=cache_payload,
-            )
-            raise
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.EXTRACTION_CACHE_WRITE,
-            status=StatementTelemetryStatus.COMPLETED,
-            duration_ms=duration_ms(cache_start),
-            payload_json=cache_payload,
+            ),
         )
     return payload
 
