@@ -12,7 +12,6 @@ from sqlalchemy import func, select
 from app.core.config import Settings
 import app.ingestion.maintenance as extraction_config_maintenance
 import app.main as main_module
-from app.main import create_app
 import app.observability.maintenance as observability_maintenance
 from app.observability.models import ObservabilityEvent
 
@@ -69,6 +68,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
         nonlocal agent_started
         agent_started = True
         app.state.pdf_chat_agent = object()
+        await asyncio.sleep(0)
 
     async def close_agent(app):
         nonlocal agent_closed
@@ -81,12 +81,21 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
     monkeypatch.setattr(main_module, "start_pdf_chat_agent", start_agent)
     monkeypatch.setattr(main_module, "close_pdf_chat_agent", close_agent)
 
-    app = create_app(Settings(_env_file=None, ocr_enabled=False))
+    app = FastAPI()
+    app.state.settings = Settings(_env_file=None, ocr_enabled=False)
 
-    async with app.router.lifespan_context(app):
+    manager = main_module._lifespan(app)
+    entered = False
+    try:
+        await asyncio.wait_for(manager.__aenter__(), timeout=0.5)
+        entered = True
         assert agent_started is True
-        await asyncio.wait_for(maintenance_started.wait(), timeout=1)
+        assert maintenance_started.is_set()
+        assert not release_maintenance.is_set()
+    finally:
         release_maintenance.set()
+        if entered:
+            await asyncio.wait_for(manager.__aexit__(None, None, None), timeout=0.5)
 
     assert agent_closed is True
 
