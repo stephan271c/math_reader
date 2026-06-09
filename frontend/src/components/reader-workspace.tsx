@@ -260,6 +260,36 @@ export function ReaderWorkspace() {
   }, [clampPanelWidthsToWorkspace, layoutStorageLoaded]);
 
   useEffect(() => {
+    const handleFullscreenKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "F11") return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+
+      const workspace = workspaceRef.current;
+      if (!workspace) return;
+
+      if (document.fullscreenElement === workspace) {
+        void document.exitFullscreen().catch(() => undefined);
+        return;
+      }
+
+      void workspace.requestFullscreen().catch(() => undefined);
+    };
+
+    window.addEventListener("keydown", handleFullscreenKeyDown, {
+      capture: true,
+    });
+
+    return () => {
+      window.removeEventListener("keydown", handleFullscreenKeyDown, {
+        capture: true,
+      });
+    };
+  }, []);
+
+  useEffect(() => {
     if (!resizingTarget) return;
 
     const handlePointerMove = (event: PointerEvent) => {
