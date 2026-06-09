@@ -60,6 +60,29 @@ class StatementMarkdownLocation(TypedDict):
     end_offset: int | None
 
 
+MARKDOWN_LOCATION_KEYS = (
+    "start_line",
+    "end_line",
+    "start_offset",
+    "end_offset",
+)
+
+
+def statement_markdown_location(
+    *,
+    start_line: int | None,
+    end_line: int | None,
+    start_offset: int | None,
+    end_offset: int | None,
+) -> StatementMarkdownLocation:
+    return {
+        "start_line": start_line,
+        "end_line": end_line,
+        "start_offset": start_offset,
+        "end_offset": end_offset,
+    }
+
+
 class StatementRelationshipResult(TypedDict):
     document_id: str
     statement_index: int

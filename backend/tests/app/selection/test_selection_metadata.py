@@ -1,7 +1,19 @@
 from __future__ import annotations
 
-from app.chat.context.selection_types import selection_input_from_metadata
+from app.chat.context.selection_types import (
+    SelectionMarkdownLocationInput,
+    selection_input_from_metadata,
+)
+from app.documents.schemas import SelectionMarkdownLocation
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
+from app.statement_index.types import MARKDOWN_LOCATION_KEYS
+
+
+def test_selection_markdown_location_contract_matches_statement_location_keys() -> None:
+    expected = set(MARKDOWN_LOCATION_KEYS)
+
+    assert set(SelectionMarkdownLocation.model_fields) == expected
+    assert set(SelectionMarkdownLocationInput.__annotations__) == expected
 
 
 def test_selection_input_from_metadata_parses_minimal_selection_fresh() -> None:

@@ -14,6 +14,10 @@ from app.region_geometry import AppLineRegion, line_regions_to_payload
 from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
+from app.statement_index.types import (
+    StatementMarkdownLocation,
+    statement_markdown_location,
+)
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -135,22 +139,6 @@ class SelectionDebugMetricsDraft:
 
 
 @dataclass(frozen=True, slots=True)
-class SelectionMarkdownLocationDraft:
-    start_line: int | None
-    end_line: int | None
-    start_offset: int | None
-    end_offset: int | None
-
-    def to_payload(self) -> dict[str, int | None]:
-        return {
-            "start_line": self.start_line,
-            "end_line": self.end_line,
-            "start_offset": self.start_offset,
-            "end_offset": self.end_offset,
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class SelectionStatementDraft:
     statement_index: int
     name: str
@@ -164,8 +152,8 @@ class SelectionStatementDraft:
     used_by_names: list[str]
     matched_parts: list[str]
     coverage: float | None
-    markdown_location: SelectionMarkdownLocationDraft
-    proof_markdown_location: SelectionMarkdownLocationDraft
+    markdown_location: StatementMarkdownLocation
+    proof_markdown_location: StatementMarkdownLocation
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "labels", [dict(label) for label in self.labels])
@@ -174,6 +162,12 @@ class SelectionStatementDraft:
         object.__setattr__(self, "reference_names", list(self.reference_names))
         object.__setattr__(self, "used_by_names", list(self.used_by_names))
         object.__setattr__(self, "matched_parts", list(self.matched_parts))
+        object.__setattr__(self, "markdown_location", dict(self.markdown_location))
+        object.__setattr__(
+            self,
+            "proof_markdown_location",
+            dict(self.proof_markdown_location),
+        )
 
     @classmethod
     def from_statement(
@@ -205,13 +199,13 @@ class SelectionStatementDraft:
             ),
             matched_parts=list(matched_parts),
             coverage=coverage,
-            markdown_location=SelectionMarkdownLocationDraft(
+            markdown_location=statement_markdown_location(
                 start_line=statement.markdown_start_line,
                 end_line=statement.markdown_end_line,
                 start_offset=statement.markdown_start_offset,
                 end_offset=statement.markdown_end_offset,
             ),
-            proof_markdown_location=SelectionMarkdownLocationDraft(
+            proof_markdown_location=statement_markdown_location(
                 start_line=statement.proof_markdown_start_line,
                 end_line=statement.proof_markdown_end_line,
                 start_offset=statement.proof_markdown_start_offset,
@@ -233,8 +227,8 @@ class SelectionStatementDraft:
             "used_by_names": list(self.used_by_names),
             "matched_parts": list(self.matched_parts),
             "coverage": round(self.coverage, 4) if self.coverage is not None else None,
-            "markdown_location": self.markdown_location.to_payload(),
-            "proof_markdown_location": self.proof_markdown_location.to_payload(),
+            "markdown_location": dict(self.markdown_location),
+            "proof_markdown_location": dict(self.proof_markdown_location),
         }
 
 

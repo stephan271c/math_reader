@@ -13,6 +13,7 @@ from app.selection_debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )
+from app.statement_index.types import MARKDOWN_LOCATION_KEYS
 
 
 class RectInput(TypedDict):
@@ -240,7 +241,7 @@ def _selection_markdown_location_from_metadata(
     if not isinstance(value, Mapping):
         return None
     location: dict[str, int | None] = {}
-    for key in ("start_line", "end_line", "start_offset", "end_offset"):
+    for key in MARKDOWN_LOCATION_KEYS:
         candidate = value.get(key)
         if candidate is not None and not is_strict_int(candidate):
             return None

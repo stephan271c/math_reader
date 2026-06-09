@@ -19,11 +19,11 @@ from app.statement_index.schemas import (
 )
 from app.statement_index.types import (
     StatementContextResult,
-    StatementMarkdownLocation,
     StatementRelationshipResult,
     StatementSearchResult,
     StatementSearchSourceArtifact,
     StatementSearchSourceTarget,
+    statement_markdown_location,
 )
 
 if TYPE_CHECKING:
@@ -246,21 +246,6 @@ def _statement_relationship(
     }
 
 
-def _markdown_location(
-    *,
-    start_line: int | None,
-    end_line: int | None,
-    start_offset: int | None,
-    end_offset: int | None,
-) -> StatementMarkdownLocation:
-    return {
-        "start_line": start_line,
-        "end_line": end_line,
-        "start_offset": start_offset,
-        "end_offset": end_offset,
-    }
-
-
 def _relationship_names(statements: list[StatementIndexRecord]) -> list[str]:
     return [statement_display_name(statement) for statement in statements]
 
@@ -275,13 +260,13 @@ def statement_search_model_result(
         "name": statement_display_name(statement),
         "statement": statement.statement_text,
         "proof": statement.proof_text,
-        "markdown_location": _markdown_location(
+        "markdown_location": statement_markdown_location(
             start_line=statement.markdown_start_line,
             end_line=statement.markdown_end_line,
             start_offset=statement.markdown_start_offset,
             end_offset=statement.markdown_end_offset,
         ),
-        "proof_markdown_location": _markdown_location(
+        "proof_markdown_location": statement_markdown_location(
             start_line=statement.proof_markdown_start_line,
             end_line=statement.proof_markdown_end_line,
             start_offset=statement.proof_markdown_start_offset,

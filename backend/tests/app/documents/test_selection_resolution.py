@@ -12,7 +12,6 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import Rect, SelectionPageRequest, SelectionStatementContext
 from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
-    SelectionMarkdownLocationDraft,
     SelectionResolutionService,
     SelectionStatementDraft,
 )
@@ -20,6 +19,7 @@ from app.region_geometry import AppLineRegion, AppPdfRegion
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.types import statement_markdown_location
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -529,6 +529,96 @@ async def test_selection_resolution_expands_statement_without_proof(
     assert result["statements"][0]["name"] == "Corollary 5"
 
 
+async def test_selection_resolution_partial_statement_without_expansion_keeps_full_locations(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    statement = "Lemma 6. A long standalone claim with several relevant terms."
+    proof = (
+        "Proof. The supporting argument is deliberately longer than the selected "
+        "fragment so a small partial selection stays below the expansion threshold."
+    )
+    markdown = f"{statement}\n{proof}"
+    selected_end = 12
+    await _seed_statement_document(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        resolved_payload={
+            "statements": [
+                {
+                    "index": 6,
+                    "type": "Lemma",
+                    "author_label": "6",
+                    "statement": statement,
+                    "proof": proof,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "proof_markdown_start_offset": len(statement) + 1,
+                    "proof_markdown_end_offset": len(markdown),
+                    "line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 0,
+                            "global_line_index": 0,
+                            "bbox_2d": [0, 0, 100, 20],
+                        }
+                    ],
+                    "proof_line_regions": [
+                        {
+                            "page_index": 0,
+                            "block_index": 0,
+                            "line_index": 1,
+                            "global_line_index": 1,
+                            "bbox_2d": [0, 20, 100, 40],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    async with session_factory() as session:
+        result = await SelectionResolutionService()._with_statement_context(
+            document=SimpleNamespace(
+                id=document_id,
+                artifact=SimpleNamespace(ocr_markdown=markdown),
+            ),
+            result=ResolvedSelectionDraft.from_resolution_result(
+                document_id=document_id,
+                result=_typed_selection_result(
+                    text=statement[:selected_end],
+                    source_offsets=SelectionOffsets(start=0, end=selected_end),
+                    sentence_indices=(0,),
+                    matched_page_indices=(0,),
+                    selected_page_indices=(0,),
+                ),
+            ),
+            session=session,
+        )
+    result = _selection_payload(result)
+
+    assert result["text"] == statement[:selected_end]
+    assert result["source_offsets"] == {"start": 0, "end": selected_end}
+    assert result["selection_expansion"] is None
+    assert result["statements"][0]["name"] == "Lemma 6"
+    assert result["statements"][0]["matched_parts"] == ["statement"]
+    assert result["statements"][0]["coverage"] < 0.5
+    assert result["statements"][0]["markdown_location"] == {
+        "start_line": 1,
+        "end_line": 1,
+        "start_offset": 0,
+        "end_offset": len(statement),
+    }
+    assert result["statements"][0]["proof_markdown_location"] == {
+        "start_line": 2,
+        "end_line": 2,
+        "start_offset": len(statement) + 1,
+        "end_offset": len(markdown),
+    }
+
+
 async def test_selection_resolution_raw_fallback_has_no_statement_metadata() -> None:
     result = SelectionResolutionService()._raw_fallback(uuid4(), "raw text")
     result = _selection_payload(result)
@@ -552,13 +642,13 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
         used_by_names=["Corollary 9"],
         matched_parts=["statement"],
         coverage=0.123456,
-        markdown_location=SelectionMarkdownLocationDraft(
+        markdown_location=statement_markdown_location(
             start_line=10,
             end_line=12,
             start_offset=3,
             end_offset=14,
         ),
-        proof_markdown_location=SelectionMarkdownLocationDraft(
+        proof_markdown_location=statement_markdown_location(
             start_line=13,
             end_line=20,
             start_offset=15,
