@@ -2,22 +2,40 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.ingestion.extraction_config_handoff import ExtractionConfigReferencePayload
+
 
 @dataclass(frozen=True, slots=True)
 class OcrTaskCall:
     document_id: str
-    extraction_config_id: str | None
+    extraction_config_reference: ExtractionConfigReferencePayload | None
     parent_request_id: str | None
     thread_id: int
+
+    @property
+    def extraction_config_id(self) -> str | None:
+        if self.extraction_config_reference is None:
+            return None
+        if self.extraction_config_reference.get("kind") != "database":
+            return None
+        return self.extraction_config_reference.get("config_id")
 
 
 @dataclass(frozen=True, slots=True)
 class StatementTaskCall:
     document_id: str
-    extraction_config_id: str | None
+    extraction_config_reference: ExtractionConfigReferencePayload | None
     force_refresh: bool
     parent_request_id: str | None
     thread_id: int
+
+    @property
+    def extraction_config_id(self) -> str | None:
+        if self.extraction_config_reference is None:
+            return None
+        if self.extraction_config_reference.get("kind") != "database":
+            return None
+        return self.extraction_config_reference.get("config_id")
 
 
 class CapturedDocumentTasks:
@@ -30,7 +48,7 @@ class CapturedDocumentTasks:
     def record_ocr(
         self,
         document_id: object,
-        extraction_config_id: str | None = None,
+        extraction_config_reference: ExtractionConfigReferencePayload | None = None,
         *,
         parent_request_id: str | None,
         thread_id: int,
@@ -40,7 +58,7 @@ class CapturedDocumentTasks:
         self.ocr_calls.append(
             OcrTaskCall(
                 document_id=str(document_id),
-                extraction_config_id=extraction_config_id,
+                extraction_config_reference=extraction_config_reference,
                 parent_request_id=parent_request_id,
                 thread_id=thread_id,
             )
@@ -49,7 +67,7 @@ class CapturedDocumentTasks:
     def record_statements(
         self,
         document_id: object,
-        extraction_config_id: str | None = None,
+        extraction_config_reference: ExtractionConfigReferencePayload | None = None,
         force_refresh: bool = False,
         *,
         parent_request_id: str | None,
@@ -60,7 +78,7 @@ class CapturedDocumentTasks:
         self.statement_calls.append(
             StatementTaskCall(
                 document_id=str(document_id),
-                extraction_config_id=extraction_config_id,
+                extraction_config_reference=extraction_config_reference,
                 force_refresh=force_refresh,
                 parent_request_id=parent_request_id,
                 thread_id=thread_id,

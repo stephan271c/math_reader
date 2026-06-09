@@ -9,7 +9,7 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.ingestion.models import ExtractionPipelineConfigRecord
-from app.ingestion.schemas import EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
+from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.ingestion.tasks import enqueue_document_ocr, process_document_ocr_task
 import app.observability.pipeline as pipeline
 
@@ -40,13 +40,17 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
     dispatch = enqueue_document_ocr(
         document_id,
-        extraction_config_id,
+        extraction_config_reference,
         parent_request_id=None,
     )
 
-    assert captured["args"] == [str(document_id), extraction_config_id]
+    assert captured["args"] == [str(document_id), extraction_config_reference]
     assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
@@ -73,12 +77,12 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
 
     async def fake_enqueue_document_statements(
-        document_id, extraction_config_id, *, parent_request_id
+        document_id, extraction_config_reference, *, parent_request_id
     ) -> None:
         captured.update(
             {
                 "enqueued_document_id": document_id,
-                "extraction_config_id": extraction_config_id,
+                "extraction_config_reference": extraction_config_reference,
                 "parent_request_id": parent_request_id,
             }
         )
@@ -89,12 +93,12 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
     )
 
     document_id = uuid4()
-    extraction_config_id = EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
-    process_document_ocr_task.run(str(document_id), extraction_config_id)
+    extraction_config_reference = ExtractionConfigReference.environment().to_task_arg()
+    process_document_ocr_task.run(str(document_id), extraction_config_reference)
 
     assert captured["document_id"] == document_id
     assert captured["enqueued_document_id"] == str(document_id)
-    assert captured["extraction_config_id"] == extraction_config_id
+    assert captured["extraction_config_reference"] == extraction_config_reference
     assert captured["parent_request_id"] is None
 
 
@@ -112,7 +116,7 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
 
     async def fake_enqueue_document_statements(
-        document_id, extraction_config_id, *, parent_request_id
+        document_id, extraction_config_reference, *, parent_request_id
     ) -> None:
         captured.update({"enqueued": True})
 
@@ -144,7 +148,7 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FailingService)
 
     async def fake_enqueue_document_statements(
-        document_id, extraction_config_id, *, parent_request_id
+        document_id, extraction_config_reference, *, parent_request_id
     ) -> None:
         captured.update({"enqueued": True})
 
@@ -212,7 +216,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
                 await session.commit()
 
     async def fail_enqueue(
-        document_id, extraction_config_id, *, parent_request_id
+        document_id, extraction_config_reference, *, parent_request_id
     ) -> None:
         raise ConnectionError("Redis is unavailable.")
 
@@ -223,7 +227,10 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
     )
 
     try:
-        process_document_ocr_task.run(str(document_id), str(extraction_config_id))
+        process_document_ocr_task.run(
+            str(document_id),
+            ExtractionConfigReference.database(extraction_config_id).to_task_arg(),
+        )
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."
     else:

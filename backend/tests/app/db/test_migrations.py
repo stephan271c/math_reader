@@ -1856,3 +1856,182 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
         assert remaining == 0
     finally:
         engine.dispose()
+
+
+def test_extraction_pipeline_config_fk_added_after_old_0034_shape(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    database_path = tmp_path / "migration-old-0034-cascade.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0033_add_llm_usage_observability_metadata")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    document_id = uuid4().hex
+    valid_config_id = uuid4().hex
+    orphan_config_id = uuid4().hex
+    orphan_document_id = uuid4().hex
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    CREATE TABLE extraction_pipeline_configs (
+                        id CHAR(32) NOT NULL PRIMARY KEY,
+                        document_id CHAR(32) NOT NULL,
+                        source VARCHAR(32) NOT NULL,
+                        api_key TEXT,
+                        model VARCHAR(255) NOT NULL,
+                        provider VARCHAR(128) NOT NULL,
+                        base_url TEXT NOT NULL,
+                        chunk_limit INTEGER NOT NULL,
+                        reasoning_effort VARCHAR(32),
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        expires_at DATETIME NOT NULL,
+                        consumed_at DATETIME
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    CREATE INDEX ix_extraction_pipeline_configs_document_id
+                    ON extraction_pipeline_configs (document_id)
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    CREATE INDEX ix_extraction_pipeline_configs_expires_at
+                    ON extraction_pipeline_configs (expires_at)
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO documents (
+                        id,
+                        title,
+                        original_filename,
+                        content_type,
+                        file_size,
+                        checksum_sha256,
+                        status,
+                        created_at,
+                        updated_at
+                    )
+                    VALUES (
+                        :document_id,
+                        'Old 0034 Doc',
+                        'old-0034.pdf',
+                        'application/pdf',
+                        10,
+                        :checksum,
+                        'uploaded',
+                        :now,
+                        :now
+                    )
+                    """
+                ),
+                {
+                    "document_id": document_id,
+                    "checksum": "a" * 64,
+                    "now": "2026-06-08 12:00:00",
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO extraction_pipeline_configs (
+                        id,
+                        document_id,
+                        source,
+                        api_key,
+                        model,
+                        provider,
+                        base_url,
+                        chunk_limit,
+                        expires_at
+                    )
+                    VALUES
+                        (
+                            :valid_config_id,
+                            :document_id,
+                            'request',
+                            'request-key',
+                            'request-model',
+                            'openrouter',
+                            'https://request.test/v1',
+                            10000,
+                            :expires_at
+                        ),
+                        (
+                            :orphan_config_id,
+                            :orphan_document_id,
+                            'request',
+                            'orphan-key',
+                            'orphan-model',
+                            'openrouter',
+                            'https://orphan.test/v1',
+                            10000,
+                            :expires_at
+                        )
+                    """
+                ),
+                {
+                    "valid_config_id": valid_config_id,
+                    "document_id": document_id,
+                    "orphan_config_id": orphan_config_id,
+                    "orphan_document_id": orphan_document_id,
+                    "expires_at": "2026-06-08 13:00:00",
+                },
+            )
+
+        command.stamp(config, "0034_add_extraction_pipeline_configs")
+        command.upgrade(config, "head")
+
+        engine.dispose()
+        engine = create_engine(f"sqlite:///{database_path}")
+        inspector = inspect(engine)
+        extraction_config_foreign_keys = inspector.get_foreign_keys(
+            "extraction_pipeline_configs"
+        )
+        assert any(
+            foreign_key["referred_table"] == "documents"
+            and foreign_key["constrained_columns"] == ["document_id"]
+            and foreign_key["referred_columns"] == ["id"]
+            and foreign_key["options"].get("ondelete") == "CASCADE"
+            for foreign_key in extraction_config_foreign_keys
+        )
+
+        with engine.connect() as connection:
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            connection.commit()
+
+            with connection.begin():
+                remaining_ids = {
+                    row[0]
+                    for row in connection.execute(
+                        text("SELECT id FROM extraction_pipeline_configs")
+                    )
+                }
+                assert remaining_ids == {valid_config_id}
+
+                connection.execute(
+                    text("DELETE FROM documents WHERE id = :document_id"),
+                    {"document_id": document_id},
+                )
+                remaining_count = connection.scalar(
+                    text("SELECT COUNT(*) FROM extraction_pipeline_configs")
+                )
+
+        assert remaining_count == 0
+    finally:
+        engine.dispose()

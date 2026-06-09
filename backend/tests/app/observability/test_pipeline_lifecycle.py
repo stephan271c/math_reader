@@ -124,9 +124,10 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
     )
     monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
+    extraction_config_reference = {"kind": "database", "config_id": str(uuid4())}
     result = ingestion_tasks.enqueue_document_ocr(
         document_id,
-        "config-ref",
+        extraction_config_reference,
         parent_request_id="req_current",
     )
 
@@ -181,7 +182,7 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
         (
             lambda document_id: ingestion_tasks.enqueue_document_statements(
                 document_id,
-                "config-ref",
+                {"kind": "database", "config_id": str(uuid4())},
                 parent_request_id=None,
             ),
             ingestion_tasks.process_document_statements_task,
@@ -317,7 +318,7 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
         (
             lambda document_id: ingestion_tasks.enqueue_document_statements(
                 document_id,
-                None,
+                {"kind": "database", "config_id": str(uuid4())},
                 parent_request_id=None,
             ),
             ingestion_tasks.process_document_statements_task,
@@ -409,6 +410,10 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
 ) -> None:
     document_id = uuid4()
     extraction_config_id = str(uuid4())
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
     captured: dict[str, object] = {}
 
     def fake_apply_async(*, args, queue, headers):
@@ -437,11 +442,11 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
 
     result = await ingestion_tasks.async_enqueue_document_ocr(
         document_id,
-        extraction_config_id,
+        extraction_config_reference,
         parent_request_id="req_current",
     )
 
-    assert captured["args"] == [str(document_id), extraction_config_id]
+    assert captured["args"] == [str(document_id), extraction_config_reference]
     assert "key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
@@ -459,6 +464,10 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
 ) -> None:
     document_id = uuid4()
     extraction_config_id = str(uuid4())
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
     captured: dict[str, object] = {}
 
     def fake_apply_async(*, args, queue, headers):
@@ -487,12 +496,12 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
 
     result = await ingestion_tasks.async_enqueue_document_statements(
         document_id,
-        extraction_config_id,
+        extraction_config_reference,
         force_refresh=True,
         parent_request_id="req_current",
     )
 
-    assert captured["args"] == [str(document_id), extraction_config_id, True]
+    assert captured["args"] == [str(document_id), extraction_config_reference, True]
     assert "key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}

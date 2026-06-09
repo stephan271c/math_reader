@@ -8,6 +8,9 @@ from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.ingestion.extraction_config_dispatcher import (
+    ExtractionConfigHandoffDispatcher,
+)
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
@@ -167,7 +170,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
         await session.commit()
 
     def fail_enqueue(
-        document_id, extraction_config_id=None, *, parent_request_id
+        document_id, extraction_config_reference=None, *, parent_request_id
     ) -> None:
         raise ConnectionError("Redis is unavailable.")
 
@@ -198,13 +201,86 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
             )
 
 
+async def test_ocr_dispatch_failure_deletes_new_handoff_row_and_reraises(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(_document(document_id, title="Doc"))
+        await session.commit()
+
+    def fail_ocr_dispatch(
+        document_id, extraction_config_reference, parent_request_id
+    ) -> None:
+        raise ConnectionError("Redis is unavailable.")
+
+    dispatcher = ExtractionConfigHandoffDispatcher(
+        session_factory,
+        ocr_dispatch=fail_ocr_dispatch,
+    )
+
+    with pytest.raises(ConnectionError, match="Redis is unavailable"):
+        await dispatcher.dispatch_ocr(
+            document_id,
+            extraction_config=_request_config(),
+            parent_request_id=None,
+        )
+
+    async with session_factory() as session:
+        rows = (
+            await session.scalars(
+                select(ExtractionPipelineConfigRecord).where(
+                    ExtractionPipelineConfigRecord.document_id == document_id
+                )
+            )
+        ).all()
+    assert rows == []
+
+
+async def test_statement_dispatch_failure_deletes_new_handoff_row_and_reraises(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(_document(document_id, title="Doc"))
+        await session.commit()
+
+    def fail_statement_dispatch(
+        document_id, extraction_config_reference, force_refresh, parent_request_id
+    ) -> None:
+        raise ConnectionError("Redis is unavailable.")
+
+    dispatcher = ExtractionConfigHandoffDispatcher(
+        session_factory,
+        statement_dispatch=fail_statement_dispatch,
+    )
+
+    with pytest.raises(ConnectionError, match="Redis is unavailable"):
+        await dispatcher.dispatch_statements(
+            document_id,
+            extraction_config=_request_config(),
+            force_refresh=False,
+            parent_request_id=None,
+        )
+
+    async with session_factory() as session:
+        rows = (
+            await session.scalars(
+                select(ExtractionPipelineConfigRecord).where(
+                    ExtractionPipelineConfigRecord.document_id == document_id
+                )
+            )
+        ).all()
+    assert rows == []
+
+
 async def test_enqueue_config_handoff_does_not_commit_caller_session(
     session_factory,
     monkeypatch,
 ) -> None:
     document_id = uuid4()
     pending_document_id = uuid4()
-    queued_config_ids: list[str | None] = []
+    queued_references: list[dict[str, str] | None] = []
 
     async with session_factory() as session:
         session.add(
@@ -221,9 +297,9 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
         await session.commit()
 
     def enqueue_ocr(
-        document_id, extraction_config_id=None, *, parent_request_id
+        document_id, extraction_config_reference=None, *, parent_request_id
     ) -> None:
-        queued_config_ids.append(extraction_config_id)
+        queued_references.append(extraction_config_reference)
 
     monkeypatch.setattr("app.ingestion.ingest.enqueue_document_ocr", enqueue_ocr)
 
@@ -257,9 +333,12 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
 
     async with session_factory() as session:
         pending_document = await session.get(Document, pending_document_id)
+        queued_reference = queued_references[0]
+        assert queued_reference is not None
+        assert queued_reference["kind"] == "database"
         handoff_record = await session.get(
             ExtractionPipelineConfigRecord,
-            UUID(queued_config_ids[0] or ""),
+            UUID(queued_reference["config_id"]),
         )
 
     assert pending_document is None
@@ -341,6 +420,17 @@ def _record(
         base_url="https://request.test/v1",
         chunk_limit=10000,
         expires_at=expires_at,
+    )
+
+
+def _request_config() -> ResolvedExtractionPipelineConfig:
+    return ResolvedExtractionPipelineConfig(
+        api_key="request-key",
+        model="request-model",
+        provider="openrouter",
+        base_url="https://request.test/v1",
+        chunk_limit=10000,
+        source="request",
     )
 
 

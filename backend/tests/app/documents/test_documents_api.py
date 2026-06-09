@@ -14,7 +14,6 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.ingestion.schemas import EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
@@ -104,11 +103,9 @@ async def test_upload_uses_backend_extraction_env_when_frontend_settings_absent(
         assert response.status_code == 201
         document = response.json()
         assert len(captured_document_tasks.ocr_calls) == 1
-        config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-        assert config_id == EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
-        assert captured_document_tasks.ocr_payloads() == [
-            (document["id"], EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL)
-        ]
+        assert captured_document_tasks.ocr_calls[0].extraction_config_reference == {
+            "kind": "environment"
+        }
         async with session_factory() as session:
             record = await session.scalar(
                 select(ExtractionPipelineConfigRecord).where(
@@ -766,11 +763,9 @@ async def test_retry_document_ocr_uses_backend_extraction_env_when_body_absent(
 
         assert response.status_code == 200
         assert len(captured_document_tasks.ocr_calls) == 1
-        config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
-        assert config_id == EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
-        assert captured_document_tasks.ocr_payloads() == [
-            (document["id"], EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL)
-        ]
+        assert captured_document_tasks.ocr_calls[0].extraction_config_reference == {
+            "kind": "environment"
+        }
         async with session_factory() as session:
             record = await session.scalar(
                 select(ExtractionPipelineConfigRecord).where(

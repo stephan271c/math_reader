@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -24,12 +22,11 @@ from app.documents.exceptions import (
 from app.documents.models import Document
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
-from app.ingestion.extraction_config_repository import (
-    ExtractionPipelineConfigRepository,
+from app.ingestion.extraction_config_dispatcher import (
+    ExtractionConfigHandoffDispatcher,
+    ExtractionConfigReferencePayload,
 )
-from app.ingestion.maintenance import best_effort_prune_expired_extraction_configs
 from app.ingestion.schemas import (
-    EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL,
     ResolvedExtractionPipelineConfig,
 )
 from app.ingestion.tasks import enqueue_document_ocr, enqueue_document_statements
@@ -45,18 +42,13 @@ class StatementExtractionResumePreparation:
     should_enqueue: bool
 
 
-@dataclass(frozen=True, slots=True)
-class ExtractionConfigReference:
-    value: str | None
-    newly_created_config_id: UUID | None = None
-
-
 class DocumentIngestService:
     def __init__(
         self,
         session: AsyncSession,
         *,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
+        handoff_dispatcher: ExtractionConfigHandoffDispatcher | None = None,
     ) -> None:
         self.session = session
         self.session_factory = session_factory or get_session_factory()
@@ -65,6 +57,15 @@ class DocumentIngestService:
         self.document_state = DocumentPipelineStateService(session)
         self.projects = ProjectsRepository(session)
         self.settings = get_settings()
+        self.handoff_dispatcher = (
+            handoff_dispatcher
+            or ExtractionConfigHandoffDispatcher(
+                self.session_factory,
+                settings=self.settings,
+                ocr_dispatch=_dispatch_ocr,
+                statement_dispatch=_dispatch_statements,
+            )
+        )
 
     async def create_upload_record(
         self,
@@ -102,20 +103,11 @@ class DocumentIngestService:
         extraction_config: ResolvedExtractionPipelineConfig | None = None,
         parent_request_id: str | None,
     ) -> None:
-        reference = await self._prepare_extraction_config_reference(
+        await self.handoff_dispatcher.dispatch_ocr(
             document_id,
             extraction_config=extraction_config,
+            parent_request_id=parent_request_id,
         )
-        try:
-            await asyncio.to_thread(
-                enqueue_document_ocr,
-                document_id,
-                reference.value,
-                parent_request_id=parent_request_id,
-            )
-        except Exception:
-            await self._cleanup_new_extraction_config_reference(reference)
-            raise
 
     async def mark_ocr_pending_for_retry(
         self,
@@ -200,23 +192,12 @@ class DocumentIngestService:
         force_refresh: bool = False,
         parent_request_id: str | None,
     ) -> None:
-        reference = await self._prepare_extraction_config_reference(
+        await self.handoff_dispatcher.dispatch_statements(
             document_id,
             extraction_config=extraction_config,
+            force_refresh=force_refresh,
+            parent_request_id=parent_request_id,
         )
-        if reference.value is None:
-            raise ValueError("Statement extraction requires extraction settings.")
-        try:
-            await asyncio.to_thread(
-                enqueue_document_statements,
-                document_id,
-                reference.value,
-                force_refresh,
-                parent_request_id=parent_request_id,
-            )
-        except Exception:
-            await self._cleanup_new_extraction_config_reference(reference)
-            raise
 
     async def record_statement_extraction_enqueue_failure(
         self, document_id: UUID
@@ -244,70 +225,28 @@ class DocumentIngestService:
         await self.projects.add_documents(project_id, document_ids)
         return documents
 
-    async def _prepare_extraction_config_reference(
-        self,
-        document_id: UUID,
-        *,
-        extraction_config: ResolvedExtractionPipelineConfig | None,
-    ) -> ExtractionConfigReference:
-        if extraction_config is None:
-            return ExtractionConfigReference(value=None)
-        if extraction_config.handoff == "environment_sentinel":
-            return ExtractionConfigReference(
-                value=EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
-            )
 
-        expires_at = datetime.now(UTC) + timedelta(
-            hours=self.settings.extraction_pipeline_config_retention_hours
-        )
-        record_id = await self._create_extraction_config_handoff(
-            document_id=document_id,
-            config=extraction_config,
-            expires_at=expires_at,
-        )
-        await self._best_effort_prune_expired_extraction_configs()
-        return ExtractionConfigReference(
-            value=str(record_id),
-            newly_created_config_id=record_id,
-        )
+def _dispatch_ocr(
+    document_id: UUID,
+    extraction_config_reference: ExtractionConfigReferencePayload | None,
+    parent_request_id: str | None,
+):
+    return enqueue_document_ocr(
+        document_id,
+        extraction_config_reference,
+        parent_request_id=parent_request_id,
+    )
 
-    async def _create_extraction_config_handoff(
-        self,
-        *,
-        document_id: UUID,
-        config: ResolvedExtractionPipelineConfig,
-        expires_at: datetime,
-    ) -> UUID:
-        async with self.session_factory() as session:
-            async with session.begin():
-                record = await ExtractionPipelineConfigRepository(session).create(
-                    document_id=document_id,
-                    config=config,
-                    expires_at=expires_at,
-                )
-                return record.id
 
-    async def _cleanup_new_extraction_config_reference(
-        self,
-        reference: ExtractionConfigReference,
-    ) -> None:
-        if reference.newly_created_config_id is None:
-            return
-        try:
-            async with self.session_factory() as session:
-                async with session.begin():
-                    await ExtractionPipelineConfigRepository(session).delete_config(
-                        config_id=reference.newly_created_config_id
-                    )
-        except Exception:
-            logger.warning(
-                "Failed to delete extraction config %s after dispatch failure.",
-                reference.newly_created_config_id,
-                exc_info=True,
-            )
-
-    async def _best_effort_prune_expired_extraction_configs(self) -> None:
-        await best_effort_prune_expired_extraction_configs(
-            self.session_factory,
-            now=datetime.now(UTC),
-        )
+def _dispatch_statements(
+    document_id: UUID,
+    extraction_config_reference: ExtractionConfigReferencePayload,
+    force_refresh: bool,
+    parent_request_id: str | None,
+):
+    return enqueue_document_statements(
+        document_id,
+        extraction_config_reference,
+        force_refresh,
+        parent_request_id=parent_request_id,
+    )

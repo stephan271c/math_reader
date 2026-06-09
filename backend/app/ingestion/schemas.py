@@ -13,8 +13,7 @@ _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xhigh"}
 ExtractionConfigSource = Literal["request", "environment"]
-ExtractionConfigHandoff = Literal["none", "environment_sentinel", "database"]
-EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL = "environment"
+ExtractionConfigHandoff = Literal["none", "environment", "database"]
 
 
 class ExtractionPipelineConfig(BaseModel):
@@ -164,7 +163,7 @@ def resolve_extraction_pipeline_config(
             else settings.app_extraction_llm_reasoning_effort
         ),
         source="environment",
-        handoff="database" if has_request_overrides else "environment_sentinel",
+        handoff="database" if has_request_overrides else "environment",
     )
 
 

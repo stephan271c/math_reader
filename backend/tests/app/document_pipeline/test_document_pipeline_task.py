@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 from app.ingestion.ocr import DocumentOcrService
+from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 import app.ingestion.tasks as ingestion_tasks
 import app.observability.pipeline as pipeline
 import app.rag.tasks as rag_tasks
@@ -68,9 +69,13 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    dispatch = enqueue_document_ocr(document_id, extraction_config_id)
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
+    dispatch = enqueue_document_ocr(document_id, extraction_config_reference)
 
-    assert captured["args"] == [str(document_id), extraction_config_id]
+    assert captured["args"] == [str(document_id), extraction_config_reference]
     assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
@@ -95,14 +100,57 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    dispatch = enqueue_document_statements(document_id, extraction_config_id)
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
+    dispatch = enqueue_document_statements(document_id, extraction_config_reference)
 
-    assert captured["args"] == [str(document_id), extraction_config_id]
+    assert captured["args"] == [str(document_id), extraction_config_reference]
     assert "test-key" not in str(captured["args"])
     assert captured["queue"] == "math_reader.ocr"
     assert captured["headers"] == {}
     assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
     assert dispatch.pipeline_phase == "statement_extraction"
+
+
+def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def capture_ocr_task(*, args, queue, headers):
+        captured["ocr_args"] = args
+
+    def capture_statement_task(*, args, queue, headers):
+        captured["statement_args"] = args
+
+    monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
+    monkeypatch.setattr(
+        process_document_statements_task,
+        "apply_async",
+        capture_statement_task,
+    )
+    monkeypatch.setattr(
+        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
+    )
+
+    document_id = uuid4()
+    extraction_config_id = str(uuid4())
+    unsafe_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+        "api_key": "secret-api-key",
+    }
+    expected_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
+
+    enqueue_document_ocr(document_id, unsafe_reference)
+    enqueue_document_statements(document_id, unsafe_reference)
+
+    assert captured["ocr_args"] == [str(document_id), expected_reference]
+    assert captured["statement_args"] == [str(document_id), expected_reference]
+    assert "secret-api-key" not in str(captured)
 
 
 def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
@@ -184,15 +232,18 @@ def test_imported_task_modules_ignore_queue_env_vars(
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    ingestion_tasks.enqueue_document_ocr(document_id, extraction_config_id)
-    enqueue_document_statements(document_id, extraction_config_id)
+    extraction_config_reference = ExtractionConfigReference.database(
+        UUID(extraction_config_id)
+    ).to_task_arg()
+    ingestion_tasks.enqueue_document_ocr(document_id, extraction_config_reference)
+    enqueue_document_statements(document_id, extraction_config_reference)
     enqueue_document_rag(document_id)
 
     assert captured == {
-        "ocr_args": [str(document_id), extraction_config_id],
+        "ocr_args": [str(document_id), extraction_config_reference],
         "ocr_queue": "math_reader.ocr",
         "ocr_headers": {},
-        "statement_args": [str(document_id), extraction_config_id],
+        "statement_args": [str(document_id), extraction_config_reference],
         "statement_queue": "math_reader.ocr",
         "statement_headers": {},
         "rag_args": [str(document_id)],
@@ -226,13 +277,13 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
 
     async def fake_run_document_statements_task(
         document_id: str,
-        extraction_config_id: str | None = None,
+        extraction_config_reference: dict[str, str] | None = None,
         force_refresh: bool = False,
         parent_request_id: str | None = None,
         correlation=None,
     ) -> None:
         captured["document_id"] = document_id
-        captured["extraction_config_id"] = extraction_config_id
+        captured["extraction_config_reference"] = extraction_config_reference
         captured["force_refresh"] = force_refresh
 
     monkeypatch.setattr(
@@ -243,11 +294,15 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
 
     document_id = str(uuid4())
     extraction_config_id = str(uuid4())
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": extraction_config_id,
+    }
 
-    process_document_statements_task.run(document_id, extraction_config_id, True)
+    process_document_statements_task.run(document_id, extraction_config_reference, True)
 
     assert captured["document_id"] == document_id
-    assert captured["extraction_config_id"] == extraction_config_id
+    assert captured["extraction_config_reference"] == extraction_config_reference
     assert captured["force_refresh"] is True
 
 
@@ -350,7 +405,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
 
     await process_document_statements(
         str(uuid4()),
-        str(uuid4()),
+        ExtractionConfigReference.database(uuid4()).to_task_arg(),
     )
 
     assert captured == {}

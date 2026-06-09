@@ -2,27 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.celery_app import celery_app
-from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, Settings, get_settings
+from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.db.session import get_session_factory, task_session_factory_context
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
 from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.extraction_config_repository import (
-    ExtractionPipelineConfigRepository,
+from app.ingestion.extraction_config_handoff import (
+    ExtractionConfigReference,
+    ExtractionConfigReferencePayload,
+    ExtractionConfigResolver,
 )
-from app.ingestion.maintenance import best_effort_prune_expired_extraction_configs
 from app.ingestion.runtime import OcrRuntimeManager
 from app.ingestion.schemas import (
-    EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL,
     ResolvedExtractionPipelineConfig,
 )
 from app.ingestion.statement_observability import statement_stage_recorder
@@ -80,7 +79,7 @@ async def _mark_indexing_failed(
 
 async def _run_document_ocr_task(
     document_id: str,
-    extraction_config_id: str | None = None,
+    extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
@@ -103,12 +102,12 @@ async def _run_document_ocr_task(
         )
         if outcome == PipelineTaskOutcome.SKIPPED:
             return PipelineTaskOutcome.SKIPPED
-        if extraction_config_id is None:
+        if extraction_config_reference is None:
             return PipelineTaskOutcome.COMPLETED
         try:
             await async_enqueue_document_statements(
                 document_id,
-                extraction_config_id,
+                extraction_config_reference,
                 parent_request_id=task_correlation.parent_request_id,
             )
         except Exception:
@@ -126,7 +125,9 @@ async def _run_document_ocr_task(
     lazy=False,
 )
 def process_document_ocr_task(
-    self, document_id: str, extraction_config_id: str | None = None
+    self,
+    document_id: str,
+    extraction_config_reference: ExtractionConfigReferencePayload | None = None,
 ) -> None:
     asyncio.run(
         run_pipeline_task_lifecycle(
@@ -135,7 +136,7 @@ def process_document_ocr_task(
             celery_request=self.request,
             operation=lambda correlation: _run_document_ocr_task(
                 document_id,
-                extraction_config_id,
+                extraction_config_reference,
                 parent_request_id=correlation.parent_request_id,
                 correlation=correlation,
             ),
@@ -153,14 +154,17 @@ OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
 
 def enqueue_document_ocr(
     document_id: UUID | str,
-    extraction_config_id: str | None = None,
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionConfigReference | None
+    ) = None,
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    task_arg = _extraction_config_reference_arg(extraction_config_reference)
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=OCR_PIPELINE_DISPATCH,
         document_id=document_id,
-        args=[str(document_id), extraction_config_id],
+        args=[str(document_id), task_arg],
         parent_request_id=parent_request_id,
         function_name="enqueue_document_ocr",
         settings=settings,
@@ -169,14 +173,17 @@ def enqueue_document_ocr(
 
 async def async_enqueue_document_ocr(
     document_id: UUID | str,
-    extraction_config_id: str | None = None,
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionConfigReference | None
+    ) = None,
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    task_arg = _extraction_config_reference_arg(extraction_config_reference)
     return await pipeline_task_dispatcher.dispatch_and_record(
         spec=OCR_PIPELINE_DISPATCH,
         document_id=document_id,
-        args=[str(document_id), extraction_config_id],
+        args=[str(document_id), task_arg],
         parent_request_id=parent_request_id,
         settings=settings,
     )
@@ -204,7 +211,7 @@ def _build_statement_pipeline_config(
 
 async def process_document_statements(
     document_id: UUID | str,
-    extraction_config_id: str | None = None,
+    extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
@@ -224,11 +231,12 @@ async def process_document_statements(
                 document_uuid
             )
             await session.commit()
-        parsed_config = await _resolve_extraction_config_reference(
+        parsed_config = await ExtractionConfigResolver(
             resolved_session_factory,
-            extraction_config_id,
-            document_id=document_uuid,
             settings=settings,
+        ).resolve_task_reference(
+            extraction_config_reference,
+            document_id=document_uuid,
         )
         statement_service = StatementExtractionService(resolved_session_factory)
         await statement_service.run_statement_extraction(
@@ -275,7 +283,7 @@ async def process_document_statements(
 
 async def _run_document_statements_task(
     document_id: str,
-    extraction_config_id: str | None = None,
+    extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
@@ -283,7 +291,7 @@ async def _run_document_statements_task(
     async with task_session_factory_context() as session_factory:
         return await process_document_statements(
             document_id,
-            extraction_config_id,
+            extraction_config_reference,
             force_refresh=force_refresh,
             parent_request_id=parent_request_id,
             correlation=correlation,
@@ -301,7 +309,7 @@ async def _run_document_statements_task(
 def process_document_statements_task(
     self,
     document_id: str,
-    extraction_config_id: str | None = None,
+    extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
 ) -> None:
     asyncio.run(
@@ -311,7 +319,7 @@ def process_document_statements_task(
             celery_request=self.request,
             operation=lambda correlation: _run_document_statements_task(
                 document_id,
-                extraction_config_id,
+                extraction_config_reference,
                 force_refresh,
                 parent_request_id=correlation.parent_request_id,
                 correlation=correlation,
@@ -330,17 +338,22 @@ STATEMENT_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
 
 def enqueue_document_statements(
     document_id: UUID | str,
-    extraction_config_id: str,
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionConfigReference
+    ),
     force_refresh: bool = False,
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    task_arg = _extraction_config_reference_arg(extraction_config_reference)
+    if task_arg is None:
+        raise ValueError(
+            "Statement extraction requires an extraction config reference."
+        )
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=STATEMENT_PIPELINE_DISPATCH,
         document_id=document_id,
-        args=_document_statements_args(
-            document_id, extraction_config_id, force_refresh
-        ),
+        args=_document_statements_args(document_id, task_arg, force_refresh),
         parent_request_id=parent_request_id,
         function_name="enqueue_document_statements",
         settings=settings,
@@ -349,17 +362,22 @@ def enqueue_document_statements(
 
 async def async_enqueue_document_statements(
     document_id: UUID | str,
-    extraction_config_id: str,
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionConfigReference
+    ),
     force_refresh: bool = False,
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    task_arg = _extraction_config_reference_arg(extraction_config_reference)
+    if task_arg is None:
+        raise ValueError(
+            "Statement extraction requires an extraction config reference."
+        )
     return await pipeline_task_dispatcher.dispatch_and_record(
         spec=STATEMENT_PIPELINE_DISPATCH,
         document_id=document_id,
-        args=_document_statements_args(
-            document_id, extraction_config_id, force_refresh
-        ),
+        args=_document_statements_args(document_id, task_arg, force_refresh),
         parent_request_id=parent_request_id,
         settings=settings,
     )
@@ -367,13 +385,23 @@ async def async_enqueue_document_statements(
 
 def _document_statements_args(
     document_id: UUID | str,
-    extraction_config_id: str,
+    extraction_config_reference: ExtractionConfigReferencePayload,
     force_refresh: bool,
 ) -> list[Any]:
-    args: list[Any] = [str(document_id), extraction_config_id]
+    args: list[Any] = [str(document_id), extraction_config_reference]
     if force_refresh:
         args.append(force_refresh)
     return args
+
+
+def _extraction_config_reference_arg(
+    reference: ExtractionConfigReferencePayload | ExtractionConfigReference | None,
+) -> ExtractionConfigReferencePayload | None:
+    if reference is None:
+        return None
+    if isinstance(reference, ExtractionConfigReference):
+        return reference.to_task_arg()
+    return ExtractionConfigReference.from_task_arg(reference).to_task_arg()
 
 
 def _rag_enqueue_completed_payload(
@@ -384,74 +412,6 @@ def _rag_enqueue_completed_payload(
         "child_pipeline_phase": dispatch.pipeline_phase,
         "parent_request_id": dispatch.parent_request_id,
     }
-
-
-async def _resolve_extraction_config_reference(
-    session_factory: async_sessionmaker[AsyncSession],
-    extraction_config_id: str | None,
-    *,
-    document_id: UUID,
-    settings: Settings,
-) -> ResolvedExtractionPipelineConfig:
-    if extraction_config_id is None:
-        raise ValueError("Statement extraction requires an extraction config id.")
-
-    if extraction_config_id == EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL:
-        return _environment_extraction_config(settings)
-
-    config_uuid = UUID(str(extraction_config_id))
-    now = datetime.now(UTC)
-    async with session_factory() as session:
-        repository = ExtractionPipelineConfigRepository(session)
-        record = await repository.get_valid_for_document(
-            config_uuid,
-            document_id=document_id,
-            now=now,
-        )
-        if record is None:
-            raise ValueError("Extraction config was not found or has expired.")
-
-        api_key = (
-            settings.app_extraction_llm_api_key
-            if record.source == "environment"
-            else record.api_key
-        )
-        config = ResolvedExtractionPipelineConfig(
-            api_key=api_key,
-            model=record.model,
-            provider=record.provider,
-            base_url=record.base_url,
-            chunk_limit=record.chunk_limit,
-            reasoning_effort=record.reasoning_effort,
-            source=record.source,
-            handoff="database",
-        )
-        await repository.mark_consumed(
-            config_id=config_uuid,
-            consumed_at=now,
-        )
-        await session.commit()
-
-    await best_effort_prune_expired_extraction_configs(
-        session_factory,
-        now=datetime.now(UTC),
-    )
-    return config
-
-
-def _environment_extraction_config(
-    settings: Settings,
-) -> ResolvedExtractionPipelineConfig:
-    return ResolvedExtractionPipelineConfig(
-        api_key=settings.app_extraction_llm_api_key,
-        model=settings.app_extraction_llm_model,
-        provider=settings.app_extraction_llm_provider or "openai",
-        base_url=settings.app_extraction_llm_base_url,
-        chunk_limit=settings.app_extraction_chunk_max_chars,
-        reasoning_effort=settings.app_extraction_llm_reasoning_effort,
-        source="environment",
-        handoff="environment_sentinel",
-    )
 
 
 def _task_correlation(

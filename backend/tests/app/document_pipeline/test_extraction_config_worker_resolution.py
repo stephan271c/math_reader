@@ -14,8 +14,11 @@ from app.document_pipeline.state import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.ingestion.extraction_config_handoff import (
+    ExtractionConfigReference,
+    ExtractionConfigResolver,
+)
 from app.ingestion.models import ExtractionPipelineConfigRecord
-from app.ingestion.schemas import EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL
 import app.ingestion.tasks as ingestion_tasks
 from app.ingestion.tasks import process_document_statements
 from app.observability.pipeline import EnqueuedPipelineTask
@@ -129,7 +132,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     )
 
     await ingestion_tasks._run_document_statements_task(
-        str(document_id), extraction_config_id
+        str(document_id), _database_reference(extraction_config_id)
     )
 
     assert captured["entries"] == 1
@@ -224,7 +227,9 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         chunk_limit=10000,
         expired=True,
     )
-    await process_document_statements(str(document_id), extraction_config_id)
+    await process_document_statements(
+        str(document_id), _database_reference(extraction_config_id)
+    )
 
     assert captured["document_id"] == document_id
     assert captured["chunk_limit"] == 10000
@@ -338,7 +343,9 @@ async def test_process_document_statements_resolves_env_secret_in_worker(
         source="environment",
     )
 
-    await process_document_statements(str(document_id), extraction_config_id)
+    await process_document_statements(
+        str(document_id), _database_reference(extraction_config_id)
+    )
 
     assert captured["api_key"] == "env-worker-key"
     assert captured["chunk_limit"] == 12345
@@ -402,7 +409,7 @@ async def test_process_document_statements_resolves_env_sentinel_without_row(
 
     await process_document_statements(
         str(document_id),
-        EXTRACTION_CONFIG_ENVIRONMENT_SENTINEL,
+        ExtractionConfigReference.environment().to_task_arg(),
     )
 
     assert captured["api_key"] == "env-worker-key"
@@ -416,6 +423,136 @@ async def test_process_document_statements_resolves_env_sentinel_without_row(
             )
         )
     assert record is None
+
+
+async def test_worker_resolver_prunes_after_environment_reference(
+    session_factory,
+    monkeypatch,
+) -> None:
+    calls: list[object] = []
+
+    async def fake_prune(session_factory_arg, *, now=None):
+        calls.append((session_factory_arg, now))
+
+    monkeypatch.setattr(
+        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
+        fake_prune,
+    )
+
+    config = await ExtractionConfigResolver(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            app_extraction_llm_api_key="env-worker-key",
+            app_extraction_llm_model="env-model",
+            app_extraction_llm_provider="openrouter",
+            app_extraction_llm_base_url="https://env.test/v1",
+        ),
+    ).resolve_task_reference(
+        ExtractionConfigReference.environment().to_task_arg(),
+        document_id=uuid4(),
+    )
+
+    assert config.api_key == "env-worker-key"
+    assert calls and calls[0][0] is session_factory
+
+
+async def test_worker_resolver_prunes_after_missing_database_reference(
+    session_factory,
+    monkeypatch,
+) -> None:
+    calls: list[object] = []
+
+    async def fake_prune(session_factory_arg, *, now=None):
+        calls.append((session_factory_arg, now))
+
+    monkeypatch.setattr(
+        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
+        fake_prune,
+    )
+
+    with pytest.raises(ValueError, match="not found or has expired"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=Settings(_env_file=None),
+        ).resolve_task_reference(
+            ExtractionConfigReference.database(uuid4()).to_task_arg(),
+            document_id=uuid4(),
+        )
+
+    assert len(calls) == 1
+    assert calls[0][0] is session_factory
+
+
+async def test_worker_resolver_prunes_after_malformed_database_reference(
+    session_factory,
+    monkeypatch,
+) -> None:
+    calls: list[object] = []
+
+    async def fake_prune(session_factory_arg, *, now=None):
+        calls.append((session_factory_arg, now))
+
+    monkeypatch.setattr(
+        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
+        fake_prune,
+    )
+
+    with pytest.raises(ValueError, match="Invalid extraction config reference"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=Settings(_env_file=None),
+        ).resolve_task_reference(
+            {"kind": "database", "config_id": "not-a-uuid"},
+            document_id=uuid4(),
+        )
+
+    assert len(calls) == 1
+    assert calls[0][0] is session_factory
+
+
+async def test_worker_resolver_prunes_after_successful_database_reference(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    extraction_config_id = await _create_extraction_config_record(
+        session_factory,
+        document_id=document_id,
+        api_key="frontend-key",
+        model="openrouter/owl-alpha",
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        chunk_limit=10000,
+    )
+    calls: list[object] = []
+
+    async def fake_prune(session_factory_arg, *, now=None):
+        calls.append((session_factory_arg, now))
+
+    monkeypatch.setattr(
+        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
+        fake_prune,
+    )
+
+    config = await ExtractionConfigResolver(
+        session_factory,
+        settings=Settings(_env_file=None),
+    ).resolve_task_reference(
+        _database_reference(extraction_config_id),
+        document_id=document_id,
+    )
+
+    assert config.api_key == "frontend-key"
+    assert len(calls) == 1
+    async with session_factory() as session:
+        record = await session.get(
+            ExtractionPipelineConfigRecord,
+            UUID(extraction_config_id),
+        )
+    assert record is not None
+    assert record.consumed_at is not None
 
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(
@@ -468,7 +605,9 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         chunk_limit=10000,
     )
     with pytest.raises(RuntimeError, match="statement extraction failed"):
-        await process_document_statements(str(document_id), extraction_config_id)
+        await process_document_statements(
+            str(document_id), _database_reference(extraction_config_id)
+        )
 
     assert "queued_document_id" not in captured
     async with session_factory() as session:
@@ -522,7 +661,9 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         chunk_limit=10000,
     )
     with pytest.raises(RuntimeError, match="statement extraction failed"):
-        await process_document_statements(str(document_id), extraction_config_id)
+        await process_document_statements(
+            str(document_id), _database_reference(extraction_config_id)
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -558,7 +699,9 @@ async def test_process_document_statements_task_marks_failed_on_invalid_config(
         expired=True,
     )
     with pytest.raises(ValueError, match="not found or has expired"):
-        await process_document_statements(str(document_id), expired_config_id)
+        await process_document_statements(
+            str(document_id), _database_reference(expired_config_id)
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -593,7 +736,9 @@ async def test_process_document_statements_task_rejects_config_for_other_documen
     )
 
     with pytest.raises(ValueError, match="not found or has expired"):
-        await process_document_statements(str(document_id), extraction_config_id)
+        await process_document_statements(
+            str(document_id), _database_reference(extraction_config_id)
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -615,7 +760,7 @@ async def test_process_document_statements_task_marks_failed_on_missing_base_url
         "app.ingestion.tasks.get_session_factory", lambda: session_factory
     )
 
-    with pytest.raises(ValueError, match="requires an extraction config id"):
+    with pytest.raises(ValueError, match="requires an extraction config reference"):
         await process_document_statements(str(document_id), None)
 
     async with session_factory() as session:
@@ -688,7 +833,9 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         chunk_limit=10000,
     )
     try:
-        await process_document_statements(str(document_id), extraction_config_id)
+        await process_document_statements(
+            str(document_id), _database_reference(extraction_config_id)
+        )
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."
     else:
@@ -752,3 +899,7 @@ async def _create_extraction_config_record(
         session.add(record)
         await session.commit()
         return str(record.id)
+
+
+def _database_reference(config_id: str) -> dict[str, str]:
+    return ExtractionConfigReference.database(UUID(config_id)).to_task_arg()

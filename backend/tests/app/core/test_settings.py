@@ -149,7 +149,7 @@ def test_resolve_extraction_config_uses_env_only() -> None:
 
     assert resolved is not None
     assert resolved.source == "environment"
-    assert resolved.handoff == "environment_sentinel"
+    assert resolved.handoff == "environment"
     assert resolved.model_dump() == {
         "api_key": "env-key",
         "model": "env-model",
@@ -342,7 +342,7 @@ def test_resolve_extraction_config_uses_env_reasoning_default() -> None:
     resolved = resolve_extraction_pipeline_config(None, settings=settings)
 
     assert resolved is not None
-    assert resolved.handoff == "environment_sentinel"
+    assert resolved.handoff == "environment"
     assert resolved.reasoning_effort == "medium"
 
 
