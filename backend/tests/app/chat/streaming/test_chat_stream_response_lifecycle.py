@@ -336,3 +336,60 @@ async def test_stream_escaped_exception_records_failed_and_releases_lock(
     assert recorded_calls[0]["error_type"] == "StreamBoom"
     assert recorded_calls[0]["error_message"] == "stream encoder failed"
     await _assert_thread_lock_released(manager, thread_id)
+
+
+@pytest.mark.parametrize("project_id_value", ("not-a-project-uuid", "", "   "))
+async def test_invalid_stream_correlation_records_timing_and_releases_lock(
+    monkeypatch,
+    project_id_value: str,
+) -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request("req_invalid_correlation")
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+    prepared.context["project_id"] = project_id_value
+    recorded_calls = []
+    stream_called = False
+
+    async def fake_stream_agent_chunks(**kwargs):
+        nonlocal stream_called
+        stream_called = True
+        del kwargs
+        yield FinishChunk(finish_reason="stop")
+
+    async def capture_record_chat_stream_timing(**kwargs):
+        recorded_calls.append(kwargs)
+
+    monkeypatch.setattr(
+        streaming_response,
+        "_stream_agent_chunks",
+        fake_stream_agent_chunks,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        capture_record_chat_stream_timing,
+    )
+
+    with pytest.raises(ValueError, match="project_id"):
+        [
+            chunk
+            async for chunk in streaming_response.stream_chat_response(
+                request=request,
+                prepared=prepared,
+                turn_lock=turn_lock,
+            )
+        ]
+
+    assert stream_called is False
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0]["status"] == "failed"
+    assert recorded_calls[0]["error_type"] == "ValueError"
+    correlation = recorded_calls[0]["correlation"]
+    assert correlation.request_id == "req_invalid_correlation"
+    assert correlation.thread_id == thread_id
+    assert correlation.chat_message_id is not None
+    assert correlation.chat_turn_id == prepared.turn_id
+    assert correlation.project_id is None
+    await _assert_thread_lock_released(manager, thread_id)

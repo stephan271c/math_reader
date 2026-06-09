@@ -18,11 +18,10 @@ from .extraction_runner import (
 )
 from .observability import (
     StatementPipelineObserver,
-    StatementPipelineTelemetryRecord,
     StatementTelemetryStage,
     StatementTelemetryStatus,
     duration_ms,
-    notify_statement_observer,
+    notify_statement_event,
 )
 from .region_enrichment import run_enrichment
 
@@ -50,17 +49,14 @@ async def run_statement_pipeline_async(
             limit=config.extraction_chunk_limit,
         )
     except Exception as exc:
-        await notify_statement_observer(
+        await notify_statement_event(
             observer,
-            StatementPipelineTelemetryRecord(
-                stage=StatementTelemetryStage.CHUNKS_PLANNED,
-                status=StatementTelemetryStatus.FAILED,
-                level="error",
-                duration_ms=duration_ms(chunk_planning_start),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json={"chunk_limit": config.extraction_chunk_limit},
-            ),
+            stage=StatementTelemetryStage.CHUNKS_PLANNED,
+            status=StatementTelemetryStatus.FAILED,
+            level="error",
+            duration_ms=duration_ms(chunk_planning_start),
+            error=exc,
+            payload_json={"chunk_limit": config.extraction_chunk_limit},
         )
         raise
     chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
@@ -77,20 +73,18 @@ async def run_statement_pipeline_async(
             for chunk in chunks
         ],
     }
-    await notify_statement_observer(
+    await notify_statement_event(
         observer,
-        StatementPipelineTelemetryRecord(
-            stage=StatementTelemetryStage.CHUNKS_PLANNED,
-            status=StatementTelemetryStatus.COMPLETED,
-            payload_json={
-                "chunk_count": len(chunks),
-                "chunk_limit": config.extraction_chunk_limit,
-                "total_chunk_chars": sum(chunk_char_counts),
-                "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
-                "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
-                "chunk_ids": [chunk.chunk_id for chunk in chunks],
-            },
-        ),
+        stage=StatementTelemetryStage.CHUNKS_PLANNED,
+        status=StatementTelemetryStatus.COMPLETED,
+        payload_json={
+            "chunk_count": len(chunks),
+            "chunk_limit": config.extraction_chunk_limit,
+            "total_chunk_chars": sum(chunk_char_counts),
+            "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
+            "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
+            "chunk_ids": [chunk.chunk_id for chunk in chunks],
+        },
     )
     if progress_callback is not None:
         try:
@@ -129,17 +123,14 @@ async def run_statement_pipeline_async(
             config=config.enrichment,
         )
     except Exception as exc:
-        await notify_statement_observer(
+        await notify_statement_event(
             observer,
-            StatementPipelineTelemetryRecord(
-                stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-                status=StatementTelemetryStatus.FAILED,
-                level="error",
-                duration_ms=duration_ms(extraction_start),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json={"chunk_count": len(chunks)},
-            ),
+            stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
+            status=StatementTelemetryStatus.FAILED,
+            level="error",
+            duration_ms=duration_ms(extraction_start),
+            error=exc,
+            payload_json={"chunk_count": len(chunks)},
         )
         raise
     return {
@@ -188,14 +179,11 @@ async def _record_progress_failure(
     completed: int,
     total: int,
 ) -> None:
-    await notify_statement_observer(
+    await notify_statement_event(
         observer,
-        StatementPipelineTelemetryRecord(
-            stage=StatementTelemetryStage.PROGRESS,
-            status=StatementTelemetryStatus.FAILED,
-            level="warning",
-            error_type=type(exc).__name__,
-            error_message=str(exc),
-            payload_json={"completed": completed, "total": total},
-        ),
+        stage=StatementTelemetryStage.PROGRESS,
+        status=StatementTelemetryStatus.FAILED,
+        level="warning",
+        error=exc,
+        payload_json={"completed": completed, "total": total},
     )

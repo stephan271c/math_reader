@@ -11,6 +11,7 @@ from fastapi import Request
 
 from app.chat.agent.runtime import get_pdf_chat_agent
 from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.observability import duration_ms, record_chat_stream_timing
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
@@ -58,16 +59,22 @@ async def stream_chat_response(
 ) -> AsyncIterator[str]:
     """Route-facing chat stream boundary for SSE generation."""
     state = AssistantStreamState()
-    correlation = _stream_correlation(
-        request=request,
-        prepared=prepared,
-        assistant_message_id=state.assistant_message_id,
+    correlation = CorrelationSnapshot(
+        request_id=get_request_id(request),
+        thread_id=prepared.thread_id,
+        chat_message_id=state.assistant_message_id,
+        chat_turn_id=prepared.turn_id,
     )
     started_at = perf_counter()
     status: str | None = None
     error_type: str | None = None
     error_message: str | None = None
     try:
+        correlation = _stream_correlation(
+            request=request,
+            prepared=prepared,
+            assistant_message_id=state.assistant_message_id,
+        )
         async for chunk in _stream_agent_chunks(
             request=request,
             prepared=prepared,
@@ -179,7 +186,10 @@ def _stream_correlation(
 ) -> CorrelationSnapshot:
     return CorrelationSnapshot(
         request_id=get_request_id(request),
-        project_id=_parse_uuid(prepared.context.get("project_id"), "project_id"),
+        project_id=parse_optional_uuid_boundary(
+            prepared.context.get("project_id"),
+            "project_id",
+        ),
         thread_id=prepared.thread_id,
         chat_message_id=assistant_message_id,
         chat_turn_id=prepared.turn_id,
@@ -204,12 +214,3 @@ def _agent_context_with_observability(
         if correlation.chat_turn_id is not None
         else None,
     }
-
-
-def _parse_uuid(value: object | None, field_name: str) -> UUID | None:
-    if value is None:
-        return None
-    try:
-        return UUID(str(value))
-    except (TypeError, ValueError, AttributeError):
-        raise ValueError(f"Invalid {field_name} UUID: {value!r}.") from None

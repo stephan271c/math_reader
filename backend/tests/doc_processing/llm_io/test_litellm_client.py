@@ -7,7 +7,10 @@ import pytest
 
 from app.observability.contracts import LlmUsageTelemetry
 from doc_processing.llm_io.client_config import get_client
-from doc_processing.llm_io.litellm_client import send_llm_request
+from doc_processing.llm_io.litellm_client import (
+    LlmUsageObserverContractError,
+    send_llm_request,
+)
 
 
 class _UsageObserver:
@@ -340,6 +343,90 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
     assert observer.records[0].cost_usd is None
     assert observer.records[0].cost_source == "unavailable"
     assert observer.records[0].raw_usage_json is None
+
+
+async def test_send_llm_request_missing_observer_skips_usage_notification_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_acompletion(**kwargs: Any):
+        class _Completion:
+            def model_dump(self) -> dict[str, Any]:
+                return {"choices": [], "usage": {"prompt_tokens": 1}}
+
+        return _Completion()
+
+    def fail_normalize_llm_usage(*args: Any, **kwargs: Any):
+        raise AssertionError("usage should not be normalized without an observer")
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client.normalize_llm_usage",
+        fail_normalize_llm_usage,
+    )
+
+    client = get_client(api_key="key", base_url="https://example.test")
+    completion = await send_llm_request(client, "content", "system", "model")
+
+    assert completion == {"choices": [], "usage": {"prompt_tokens": 1}}
+
+
+async def test_sync_usage_observer_is_rejected_without_retrying_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SyncUsageObserver:
+        operation = "statement_extraction"
+
+        def __init__(self) -> None:
+            self.records: list[LlmUsageTelemetry] = []
+
+        def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+            self.records.append(telemetry)
+            return None
+
+    calls = 0
+    observer = _SyncUsageObserver()
+
+    async def fake_acompletion(**kwargs: Any):
+        nonlocal calls
+        calls += 1
+
+        class _Completion:
+            def model_dump(self) -> dict[str, Any]:
+                return {"choices": [], "usage": {"prompt_tokens": 1}}
+
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            RuntimeError,
+            RuntimeError,
+            RuntimeError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 3)
+
+    client = get_client(api_key="key", base_url="https://example.test")
+    with pytest.raises(LlmUsageObserverContractError, match="async"):
+        await send_llm_request(
+            client,
+            "content",
+            "system",
+            "model",
+            usage_observer=observer,
+        )
+
+    assert calls == 1
+    assert observer.records == []
 
 
 async def test_send_llm_request_records_final_failure_without_changing_exception(

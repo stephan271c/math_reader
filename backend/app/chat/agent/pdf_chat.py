@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from time import perf_counter
 from typing import Any, Protocol
-from uuid import UUID
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
@@ -28,6 +27,7 @@ from app.chat.agent.tool_call_safety import (
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatContext
 from app.chat.observability import (
     ChatObservabilityRecorder,
@@ -165,26 +165,23 @@ def _model_call_correlation(context: PdfChatContext | None) -> CorrelationSnapsh
         return CorrelationSnapshot()
     return CorrelationSnapshot(
         request_id=context.get("observabilityRequestId"),
-        project_id=_parse_uuid(context.get("project_id"), "project_id"),
-        thread_id=_parse_uuid(context.get("observabilityThreadId"), "thread_id"),
-        chat_message_id=_parse_uuid(
+        project_id=parse_optional_uuid_boundary(
+            context.get("project_id"),
+            "project_id",
+        ),
+        thread_id=parse_optional_uuid_boundary(
+            context.get("observabilityThreadId"),
+            "thread_id",
+        ),
+        chat_message_id=parse_optional_uuid_boundary(
             context.get("observabilityChatMessageId"),
             "chat_message_id",
         ),
-        chat_turn_id=_parse_uuid(
+        chat_turn_id=parse_optional_uuid_boundary(
             context.get("observabilityChatTurnId"),
             "chat_turn_id",
         ),
     )
-
-
-def _parse_uuid(value: object | None, field_name: str) -> UUID | None:
-    if value is None:
-        return None
-    try:
-        return UUID(str(value))
-    except (TypeError, ValueError, AttributeError):
-        raise ValueError(f"Invalid {field_name} UUID: {value!r}.") from None
 
 
 def _registered_tool_names(

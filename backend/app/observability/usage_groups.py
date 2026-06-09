@@ -2,20 +2,43 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, Date, Select, case, cast, desc, func, select
+from sqlalchemy import ColumnElement, Date, Select, cast, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.observability import usage_metrics
 from app.observability.models import LlmUsageEvent
-from app.observability.read_models import UsageGroupBy, cost_string, rounded_average
+
+
+class UsageGroupBy(StrEnum):
+    DAY = "day"
+    MODEL = "model"
+    PROVIDER = "provider"
+    OPERATION = "operation"
+    PIPELINE_PHASE = "pipeline_phase"
+    DOCUMENT = "document"
+    THREAD = "thread"
+    CHAT_TURN = "chat_turn"
+
+
+@dataclass(frozen=True, slots=True)
+class UsageGroupColumns:
+    select_columns: tuple[ColumnElement[Any], ...]
+    group_by_columns: tuple[ColumnElement[Any], ...]
+    exclude_null_column: ColumnElement[Any] | None = None
+    order_by_columns: tuple[ColumnElement[Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class UsageGroupSpec:
     name: UsageGroupBy
-    build_query: Callable[[AsyncSession, list[Any], int], Select[Any]]
+    columns: Callable[[AsyncSession], UsageGroupColumns]
     response_mapper: Callable[[Any], dict[str, Any]]
+    selected_extra_columns: tuple[str, ...] = ()
+    excludes_null_identity_values: bool = False
+    key_disambiguation: str | None = None
 
 
 async def query_usage_group(
@@ -36,157 +59,126 @@ async def _execute_usage_group_query(
     where: list[Any],
     limit: int,
 ) -> list[Any]:
-    rows = (await session.execute(spec.build_query(session, where, limit))).all()
+    rows = (
+        await session.execute(build_usage_group_query(session, spec, where, limit))
+    ).all()
     return list(rows)
 
 
-def _usage_group_select(
-    where: list[Any],
-    *select_columns: ColumnElement[Any],
-) -> Select[Any]:
-    return select(
-        *select_columns,
-        func.count(LlmUsageEvent.id).label("llm_call_count"),
-        func.sum(case((LlmUsageEvent.success.is_(True), 1), else_=0)).label(
-            "successful_call_count"
-        ),
-        func.sum(case((LlmUsageEvent.success.is_(False), 1), else_=0)).label(
-            "failed_call_count"
-        ),
-        func.coalesce(func.sum(LlmUsageEvent.input_tokens), 0).label("input_tokens"),
-        func.coalesce(func.sum(LlmUsageEvent.cached_input_tokens), 0).label(
-            "cached_input_tokens"
-        ),
-        func.coalesce(func.sum(LlmUsageEvent.output_tokens), 0).label("output_tokens"),
-        func.coalesce(func.sum(LlmUsageEvent.reasoning_tokens), 0).label(
-            "reasoning_tokens"
-        ),
-        func.coalesce(func.sum(LlmUsageEvent.total_tokens), 0).label("total_tokens"),
-        func.coalesce(func.sum(LlmUsageEvent.cost_usd), 0).label("total_cost_usd"),
-        func.avg(LlmUsageEvent.duration_ms).label("average_duration_ms"),
-    ).where(*where)
-
-
-def _usage_group_values(row: Any) -> dict[str, Any]:
-    return {
-        "llm_call_count": row.llm_call_count or 0,
-        "successful_call_count": row.successful_call_count or 0,
-        "failed_call_count": row.failed_call_count or 0,
-        "input_tokens": row.input_tokens or 0,
-        "cached_input_tokens": row.cached_input_tokens or 0,
-        "output_tokens": row.output_tokens or 0,
-        "reasoning_tokens": row.reasoning_tokens or 0,
-        "total_tokens": row.total_tokens or 0,
-        "total_cost_usd": cost_string(row.total_cost_usd),
-        "average_duration_ms": rounded_average(row.average_duration_ms),
-    }
-
-
-def _build_day_query(
+def build_usage_group_query(
     session: AsyncSession,
+    spec: UsageGroupSpec,
     where: list[Any],
     limit: int,
 ) -> Select[Any]:
-    day = _utc_day_bucket(session)
+    columns = spec.columns(session)
+    group_where = list(where)
+    if columns.exclude_null_column is not None:
+        group_where.append(columns.exclude_null_column.is_not(None))
+
+    order_by_columns = columns.order_by_columns or (
+        desc("total_tokens"),
+        desc("llm_call_count"),
+    )
     return (
-        _usage_group_select(where, day.label("date"))
-        .group_by(day)
-        .order_by(day)
+        select(*columns.select_columns, *usage_metrics.usage_aggregate_columns())
+        .where(*group_where)
+        .group_by(*columns.group_by_columns)
+        .order_by(*order_by_columns)
         .limit(limit)
     )
+
+
+def supported_usage_group_values() -> tuple[str, ...]:
+    return tuple(group.value for group in USAGE_GROUPS)
+
+
+def utc_day_bucket_expression(dialect_name: str) -> ColumnElement[Any]:
+    if dialect_name == "postgresql":
+        return cast(func.timezone("UTC", LlmUsageEvent.created_at), Date)
+    return func.date(LlmUsageEvent.created_at)
+
+
+def _day_columns(session: AsyncSession) -> UsageGroupColumns:
+    day = _utc_day_bucket(session)
+    return UsageGroupColumns(
+        select_columns=(day.label("date"),),
+        group_by_columns=(day,),
+        order_by_columns=(day,),
+    )
+
+
+def _model_columns(session: AsyncSession) -> UsageGroupColumns:
+    del session
+    return UsageGroupColumns(
+        select_columns=(
+            LlmUsageEvent.provider.label("provider"),
+            LlmUsageEvent.model.label("model"),
+        ),
+        group_by_columns=(LlmUsageEvent.provider, LlmUsageEvent.model),
+    )
+
+
+def _dimension_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupColumns]:
+    def build_columns(session: AsyncSession) -> UsageGroupColumns:
+        del session
+        column = getattr(LlmUsageEvent, field_name)
+        return UsageGroupColumns(
+            select_columns=(column.label(field_name),),
+            group_by_columns=(column,),
+        )
+
+    return build_columns
+
+
+def _context_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupColumns]:
+    def build_columns(session: AsyncSession) -> UsageGroupColumns:
+        del session
+        column = getattr(LlmUsageEvent, field_name)
+        return UsageGroupColumns(
+            select_columns=(column.label(field_name),),
+            group_by_columns=(column,),
+            exclude_null_column=column,
+        )
+
+    return build_columns
 
 
 def _map_day(row: Any) -> dict[str, Any]:
     date_value = str(row.date)
     return {
-        "group_by": "day",
+        "group_by": UsageGroupBy.DAY.value,
         "key": date_value,
         "date": date_value,
-        **_usage_group_values(row),
+        **usage_metrics.map_usage_aggregate_row(row),
     }
-
-
-def _build_model_query(
-    session: AsyncSession,
-    where: list[Any],
-    limit: int,
-) -> Select[Any]:
-    del session
-    return (
-        _usage_group_select(
-            where,
-            LlmUsageEvent.provider.label("provider"),
-            LlmUsageEvent.model.label("model"),
-        )
-        .group_by(LlmUsageEvent.provider, LlmUsageEvent.model)
-        .order_by(desc("total_tokens"), desc("llm_call_count"))
-        .limit(limit)
-    )
 
 
 def _map_model(row: Any) -> dict[str, Any]:
     provider_key = row.provider if row.provider is not None else "unknown_provider"
     model_key = row.model if row.model is not None else "unknown_model"
     return {
-        "group_by": "model",
+        "group_by": UsageGroupBy.MODEL.value,
         "key": f"{provider_key}:{model_key}",
         "provider": row.provider,
         "model": row.model,
-        **_usage_group_values(row),
+        **usage_metrics.map_usage_aggregate_row(row),
     }
 
 
-def _build_dimension_query(
-    field_name: str,
-) -> Callable[[AsyncSession, list[Any], int], Select[Any]]:
-    def build_query(
-        session: AsyncSession,
-        where: list[Any],
-        limit: int,
-    ) -> Select[Any]:
-        del session
-        column = getattr(LlmUsageEvent, field_name)
-        return (
-            _usage_group_select(where, column.label(field_name))
-            .group_by(column)
-            .order_by(desc("total_tokens"), desc("llm_call_count"))
-            .limit(limit)
-        )
-
-    return build_query
-
-
-def _map_dimension(field_name: str) -> Callable[[Any], dict[str, Any]]:
+def _map_dimension(
+    group_by: UsageGroupBy, field_name: str
+) -> Callable[[Any], dict[str, Any]]:
     def map_row(row: Any) -> dict[str, Any]:
         value = getattr(row, field_name)
         return {
-            "group_by": field_name,
+            "group_by": group_by.value,
             "key": value,
             field_name: value,
-            **_usage_group_values(row),
+            **usage_metrics.map_usage_aggregate_row(row),
         }
 
     return map_row
-
-
-def _build_context_query(
-    field_name: str,
-) -> Callable[[AsyncSession, list[Any], int], Select[Any]]:
-    def build_query(
-        session: AsyncSession,
-        where: list[Any],
-        limit: int,
-    ) -> Select[Any]:
-        del session
-        column = getattr(LlmUsageEvent, field_name)
-        return (
-            _usage_group_select([*where, column.is_not(None)], column.label(field_name))
-            .group_by(column)
-            .order_by(desc("total_tokens"), desc("llm_call_count"))
-            .limit(limit)
-        )
-
-    return build_query
 
 
 def _map_context(
@@ -195,11 +187,11 @@ def _map_context(
     def map_row(row: Any) -> dict[str, Any]:
         value = getattr(row, field_name)
         return {
-            "group_by": group_by,
+            "group_by": group_by.value,
             "key": value,
-            "kind": group_by,
+            "kind": group_by.value,
             field_name: value,
-            **_usage_group_values(row),
+            **usage_metrics.map_usage_aggregate_row(row),
         }
 
     return map_row
@@ -207,50 +199,60 @@ def _map_context(
 
 def _utc_day_bucket(session: AsyncSession) -> ColumnElement[Any]:
     bind = session.get_bind()
-    if bind.dialect.name == "postgresql":
-        return cast(func.timezone("UTC", LlmUsageEvent.created_at), Date)
-    return func.date(LlmUsageEvent.created_at)
+    return utc_day_bucket_expression(bind.dialect.name)
 
 
 USAGE_GROUPS: dict[UsageGroupBy, UsageGroupSpec] = {
-    "day": UsageGroupSpec(
-        name="day",
-        build_query=_build_day_query,
+    UsageGroupBy.DAY: UsageGroupSpec(
+        name=UsageGroupBy.DAY,
+        columns=_day_columns,
         response_mapper=_map_day,
+        selected_extra_columns=("date",),
     ),
-    "model": UsageGroupSpec(
-        name="model",
-        build_query=_build_model_query,
+    UsageGroupBy.MODEL: UsageGroupSpec(
+        name=UsageGroupBy.MODEL,
+        columns=_model_columns,
         response_mapper=_map_model,
+        selected_extra_columns=("provider", "model"),
+        key_disambiguation="provider:model",
     ),
-    "provider": UsageGroupSpec(
-        name="provider",
-        build_query=_build_dimension_query("provider"),
-        response_mapper=_map_dimension("provider"),
+    UsageGroupBy.PROVIDER: UsageGroupSpec(
+        name=UsageGroupBy.PROVIDER,
+        columns=_dimension_columns("provider"),
+        response_mapper=_map_dimension(UsageGroupBy.PROVIDER, "provider"),
+        selected_extra_columns=("provider",),
     ),
-    "operation": UsageGroupSpec(
-        name="operation",
-        build_query=_build_dimension_query("operation"),
-        response_mapper=_map_dimension("operation"),
+    UsageGroupBy.OPERATION: UsageGroupSpec(
+        name=UsageGroupBy.OPERATION,
+        columns=_dimension_columns("operation"),
+        response_mapper=_map_dimension(UsageGroupBy.OPERATION, "operation"),
+        selected_extra_columns=("operation",),
     ),
-    "pipeline_phase": UsageGroupSpec(
-        name="pipeline_phase",
-        build_query=_build_dimension_query("pipeline_phase"),
-        response_mapper=_map_dimension("pipeline_phase"),
+    UsageGroupBy.PIPELINE_PHASE: UsageGroupSpec(
+        name=UsageGroupBy.PIPELINE_PHASE,
+        columns=_dimension_columns("pipeline_phase"),
+        response_mapper=_map_dimension(UsageGroupBy.PIPELINE_PHASE, "pipeline_phase"),
+        selected_extra_columns=("pipeline_phase",),
     ),
-    "document": UsageGroupSpec(
-        name="document",
-        build_query=_build_context_query("document_id"),
-        response_mapper=_map_context("document", "document_id"),
+    UsageGroupBy.DOCUMENT: UsageGroupSpec(
+        name=UsageGroupBy.DOCUMENT,
+        columns=_context_columns("document_id"),
+        response_mapper=_map_context(UsageGroupBy.DOCUMENT, "document_id"),
+        selected_extra_columns=("kind", "document_id"),
+        excludes_null_identity_values=True,
     ),
-    "thread": UsageGroupSpec(
-        name="thread",
-        build_query=_build_context_query("thread_id"),
-        response_mapper=_map_context("thread", "thread_id"),
+    UsageGroupBy.THREAD: UsageGroupSpec(
+        name=UsageGroupBy.THREAD,
+        columns=_context_columns("thread_id"),
+        response_mapper=_map_context(UsageGroupBy.THREAD, "thread_id"),
+        selected_extra_columns=("kind", "thread_id"),
+        excludes_null_identity_values=True,
     ),
-    "chat_turn": UsageGroupSpec(
-        name="chat_turn",
-        build_query=_build_context_query("chat_turn_id"),
-        response_mapper=_map_context("chat_turn", "chat_turn_id"),
+    UsageGroupBy.CHAT_TURN: UsageGroupSpec(
+        name=UsageGroupBy.CHAT_TURN,
+        columns=_context_columns("chat_turn_id"),
+        response_mapper=_map_context(UsageGroupBy.CHAT_TURN, "chat_turn_id"),
+        selected_extra_columns=("kind", "chat_turn_id"),
+        excludes_null_identity_values=True,
     ),
 }

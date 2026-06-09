@@ -3,21 +3,17 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.observability import usage_groups, usage_metrics
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from app.observability.read_models import (
     ObservabilityTimelineFilters,
     ObservabilityUsageFilters,
-    UsageGroupBy,
-    ZERO_COST,
-    cost_string,
-    optional_cost_string,
-    rounded_average,
 )
 from app.observability.safe_payload import project_safe_payload
-from app.observability import usage_groups
+from app.observability.usage_groups import UsageGroupBy
 
 
 class ObservabilityQueryService:
@@ -47,7 +43,7 @@ class ObservabilityQueryService:
         self,
         filters: ObservabilityUsageFilters,
         *,
-        group_by: UsageGroupBy = "day",
+        group_by: UsageGroupBy = UsageGroupBy.DAY,
         group_limit: int = 100,
     ) -> dict[str, Any]:
         where = _usage_filters(filters)
@@ -95,45 +91,9 @@ class ObservabilityQueryService:
         return list((await self.session.scalars(stmt)).all())
 
     async def _usage_totals(self, where: list[Any]) -> dict[str, Any]:
-        stmt = select(
-            func.count(LlmUsageEvent.id).label("llm_call_count"),
-            func.sum(case((LlmUsageEvent.success.is_(True), 1), else_=0)).label(
-                "successful_call_count"
-            ),
-            func.sum(case((LlmUsageEvent.success.is_(False), 1), else_=0)).label(
-                "failed_call_count"
-            ),
-            func.coalesce(func.sum(LlmUsageEvent.input_tokens), 0).label(
-                "input_tokens"
-            ),
-            func.coalesce(func.sum(LlmUsageEvent.cached_input_tokens), 0).label(
-                "cached_input_tokens"
-            ),
-            func.coalesce(func.sum(LlmUsageEvent.output_tokens), 0).label(
-                "output_tokens"
-            ),
-            func.coalesce(func.sum(LlmUsageEvent.reasoning_tokens), 0).label(
-                "reasoning_tokens"
-            ),
-            func.coalesce(func.sum(LlmUsageEvent.total_tokens), 0).label(
-                "total_tokens"
-            ),
-            func.coalesce(func.sum(LlmUsageEvent.cost_usd), 0).label("total_cost_usd"),
-            func.avg(LlmUsageEvent.duration_ms).label("average_duration_ms"),
-        ).where(*where)
+        stmt = select(*usage_metrics.usage_aggregate_columns()).where(*where)
         row = (await self.session.execute(stmt)).one()
-        return {
-            "llm_call_count": row.llm_call_count or 0,
-            "successful_call_count": row.successful_call_count or 0,
-            "failed_call_count": row.failed_call_count or 0,
-            "input_tokens": row.input_tokens or 0,
-            "cached_input_tokens": row.cached_input_tokens or 0,
-            "output_tokens": row.output_tokens or 0,
-            "reasoning_tokens": row.reasoning_tokens or 0,
-            "total_tokens": row.total_tokens or 0,
-            "total_cost_usd": cost_string(row.total_cost_usd),
-            "average_duration_ms": rounded_average(row.average_duration_ms),
-        }
+        return usage_metrics.map_usage_aggregate_row(row)
 
 
 def _event_timeline_filters(filters: ObservabilityTimelineFilters) -> list[Any]:
@@ -267,7 +227,7 @@ def _timeline_llm_usage_item(event: LlmUsageEvent) -> dict[str, Any]:
         "output_tokens": event.output_tokens,
         "reasoning_tokens": event.reasoning_tokens,
         "total_tokens": event.total_tokens,
-        "cost_usd": optional_cost_string(event.cost_usd),
+        "cost_usd": usage_metrics.optional_cost_string(event.cost_usd),
         "cost_source": event.cost_source,
         "error_type": event.error_type,
     }
@@ -282,14 +242,14 @@ def _timeline_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
         "llm_success_count": sum(1 for item in usage_items if item["success"]),
         "llm_failure_count": sum(1 for item in usage_items if not item["success"]),
         "total_tokens": sum(item.get("total_tokens") or 0 for item in usage_items),
-        "total_cost_usd": cost_string(
+        "total_cost_usd": usage_metrics.cost_string(
             sum(
                 (
                     Decimal(item["cost_usd"])
                     for item in usage_items
                     if item.get("cost_usd") is not None
                 ),
-                ZERO_COST,
+                usage_metrics.ZERO_COST,
             )
         ),
     }

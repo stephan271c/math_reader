@@ -492,6 +492,58 @@ def test_correlation_snapshot_rejects_unknown_and_invalid_values() -> None:
         snapshot.merge(project_id="not-a-uuid")
 
 
+@pytest.mark.parametrize(
+    "field_name",
+    (
+        "request_id",
+        "parent_request_id",
+        "celery_task_id",
+        "pipeline_phase",
+        "llm_call_id",
+    ),
+)
+@pytest.mark.parametrize("value", ("", "   "))
+def test_correlation_snapshot_rejects_blank_string_fields(
+    field_name: str,
+    value: str,
+) -> None:
+    with pytest.raises(ValueError, match=field_name):
+        CorrelationSnapshot.from_mapping({field_name: value})
+
+    snapshot = CorrelationSnapshot()
+    with pytest.raises(ValueError, match=field_name):
+        snapshot.merge(**{field_name: value})
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    (
+        "document_id",
+        "project_id",
+        "thread_id",
+        "chat_message_id",
+        "chat_turn_id",
+    ),
+)
+@pytest.mark.parametrize("value", ("not-a-uuid", {}, [], object()))
+def test_correlation_snapshot_rejects_unparsed_uuid_fields(
+    field_name: str,
+    value: object,
+) -> None:
+    with pytest.raises(TypeError, match=field_name):
+        CorrelationSnapshot.from_mapping({field_name: value})
+
+
+def test_correlation_snapshot_has_no_empty_string_serialization_disagreement() -> None:
+    with pytest.raises(ValueError, match="request_id"):
+        CorrelationSnapshot(request_id="")
+
+    snapshot = CorrelationSnapshot(request_id="req-consistent")
+    assert snapshot.to_event_db_kwargs()["request_id"] == "req-consistent"
+    assert snapshot.to_logger_extra()["request_id"] == "req-consistent"
+    assert snapshot.to_payload_fields()["request_id"] == "req-consistent"
+
+
 async def test_observability_service_persists_typed_event_record_with_redaction(
     session_factory,
 ) -> None:

@@ -58,17 +58,20 @@ class ChatObservabilityRecorder:
             getattr(message, "response_metadata", None)
         )
         cost_usd, cost_source = response_metadata_cost(raw_response_metadata)
-        await self._record_llm_usage(
-            llm_call_id=llm_call_id,
-            success=True,
-            provider=_model_provider(model, raw_response_metadata),
-            model=_model_name(model, raw_response_metadata),
-            duration_ms=duration_ms,
-            cost_usd=cost_usd,
-            cost_source=cost_source,
-            raw_usage_json=dict_or_none(raw_usage),
-            raw_response_metadata_json=raw_response_metadata,
-            **normalized_usage.as_record_kwargs(),
+        await self._record_llm_usage_record(
+            LlmUsageRecord(
+                operation=CHAT_LLM_OPERATION,
+                success=True,
+                correlation=self._llm_correlation(llm_call_id),
+                provider=_model_provider(model, raw_response_metadata),
+                model=_model_name(model, raw_response_metadata),
+                duration_ms=duration_ms,
+                cost_usd=cost_usd,
+                cost_source=cost_source,
+                raw_usage_json=dict_or_none(raw_usage),
+                raw_response_metadata_json=raw_response_metadata,
+                **normalized_usage.as_record_kwargs(),
+            )
         )
 
     async def record_model_failure(
@@ -79,38 +82,37 @@ class ChatObservabilityRecorder:
         duration_ms: int,
         exc: BaseException,
     ) -> None:
-        await self._record_llm_usage(
-            llm_call_id=llm_call_id,
-            success=False,
-            provider=_model_provider(model, None),
-            model=_model_name(model, None),
-            duration_ms=duration_ms,
-            cost_usd=None,
-            cost_source="unavailable",
-            input_tokens=None,
-            cached_input_tokens=None,
-            output_tokens=None,
-            reasoning_tokens=None,
-            total_tokens=None,
-            error_type=type(exc).__name__,
-            error_message=str(exc),
-            raw_usage_json=None,
-            raw_response_metadata_json=None,
+        await self._record_llm_usage_record(
+            LlmUsageRecord(
+                operation=CHAT_LLM_OPERATION,
+                success=False,
+                correlation=self._llm_correlation(llm_call_id),
+                provider=_model_provider(model, None),
+                model=_model_name(model, None),
+                duration_ms=duration_ms,
+                cost_usd=None,
+                cost_source="unavailable",
+                input_tokens=None,
+                cached_input_tokens=None,
+                output_tokens=None,
+                reasoning_tokens=None,
+                total_tokens=None,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                raw_usage_json=None,
+                raw_response_metadata_json=None,
+            )
         )
 
-    async def _record_llm_usage(self, **kwargs: Any) -> None:
-        correlation = self.correlation.merge(llm_call_id=kwargs.pop("llm_call_id"))
+    def _llm_correlation(self, llm_call_id: str) -> CorrelationSnapshot:
+        return self.correlation.merge(llm_call_id=llm_call_id)
+
+    async def _record_llm_usage_record(self, record: LlmUsageRecord) -> None:
         try:
             await ObservabilityService(
                 self.session_factory,
                 self.settings,
-            ).record_llm_usage_record(
-                LlmUsageRecord(
-                    operation=CHAT_LLM_OPERATION,
-                    correlation=correlation,
-                    **kwargs,
-                )
-            )
+            ).record_llm_usage_record(record)
         except Exception:
             logger.warning("Failed to record chat LLM usage event.", exc_info=True)
 

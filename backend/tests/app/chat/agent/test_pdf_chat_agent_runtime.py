@@ -5,6 +5,7 @@ import warnings
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import (
     AIMessage,
@@ -17,7 +18,7 @@ from langchain_core.tools import BaseTool
 from langchain.tools import tool
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.pdf_chat import create_pdf_chat_agent
+from app.chat.agent.pdf_chat import _model_call_correlation, create_pdf_chat_agent
 from app.chat.agent.runtime_config import (
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
@@ -52,6 +53,28 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
         PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
         CHAT_TURN_ID_METADATA_KEY: "turn-id",
     }
+
+
+@pytest.mark.parametrize(
+    ("context_key", "field_name"),
+    (
+        ("project_id", "project_id"),
+        ("observabilityThreadId", "thread_id"),
+        ("observabilityChatMessageId", "chat_message_id"),
+        ("observabilityChatTurnId", "chat_turn_id"),
+    ),
+)
+@pytest.mark.parametrize("value", ("", "   "))
+def test_pdf_chat_model_call_correlation_rejects_blank_uuid_fields(
+    context_key: str,
+    field_name: str,
+    value: str,
+) -> None:
+    context = _pdf_chat_context(project_id=str(uuid4()))
+    context[context_key] = value  # type: ignore[literal-required]
+
+    with pytest.raises(ValueError, match=field_name):
+        _model_call_correlation(context)
 
 
 async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> None:

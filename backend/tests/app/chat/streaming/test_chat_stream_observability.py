@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import inspect
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -11,7 +12,7 @@ from sqlalchemy import select
 
 from app.chat.observability import ChatObservabilityRecorder
 from app.core.config import Settings
-from app.observability.contracts import CorrelationSnapshot
+from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 from tests.app.chat_streaming_helpers import (
@@ -281,3 +282,12 @@ async def test_chat_llm_observability_db_failure_does_not_raise(
         llm_call_id="llm_failure_tolerance",
         duration_ms=1,
     )
+
+
+def test_chat_llm_usage_recorder_uses_typed_record_boundary() -> None:
+    assert not hasattr(ChatObservabilityRecorder, "_record_llm_usage")
+    signature = inspect.signature(ChatObservabilityRecorder._record_llm_usage_record)
+    assert signature.parameters["record"].annotation in {
+        LlmUsageRecord,
+        "LlmUsageRecord",
+    }

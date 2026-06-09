@@ -428,6 +428,31 @@ async def test_statement_pipeline_ignores_initial_progress_callback_failure() ->
     assert progress_failures[0]["payload_json"] == {"completed": 0, "total": 1}
 
 
+async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_path() -> (
+    None
+):
+    statement_text = "Theorem 1. Every compact group is bounded."
+    observer = _RecordingObserver()
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=statement_text,
+        ocr_blocks=[[_ocr_block(1, statement_text)]],
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(statement=statement_text),
+                ]
+            }
+        ],
+        observer=observer,
+    )
+
+    assert result["extraction"]["skipped"] == 0
+    assert all(event["status"] != "skipped" for event in observer.events)
+
+
 async def test_statement_pipeline_fixture_progress_failure_is_observed() -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     markdown = "\n\n".join(["# Section", statement_text])

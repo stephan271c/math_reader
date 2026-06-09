@@ -17,6 +17,7 @@ from app.observability.schemas import (
     ObservabilityTimelineResponse,
     UsageSummaryResponse,
 )
+from app.observability.usage_groups import UsageGroupBy
 
 router = APIRouter(prefix="/observability")
 
@@ -25,16 +26,7 @@ TimelineKindParam = Annotated[
     Query(description="Restrict the timeline to one observability source."),
 ]
 UsageGroupByParam = Annotated[
-    Literal[
-        "day",
-        "model",
-        "provider",
-        "operation",
-        "pipeline_phase",
-        "document",
-        "thread",
-        "chat_turn",
-    ],
+    UsageGroupBy,
     Query(description="Select the single usage grouping returned in groups."),
 ]
 LimitParam = Annotated[int, Query(ge=1, le=500)]
@@ -101,7 +93,7 @@ async def get_observability_usage_summary(
     operation: str | None = None,
     provider: str | None = None,
     model: str | None = None,
-    group_by: UsageGroupByParam = "day",
+    group_by: UsageGroupByParam = UsageGroupBy.DAY,
     group_limit: GroupLimitParam = 100,
     session: AsyncSession = Depends(get_session),
 ) -> UsageSummaryResponse:

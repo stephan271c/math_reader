@@ -183,7 +183,7 @@ class LlmUsageObserver(Protocol):
 
 
 def _has_value(value: Any) -> bool:
-    return value is not None and value != ""
+    return value is not None
 
 
 def _correlation_override_values(
@@ -216,8 +216,12 @@ _UUID_CORRELATION_FIELDS = (
 
 
 def _validate_optional_str(field_name: str, value: object) -> None:
-    if value is not None and not isinstance(value, str):
+    if value is None:
+        return
+    if not isinstance(value, str):
         raise TypeError(f"{field_name} must be str or None.")
+    if value.strip() == "":
+        raise ValueError(f"{field_name} must be a non-empty string or None.")
 
 
 def _validate_optional_uuid(field_name: str, value: object) -> None:

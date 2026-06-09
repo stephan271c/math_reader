@@ -45,6 +45,26 @@ class StatementPipelineObserver(Protocol):
     ) -> None: ...
 
 
+def statement_telemetry_record(
+    *,
+    stage: StatementTelemetryStage,
+    status: StatementTelemetryStatus,
+    level: str = "info",
+    duration_ms: int | None = None,
+    error: BaseException | None = None,
+    payload_json: dict[str, Any] | None = None,
+) -> StatementPipelineTelemetryRecord:
+    return StatementPipelineTelemetryRecord(
+        stage=stage,
+        status=status,
+        level=level,
+        duration_ms=duration_ms,
+        error_type=type(error).__name__ if error is not None else None,
+        error_message=str(error) if error is not None else None,
+        payload_json=payload_json,
+    )
+
+
 async def notify_statement_observer(
     observer: StatementPipelineObserver | None,
     record: StatementPipelineTelemetryRecord,
@@ -59,6 +79,29 @@ async def notify_statement_observer(
         )
 
 
+async def notify_statement_event(
+    observer: StatementPipelineObserver | None,
+    *,
+    stage: StatementTelemetryStage,
+    status: StatementTelemetryStatus,
+    level: str = "info",
+    duration_ms: int | None = None,
+    error: BaseException | None = None,
+    payload_json: dict[str, Any] | None = None,
+) -> None:
+    await notify_statement_observer(
+        observer,
+        statement_telemetry_record(
+            stage=stage,
+            status=status,
+            level=level,
+            duration_ms=duration_ms,
+            error=error,
+            payload_json=payload_json,
+        ),
+    )
+
+
 def duration_ms(start: float) -> int:
     return max(0, round((perf_counter() - start) * 1000))
 
@@ -69,5 +112,7 @@ __all__ = [
     "StatementTelemetryStage",
     "StatementTelemetryStatus",
     "duration_ms",
+    "notify_statement_event",
     "notify_statement_observer",
+    "statement_telemetry_record",
 ]

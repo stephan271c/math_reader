@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from time import perf_counter
 from typing import Any
@@ -22,6 +23,10 @@ INITIAL_RETRY_DELAY = 10.0
 logger = logging.getLogger(__name__)
 
 _dotenv_loaded = False
+
+
+class LlmUsageObserverContractError(TypeError):
+    pass
 
 
 def _load_litellm_runtime():
@@ -72,19 +77,6 @@ async def send_llm_request(
                 **(client.model_kwargs or {}),
             )
             completion_dump = _completion_model_dump(completion)
-            await _record_litellm_usage(
-                llm_call_id=llm_call_id,
-                usage_observer=usage_observer,
-                success=True,
-                duration_ms=_duration_ms(request_start),
-                provider=client.custom_llm_provider,
-                model=model,
-                completion=completion,
-                completion_dump=completion_dump,
-                observability_metadata=observability_metadata,
-            )
-            return completion_dump
-
         except RateLimitError as exc:
             retry_after = None
             if hasattr(exc, "response") and hasattr(exc.response, "headers"):
@@ -113,7 +105,6 @@ async def send_llm_request(
                 observability_metadata=observability_metadata,
             )
             raise
-
         except APIError as exc:
             if attempt < MAX_RETRIES - 1 and exc.status_code >= 500:
                 logger.warning(
@@ -136,7 +127,6 @@ async def send_llm_request(
                 observability_metadata=observability_metadata,
             )
             raise
-
         except APIConnectionError as exc:
             if attempt < MAX_RETRIES - 1:
                 logger.warning(
@@ -159,7 +149,6 @@ async def send_llm_request(
                 observability_metadata=observability_metadata,
             )
             raise
-
         except Exception as exc:
             if attempt < MAX_RETRIES - 1:
                 logger.warning(
@@ -182,6 +171,19 @@ async def send_llm_request(
                 observability_metadata=observability_metadata,
             )
             raise
+        else:
+            await _record_litellm_usage(
+                llm_call_id=llm_call_id,
+                usage_observer=usage_observer,
+                success=True,
+                duration_ms=_duration_ms(request_start),
+                provider=client.custom_llm_provider,
+                model=model,
+                completion=completion,
+                completion_dump=completion_dump,
+                observability_metadata=observability_metadata,
+            )
+            return completion_dump
 
 
 async def _record_litellm_usage(
@@ -266,8 +268,18 @@ async def _notify_usage_observer(
     usage_observer: LlmUsageObserver,
     telemetry: LlmUsageTelemetry,
 ) -> None:
+    record_llm_usage = usage_observer.record_llm_usage
+    if not inspect.iscoroutinefunction(record_llm_usage):
+        raise LlmUsageObserverContractError("record_llm_usage must be async.")
     try:
-        await usage_observer.record_llm_usage(telemetry)
+        maybe_awaitable = record_llm_usage(telemetry)
+        if not inspect.isawaitable(maybe_awaitable):
+            raise LlmUsageObserverContractError(
+                "record_llm_usage must return an awaitable."
+            )
+        await maybe_awaitable
+    except LlmUsageObserverContractError:
+        raise
     except Exception:  # noqa: BLE001
         logger.warning("Failed to record LiteLLM usage observability.", exc_info=True)
 
@@ -290,6 +302,7 @@ def _duration_ms(start: float) -> int:
 __all__ = [
     "INITIAL_RETRY_DELAY",
     "LiteLLMClientConfig",
+    "LlmUsageObserverContractError",
     "MAX_RETRIES",
     "get_client",
     "send_llm_request",

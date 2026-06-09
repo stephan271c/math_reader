@@ -77,7 +77,7 @@ class UsageSummaryRange(BaseModel):
     until: datetime | None = None
 
 
-class UsageSummaryTotals(BaseModel):
+class UsageMetrics(BaseModel):
     llm_call_count: int
     successful_call_count: int
     failed_call_count: int
@@ -90,28 +90,72 @@ class UsageSummaryTotals(BaseModel):
     average_duration_ms: int | None = None
 
 
-class UsageSelectedGroup(BaseModel):
-    group_by: str
-    key: str | UUID | None = None
-    kind: str | None = None
-    date: str | None = None
-    model: str | None = None
+class UsageSummaryTotals(UsageMetrics):
+    pass
+
+
+class UsageDayGroup(UsageMetrics):
+    group_by: Literal["day"]
+    key: str
+    date: str
+
+
+class UsageModelGroup(UsageMetrics):
+    group_by: Literal["model"]
+    key: str
     provider: str | None = None
+    model: str | None = None
+
+
+class UsageProviderGroup(UsageMetrics):
+    group_by: Literal["provider"]
+    key: str | None = None
+    provider: str | None = None
+
+
+class UsageOperationGroup(UsageMetrics):
+    group_by: Literal["operation"]
+    key: str | None = None
     operation: str | None = None
+
+
+class UsagePipelinePhaseGroup(UsageMetrics):
+    group_by: Literal["pipeline_phase"]
+    key: str | None = None
     pipeline_phase: str | None = None
-    document_id: UUID | None = None
-    thread_id: UUID | None = None
-    chat_turn_id: UUID | None = None
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    input_tokens: int
-    cached_input_tokens: int
-    output_tokens: int
-    reasoning_tokens: int
-    total_tokens: int
-    total_cost_usd: str
-    average_duration_ms: int | None = None
+
+
+class UsageDocumentGroup(UsageMetrics):
+    group_by: Literal["document"]
+    key: UUID
+    kind: Literal["document"]
+    document_id: UUID
+
+
+class UsageThreadGroup(UsageMetrics):
+    group_by: Literal["thread"]
+    key: UUID
+    kind: Literal["thread"]
+    thread_id: UUID
+
+
+class UsageChatTurnGroup(UsageMetrics):
+    group_by: Literal["chat_turn"]
+    key: UUID
+    kind: Literal["chat_turn"]
+    chat_turn_id: UUID
+
+
+UsageSelectedGroup = (
+    UsageDayGroup
+    | UsageModelGroup
+    | UsageProviderGroup
+    | UsageOperationGroup
+    | UsagePipelinePhaseGroup
+    | UsageDocumentGroup
+    | UsageThreadGroup
+    | UsageChatTurnGroup
+)
 
 
 class UsageSummaryResponse(BaseModel):

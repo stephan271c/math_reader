@@ -1,73 +1,121 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import Decimal
 import math
 import re
 from typing import Any
 from uuid import UUID
 
-SAFE_PAYLOAD_FIELDS = {
-    "alignment_rebuilt": "boolean",
-    "block_count": "number",
-    "cached_chunk_count": "number",
-    "cached_chunk_ids": "string_list",
-    "chunk_count": "number",
-    "chunk_hash": "hash",
-    "chunk_id": "token",
-    "chunk_index": "number",
-    "chunk_total": "number",
-    "client_host": "token",
-    "completed": "number",
-    "config_hash": "hash",
-    "content_hash": "hash",
-    "document_hash": "hash",
-    "duration_ms": "number",
-    "embedding_count": "number",
-    "embedding_model": "token",
-    "error_type": "token",
-    "failed": "boolean",
-    "file_hash": "hash",
-    "llm_call_id": "token",
-    "method": "token",
-    "missing_document": "boolean",
-    "model": "token",
-    "oversized_chunk_count": "number",
-    "page_count": "number",
-    "parent_request_id": "token",
-    "path": "path",
-    "payload_hash": "hash",
-    "provider": "token",
-    "retry_attempt": "number",
-    "route_path": "path",
-    "slow": "boolean",
-    "source_hash": "hash",
-    "stage": "token",
-    "status": "token",
-    "status_code": "number",
-    "statement_count": "number",
-    "total": "number",
-    "upsert_count": "number",
-    "vector_write_count": "number",
-    "verify_generation": "boolean",
-}
+PayloadPolicy = Callable[[Any], Any]
 
-_UNSAFE_STRING_MARKERS = (
-    "bearer ",
-    "api_key",
-    "apikey",
-    "authorization:",
-    "completion",
-    "markdown",
-    "password",
-    "prompt",
-    "secret",
-    "source_pdf",
-    "token",
-)
 _SAFE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
 _SAFE_HASH_PATTERN = re.compile(r"^[A-Fa-f0-9]{16,128}$")
 _SAFE_PATH_PATTERN = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/{}/-]{0,511}$")
 _UNSAFE_VALUE = object()
+
+
+def keep_boolean(value: Any) -> bool | object:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    return _UNSAFE_VALUE
+
+
+def keep_non_negative_number(value: Any) -> int | float | object:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return _UNSAFE_VALUE
+    if isinstance(value, int) and value >= 0:
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value >= 0:
+        return value
+    return _UNSAFE_VALUE
+
+
+def keep_token(value: Any) -> str | object:
+    if value is None:
+        return None
+    if isinstance(value, Decimal | UUID):
+        value = str(value)
+    if not isinstance(value, str):
+        return _UNSAFE_VALUE
+    return value if _SAFE_TOKEN_PATTERN.fullmatch(value) is not None else _UNSAFE_VALUE
+
+
+def keep_path(value: Any) -> str | object:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return _UNSAFE_VALUE
+    return value if _SAFE_PATH_PATTERN.fullmatch(value) is not None else _UNSAFE_VALUE
+
+
+def keep_hash(value: Any) -> str | object:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return _UNSAFE_VALUE
+    return value if _SAFE_HASH_PATTERN.fullmatch(value) is not None else _UNSAFE_VALUE
+
+
+def keep_token_list(value: Any) -> list[str] | object:
+    if value is None:
+        return None
+    if not isinstance(value, list | tuple):
+        return _UNSAFE_VALUE
+    projected = [keep_token(item) for item in value]
+    if any(item is _UNSAFE_VALUE for item in projected):
+        return _UNSAFE_VALUE
+    return projected
+
+
+SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
+    "alignment_rebuilt": keep_boolean,
+    "block_count": keep_non_negative_number,
+    "cached_chunk_count": keep_non_negative_number,
+    "cached_chunk_ids": keep_token_list,
+    "chunk_count": keep_non_negative_number,
+    "chunk_hash": keep_hash,
+    "chunk_id": keep_token,
+    "chunk_index": keep_non_negative_number,
+    "chunk_total": keep_non_negative_number,
+    "client_host": keep_token,
+    "completed": keep_non_negative_number,
+    "config_hash": keep_hash,
+    "content_hash": keep_hash,
+    "document_hash": keep_hash,
+    "duration_ms": keep_non_negative_number,
+    "embedding_count": keep_non_negative_number,
+    "embedding_model": keep_token,
+    "error_type": keep_token,
+    "failed": keep_boolean,
+    "file_hash": keep_hash,
+    "llm_call_id": keep_token,
+    "method": keep_token,
+    "missing_document": keep_boolean,
+    "model": keep_token,
+    "oversized_chunk_count": keep_non_negative_number,
+    "page_count": keep_non_negative_number,
+    "parent_request_id": keep_token,
+    "path": keep_path,
+    "payload_hash": keep_hash,
+    "provider": keep_token,
+    "retry_attempt": keep_non_negative_number,
+    "route_path": keep_path,
+    "slow": keep_boolean,
+    "source_hash": keep_hash,
+    "stage": keep_token,
+    "status": keep_token,
+    "status_code": keep_non_negative_number,
+    "statement_count": keep_non_negative_number,
+    "total": keep_non_negative_number,
+    "upsert_count": keep_non_negative_number,
+    "vector_write_count": keep_non_negative_number,
+    "verify_generation": keep_boolean,
+}
 
 
 def project_safe_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -77,93 +125,12 @@ def project_safe_payload(payload: dict[str, Any] | None) -> dict[str, Any] | Non
     projected: dict[str, Any] = {}
     for raw_key, value in payload.items():
         key = str(raw_key)
-        sanitizer_name = SAFE_PAYLOAD_FIELDS.get(key)
-        if sanitizer_name is None:
+        policy = SAFE_PAYLOAD_FIELDS.get(key)
+        if policy is None:
             continue
 
-        safe_value = _sanitize_value(sanitizer_name, value)
+        safe_value = policy(value)
         if safe_value is not _UNSAFE_VALUE:
             projected[key] = safe_value
 
     return projected or None
-
-
-def _sanitize_value(sanitizer_name: str, value: Any) -> Any:
-    if value is None:
-        return None
-    if sanitizer_name == "boolean":
-        return _sanitize_boolean(value)
-    if sanitizer_name == "number":
-        return _sanitize_number(value)
-    if sanitizer_name == "token":
-        return _sanitize_token(value)
-    if sanitizer_name == "path":
-        return _sanitize_path(value)
-    if sanitizer_name == "hash":
-        return _sanitize_hash(value)
-    if sanitizer_name == "string_list":
-        return _sanitize_string_list(value)
-    return _UNSAFE_VALUE
-
-
-def _sanitize_boolean(value: Any) -> bool | object:
-    if isinstance(value, bool):
-        return value
-    return _UNSAFE_VALUE
-
-
-def _sanitize_number(value: Any) -> int | float | object:
-    if isinstance(value, bool):
-        return _UNSAFE_VALUE
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return value
-    return _UNSAFE_VALUE
-
-
-def _sanitize_token(value: Any) -> str | object:
-    if isinstance(value, Decimal | UUID):
-        value = str(value)
-    if not isinstance(value, str):
-        return _UNSAFE_VALUE
-    return value if _is_safe_token(value) else _UNSAFE_VALUE
-
-
-def _sanitize_path(value: Any) -> str | object:
-    if not isinstance(value, str):
-        return _UNSAFE_VALUE
-    return value if _is_safe_path(value) else _UNSAFE_VALUE
-
-
-def _sanitize_hash(value: Any) -> str | object:
-    if not isinstance(value, str):
-        return _UNSAFE_VALUE
-    return value if _is_safe_hash(value) else _UNSAFE_VALUE
-
-
-def _sanitize_string_list(value: Any) -> list[str] | object:
-    if not isinstance(value, list | tuple):
-        return _UNSAFE_VALUE
-    projected = [_sanitize_token(item) for item in value]
-    if any(item is _UNSAFE_VALUE for item in projected):
-        return _UNSAFE_VALUE
-    return projected
-
-
-def _is_safe_token(value: str) -> bool:
-    normalized = value.lower()
-    if any(marker in normalized for marker in _UNSAFE_STRING_MARKERS):
-        return False
-    return _SAFE_TOKEN_PATTERN.fullmatch(value) is not None
-
-
-def _is_safe_path(value: str) -> bool:
-    normalized = value.lower()
-    if any(marker in normalized for marker in _UNSAFE_STRING_MARKERS):
-        return False
-    return _SAFE_PATH_PATTERN.fullmatch(value) is not None
-
-
-def _is_safe_hash(value: str) -> bool:
-    return _SAFE_HASH_PATTERN.fullmatch(value) is not None

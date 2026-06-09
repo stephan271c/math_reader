@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import ColumnElement, case, func
+
+from app.observability.models import LlmUsageEvent
+
+ZERO_COST = Decimal("0.00000000")
+COST_QUANT = Decimal("0.00000001")
+
+USAGE_AGGREGATE_LABELS = (
+    "llm_call_count",
+    "successful_call_count",
+    "failed_call_count",
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "total_tokens",
+    "total_cost_usd",
+    "average_duration_ms",
+)
+
+
+def usage_aggregate_columns() -> tuple[ColumnElement[Any], ...]:
+    return (
+        func.count(LlmUsageEvent.id).label("llm_call_count"),
+        func.sum(case((LlmUsageEvent.success.is_(True), 1), else_=0)).label(
+            "successful_call_count"
+        ),
+        func.sum(case((LlmUsageEvent.success.is_(False), 1), else_=0)).label(
+            "failed_call_count"
+        ),
+        func.coalesce(func.sum(LlmUsageEvent.input_tokens), 0).label("input_tokens"),
+        func.coalesce(func.sum(LlmUsageEvent.cached_input_tokens), 0).label(
+            "cached_input_tokens"
+        ),
+        func.coalesce(func.sum(LlmUsageEvent.output_tokens), 0).label("output_tokens"),
+        func.coalesce(func.sum(LlmUsageEvent.reasoning_tokens), 0).label(
+            "reasoning_tokens"
+        ),
+        func.coalesce(func.sum(LlmUsageEvent.total_tokens), 0).label("total_tokens"),
+        func.coalesce(func.sum(LlmUsageEvent.cost_usd), 0).label("total_cost_usd"),
+        func.avg(LlmUsageEvent.duration_ms).label("average_duration_ms"),
+    )
+
+
+def map_usage_aggregate_row(row: Any) -> dict[str, Any]:
+    return {
+        "llm_call_count": row.llm_call_count or 0,
+        "successful_call_count": row.successful_call_count or 0,
+        "failed_call_count": row.failed_call_count or 0,
+        "input_tokens": row.input_tokens or 0,
+        "cached_input_tokens": row.cached_input_tokens or 0,
+        "output_tokens": row.output_tokens or 0,
+        "reasoning_tokens": row.reasoning_tokens or 0,
+        "total_tokens": row.total_tokens or 0,
+        "total_cost_usd": cost_string(row.total_cost_usd),
+        "average_duration_ms": rounded_average(row.average_duration_ms),
+    }
+
+
+def optional_cost_string(value: object | None) -> str | None:
+    if value is None:
+        return None
+    return cost_string(value)
+
+
+def cost_string(value: object | None) -> str:
+    if value is None:
+        decimal_value = ZERO_COST
+    elif isinstance(value, Decimal):
+        decimal_value = value
+    else:
+        decimal_value = Decimal(str(value))
+    return format(decimal_value.quantize(COST_QUANT), "f")
+
+
+def rounded_average(value: object | None) -> int | None:
+    if value is None:
+        return None
+    return round(float(value))

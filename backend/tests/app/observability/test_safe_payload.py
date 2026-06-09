@@ -1,6 +1,67 @@
 from __future__ import annotations
 
-from app.observability.safe_payload import project_safe_payload
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from app.observability.safe_payload import (
+    SAFE_PAYLOAD_FIELDS,
+    keep_boolean,
+    keep_hash,
+    keep_non_negative_number,
+    keep_path,
+    keep_token,
+    keep_token_list,
+    project_safe_payload,
+)
+
+_TOKEN_UUID = uuid4()
+
+
+def test_safe_payload_fields_use_named_policy_functions() -> None:
+    allowed_policies = {
+        keep_boolean,
+        keep_hash,
+        keep_non_negative_number,
+        keep_path,
+        keep_token,
+        keep_token_list,
+    }
+
+    assert set(SAFE_PAYLOAD_FIELDS.values()) <= allowed_policies
+    assert all(
+        policy.__name__.startswith("keep_") for policy in SAFE_PAYLOAD_FIELDS.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("policy", "safe_value", "expected_value", "unsafe_value"),
+    [
+        (keep_boolean, True, True, "true"),
+        (keep_non_negative_number, 42, 42, -1),
+        (keep_non_negative_number, 12.5, 12.5, float("inf")),
+        (keep_token, "openrouter:model-1", "openrouter:model-1", "raw prompt"),
+        (keep_token, _TOKEN_UUID, str(_TOKEN_UUID), {"id": "nested"}),
+        (keep_token, Decimal("1.23"), "1.23", ["not", "a", "token"]),
+        (keep_path, "/api/v1/documents/123", "/api/v1/documents/123", "https://x.test"),
+        (keep_hash, "abcdef0123456789", "abcdef0123456789", "not-a-hash"),
+        (
+            keep_token_list,
+            ["chunk_a", "chunk-b"],
+            ["chunk_a", "chunk-b"],
+            ["chunk_a", "raw prompt"],
+        ),
+    ],
+)
+def test_safe_payload_named_policies_accept_only_expected_shapes(
+    policy,
+    safe_value,
+    expected_value,
+    unsafe_value,
+) -> None:
+    assert policy(safe_value) == expected_value
+    assert policy(unsafe_value) != unsafe_value
 
 
 def test_safe_payload_projection_preserves_operational_fields() -> None:
