@@ -12,6 +12,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import (
     EnqueuedPipelineTask,
     PipelineTaskDispatcher,
@@ -30,9 +31,14 @@ pipeline_task_dispatcher = PipelineTaskDispatcher()
 async def process_document_rag(
     document_id: UUID | str,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
     resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
+    task_correlation = (correlation or CorrelationSnapshot()).merge(
+        document_id=document_uuid,
+        pipeline_phase="rag",
+    )
     try:
         async with resolved_session_factory() as session:
             await DocumentPipelineStateService(session).mark_indexing_pending(
@@ -42,6 +48,7 @@ async def process_document_rag(
         await RAGIndexingService(resolved_session_factory).run_rag_chunking(
             document_id=document_uuid,
             config=app_rag_chunking_config(settings),
+            correlation=task_correlation,
         )
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
@@ -59,9 +66,16 @@ async def process_document_rag(
     return PipelineTaskOutcome.COMPLETED
 
 
-async def _run_document_rag_task(document_id: str) -> PipelineTaskOutcome:
+async def _run_document_rag_task(
+    document_id: str,
+    correlation: CorrelationSnapshot | None = None,
+) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
-        return await process_document_rag(document_id, session_factory=session_factory)
+        return await process_document_rag(
+            document_id,
+            session_factory=session_factory,
+            correlation=correlation,
+        )
 
 
 @celery_app.task(
@@ -77,7 +91,10 @@ def process_document_rag_task(self, document_id: str) -> None:
             document_id=document_id,
             pipeline_phase="rag",
             celery_request=self.request,
-            operation=lambda: _run_document_rag_task(document_id),
+            operation=lambda correlation: _run_document_rag_task(
+                document_id,
+                correlation=correlation,
+            ),
             settings=settings,
         )
     )
@@ -90,20 +107,30 @@ RAG_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
 )
 
 
-def enqueue_document_rag(document_id: UUID | str) -> EnqueuedPipelineTask:
+def enqueue_document_rag(
+    document_id: UUID | str,
+    *,
+    parent_request_id: str | None = None,
+) -> EnqueuedPipelineTask:
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=RAG_PIPELINE_DISPATCH,
         document_id=document_id,
         args=[str(document_id)],
+        parent_request_id=parent_request_id,
         function_name="enqueue_document_rag",
         settings=settings,
     )
 
 
-async def async_enqueue_document_rag(document_id: UUID | str) -> EnqueuedPipelineTask:
+async def async_enqueue_document_rag(
+    document_id: UUID | str,
+    *,
+    parent_request_id: str | None = None,
+) -> EnqueuedPipelineTask:
     return await pipeline_task_dispatcher.dispatch_and_record(
         spec=RAG_PIPELINE_DISPATCH,
         document_id=document_id,
         args=[str(document_id)],
+        parent_request_id=parent_request_id,
         settings=settings,
     )

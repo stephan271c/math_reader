@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable
 from dataclasses import dataclass
-import inspect
+from enum import StrEnum
 import logging
 from time import perf_counter
 from typing import Any, Protocol
@@ -11,10 +10,27 @@ from typing import Any, Protocol
 logger = logging.getLogger(__name__)
 
 
+class StatementTelemetryStage(StrEnum):
+    CHUNKS_PLANNED = "chunks_planned"
+    LLM_CHUNK_REQUEST = "llm_chunk_request"
+    LLM_CHUNK_NORMALIZATION = "llm_chunk_normalization"
+    EXTRACTION_CACHE_WRITE = "extraction_cache_write"
+    CACHE_SUMMARY = "cache_summary"
+    EXTRACTION_PIPELINE = "extraction_pipeline"
+    PROGRESS = "progress"
+
+
+class StatementTelemetryStatus(StrEnum):
+    STARTED = "started"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    UPDATED = "updated"
+
+
 @dataclass(frozen=True, slots=True)
 class StatementPipelineTelemetryRecord:
-    stage: str
-    status: str
+    stage: StatementTelemetryStage
+    status: StatementTelemetryStatus
     level: str = "info"
     duration_ms: int | None = None
     error_type: str | None = None
@@ -23,10 +39,10 @@ class StatementPipelineTelemetryRecord:
 
 
 class StatementPipelineObserver(Protocol):
-    def record(
+    async def record(
         self,
         record: StatementPipelineTelemetryRecord,
-    ) -> Awaitable[None] | None: ...
+    ) -> None: ...
 
 
 async def notify_statement_observer(
@@ -36,9 +52,7 @@ async def notify_statement_observer(
     if observer is None:
         return
     try:
-        maybe_awaitable = observer.record(record)
-        if inspect.isawaitable(maybe_awaitable):
-            await maybe_awaitable
+        await observer.record(record)
     except Exception:  # noqa: BLE001
         logger.warning(
             "Statement extraction observability callback failed.", exc_info=True
@@ -52,6 +66,8 @@ def duration_ms(start: float) -> int:
 __all__ = [
     "StatementPipelineObserver",
     "StatementPipelineTelemetryRecord",
+    "StatementTelemetryStage",
+    "StatementTelemetryStatus",
     "duration_ms",
     "notify_statement_observer",
 ]

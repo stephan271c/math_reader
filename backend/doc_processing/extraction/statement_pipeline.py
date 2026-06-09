@@ -7,7 +7,7 @@ from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.llm_io.litellm_client import LlmUsageObserver
+from app.observability.contracts import LlmUsageObserver
 
 from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
@@ -19,6 +19,8 @@ from .extraction_runner import (
 from .observability import (
     StatementPipelineObserver,
     StatementPipelineTelemetryRecord,
+    StatementTelemetryStage,
+    StatementTelemetryStatus,
     duration_ms,
     notify_statement_observer,
 )
@@ -40,7 +42,6 @@ async def run_statement_pipeline_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
-    usage_operation: str | None = None,
 ) -> dict[str, Any]:
     chunk_planning_start = perf_counter()
     try:
@@ -52,8 +53,8 @@ async def run_statement_pipeline_async(
         await notify_statement_observer(
             observer,
             StatementPipelineTelemetryRecord(
-                stage="chunks_planned",
-                status="failed",
+                stage=StatementTelemetryStage.CHUNKS_PLANNED,
+                status=StatementTelemetryStatus.FAILED,
                 level="error",
                 duration_ms=duration_ms(chunk_planning_start),
                 error_type=type(exc).__name__,
@@ -79,8 +80,8 @@ async def run_statement_pipeline_async(
     await notify_statement_observer(
         observer,
         StatementPipelineTelemetryRecord(
-            stage="chunks_planned",
-            status="completed",
+            stage=StatementTelemetryStage.CHUNKS_PLANNED,
+            status=StatementTelemetryStatus.COMPLETED,
             payload_json={
                 "chunk_count": len(chunks),
                 "chunk_limit": config.extraction_chunk_limit,
@@ -118,7 +119,6 @@ async def run_statement_pipeline_async(
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
-            usage_operation=usage_operation,
         )
         resolved_statements, enrichment = run_enrichment(
             document_id=document_id,
@@ -132,8 +132,8 @@ async def run_statement_pipeline_async(
         await notify_statement_observer(
             observer,
             StatementPipelineTelemetryRecord(
-                stage="extraction_pipeline",
-                status="failed",
+                stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
+                status=StatementTelemetryStatus.FAILED,
                 level="error",
                 duration_ms=duration_ms(extraction_start),
                 error_type=type(exc).__name__,
@@ -163,7 +163,6 @@ def run_statement_pipeline(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
-    usage_operation: str | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -178,7 +177,6 @@ def run_statement_pipeline(
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
-            usage_operation=usage_operation,
         )
     )
 
@@ -193,8 +191,8 @@ async def _record_progress_failure(
     await notify_statement_observer(
         observer,
         StatementPipelineTelemetryRecord(
-            stage="progress",
-            status="failed",
+            stage=StatementTelemetryStage.PROGRESS,
+            status=StatementTelemetryStatus.FAILED,
             level="warning",
             error_type=type(exc).__name__,
             error_message=str(exc),

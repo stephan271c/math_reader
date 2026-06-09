@@ -90,64 +90,6 @@ class UsageSummaryTotals(BaseModel):
     average_duration_ms: int | None = None
 
 
-class UsageByDay(BaseModel):
-    date: str
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    total_tokens: int
-    total_cost_usd: str
-
-
-class UsageByModel(BaseModel):
-    model: str | None = None
-    provider: str | None = None
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    total_tokens: int
-    total_cost_usd: str
-
-
-class UsageByProvider(BaseModel):
-    provider: str | None = None
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    total_tokens: int
-    total_cost_usd: str
-
-
-class UsageByOperation(BaseModel):
-    operation: str
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    total_tokens: int
-    total_cost_usd: str
-
-
-class UsageByPipelinePhase(BaseModel):
-    pipeline_phase: str | None = None
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    total_tokens: int
-    total_cost_usd: str
-
-
-class TopUsageContext(BaseModel):
-    kind: Literal["document", "thread", "chat_turn"]
-    document_id: UUID | None = None
-    thread_id: UUID | None = None
-    chat_turn_id: UUID | None = None
-    llm_call_count: int
-    successful_call_count: int
-    failed_call_count: int
-    total_tokens: int
-    total_cost_usd: str
-
-
 class UsageSelectedGroup(BaseModel):
     group_by: str
     key: str | UUID | None = None
@@ -163,17 +105,16 @@ class UsageSelectedGroup(BaseModel):
     llm_call_count: int
     successful_call_count: int
     failed_call_count: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
     total_tokens: int
     total_cost_usd: str
+    average_duration_ms: int | None = None
 
 
 class UsageSummaryResponse(BaseModel):
     range: UsageSummaryRange
     totals: UsageSummaryTotals
-    by_day: list[UsageByDay]
-    by_model: list[UsageByModel]
-    by_provider: list[UsageByProvider]
-    by_operation: list[UsageByOperation]
-    by_pipeline_phase: list[UsageByPipelinePhase]
-    top_usage_contexts: list[TopUsageContext]
     groups: list[UsageSelectedGroup]

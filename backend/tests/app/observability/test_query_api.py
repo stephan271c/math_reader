@@ -5,6 +5,9 @@ from decimal import Decimal
 import json
 from uuid import UUID, uuid4
 
+import pytest
+
+from app.observability import usage_groups
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 
@@ -23,7 +26,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
             [
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
                     level="info",
                     event_type="http.request",
                     message="HTTP request completed.",
@@ -41,7 +44,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                 ),
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 1, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
                     level="info",
                     event_type="document_pipeline.ocr.started",
                     message="OCR started.",
@@ -56,7 +59,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                 ),
                 LlmUsageEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 2, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
                     parent_request_id="req_trace",
                     celery_task_id="celery-2",
                     document_id=document_id,
@@ -84,7 +87,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                 ),
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 3, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 3, tzinfo=UTC),
                     level="info",
                     event_type="unrelated",
                     message="Unrelated.",
@@ -147,7 +150,7 @@ async def test_observability_events_redacts_natural_language_allowlisted_payload
         session.add(
             ObservabilityEvent(
                 id=uuid4(),
-                created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+                created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
                 level="info",
                 event_type="document_pipeline.ocr.started",
                 message="OCR started.",
@@ -187,7 +190,7 @@ async def test_observability_events_filters_kind_and_limit(
             [
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
                     level="info",
                     event_type="document_pipeline.ocr.started",
                     message="OCR started.",
@@ -197,7 +200,7 @@ async def test_observability_events_filters_kind_and_limit(
                 ),
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 1, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
                     level="info",
                     event_type="document_pipeline.rag.started",
                     message="RAG started.",
@@ -207,7 +210,7 @@ async def test_observability_events_filters_kind_and_limit(
                 ),
                 LlmUsageEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 1, 1, 12, 2, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
                     document_id=document_id,
                     pipeline_phase="ocr",
                     llm_call_id="llm_filter",
@@ -285,7 +288,7 @@ async def test_usage_summary_aggregates_filters_and_groups(
         session.add_all(
             [
                 _usage_event(
-                    created_at=datetime(2026, 1, 1, 10, 0, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
                     document_id=document_id,
                     thread_id=thread_id,
                     chat_turn_id=chat_turn_id,
@@ -303,7 +306,7 @@ async def test_usage_summary_aggregates_filters_and_groups(
                     duration_ms=1000,
                 ),
                 _usage_event(
-                    created_at=datetime(2026, 1, 1, 11, 0, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 11, 0, tzinfo=UTC),
                     document_id=document_id,
                     thread_id=thread_id,
                     chat_turn_id=chat_turn_id,
@@ -321,7 +324,7 @@ async def test_usage_summary_aggregates_filters_and_groups(
                     duration_ms=500,
                 ),
                 _usage_event(
-                    created_at=datetime(2026, 1, 2, 10, 0, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 2, 10, 0, tzinfo=UTC),
                     document_id=other_document_id,
                     thread_id=other_thread_id,
                     chat_turn_id=other_chat_turn_id,
@@ -339,7 +342,7 @@ async def test_usage_summary_aggregates_filters_and_groups(
                     duration_ms=2000,
                 ),
                 _usage_event(
-                    created_at=datetime(2026, 1, 3, 10, 0, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 3, 10, 0, tzinfo=UTC),
                     document_id=uuid4(),
                     thread_id=uuid4(),
                     chat_turn_id=uuid4(),
@@ -363,8 +366,8 @@ async def test_usage_summary_aggregates_filters_and_groups(
     response = await client.get(
         "/api/v1/observability/usage-summary",
         params={
-            "since": "2026-01-01T00:00:00Z",
-            "until": "2026-01-03T00:00:00Z",
+            "since": "2026-06-01T00:00:00Z",
+            "until": "2026-06-03T00:00:00Z",
             "group_by": "model",
         },
     )
@@ -383,28 +386,15 @@ async def test_usage_summary_aggregates_filters_and_groups(
         "total_cost_usd": "0.03000006",
         "average_duration_ms": 1167,
     }
-    assert {row["date"]: row["total_tokens"] for row in payload["by_day"]} == {
-        "2026-01-01": 165,
-        "2026-01-02": 80,
-    }
+    assert set(payload) == {"range", "totals", "groups"}
     assert {
-        (row["model"], row["provider"]): row["total_cost_usd"]
-        for row in payload["by_model"]
+        (row["key"], row["model"], row["provider"]): row["total_cost_usd"]
+        for row in payload["groups"]
     } == {
-        ("glm-4.5", "openrouter"): "0.01000003",
-        ("glm-4.6", "zai"): "0.02000003",
+        ("openrouter:glm-4.5", "glm-4.5", "openrouter"): "0.01000003",
+        ("zai:glm-4.6", "glm-4.6", "zai"): "0.02000003",
     }
-    assert {row["operation"]: row["llm_call_count"] for row in payload["by_operation"]}[
-        "statement_extraction"
-    ] == 2
-    assert payload["groups"]
     assert {row["group_by"] for row in payload["groups"]} == {"model"}
-    assert any(
-        row["kind"] == "document"
-        and row["document_id"] == str(document_id)
-        and row["total_tokens"] == 165
-        for row in payload["top_usage_contexts"]
-    )
 
     filtered = await client.get(
         "/api/v1/observability/usage-summary",
@@ -421,6 +411,9 @@ async def test_usage_summary_aggregates_filters_and_groups(
     assert filtered.status_code == 200
     assert filtered.json()["totals"]["llm_call_count"] == 2
     assert filtered.json()["totals"]["failed_call_count"] == 1
+    assert {row["date"]: row["total_tokens"] for row in filtered.json()["groups"]} == {
+        "2026-06-01": 165,
+    }
 
 
 async def test_usage_summary_group_by_document_uses_dedicated_grouping(
@@ -433,7 +426,7 @@ async def test_usage_summary_group_by_document_uses_dedicated_grouping(
         session.add_all(
             [
                 _usage_event(
-                    created_at=datetime(2026, 1, 1, 10, index, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 10, index, tzinfo=UTC),
                     document_id=document_id,
                     thread_id=None,
                     chat_turn_id=None,
@@ -454,7 +447,7 @@ async def test_usage_summary_group_by_document_uses_dedicated_grouping(
             ]
             + [
                 _usage_event(
-                    created_at=datetime(2026, 1, 1, 11, index, tzinfo=UTC),
+                    created_at=datetime(2026, 6, 1, 11, index, tzinfo=UTC),
                     document_id=None,
                     thread_id=uuid4(),
                     chat_turn_id=None,
@@ -487,12 +480,337 @@ async def test_usage_summary_group_by_document_uses_dedicated_grouping(
     assert grouped_document_ids == {str(document_id) for document_id in document_ids}
     assert all(row["group_by"] == "document" for row in payload["groups"])
     assert all(row["kind"] == "document" for row in payload["groups"])
-    top_document_ids = {
-        row["document_id"]
-        for row in payload["top_usage_contexts"]
-        if row["kind"] == "document"
+    assert "top_usage_contexts" not in payload
+
+
+@pytest.mark.parametrize(
+    ("group_by", "dimension_field"),
+    [
+        ("day", "date"),
+        ("model", "model"),
+        ("provider", "provider"),
+        ("operation", "operation"),
+        ("pipeline_phase", "pipeline_phase"),
+        ("document", "document_id"),
+        ("thread", "thread_id"),
+        ("chat_turn", "chat_turn_id"),
+    ],
+)
+async def test_usage_summary_supports_each_grouping(
+    client,
+    session_factory,
+    group_by: str,
+    dimension_field: str,
+) -> None:
+    document_id = uuid4()
+    thread_id = uuid4()
+    chat_turn_id = uuid4()
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    chat_turn_id=chat_turn_id,
+                    provider="openrouter",
+                    model="shared-model",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=10,
+                    cached_input_tokens=1,
+                    output_tokens=4,
+                    reasoning_tokens=0,
+                    total_tokens=14,
+                    cost_usd=Decimal("0.00000014"),
+                    duration_ms=100,
+                ),
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 11, 0, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="zai",
+                    model="shared-model",
+                    operation="pdf_chat",
+                    pipeline_phase=None,
+                    success=False,
+                    input_tokens=20,
+                    cached_input_tokens=2,
+                    output_tokens=8,
+                    reasoning_tokens=1,
+                    total_tokens=29,
+                    cost_usd=Decimal("0.00000029"),
+                    duration_ms=200,
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = await client.get(
+        "/api/v1/observability/usage-summary",
+        params={"group_by": group_by},
+    )
+
+    assert response.status_code == 200
+    groups = response.json()["groups"]
+    assert groups
+    assert {row["group_by"] for row in groups} == {group_by}
+    assert all(dimension_field in row for row in groups)
+    if group_by in {"document", "thread", "chat_turn"}:
+        assert len(groups) == 1
+        assert groups[0][dimension_field] is not None
+
+
+async def test_usage_summary_defaults_to_day_and_uses_utc_day_buckets(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _usage_event(
+                    created_at=datetime(2026, 6, 2, 3, 30, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=10,
+                    cost_usd=Decimal("0.00000010"),
+                    duration_ms=10,
+                ),
+                _usage_event(
+                    created_at=datetime(2026, 6, 2, 4, 30, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=20,
+                    cost_usd=Decimal("0.00000020"),
+                    duration_ms=20,
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = await client.get("/api/v1/observability/usage-summary")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert {row["group_by"] for row in payload["groups"]} == {"day"}
+    assert {row["date"]: row["total_tokens"] for row in payload["groups"]} == {
+        "2026-06-02": 30,
     }
-    assert top_document_ids != grouped_document_ids
+
+
+async def test_usage_summary_request_id_matches_parent_and_child(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=10,
+                    cost_usd=Decimal("0.00000010"),
+                    duration_ms=10,
+                    request_id="req_usage",
+                ),
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 1, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=False,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=20,
+                    cost_usd=Decimal("0.00000020"),
+                    duration_ms=20,
+                    parent_request_id="req_usage",
+                ),
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 2, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=100,
+                    cost_usd=Decimal("0.00000100"),
+                    duration_ms=100,
+                    request_id="req_other",
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = await client.get(
+        "/api/v1/observability/usage-summary",
+        params={"request_id": "req_usage"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["totals"]["llm_call_count"] == 2
+    assert response.json()["totals"]["total_tokens"] == 30
+
+
+async def test_usage_summary_model_group_key_disambiguates_provider(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="shared",
+                    operation="chat",
+                    pipeline_phase=None,
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=10,
+                    cost_usd=Decimal("0.00000010"),
+                    duration_ms=10,
+                ),
+                _usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 1, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="zai",
+                    model="shared",
+                    operation="chat",
+                    pipeline_phase=None,
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=20,
+                    cost_usd=Decimal("0.00000020"),
+                    duration_ms=20,
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = await client.get(
+        "/api/v1/observability/usage-summary",
+        params={"group_by": "model"},
+    )
+
+    assert response.status_code == 200
+    assert {row["key"] for row in response.json()["groups"]} == {
+        "openrouter:shared",
+        "zai:shared",
+    }
+
+
+async def test_usage_summary_only_computes_selected_group(
+    client,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        session.add(
+            _usage_event(
+                created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                document_id=None,
+                thread_id=None,
+                chat_turn_id=None,
+                provider="openrouter",
+                model="glm-4.5",
+                operation="chat",
+                pipeline_phase=None,
+                success=True,
+                input_tokens=1,
+                cached_input_tokens=0,
+                output_tokens=1,
+                reasoning_tokens=0,
+                total_tokens=10,
+                cost_usd=Decimal("0.00000010"),
+                duration_ms=10,
+            )
+        )
+        await session.commit()
+
+    executed_specs: list[str] = []
+    original_execute = usage_groups._execute_usage_group_query
+
+    async def spy_execute(session, spec, where, limit):
+        executed_specs.append(spec.name)
+        return await original_execute(session, spec, where, limit)
+
+    monkeypatch.setattr(usage_groups, "_execute_usage_group_query", spy_execute)
+
+    response = await client.get(
+        "/api/v1/observability/usage-summary",
+        params={"group_by": "provider"},
+    )
+
+    assert response.status_code == 200
+    assert executed_specs == ["provider"]
+
+
+async def test_usage_summary_rejects_invalid_group_by(client) -> None:
+    response = await client.get(
+        "/api/v1/observability/usage-summary",
+        params={"group_by": "all_the_things"},
+    )
+
+    assert response.status_code == 422
 
 
 def _usage_event(
@@ -513,10 +831,14 @@ def _usage_event(
     total_tokens: int,
     cost_usd: Decimal,
     duration_ms: int,
+    request_id: str | None = None,
+    parent_request_id: str | None = None,
 ) -> LlmUsageEvent:
     return LlmUsageEvent(
         id=uuid4(),
         created_at=created_at,
+        request_id=request_id,
+        parent_request_id=parent_request_id,
         document_id=document_id,
         thread_id=thread_id,
         chat_turn_id=chat_turn_id,

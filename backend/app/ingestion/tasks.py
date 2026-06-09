@@ -27,6 +27,7 @@ from app.ingestion.schemas import (
 )
 from app.ingestion.statement_observability import statement_stage_recorder
 from app.ingestion.statements import StatementExtractionService
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import (
     EnqueuedPipelineTask,
     PipelineTaskDispatcher,
@@ -78,22 +79,38 @@ async def _mark_indexing_failed(
 
 
 async def _run_document_ocr_task(
-    document_id: str, extraction_config_id: str | None = None
+    document_id: str,
+    extraction_config_id: str | None = None,
+    parent_request_id: str | None = None,
+    correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
         document_uuid = UUID(document_id)
+        task_correlation = _task_correlation(
+            correlation,
+            document_id=document_uuid,
+            pipeline_phase="ocr",
+            parent_request_id=parent_request_id,
+        )
         service = DocumentOcrService(
             session_factory,
             settings=settings,
             runtime_manager=OcrRuntimeManager(settings),
         )
-        outcome = await service.process_document(document_uuid)
+        outcome = await service.process_document(
+            document_uuid,
+            correlation=task_correlation,
+        )
         if outcome == PipelineTaskOutcome.SKIPPED:
             return PipelineTaskOutcome.SKIPPED
         if extraction_config_id is None:
             return PipelineTaskOutcome.COMPLETED
         try:
-            await async_enqueue_document_statements(document_id, extraction_config_id)
+            await async_enqueue_document_statements(
+                document_id,
+                extraction_config_id,
+                parent_request_id=task_correlation.parent_request_id,
+            )
         except Exception:
             if not await _mark_statement_failed(session_factory, document_uuid):
                 return PipelineTaskOutcome.SKIPPED
@@ -116,7 +133,12 @@ def process_document_ocr_task(
             document_id=document_id,
             pipeline_phase="ocr",
             celery_request=self.request,
-            operation=lambda: _run_document_ocr_task(document_id, extraction_config_id),
+            operation=lambda correlation: _run_document_ocr_task(
+                document_id,
+                extraction_config_id,
+                parent_request_id=correlation.parent_request_id,
+                correlation=correlation,
+            ),
             settings=settings,
         )
     )
@@ -130,24 +152,32 @@ OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
 
 
 def enqueue_document_ocr(
-    document_id: UUID | str, extraction_config_id: str | None = None
+    document_id: UUID | str,
+    extraction_config_id: str | None = None,
+    *,
+    parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=OCR_PIPELINE_DISPATCH,
         document_id=document_id,
         args=[str(document_id), extraction_config_id],
+        parent_request_id=parent_request_id,
         function_name="enqueue_document_ocr",
         settings=settings,
     )
 
 
 async def async_enqueue_document_ocr(
-    document_id: UUID | str, extraction_config_id: str | None = None
+    document_id: UUID | str,
+    extraction_config_id: str | None = None,
+    *,
+    parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
     return await pipeline_task_dispatcher.dispatch_and_record(
         spec=OCR_PIPELINE_DISPATCH,
         document_id=document_id,
         args=[str(document_id), extraction_config_id],
+        parent_request_id=parent_request_id,
         settings=settings,
     )
 
@@ -176,10 +206,18 @@ async def process_document_statements(
     document_id: UUID | str,
     extraction_config_id: str | None = None,
     force_refresh: bool = False,
+    parent_request_id: str | None = None,
+    correlation: CorrelationSnapshot | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> PipelineTaskOutcome:
     resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
+    task_correlation = _task_correlation(
+        correlation,
+        document_id=document_uuid,
+        pipeline_phase="statement_extraction",
+        parent_request_id=parent_request_id,
+    )
     try:
         async with resolved_session_factory() as session:
             await DocumentPipelineStateService(session).mark_statement_pending(
@@ -192,15 +230,13 @@ async def process_document_statements(
             document_id=document_uuid,
             settings=settings,
         )
-        extraction_kwargs: dict[str, Any] = {
-            "document_id": document_uuid,
-            "config": _build_statement_pipeline_config(parsed_config),
-        }
-        if force_refresh:
-            extraction_kwargs["force_refresh"] = True
-        await StatementExtractionService(
-            resolved_session_factory
-        ).run_statement_extraction(**extraction_kwargs)
+        statement_service = StatementExtractionService(resolved_session_factory)
+        await statement_service.run_statement_extraction(
+            document_id=document_uuid,
+            config=_build_statement_pipeline_config(parsed_config),
+            force_refresh=force_refresh,
+            correlation=task_correlation,
+        )
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except Exception:
@@ -213,6 +249,7 @@ async def process_document_statements(
         document_id=document_uuid,
         logger=logger,
         logger_name=__name__,
+        correlation=task_correlation,
     )
     try:
         await run_observed_stage(
@@ -222,7 +259,10 @@ async def process_document_statements(
             started_message="Statement extraction RAG enqueue attempted.",
             completed_status="succeeded",
             completed_message="Statement extraction RAG enqueue succeeded.",
-            operation=lambda: async_enqueue_document_rag(document_uuid),
+            operation=lambda: async_enqueue_document_rag(
+                document_uuid,
+                parent_request_id=task_correlation.parent_request_id,
+            ),
             completed_payload=_rag_enqueue_completed_payload,
             failed_message="Statement extraction RAG enqueue failed.",
         )
@@ -237,12 +277,16 @@ async def _run_document_statements_task(
     document_id: str,
     extraction_config_id: str | None = None,
     force_refresh: bool = False,
+    parent_request_id: str | None = None,
+    correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
         return await process_document_statements(
             document_id,
             extraction_config_id,
             force_refresh=force_refresh,
+            parent_request_id=parent_request_id,
+            correlation=correlation,
             session_factory=session_factory,
         )
 
@@ -265,8 +309,12 @@ def process_document_statements_task(
             document_id=document_id,
             pipeline_phase="statement_extraction",
             celery_request=self.request,
-            operation=lambda: _run_document_statements_task(
-                document_id, extraction_config_id, force_refresh
+            operation=lambda correlation: _run_document_statements_task(
+                document_id,
+                extraction_config_id,
+                force_refresh,
+                parent_request_id=correlation.parent_request_id,
+                correlation=correlation,
             ),
             settings=settings,
         )
@@ -284,6 +332,8 @@ def enqueue_document_statements(
     document_id: UUID | str,
     extraction_config_id: str,
     force_refresh: bool = False,
+    *,
+    parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=STATEMENT_PIPELINE_DISPATCH,
@@ -291,6 +341,7 @@ def enqueue_document_statements(
         args=_document_statements_args(
             document_id, extraction_config_id, force_refresh
         ),
+        parent_request_id=parent_request_id,
         function_name="enqueue_document_statements",
         settings=settings,
     )
@@ -300,6 +351,8 @@ async def async_enqueue_document_statements(
     document_id: UUID | str,
     extraction_config_id: str,
     force_refresh: bool = False,
+    *,
+    parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
     return await pipeline_task_dispatcher.dispatch_and_record(
         spec=STATEMENT_PIPELINE_DISPATCH,
@@ -307,6 +360,7 @@ async def async_enqueue_document_statements(
         args=_document_statements_args(
             document_id, extraction_config_id, force_refresh
         ),
+        parent_request_id=parent_request_id,
         settings=settings,
     )
 
@@ -397,4 +451,19 @@ def _environment_extraction_config(
         reasoning_effort=settings.app_extraction_llm_reasoning_effort,
         source="environment",
         handoff="environment_sentinel",
+    )
+
+
+def _task_correlation(
+    correlation: CorrelationSnapshot | None,
+    *,
+    document_id: UUID,
+    pipeline_phase: str,
+    parent_request_id: str | None,
+) -> CorrelationSnapshot:
+    base = correlation or CorrelationSnapshot(parent_request_id=parent_request_id)
+    return base.merge(
+        document_id=document_id,
+        pipeline_phase=pipeline_phase,
+        parent_request_id=base.parent_request_id or parent_request_id,
     )

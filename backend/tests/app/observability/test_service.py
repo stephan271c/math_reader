@@ -5,10 +5,10 @@ from decimal import Decimal
 import logging
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.observability.context import bind_correlation_context
 from app.observability.contracts import (
     CorrelationSnapshot,
     LlmUsageRecord,
@@ -30,23 +30,23 @@ def capture_app_logger(caplog, level: int, logger_name: str):
         app_logger.removeHandler(caplog.handler)
 
 
-async def test_observability_service_records_event_with_current_context(
+async def test_observability_service_records_event_with_explicit_correlation(
     session_factory,
 ) -> None:
     service = ObservabilityService(session_factory, Settings(_env_file=None))
     document_id = uuid4()
 
-    with bind_correlation_context(
-        request_id="req_service",
-        document_id=document_id,
-        pipeline_phase="statement_extraction",
-    ):
-        await service.record_event(
-            event_type="pipeline.step",
-            message="Step completed.",
-            level="info",
-            payload_json={"step": "normalize"},
-        )
+    await service.record_event(
+        event_type="pipeline.step",
+        message="Step completed.",
+        level="info",
+        correlation=CorrelationSnapshot(
+            request_id="req_service",
+            document_id=document_id,
+            pipeline_phase="statement_extraction",
+        ),
+        payload_json={"step": "normalize"},
+    )
 
     async with session_factory() as session:
         event = (
@@ -82,6 +82,7 @@ async def test_observability_service_redacts_event_secrets(
             'ProviderAuthError {"Authorization": "Basic type-secret=="} '
             "api_key=type-secret-key"
         ),
+        correlation=CorrelationSnapshot(),
         payload_json={
             "provider": "openai",
             "api_key": "plain-secret",
@@ -149,6 +150,7 @@ async def test_observability_service_redacts_serialized_keyed_secrets_in_event_t
             "failed with {'api_key': 'plain-secret'} and "
             'headers={"apiToken":"plain-token-secret"}'
         ),
+        correlation=CorrelationSnapshot(),
     )
 
     async with session_factory() as session:
@@ -182,6 +184,7 @@ async def test_observability_service_redacts_event_in_session(
                 session=session,
                 event_type="secret.event.in_session",
                 message="Bearer in-session-token",
+                correlation=CorrelationSnapshot(),
                 error_type=(
                     'ProviderAuthError {"Authorization": "Basic session-secret=="}'
                 ),
@@ -208,12 +211,14 @@ async def test_observability_service_ignores_llm_call_id_for_generic_events(
 ) -> None:
     service = ObservabilityService(session_factory, Settings(_env_file=None))
 
-    with bind_correlation_context(request_id="req_event_llm", llm_call_id="call_1"):
-        await service.record_event(
-            event_type="generic.event",
-            message="Generic event completed.",
-            correlation={"llm_call_id": "call_2"},
-        )
+    await service.record_event(
+        event_type="generic.event",
+        message="Generic event completed.",
+        correlation=CorrelationSnapshot(
+            request_id="req_event_llm",
+            llm_call_id="call_2",
+        ),
+    )
 
     async with session_factory() as session:
         event = (
@@ -238,6 +243,7 @@ async def test_observability_service_swallow_db_failures(caplog) -> None:
         await service.record_event(
             event_type="test.failure",
             message="Will not persist.",
+            correlation=CorrelationSnapshot(),
         )
 
     assert [
@@ -252,17 +258,17 @@ async def test_observability_service_records_llm_usage_with_nullable_usage_and_c
 ) -> None:
     service = ObservabilityService(session_factory, Settings(_env_file=None))
 
-    with bind_correlation_context(request_id="req_llm", llm_call_id="call_1"):
-        await service.record_llm_usage(
-            operation="pdf_chat",
-            success=True,
-            provider="openai",
-            model="test-model",
-            cost_usd=Decimal("0.12345678"),
-            cost_source="litellm_response",
-            raw_usage_json={"total_tokens": None},
-            observability_metadata_json={"safe": "metadata"},
-        )
+    await service.record_llm_usage(
+        operation="pdf_chat",
+        success=True,
+        correlation=CorrelationSnapshot(request_id="req_llm", llm_call_id="call_1"),
+        provider="openai",
+        model="test-model",
+        cost_usd=Decimal("0.12345678"),
+        cost_source="litellm_response",
+        raw_usage_json={"total_tokens": None},
+        observability_metadata_json={"safe": "metadata"},
+    )
 
     async with session_factory() as session:
         event = (
@@ -291,6 +297,7 @@ async def test_observability_service_redacts_llm_usage_payloads(
     await service.record_llm_usage(
         operation="statement_extraction",
         success=False,
+        correlation=CorrelationSnapshot(),
         error_message="provider returned Bearer llm-secret-token",
         raw_usage_json={"prompt_tokens": 9, "total_tokens": 12},
         raw_response_metadata_json={
@@ -339,6 +346,7 @@ async def test_observability_service_redacts_llm_usage_scalar_strings(
     await service.record_llm_usage(
         operation="statement_extraction api_key=operation-secret",
         success=False,
+        correlation=CorrelationSnapshot(),
         provider="openai api_key=provider-secret",
         model="provider/model sk-modelsecret1234",
         cost_source='headers={"apiToken":"cost-source-secret"} total_tokens=13',
@@ -425,12 +433,10 @@ def test_correlation_snapshot_merges_and_serializes_allowed_fields() -> None:
             "request_id": "req-1",
             "parent_request_id": "parent-1",
             "project_id": project_id,
-            "ignored": "value",
         }
     ).merge(
         {
             "document_id": document_id,
-            "thread_id": "",
             "llm_call_id": "llm-1",
         },
         thread_id=thread_id,
@@ -474,33 +480,45 @@ def test_correlation_snapshot_merges_and_serializes_allowed_fields() -> None:
     ) == {"request_id": "req-1", "llm_call_id": "llm-1"}
 
 
+def test_correlation_snapshot_rejects_unknown_and_invalid_values() -> None:
+    with pytest.raises(KeyError, match="ignored"):
+        CorrelationSnapshot.from_mapping({"ignored": "value"})
+
+    with pytest.raises(TypeError, match="document_id"):
+        CorrelationSnapshot(document_id="not-a-uuid")  # type: ignore[arg-type]
+
+    snapshot = CorrelationSnapshot()
+    with pytest.raises(TypeError, match="project_id"):
+        snapshot.merge(project_id="not-a-uuid")
+
+
 async def test_observability_service_persists_typed_event_record_with_redaction(
     session_factory,
 ) -> None:
     service = ObservabilityService(session_factory, Settings(_env_file=None))
     document_id = uuid4()
 
-    with bind_correlation_context(request_id="req_typed_event", llm_call_id="llm_1"):
-        await service.record_event_record(
-            ObservabilityEventRecord(
-                event_type="typed.event",
-                message="Typed event failed with Bearer event-secret-token",
-                level="warning",
-                logger_name="tests.observability",
-                correlation=CorrelationSnapshot.from_context().merge(
-                    document_id=document_id,
-                    pipeline_phase="statement_extraction",
-                ),
-                status="failed",
-                duration_ms=42,
-                error_type='ProviderAuthError {"Authorization": "Basic secret=="}',
-                error_message="api_key=event-error-secret",
-                payload_json={
-                    "stage": "typed",
-                    "headers": {"Authorization": "Bearer payload-secret"},
-                },
-            )
+    await service.record_event_record(
+        ObservabilityEventRecord(
+            event_type="typed.event",
+            message="Typed event failed with Bearer event-secret-token",
+            level="warning",
+            logger_name="tests.observability",
+            correlation=CorrelationSnapshot(
+                request_id="req_typed_event",
+                document_id=document_id,
+                pipeline_phase="statement_extraction",
+            ),
+            status="failed",
+            duration_ms=42,
+            error_type='ProviderAuthError {"Authorization": "Basic secret=="}',
+            error_message="api_key=event-error-secret",
+            payload_json={
+                "stage": "typed",
+                "headers": {"Authorization": "Bearer payload-secret"},
+            },
         )
+    )
 
     async with session_factory() as session:
         event = (
@@ -609,7 +627,11 @@ async def test_observability_service_respects_db_logging_disabled(
         Settings(_env_file=None, db_logging_enabled=False),
     )
 
-    await service.record_event(event_type="disabled", message="Ignored.")
+    await service.record_event(
+        event_type="disabled",
+        message="Ignored.",
+        correlation=CorrelationSnapshot(),
+    )
 
     async with session_factory() as session:
         events = (await session.scalars(select(ObservabilityEvent))).all()

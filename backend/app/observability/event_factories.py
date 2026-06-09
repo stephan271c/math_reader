@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineEventFactory:
+    logger_name: str
+
+    def lifecycle_record(
+        self,
+        *,
+        pipeline_phase: str,
+        status: str,
+        message: str,
+        correlation: CorrelationSnapshot,
+        level: str = "info",
+        duration_ms: int | None = None,
+        error_type: str | None = None,
+        error_message: str | None = None,
+        retry_attempt: int | None = None,
+    ) -> ObservabilityEventRecord:
+        return ObservabilityEventRecord(
+            event_type=self.event_type(pipeline_phase, status),
+            message=message,
+            level=level,
+            logger_name=self.logger_name,
+            status=status,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_message=error_message,
+            correlation=correlation.merge(pipeline_phase=pipeline_phase),
+            payload_json=self.payload(status=status, retry_attempt=retry_attempt),
+        )
+
+    def enqueue_record(
+        self,
+        *,
+        pipeline_phase: str,
+        message: str,
+        correlation: CorrelationSnapshot,
+        retry_attempt: int | None = None,
+        parent_request_id: str | None = None,
+    ) -> ObservabilityEventRecord:
+        return ObservabilityEventRecord(
+            event_type=self.event_type(pipeline_phase, "enqueued"),
+            message=message,
+            level="info",
+            logger_name=self.logger_name,
+            correlation=correlation.merge(pipeline_phase=pipeline_phase),
+            status="enqueued",
+            payload_json=self.payload(
+                status="enqueued",
+                retry_attempt=retry_attempt,
+                parent_request_id=parent_request_id,
+            ),
+        )
+
+    @staticmethod
+    def event_type(pipeline_phase: str, status: str) -> str:
+        return f"document_pipeline.{pipeline_phase}.{status}"
+
+    @staticmethod
+    def payload(
+        *,
+        status: str,
+        retry_attempt: int | None,
+        parent_request_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"status": status}
+        if retry_attempt is not None:
+            payload["retry_attempt"] = retry_attempt
+        if parent_request_id is not None:
+            payload["parent_request_id"] = parent_request_id
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class StageEventFactory:
+    pipeline_phase: str
+    event_type_prefix: str
+    logger_name: str
+    include_duration_and_error_in_payload: bool = False
+
+    def record(
+        self,
+        *,
+        stage: str,
+        status: str,
+        message: str,
+        correlation: CorrelationSnapshot,
+        level: str = "info",
+        duration_ms: int | None = None,
+        error_type: str | None = None,
+        error_message: str | None = None,
+        payload_json: dict[str, Any] | None = None,
+    ) -> ObservabilityEventRecord:
+        return ObservabilityEventRecord(
+            level=level,
+            event_type=f"{self.event_type_prefix}.{stage}.{status}",
+            message=message,
+            logger_name=self.logger_name,
+            status=status,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_message=error_message,
+            payload_json=self.payload(
+                stage=stage,
+                status=status,
+                duration_ms=duration_ms,
+                error_type=error_type,
+                error_message=error_message,
+                payload_json=payload_json,
+            ),
+            correlation=correlation.merge(pipeline_phase=self.pipeline_phase),
+        )
+
+    def payload(
+        self,
+        *,
+        stage: str,
+        status: str,
+        duration_ms: int | None,
+        error_type: str | None,
+        error_message: str | None,
+        payload_json: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"stage": stage, "status": status}
+        if self.include_duration_and_error_in_payload:
+            if duration_ms is not None:
+                payload["duration_ms"] = duration_ms
+            if error_type is not None:
+                payload["error_type"] = error_type
+            if error_message is not None:
+                payload["error_message"] = error_message
+        payload.update(payload_json or {})
+        return payload

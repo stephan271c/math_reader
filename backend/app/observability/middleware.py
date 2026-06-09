@@ -8,6 +8,8 @@ from time import perf_counter
 from fastapi import Request, Response
 
 from app.core.config import Settings
+from app.core.request_id import get_request_id
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.service import ObservabilityService
 
 
@@ -61,6 +63,7 @@ async def request_timing_middleware(
             route_path or request.url.path,
             status_code,
             duration_ms,
+            extra={"request_id": get_request_id(request)},
         )
 
         if failed or slow:
@@ -78,6 +81,7 @@ async def request_timing_middleware(
                     duration_ms=duration_ms,
                     failed=failed,
                     slow=slow,
+                    correlation=CorrelationSnapshot(request_id=get_request_id(request)),
                     client_host=request.client.host if request.client else None,
                     error_type=error_type,
                     error_message=error_message,

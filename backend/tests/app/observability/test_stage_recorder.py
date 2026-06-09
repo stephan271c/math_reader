@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import Settings
-from app.observability.context import bind_correlation_context
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import (
     ObservedStageExceptionStatus,
     PipelineStageRecorder,
@@ -44,10 +44,15 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
     )
     logger = logging.getLogger("tests.stage_recorder")
     document_id = uuid4()
+    project_id = uuid4()
     recorder = PipelineStageRecorder(
         session_factory,
         Settings(_env_file=None),
         document_id=document_id,
+        correlation=CorrelationSnapshot(
+            request_id="request-1",
+            project_id=project_id,
+        ),
         logger=logger,
         logger_name="tests.stage_recorder",
         config=StageRecorderConfig(
@@ -58,14 +63,13 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
         ),
     )
 
-    with bind_correlation_context(request_id="request-1", project_id=uuid4()):
-        with caplog.at_level(logging.INFO, logger="tests.stage_recorder"):
-            await recorder.record(
-                stage="chunking",
-                status="completed",
-                message="RAG chunking completed.",
-                duration_ms=12,
-            )
+    with caplog.at_level(logging.INFO, logger="tests.stage_recorder"):
+        await recorder.record(
+            stage="chunking",
+            status="completed",
+            message="RAG chunking completed.",
+            duration_ms=12,
+        )
 
     assert calls[0].event_type == "document_pipeline.rag.chunking.completed"
     assert calls[0].correlation.request_id == "request-1"
@@ -94,10 +98,12 @@ async def test_stage_recorder_uses_supplied_session(
         "app.observability.stage_recorder.ObservabilityService",
         _ObservabilityService,
     )
+    document_id = uuid4()
     recorder = PipelineStageRecorder(
         session_factory,
         Settings(_env_file=None),
-        document_id=uuid4(),
+        document_id=document_id,
+        correlation=CorrelationSnapshot(document_id=document_id),
         logger=logging.getLogger("tests.stage_recorder"),
         logger_name="tests.stage_recorder",
         config=StageRecorderConfig(
@@ -139,10 +145,12 @@ async def test_stage_recorder_swallow_db_failures(
         "app.observability.stage_recorder.ObservabilityService",
         _ObservabilityService,
     )
+    document_id = uuid4()
     recorder = PipelineStageRecorder(
         session_factory,
         Settings(_env_file=None),
-        document_id=uuid4(),
+        document_id=document_id,
+        correlation=CorrelationSnapshot(document_id=document_id),
         logger=logging.getLogger("tests.stage_recorder"),
         logger_name="tests.stage_recorder",
         config=StageRecorderConfig(
@@ -195,10 +203,12 @@ async def test_stage_recorder_rag_payload_duration_and_error_copy_is_configured(
     )
 
     for config in (base_config, rag_config):
+        document_id = uuid4()
         recorder = PipelineStageRecorder(
             session_factory,
             Settings(_env_file=None),
-            document_id=uuid4(),
+            document_id=document_id,
+            correlation=CorrelationSnapshot(document_id=document_id),
             logger=logging.getLogger("tests.stage_recorder"),
             logger_name="tests.stage_recorder",
             config=config,

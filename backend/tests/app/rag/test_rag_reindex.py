@@ -122,7 +122,8 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
         )
         await session.commit()
 
-    async def fake_enqueue_document_rag(document_id) -> None:
+    async def fake_enqueue_document_rag(document_id, *, parent_request_id) -> None:
+        assert parent_request_id is None
         enqueued.append(document_id)
 
     monkeypatch.setattr(

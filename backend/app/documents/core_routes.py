@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.core.config import get_settings
+from app.core.request_id import get_request_id
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_read_document
 from app.documents.schemas import DocumentRead
@@ -56,6 +57,7 @@ async def get_document(
 )
 async def retry_document_ocr(
     document_id: UUID,
+    request: Request,
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
@@ -74,6 +76,7 @@ async def retry_document_ocr(
         await ingest.enqueue_ocr_task(
             document_id,
             extraction_config=resolved_extraction_config,
+            parent_request_id=get_request_id(request),
         )
     except Exception as exc:
         document = await ingest.record_ocr_enqueue_failure(document_id)

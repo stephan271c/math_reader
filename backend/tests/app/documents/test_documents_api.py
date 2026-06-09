@@ -9,6 +9,7 @@ from sqlalchemy import inspect, select
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.core.config import get_settings
+from app.core.request_id import REQUEST_ID_HEADER
 from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
@@ -36,6 +37,7 @@ async def test_upload_persists_document_and_artifact(
 
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
+        headers={REQUEST_ID_HEADER: "req_upload_parent"},
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
         data={
             "title": "Paper Title",
@@ -53,6 +55,7 @@ async def test_upload_persists_document_and_artifact(
     assert project["id"] in document["project_ids"]
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_upload_parent"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
     await _assert_extraction_config_record(
         session_factory,
@@ -443,12 +446,14 @@ async def test_retry_document_ocr_requeues_failed_document(
     }
     response = await client.post(
         f"/api/v1/documents/{document['id']}/ocr/retry",
+        headers={REQUEST_ID_HEADER: "req_retry_parent"},
         json=extraction_config,
     )
     assert response.status_code == 200
     assert response.json()["status"] == "ocr_pending"
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_retry_parent"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
     await _assert_extraction_config_record(
         session_factory,
@@ -498,6 +503,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
     }
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
+        headers={REQUEST_ID_HEADER: "req_statement_parent"},
         json=extraction_config,
     )
 
@@ -506,6 +512,10 @@ async def test_resume_document_statements_enqueues_without_ocr(
     assert captured_document_tasks.ocr_calls == []
     assert len(captured_document_tasks.statement_calls) == 1
     config_id = captured_document_tasks.statement_calls[0].extraction_config_id
+    assert (
+        captured_document_tasks.statement_calls[0].parent_request_id
+        == "req_statement_parent"
+    )
     assert captured_document_tasks.statement_payloads() == [
         (document["id"], config_id, False)
     ]

@@ -228,6 +228,8 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
         document_id: str,
         extraction_config_id: str | None = None,
         force_refresh: bool = False,
+        parent_request_id: str | None = None,
+        correlation=None,
     ) -> None:
         captured["document_id"] = document_id
         captured["extraction_config_id"] = extraction_config_id
@@ -254,7 +256,7 @@ def test_process_document_rag_task_delegates_to_scoped_runner(
 ) -> None:
     captured: dict[str, object] = {}
 
-    async def fake_run_document_rag_task(document_id: str) -> None:
+    async def fake_run_document_rag_task(document_id: str, correlation=None) -> None:
         captured["document_id"] = document_id
 
     monkeypatch.setattr(
@@ -292,7 +294,7 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
             captured["service_factory"] = session_factory_arg
             self.session_factory = session_factory_arg
 
-        async def run_rag_chunking(self, *, document_id: UUID, config):
+        async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
             captured["document_id"] = document_id
             captured["config_type"] = type(config).__name__
             async with self.session_factory() as session:
@@ -338,7 +340,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
         "app.ingestion.tasks.get_session_factory", lambda: session_factory
     )
 
-    async def fake_enqueue_document_rag(document_id) -> None:
+    async def fake_enqueue_document_rag(document_id, *, parent_request_id) -> None:
         captured.update({"queued_document_id": document_id})
 
     monkeypatch.setattr(
@@ -381,7 +383,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         def __init__(self, session_factory_arg) -> None:
             self.session_factory = session_factory_arg
 
-        async def run_rag_chunking(self, *, document_id: UUID, config):
+        async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
             async with self.session_factory() as session:
                 document = await session.get(Document, document_id)
                 assert document is not None
@@ -431,7 +433,7 @@ async def test_process_document_rag_task_marks_failed_on_exception(
         def __init__(self, session_factory_arg) -> None:
             pass
 
-        async def run_rag_chunking(self, *, document_id: UUID, config):
+        async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
             raise RuntimeError("index failed")
 
     monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
@@ -460,7 +462,7 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
         def __init__(self, session_factory_arg) -> None:
             pass
 
-        async def run_rag_chunking(self, *, document_id: UUID, config):
+        async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)

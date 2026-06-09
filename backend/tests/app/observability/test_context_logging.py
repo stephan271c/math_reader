@@ -5,40 +5,22 @@ from io import StringIO
 from uuid import uuid4
 
 from app.core.config import Settings
-from app.observability.context import (
-    bind_correlation_context,
-    get_correlation_context,
-)
 from app.observability.logging import _HANDLER_MARKER, configure_logging
 
 
-def test_correlation_context_binds_and_resets() -> None:
-    document_id = uuid4()
-
-    with bind_correlation_context(
-        request_id="req_context",
-        document_id=document_id,
-        pipeline_phase="ocr",
-    ):
-        assert get_correlation_context() == {
-            "request_id": "req_context",
-            "document_id": document_id,
-            "pipeline_phase": "ocr",
-        }
-
-    assert get_correlation_context() == {}
-
-
-def test_correlation_fields_are_attached_to_log_records(caplog) -> None:
+def test_correlation_fields_are_attached_from_explicit_log_extra(caplog) -> None:
     configure_logging(Settings(_env_file=None))
     app_logger = logging.getLogger("app")
-    logger = logging.getLogger("app.observability.context")
+    logger = logging.getLogger("app.observability.explicit")
     app_logger.addHandler(caplog.handler)
     caplog.set_level(logging.INFO, logger=logger.name)
+    thread_id = uuid4()
 
     try:
-        with bind_correlation_context(request_id="req_log", thread_id=uuid4()):
-            logger.info("context-aware log")
+        logger.info(
+            "context-aware log",
+            extra={"request_id": "req_log", "thread_id": thread_id},
+        )
     finally:
         app_logger.removeHandler(caplog.handler)
 
@@ -46,7 +28,7 @@ def test_correlation_fields_are_attached_to_log_records(caplog) -> None:
         record for record in caplog.records if record.message == "context-aware log"
     )
     assert record.request_id == "req_log"
-    assert record.thread_id is not None
+    assert record.thread_id == thread_id
     assert record.correlation_context["request_id"] == "req_log"
 
 
@@ -58,11 +40,13 @@ def test_doc_processing_correlation_fields_are_attached_to_log_records(caplog) -
     caplog.set_level(logging.INFO, logger=logger.name)
 
     try:
-        with bind_correlation_context(
-            request_id="req_doc_processing",
-            pipeline_phase="statement_extraction",
-        ):
-            logger.info("doc processing context-aware log")
+        logger.info(
+            "doc processing context-aware log",
+            extra={
+                "request_id": "req_doc_processing",
+                "pipeline_phase": "statement_extraction",
+            },
+        )
     finally:
         doc_processing_logger.removeHandler(caplog.handler)
 
@@ -159,13 +143,15 @@ def test_configure_logging_formats_app_logs_with_existing_root_handler() -> None
         doc_logger = logging.getLogger("doc_processing.llm_io.litellm_client")
         external_logger = logging.getLogger("external.logging_test")
 
-        with bind_correlation_context(
-            request_id="req_preexisting",
-            pipeline_phase="logging",
-        ):
-            logger.debug("debug with context")
-            doc_logger.debug("doc processing debug with context")
-            external_logger.warning("external warning")
+        logger.debug(
+            "debug with context",
+            extra={"request_id": "req_preexisting", "pipeline_phase": "logging"},
+        )
+        doc_logger.debug(
+            "doc processing debug with context",
+            extra={"request_id": "req_preexisting", "pipeline_phase": "logging"},
+        )
+        external_logger.warning("external warning")
 
         rendered = output.getvalue()
         assert "DEBUG [app.observability.logging_test] debug with context" in rendered

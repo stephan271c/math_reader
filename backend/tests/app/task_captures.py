@@ -7,6 +7,7 @@ from dataclasses import dataclass
 class OcrTaskCall:
     document_id: str
     extraction_config_id: str | None
+    parent_request_id: str | None
     thread_id: int
 
 
@@ -15,6 +16,7 @@ class StatementTaskCall:
     document_id: str
     extraction_config_id: str | None
     force_refresh: bool
+    parent_request_id: str | None
     thread_id: int
 
 
@@ -30,6 +32,7 @@ class CapturedDocumentTasks:
         document_id: object,
         extraction_config_id: str | None = None,
         *,
+        parent_request_id: str | None,
         thread_id: int,
     ) -> None:
         if self._ocr_failure is not None:
@@ -38,6 +41,7 @@ class CapturedDocumentTasks:
             OcrTaskCall(
                 document_id=str(document_id),
                 extraction_config_id=extraction_config_id,
+                parent_request_id=parent_request_id,
                 thread_id=thread_id,
             )
         )
@@ -48,6 +52,7 @@ class CapturedDocumentTasks:
         extraction_config_id: str | None = None,
         force_refresh: bool = False,
         *,
+        parent_request_id: str | None,
         thread_id: int,
     ) -> None:
         if self._statement_failure is not None:
@@ -57,6 +62,7 @@ class CapturedDocumentTasks:
                 document_id=str(document_id),
                 extraction_config_id=extraction_config_id,
                 force_refresh=force_refresh,
+                parent_request_id=parent_request_id,
                 thread_id=thread_id,
             )
         )

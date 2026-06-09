@@ -100,13 +100,19 @@ class DocumentIngestService:
         document_id: UUID,
         *,
         extraction_config: ResolvedExtractionPipelineConfig | None = None,
+        parent_request_id: str | None,
     ) -> None:
         reference = await self._prepare_extraction_config_reference(
             document_id,
             extraction_config=extraction_config,
         )
         try:
-            await asyncio.to_thread(enqueue_document_ocr, document_id, reference.value)
+            await asyncio.to_thread(
+                enqueue_document_ocr,
+                document_id,
+                reference.value,
+                parent_request_id=parent_request_id,
+            )
         except Exception:
             await self._cleanup_new_extraction_config_reference(reference)
             raise
@@ -192,6 +198,7 @@ class DocumentIngestService:
         *,
         extraction_config: ResolvedExtractionPipelineConfig,
         force_refresh: bool = False,
+        parent_request_id: str | None,
     ) -> None:
         reference = await self._prepare_extraction_config_reference(
             document_id,
@@ -205,6 +212,7 @@ class DocumentIngestService:
                 document_id,
                 reference.value,
                 force_refresh,
+                parent_request_id=parent_request_id,
             )
         except Exception:
             await self._cleanup_new_extraction_config_reference(reference)

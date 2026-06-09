@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
 from app.core.config import get_settings
+from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_basic_document
@@ -40,6 +41,7 @@ router = APIRouter()
 )
 async def resume_document_statements(
     document_id: UUID,
+    request: Request,
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     force_refresh: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
@@ -75,6 +77,7 @@ async def resume_document_statements(
                 document_id,
                 extraction_config=resolved_extraction_config,
                 force_refresh=force_refresh,
+                parent_request_id=get_request_id(request),
             )
         except Exception as exc:
             document = await ingest.record_statement_extraction_enqueue_failure(

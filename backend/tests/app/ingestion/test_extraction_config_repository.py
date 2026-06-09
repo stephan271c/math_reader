@@ -166,7 +166,9 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
         )
         await session.commit()
 
-    def fail_enqueue(document_id, extraction_config_id=None) -> None:
+    def fail_enqueue(
+        document_id, extraction_config_id=None, *, parent_request_id
+    ) -> None:
         raise ConnectionError("Redis is unavailable.")
 
     async def fail_delete(self, *, config_id) -> int:
@@ -192,6 +194,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
                     chunk_limit=10000,
                     source="request",
                 ),
+                parent_request_id=None,
             )
 
 
@@ -217,7 +220,9 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
         )
         await session.commit()
 
-    def enqueue_ocr(document_id, extraction_config_id=None) -> None:
+    def enqueue_ocr(
+        document_id, extraction_config_id=None, *, parent_request_id
+    ) -> None:
         queued_config_ids.append(extraction_config_id)
 
     monkeypatch.setattr("app.ingestion.ingest.enqueue_document_ocr", enqueue_ocr)
@@ -246,6 +251,7 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
                 chunk_limit=10000,
                 source="request",
             ),
+            parent_request_id=None,
         )
         await session.rollback()
 

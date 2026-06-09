@@ -9,10 +9,7 @@ import pytest
 from sqlalchemy import select
 
 import app.ingestion.tasks as ingestion_tasks
-from app.observability.context import (
-    bind_correlation_context,
-    get_correlation_context,
-)
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.models import ObservabilityEvent
 import app.observability.pipeline as pipeline
 from app.observability.pipeline import (
@@ -39,6 +36,56 @@ def _request(
         retries=retries,
         headers={PARENT_REQUEST_ID_HEADER: parent_request_id},
     )
+
+
+@pytest.mark.parametrize("parent_request_id", [None, ""])
+def test_pipeline_task_headers_omits_absent_parent_request_id(
+    parent_request_id,
+) -> None:
+    assert pipeline.pipeline_task_headers(parent_request_id) == {}
+
+
+def test_pipeline_task_headers_rejects_malformed_parent_request_id() -> None:
+    with pytest.raises(TypeError, match="parent_request_id"):
+        pipeline.pipeline_task_headers(123)
+
+
+@pytest.mark.parametrize("task_id", [None, ""])
+def test_celery_task_id_returns_none_for_absent_values(task_id) -> None:
+    assert pipeline.celery_task_id(SimpleNamespace(id=task_id)) is None
+
+
+def test_celery_task_id_rejects_malformed_values() -> None:
+    with pytest.raises(TypeError, match="Celery task id"):
+        pipeline.celery_task_id(SimpleNamespace(id=123))
+
+
+@pytest.mark.parametrize("headers", [None, {}])
+def test_celery_parent_request_id_returns_none_for_absent_headers(headers) -> None:
+    assert pipeline.celery_parent_request_id(SimpleNamespace(headers=headers)) is None
+
+
+def test_celery_parent_request_id_returns_none_for_empty_header() -> None:
+    request = SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: ""})
+
+    assert pipeline.celery_parent_request_id(request) is None
+
+
+def test_celery_parent_request_id_rejects_malformed_headers() -> None:
+    with pytest.raises(TypeError, match="headers"):
+        pipeline.celery_parent_request_id(SimpleNamespace(headers=[]))
+
+
+def test_celery_parent_request_id_rejects_malformed_header_values() -> None:
+    request = SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: 123})
+
+    with pytest.raises(TypeError, match="parent_request_id"):
+        pipeline.celery_parent_request_id(request)
+
+
+def test_log_correlation_requires_correlation_snapshot() -> None:
+    with pytest.raises(TypeError, match="CorrelationSnapshot"):
+        pipeline._log_correlation({"document_id": uuid4()})
 
 
 async def _events_for_document(session_factory, document_id: UUID):
@@ -77,8 +124,11 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
     )
     monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
-    with bind_correlation_context(request_id="req_current"):
-        result = ingestion_tasks.enqueue_document_ocr(document_id, "config-ref")
+    result = ingestion_tasks.enqueue_document_ocr(
+        document_id,
+        "config-ref",
+        parent_request_id="req_current",
+    )
 
     assert calls == ["apply_async", "record_enqueue"]
     assert captured["headers"] == {PARENT_REQUEST_ID_HEADER: "req_current"}
@@ -109,67 +159,63 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
     monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", record_enqueue)
 
     with pytest.raises(ConnectionError, match="redis unavailable"):
-        ingestion_tasks.enqueue_document_ocr(uuid4(), None)
+        ingestion_tasks.enqueue_document_ocr(
+            uuid4(),
+            None,
+            parent_request_id=None,
+        )
 
     assert calls == ["apply_async"]
 
 
 @pytest.mark.parametrize(
-    ("enqueue", "task_path", "expected_args", "phase"),
+    ("enqueue", "task_path"),
     [
         (
-            ingestion_tasks.enqueue_document_ocr,
+            lambda document_id: ingestion_tasks.enqueue_document_ocr(
+                document_id,
+                parent_request_id=None,
+            ),
             ingestion_tasks.process_document_ocr_task,
-            ["not-a-uuid", None],
-            "ocr",
         ),
         (
             lambda document_id: ingestion_tasks.enqueue_document_statements(
                 document_id,
                 "config-ref",
+                parent_request_id=None,
             ),
             ingestion_tasks.process_document_statements_task,
-            ["not-a-uuid", "config-ref"],
-            "statement_extraction",
         ),
         (
-            rag_tasks.enqueue_document_rag,
+            lambda document_id: rag_tasks.enqueue_document_rag(
+                document_id,
+                parent_request_id=None,
+            ),
             rag_tasks.process_document_rag_task,
-            ["not-a-uuid"],
-            "rag",
         ),
     ],
 )
-def test_malformed_document_id_does_not_block_enqueue(
+def test_malformed_document_id_fails_before_enqueue_dispatch(
     monkeypatch,
     enqueue,
     task_path,
-    expected_args,
-    phase,
 ) -> None:
     calls: list[str] = []
-    captured: dict[str, object] = {}
 
     def fake_apply_async(*, args, queue, headers):
         calls.append("apply_async")
-        captured["args"] = args
         return _ApplyAsyncResult()
 
     def fake_record_enqueue(dispatch, *, settings, retry_attempt=None):
         calls.append("record_enqueue")
-        captured["dispatch"] = dispatch
 
     monkeypatch.setattr(task_path, "apply_async", fake_apply_async)
     monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
-    enqueue("not-a-uuid")
+    with pytest.raises(ValueError, match="Invalid document_id UUID"):
+        enqueue("not-a-uuid")
 
-    assert calls == ["apply_async", "record_enqueue"]
-    assert captured["args"] == expected_args
-    dispatch = captured["dispatch"]
-    assert isinstance(dispatch, EnqueuedPipelineTask)
-    assert dispatch.document_id == "not-a-uuid"
-    assert dispatch.pipeline_phase == phase
+    assert calls == []
 
 
 @pytest.mark.parametrize(
@@ -192,7 +238,7 @@ def test_malformed_document_id_does_not_block_enqueue(
         ),
     ],
 )
-def test_malformed_document_id_task_records_lifecycle_failure(
+def test_malformed_document_id_task_fails_before_lifecycle_recording(
     session_factory,
     task,
     args,
@@ -220,19 +266,7 @@ def test_malformed_document_id_task_records_lifecycle_failure(
                 )
             ).all()
 
-    events = asyncio.run(load_events())
-    statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "failed"}
-    assert statuses["failed"].event_type == f"document_pipeline.{phase}.failed"
-    assert statuses["failed"].level == "error"
-    assert statuses["failed"].error_type == "ValueError"
-    assert statuses["failed"].duration_ms is not None
-    for event in events:
-        assert event.document_id is None
-        assert event.celery_task_id == celery_task_id
-        assert event.parent_request_id == "req_parent"
-        assert event.pipeline_phase == phase
-        assert event.payload_json["retry_attempt"] == 3
+    assert asyncio.run(load_events()) == []
 
 
 async def test_async_enqueue_event_records_inside_running_loop(
@@ -272,7 +306,11 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
     ("enqueue", "task_path", "helper_name"),
     [
         (
-            lambda document_id: ingestion_tasks.enqueue_document_ocr(document_id, None),
+            lambda document_id: ingestion_tasks.enqueue_document_ocr(
+                document_id,
+                None,
+                parent_request_id=None,
+            ),
             ingestion_tasks.process_document_ocr_task,
             "enqueue_document_ocr",
         ),
@@ -280,12 +318,16 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
             lambda document_id: ingestion_tasks.enqueue_document_statements(
                 document_id,
                 None,
+                parent_request_id=None,
             ),
             ingestion_tasks.process_document_statements_task,
             "enqueue_document_statements",
         ),
         (
-            rag_tasks.enqueue_document_rag,
+            lambda document_id: rag_tasks.enqueue_document_rag(
+                document_id,
+                parent_request_id=None,
+            ),
             rag_tasks.process_document_rag_task,
             "enqueue_document_rag",
         ),
@@ -345,8 +387,10 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
         pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
-    with bind_correlation_context(request_id="req_current"):
-        result = await rag_tasks.async_enqueue_document_rag(document_id)
+    result = await rag_tasks.async_enqueue_document_rag(
+        document_id,
+        parent_request_id="req_current",
+    )
 
     assert captured["args"] == [str(document_id)]
     assert captured["queue"] == "math_reader.ocr"
@@ -391,11 +435,11 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
-    with bind_correlation_context(request_id="req_current"):
-        result = await ingestion_tasks.async_enqueue_document_ocr(
-            document_id,
-            extraction_config_id,
-        )
+    result = await ingestion_tasks.async_enqueue_document_ocr(
+        document_id,
+        extraction_config_id,
+        parent_request_id="req_current",
+    )
 
     assert captured["args"] == [str(document_id), extraction_config_id]
     assert "key" not in str(captured["args"])
@@ -441,10 +485,12 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
-    with bind_correlation_context(request_id="req_current"):
-        result = await ingestion_tasks.async_enqueue_document_statements(
-            document_id, extraction_config_id, force_refresh=True
-        )
+    result = await ingestion_tasks.async_enqueue_document_statements(
+        document_id,
+        extraction_config_id,
+        force_refresh=True,
+        parent_request_id="req_current",
+    )
 
     assert captured["args"] == [str(document_id), extraction_config_id, True]
     assert "key" not in str(captured["args"])
@@ -459,41 +505,37 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
     assert dispatch.pipeline_phase == "statement_extraction"
 
 
-async def test_enqueue_event_ignores_malformed_document_correlation(
+async def test_enqueue_event_rejects_malformed_document_correlation(
     session_factory,
 ) -> None:
-    await pipeline.async_record_pipeline_enqueue_event(
-        pipeline_phase="rag",
-        document_id="not-a-uuid",
-        celery_task_id="task-id",
-        parent_request_id="req_parent",
-    )
-
-    async with session_factory() as session:
-        event = await session.scalar(
-            select(ObservabilityEvent).where(
-                ObservabilityEvent.event_type == "document_pipeline.rag.enqueued",
-                ObservabilityEvent.celery_task_id == "task-id",
-            )
+    with pytest.raises(ValueError, match="Invalid document_id UUID"):
+        await pipeline.async_record_pipeline_enqueue_event(
+            pipeline_phase="rag",
+            document_id="not-a-uuid",
+            celery_task_id="task-id",
+            parent_request_id="req_parent",
         )
 
-    assert event is not None
-    assert event.document_id is None
-    assert event.parent_request_id == "req_parent"
-    assert event.pipeline_phase == "rag"
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.event_type == "document_pipeline.rag.enqueued",
+                    ObservabilityEvent.celery_task_id == "task-id",
+                )
+            )
+        ).all()
+
+    assert events == []
 
 
 async def test_lifecycle_records_started_and_completed_events(session_factory) -> None:
     document_id = uuid4()
     request = _request()
+    captured: dict[str, object] = {}
 
-    async def operation() -> PipelineTaskOutcome:
-        context = get_correlation_context()
-        assert context["document_id"] == document_id
-        assert context["celery_task_id"] == "celery-task-id"
-        assert context["parent_request_id"] == "req_parent"
-        assert context["pipeline_phase"] == "ocr"
-        assert "retry_attempt" not in context
+    async def operation(correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        captured["correlation"] = correlation
         return PipelineTaskOutcome.COMPLETED
 
     outcome = await run_pipeline_task_lifecycle(
@@ -504,7 +546,12 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
-    assert get_correlation_context() == {}
+    assert captured["correlation"] == CorrelationSnapshot(
+        document_id=document_id,
+        celery_task_id="celery-task-id",
+        parent_request_id="req_parent",
+        pipeline_phase="ocr",
+    )
     events = await _events_for_document(session_factory, document_id)
     statuses = {event.status: event for event in events}
     assert set(statuses) == {"started", "completed"}
@@ -528,18 +575,30 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
     [
         (
             "ocr",
-            lambda document_id: ingestion_tasks._run_document_ocr_task(
-                str(document_id)
+            lambda document_id, correlation: ingestion_tasks._run_document_ocr_task(
+                str(document_id),
+                parent_request_id=correlation.parent_request_id,
+                correlation=correlation,
             ),
         ),
         (
             "statement_extraction",
-            lambda document_id: ingestion_tasks._run_document_statements_task(
-                str(document_id),
-                None,
+            lambda document_id, correlation: (
+                ingestion_tasks._run_document_statements_task(
+                    str(document_id),
+                    None,
+                    parent_request_id=correlation.parent_request_id,
+                    correlation=correlation,
+                )
             ),
         ),
-        ("rag", lambda document_id: rag_tasks._run_document_rag_task(str(document_id))),
+        (
+            "rag",
+            lambda document_id, correlation: rag_tasks._run_document_rag_task(
+                str(document_id),
+                correlation=correlation,
+            ),
+        ),
     ],
 )
 async def test_lifecycle_records_skipped_for_missing_documents(
@@ -554,7 +613,7 @@ async def test_lifecycle_records_skipped_for_missing_documents(
         document_id=document_id,
         pipeline_phase=pipeline_phase,
         celery_request=request,
-        operation=lambda: operation(document_id),
+        operation=lambda correlation: operation(document_id, correlation),
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
@@ -571,7 +630,7 @@ async def test_lifecycle_records_failure_and_propagates(session_factory) -> None
     document_id = uuid4()
     request = _request(task_id="failing-task", retries=1)
 
-    async def operation() -> PipelineTaskOutcome:
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
         raise RuntimeError("pipeline failed")
 
     with pytest.raises(RuntimeError, match="pipeline failed"):
@@ -606,7 +665,7 @@ async def test_lifecycle_db_logging_failure_does_not_break_task(monkeypatch) -> 
         broken_session_context,
     )
 
-    async def operation() -> PipelineTaskOutcome:
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
         return PipelineTaskOutcome.COMPLETED
 
     document_id = uuid4()

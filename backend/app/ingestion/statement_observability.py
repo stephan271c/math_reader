@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-from decimal import Decimal
 import logging
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    LlmUsageRecord,
+    LlmUsageTelemetry,
+)
 from app.observability.service import ObservabilityService
 from app.observability.stage_recorder import (
     PipelineStageRecorder,
@@ -30,6 +32,7 @@ def statement_stage_recorder(
     settings: Settings,
     *,
     document_id: UUID,
+    correlation: CorrelationSnapshot | None = None,
     logger: logging.Logger,
     logger_name: str,
 ) -> PipelineStageRecorder:
@@ -37,6 +40,11 @@ def statement_stage_recorder(
         session_factory,
         settings,
         document_id=document_id,
+        correlation=correlation
+        or CorrelationSnapshot(
+            document_id=document_id,
+            pipeline_phase=STATEMENT_STAGE_RECORDER.pipeline_phase,
+        ),
         logger=logger,
         logger_name=logger_name,
         config=STATEMENT_STAGE_RECORDER,
@@ -52,11 +60,11 @@ class StatementPipelineTelemetryAdapter:
         record: StatementPipelineTelemetryRecord,
     ) -> None:
         await self.recorder.record(
-            stage=record.stage,
-            status=record.status,
+            stage=record.stage.value,
+            status=record.status.value,
             message=_statement_telemetry_message(
-                stage=record.stage,
-                status=record.status,
+                stage=record.stage.value,
+                status=record.status.value,
             ),
             level=record.level,
             duration_ms=record.duration_ms,
@@ -79,49 +87,46 @@ class StatementLlmUsageRecorder:
         settings: Settings,
         *,
         document_id: UUID,
+        operation: str,
+        correlation: CorrelationSnapshot | None = None,
         logger: logging.Logger,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.document_id = document_id
+        self._operation = operation
+        self.correlation = (
+            correlation
+            or CorrelationSnapshot(
+                document_id=document_id,
+                pipeline_phase="statement_extraction",
+            )
+        ).merge(
+            document_id=document_id,
+            pipeline_phase="statement_extraction",
+        )
         self.logger = logger
 
-    async def record_llm_usage(
-        self,
-        *,
-        operation: str,
-        success: bool,
-        llm_call_id: str,
-        provider: str | None = None,
-        model: str | None = None,
-        input_tokens: int | None = None,
-        cached_input_tokens: int | None = None,
-        output_tokens: int | None = None,
-        reasoning_tokens: int | None = None,
-        total_tokens: int | None = None,
-        cost_usd: Decimal | None = None,
-        cost_source: str | None = None,
-        duration_ms: int | None = None,
-        error_type: str | None = None,
-        error_message: str | None = None,
-        raw_usage_json: dict[str, Any] | None = None,
-        raw_response_metadata_json: dict[str, Any] | None = None,
-        observability_metadata_json: dict[str, Any] | None = None,
-    ) -> None:
-        correlation = _statement_correlation(self.document_id).merge(
-            llm_call_id=llm_call_id
+    @property
+    def operation(self) -> str:
+        return self._operation
+
+    async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+        correlation = _statement_correlation(
+            base_correlation=self.correlation,
+            llm_call_id=telemetry.llm_call_id,
         )
         self.logger.info(
             "Statement extraction LiteLLM call recorded.",
             extra={
                 **correlation.to_logger_extra(),
-                "llm_operation": operation,
-                "llm_provider": provider,
-                "llm_model": model,
-                "llm_success": success,
-                "duration_ms": duration_ms,
-                "error_type": error_type,
-                "error_message": error_message,
+                "llm_operation": telemetry.operation,
+                "llm_provider": telemetry.provider,
+                "llm_model": telemetry.model,
+                "llm_success": telemetry.success,
+                "duration_ms": telemetry.duration_ms,
+                "error_type": telemetry.error_type,
+                "error_message": telemetry.error_message,
             },
         )
         try:
@@ -130,24 +135,24 @@ class StatementLlmUsageRecorder:
                 self.settings,
             ).record_llm_usage_record(
                 LlmUsageRecord(
-                    operation=operation,
-                    success=success,
+                    operation=telemetry.operation,
+                    success=telemetry.success,
                     correlation=correlation,
-                    provider=provider,
-                    model=model,
-                    input_tokens=input_tokens,
-                    cached_input_tokens=cached_input_tokens,
-                    output_tokens=output_tokens,
-                    reasoning_tokens=reasoning_tokens,
-                    total_tokens=total_tokens,
-                    cost_usd=cost_usd,
-                    cost_source=cost_source,
-                    duration_ms=duration_ms,
-                    error_type=error_type,
-                    error_message=error_message,
-                    raw_usage_json=raw_usage_json,
-                    raw_response_metadata_json=raw_response_metadata_json,
-                    observability_metadata_json=observability_metadata_json,
+                    provider=telemetry.provider,
+                    model=telemetry.model,
+                    input_tokens=telemetry.input_tokens,
+                    cached_input_tokens=telemetry.cached_input_tokens,
+                    output_tokens=telemetry.output_tokens,
+                    reasoning_tokens=telemetry.reasoning_tokens,
+                    total_tokens=telemetry.total_tokens,
+                    cost_usd=telemetry.cost_usd,
+                    cost_source=telemetry.cost_source,
+                    duration_ms=telemetry.duration_ms,
+                    error_type=telemetry.error_type,
+                    error_message=telemetry.error_message,
+                    raw_usage_json=telemetry.raw_usage_json,
+                    raw_response_metadata_json=telemetry.raw_response_metadata_json,
+                    observability_metadata_json=telemetry.observability_metadata_json,
                 )
             )
         except Exception:
@@ -157,11 +162,12 @@ class StatementLlmUsageRecorder:
             )
 
 
-def _statement_correlation(document_id: UUID) -> CorrelationSnapshot:
-    return CorrelationSnapshot.from_context().merge(
-        document_id=document_id,
-        pipeline_phase="statement_extraction",
-    )
+def _statement_correlation(
+    *,
+    base_correlation: CorrelationSnapshot,
+    llm_call_id: str,
+) -> CorrelationSnapshot:
+    return base_correlation.merge(llm_call_id=llm_call_id)
 
 
 def _statement_telemetry_message(*, stage: str, status: str) -> str:

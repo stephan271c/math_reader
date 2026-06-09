@@ -11,7 +11,8 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
+from app.observability.contracts import CorrelationSnapshot
+from app.observability.event_factories import StageEventFactory
 from app.observability.service import ObservabilityService
 
 
@@ -42,6 +43,7 @@ class PipelineStageRecorder:
         settings: Settings,
         *,
         document_id: UUID,
+        correlation: CorrelationSnapshot,
         logger: logging.Logger,
         logger_name: str,
         config: StageRecorderConfig,
@@ -49,9 +51,21 @@ class PipelineStageRecorder:
         self.session_factory = session_factory
         self.settings = settings
         self.document_id = document_id
+        self.correlation = correlation.merge(
+            document_id=document_id,
+            pipeline_phase=config.pipeline_phase,
+        )
         self.logger = logger
         self.logger_name = logger_name
         self.config = config
+        self.event_factory = StageEventFactory(
+            pipeline_phase=config.pipeline_phase,
+            event_type_prefix=config.event_type_prefix,
+            logger_name=logger_name,
+            include_duration_and_error_in_payload=(
+                config.include_duration_and_error_in_payload
+            ),
+        )
 
     async def record(
         self,
@@ -66,17 +80,18 @@ class PipelineStageRecorder:
         payload_json: dict[str, Any] | None = None,
         session: AsyncSession | None = None,
     ) -> None:
-        payload = {"stage": stage, "status": status}
-        if self.config.include_duration_and_error_in_payload:
-            if duration_ms is not None:
-                payload["duration_ms"] = duration_ms
-            if error_type is not None:
-                payload["error_type"] = error_type
-            if error_message is not None:
-                payload["error_message"] = error_message
-        payload.update(payload_json or {})
-
         correlation = self._correlation()
+        record = self.event_factory.record(
+            stage=stage,
+            status=status,
+            message=message,
+            level=level,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_message=error_message,
+            payload_json=payload_json,
+            correlation=correlation,
+        )
         log_extra = {
             **correlation.to_logger_extra(),
             self.config.stage_log_extra_key: stage,
@@ -88,18 +103,6 @@ class PipelineStageRecorder:
         self.logger.log(_log_level(level), message, extra=log_extra)
 
         service = ObservabilityService(self.session_factory, self.settings)
-        record = ObservabilityEventRecord(
-            level=level,
-            event_type=f"{self.config.event_type_prefix}.{stage}.{status}",
-            message=message,
-            logger_name=self.logger_name,
-            status=status,
-            duration_ms=duration_ms,
-            error_type=error_type,
-            error_message=error_message,
-            payload_json=payload,
-            correlation=correlation,
-        )
         try:
             if session is not None:
                 await service.record_event_record_in_session(
@@ -112,10 +115,7 @@ class PipelineStageRecorder:
             self.logger.warning(self.config.db_failure_message, exc_info=True)
 
     def _correlation(self) -> CorrelationSnapshot:
-        return CorrelationSnapshot.from_context().merge(
-            document_id=self.document_id,
-            pipeline_phase=self.config.pipeline_phase,
-        )
+        return self.correlation
 
 
 T = TypeVar("T")

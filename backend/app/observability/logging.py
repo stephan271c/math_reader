@@ -4,20 +4,19 @@ import logging
 from typing import Any
 
 from app.core.config import Settings
-from app.observability.context import CORRELATION_FIELDS, get_correlation_context
+from app.observability.contracts import CORRELATION_FIELDS
 
 
-_ORIGINAL_RECORD_FACTORY = logging.getLogRecordFactory()
 _HANDLER_MARKER = "_math_reader_observability_handler"
 _FILTER_MARKER = "_math_reader_observability_filter"
 _FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
-_CORRELATION_CONTEXT_ATTR = "_math_reader_correlation_context"
 
 
 class FirstPartyLoggerFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if _is_first_party_logger(record.name):
-            _attach_correlation_fields(record)
+            if not hasattr(record, "correlation_context"):
+                record.correlation_context = _record_correlation_context(record)
             return True
         return False
 
@@ -36,15 +35,8 @@ class CorrelationFormatter(logging.Formatter):
         return f"{message} [{' '.join(parts)}]"
 
 
-def _record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
-    record = _ORIGINAL_RECORD_FACTORY(*args, **kwargs)
-    setattr(record, _CORRELATION_CONTEXT_ATTR, get_correlation_context())
-    return record
-
-
 def configure_logging(settings: Settings) -> None:
     level = _coerce_log_level(settings.log_level)
-    logging.setLogRecordFactory(_record_factory)
 
     root_logger = logging.getLogger()
     first_party_loggers = _configured_first_party_loggers()
@@ -141,17 +133,8 @@ def _ensure_first_party_filter(handler: logging.Handler) -> None:
     handler.addFilter(filter_)
 
 
-def _attach_correlation_fields(record: logging.LogRecord) -> None:
-    context = _record_correlation_context(record)
-    if not hasattr(record, "correlation_context"):
-        record.correlation_context = context
-    for field in CORRELATION_FIELDS:
-        if field in context and not hasattr(record, field):
-            setattr(record, field, context[field])
-
-
 def _record_correlation_context(record: logging.LogRecord) -> dict[str, Any]:
-    context = getattr(record, _CORRELATION_CONTEXT_ATTR, None)
+    context = getattr(record, "correlation_context", None)
     if not isinstance(context, dict):
         context = {}
     merged = dict(context)

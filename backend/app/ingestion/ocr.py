@@ -21,6 +21,7 @@ from app.documents.alignment import AlignmentIndexService, AlignmentRebuildResul
 from app.documents.repository import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.layout.bbox_index import (
@@ -43,11 +44,17 @@ class DocumentOcrService:
         self.settings = settings or get_settings()
         self.runtime_manager = runtime_manager or OcrRuntimeManager(self.settings)
 
-    async def process_document(self, document_id: UUID) -> PipelineTaskOutcome:
+    async def process_document(
+        self,
+        document_id: UUID,
+        *,
+        correlation: CorrelationSnapshot | None = None,
+    ) -> PipelineTaskOutcome:
         recorder = ocr_stage_recorder(
             self.session_factory,
             self.settings,
             document_id=document_id,
+            correlation=correlation,
             logger=logger,
             logger_name=__name__,
         )

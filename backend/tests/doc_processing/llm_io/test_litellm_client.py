@@ -5,11 +5,19 @@ from typing import Any
 
 import pytest
 
+from app.observability.contracts import LlmUsageTelemetry
 from doc_processing.llm_io.client_config import get_client
-from doc_processing.llm_io.litellm_client import (
-    bind_litellm_usage_observer,
-    send_llm_request,
-)
+from doc_processing.llm_io.litellm_client import send_llm_request
+
+
+class _UsageObserver:
+    operation = "statement_extraction"
+
+    def __init__(self) -> None:
+        self.records: list[LlmUsageTelemetry] = []
+
+    async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+        self.records.append(telemetry)
 
 
 def test_get_client_does_not_hardcode_thinking_for_non_zai_provider() -> None:
@@ -210,7 +218,7 @@ async def test_send_llm_request_preserves_novita_text_messages(
 async def test_send_llm_request_records_success_usage_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    records: list[dict[str, Any]] = []
+    observer = _UsageObserver()
 
     async def fake_acompletion(**kwargs: Any):
         class _Completion:
@@ -246,49 +254,46 @@ async def test_send_llm_request_records_success_usage_event(
         ),
     )
 
-    async def observer(**kwargs: Any) -> None:
-        records.append(kwargs)
-
     client = get_client(
         api_key="key",
         base_url="https://openrouter.ai/api/v1",
         custom_llm_provider="openrouter",
     )
-    with bind_litellm_usage_observer(observer, operation="statement_extraction"):
-        await send_llm_request(
-            client,
-            "content",
-            "system",
-            "provider/model",
-            llm_call_id="llm_test_chunk_001",
-            observability_metadata={
-                "chunk": {
-                    "chunk_id": "chunk_001",
-                    "chunk_index": 1,
-                    "chunk_total": 1,
-                    "chunk_char_count": 7,
-                    "source_offsets": {"start": 0, "end": 7},
-                }
-            },
-        )
+    await send_llm_request(
+        client,
+        "content",
+        "system",
+        "provider/model",
+        llm_call_id="llm_test_chunk_001",
+        observability_metadata={
+            "chunk": {
+                "chunk_id": "chunk_001",
+                "chunk_index": 1,
+                "chunk_total": 1,
+                "chunk_char_count": 7,
+                "source_offsets": {"start": 0, "end": 7},
+            }
+        },
+        usage_observer=observer,
+    )
 
-    assert len(records) == 1
-    record = records[0]
-    assert record["operation"] == "statement_extraction"
-    assert record["llm_call_id"] == "llm_test_chunk_001"
-    assert record["success"] is True
-    assert record["provider"] == "openrouter"
-    assert record["model"] == "provider/model"
-    assert record["input_tokens"] == 10
-    assert record["cached_input_tokens"] == 4
-    assert record["output_tokens"] == 6
-    assert record["reasoning_tokens"] == 2
-    assert record["total_tokens"] == 16
-    assert record["cost_usd"] == Decimal("0.0012")
-    assert record["cost_source"] == "litellm_response"
-    assert record["raw_usage_json"]["prompt_tokens"] == 10
-    assert record["raw_response_metadata_json"]["finish_reasons"] == ["stop"]
-    assert record["observability_metadata_json"] == {
+    assert len(observer.records) == 1
+    record = observer.records[0]
+    assert record.operation == "statement_extraction"
+    assert record.llm_call_id == "llm_test_chunk_001"
+    assert record.success is True
+    assert record.provider == "openrouter"
+    assert record.model == "provider/model"
+    assert record.input_tokens == 10
+    assert record.cached_input_tokens == 4
+    assert record.output_tokens == 6
+    assert record.reasoning_tokens == 2
+    assert record.total_tokens == 16
+    assert record.cost_usd == Decimal("0.0012")
+    assert record.cost_source == "litellm_response"
+    assert record.raw_usage_json["prompt_tokens"] == 10
+    assert record.raw_response_metadata_json["finish_reasons"] == ["stop"]
+    assert record.observability_metadata_json == {
         "chunk": {
             "chunk_id": "chunk_001",
             "chunk_index": 1,
@@ -297,13 +302,13 @@ async def test_send_llm_request_records_success_usage_event(
             "source_offsets": {"start": 0, "end": 7},
         }
     }
-    assert "choices" not in record["raw_response_metadata_json"]
+    assert "choices" not in record.raw_response_metadata_json
 
 
 async def test_send_llm_request_records_nullable_cost_when_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    records: list[dict[str, Any]] = []
+    observer = _UsageObserver()
 
     async def fake_acompletion(**kwargs: Any):
         class _Completion:
@@ -322,23 +327,25 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
         ),
     )
 
-    async def observer(**kwargs: Any) -> None:
-        records.append(kwargs)
-
     client = get_client(api_key="key", base_url="https://example.test")
-    with bind_litellm_usage_observer(observer, operation="statement_extraction"):
-        await send_llm_request(client, "content", "system", "model")
+    await send_llm_request(
+        client,
+        "content",
+        "system",
+        "model",
+        usage_observer=observer,
+    )
 
-    assert records[0]["input_tokens"] is None
-    assert records[0]["cost_usd"] is None
-    assert records[0]["cost_source"] == "unavailable"
-    assert records[0]["raw_usage_json"] is None
+    assert observer.records[0].input_tokens is None
+    assert observer.records[0].cost_usd is None
+    assert observer.records[0].cost_source == "unavailable"
+    assert observer.records[0].raw_usage_json is None
 
 
 async def test_send_llm_request_records_final_failure_without_changing_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    records: list[dict[str, Any]] = []
+    observer = _UsageObserver()
 
     async def fake_acompletion(**kwargs: Any):
         raise RuntimeError("provider failed")
@@ -354,27 +361,24 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     )
     monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 1)
 
-    async def observer(**kwargs: Any) -> None:
-        records.append(kwargs)
-
     client = get_client(api_key="key", base_url="https://example.test")
-    with bind_litellm_usage_observer(observer, operation="statement_extraction"):
-        with pytest.raises(RuntimeError, match="provider failed"):
-            await send_llm_request(
-                client,
-                "content",
-                "system",
-                "model",
-                llm_call_id="llm_test_failure",
-                observability_metadata={"chunk": {"chunk_id": "chunk_001"}},
-            )
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await send_llm_request(
+            client,
+            "content",
+            "system",
+            "model",
+            llm_call_id="llm_test_failure",
+            observability_metadata={"chunk": {"chunk_id": "chunk_001"}},
+            usage_observer=observer,
+        )
 
-    assert len(records) == 1
-    assert records[0]["llm_call_id"] == "llm_test_failure"
-    assert records[0]["success"] is False
-    assert records[0]["error_type"] == "RuntimeError"
-    assert records[0]["error_message"] == "provider failed"
-    assert records[0]["cost_usd"] is None
-    assert records[0]["observability_metadata_json"] == {
+    assert len(observer.records) == 1
+    assert observer.records[0].llm_call_id == "llm_test_failure"
+    assert observer.records[0].success is False
+    assert observer.records[0].error_type == "RuntimeError"
+    assert observer.records[0].error_message == "provider failed"
+    assert observer.records[0].cost_usd is None
+    assert observer.records[0].observability_metadata_json == {
         "chunk": {"chunk_id": "chunk_001"}
     }

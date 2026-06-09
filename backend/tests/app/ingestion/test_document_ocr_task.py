@@ -40,7 +40,11 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     document_id = uuid4()
     extraction_config_id = str(uuid4())
-    dispatch = enqueue_document_ocr(document_id, extraction_config_id)
+    dispatch = enqueue_document_ocr(
+        document_id,
+        extraction_config_id,
+        parent_request_id=None,
+    )
 
     assert captured["args"] == [str(document_id), extraction_config_id]
     assert "test-key" not in str(captured["args"])
@@ -63,18 +67,19 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
             captured["settings"] = settings
             captured["runtime_manager"] = runtime_manager
 
-        async def process_document(self, document_id: UUID) -> None:
+        async def process_document(self, document_id: UUID, *, correlation) -> None:
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
 
     async def fake_enqueue_document_statements(
-        document_id, extraction_config_id
+        document_id, extraction_config_id, *, parent_request_id
     ) -> None:
         captured.update(
             {
                 "enqueued_document_id": document_id,
                 "extraction_config_id": extraction_config_id,
+                "parent_request_id": parent_request_id,
             }
         )
 
@@ -90,6 +95,7 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
     assert captured["document_id"] == document_id
     assert captured["enqueued_document_id"] == str(document_id)
     assert captured["extraction_config_id"] == extraction_config_id
+    assert captured["parent_request_id"] is None
 
 
 def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) -> None:
@@ -100,13 +106,13 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
         def __init__(self, session_factory, *, settings, runtime_manager) -> None:
             pass
 
-        async def process_document(self, document_id: UUID) -> None:
+        async def process_document(self, document_id: UUID, *, correlation) -> None:
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
 
     async def fake_enqueue_document_statements(
-        document_id, extraction_config_id
+        document_id, extraction_config_id, *, parent_request_id
     ) -> None:
         captured.update({"enqueued": True})
 
@@ -132,13 +138,13 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
         def __init__(self, session_factory, *, settings, runtime_manager) -> None:
             pass
 
-        async def process_document(self, document_id: UUID) -> None:
+        async def process_document(self, document_id: UUID, *, correlation) -> None:
             raise RuntimeError("ocr failed")
 
     monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FailingService)
 
     async def fake_enqueue_document_statements(
-        document_id, extraction_config_id
+        document_id, extraction_config_id, *, parent_request_id
     ) -> None:
         captured.update({"enqueued": True})
 
@@ -198,14 +204,16 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
         def __init__(self, session_factory_arg, *, settings, runtime_manager) -> None:
             self.session_factory = session_factory_arg
 
-        async def process_document(self, document_id: UUID) -> None:
+        async def process_document(self, document_id: UUID, *, correlation) -> None:
             async with self.session_factory() as session:
                 await DocumentPipelineStateService(session).update_status(
                     document_id, DocumentStatus.ocr_ready
                 )
                 await session.commit()
 
-    async def fail_enqueue(document_id, extraction_config_id) -> None:
+    async def fail_enqueue(
+        document_id, extraction_config_id, *, parent_request_id
+    ) -> None:
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)

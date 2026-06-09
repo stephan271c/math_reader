@@ -9,7 +9,6 @@ from sqlalchemy import select
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
-from app.observability.context import bind_correlation_context
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -190,11 +189,7 @@ async def test_document_ocr_service_records_success_stage_events(
         runtime_manager=_FakeRuntimeManager(),
     )
 
-    with bind_correlation_context(
-        celery_task_id="ocr-task-id",
-        parent_request_id="req-parent",
-    ):
-        await service.process_document(document_id)
+    await service.process_document(document_id)
 
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
@@ -233,8 +228,8 @@ async def test_document_ocr_service_records_success_stage_events(
     assert alignment_completed.payload_json["alignment_rebuilt"] is True
     for event in events:
         assert event.document_id == document_id
-        assert event.celery_task_id == "ocr-task-id"
-        assert event.parent_request_id == "req-parent"
+        assert event.celery_task_id is None
+        assert event.parent_request_id is None
         assert event.pipeline_phase == "ocr"
 
 

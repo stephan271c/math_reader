@@ -16,6 +16,7 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
 )
 from app.documents.repository import DocumentsRepository
+from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
 from app.rag.drafts import (
     RagChunkDraft,
@@ -67,11 +68,13 @@ class RAGIndexingService:
         *,
         document_id: UUID,
         config: RAGChunkingConfig,
+        correlation: CorrelationSnapshot | None = None,
     ) -> RagIndexingDraft:
         recorder = rag_stage_recorder(
             self.session_factory,
             self.settings,
             document_id=document_id,
+            correlation=correlation,
             logger=logger,
             logger_name=__name__,
         )

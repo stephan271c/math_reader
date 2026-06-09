@@ -69,7 +69,7 @@ async def reindex_documents(
 ) -> int:
     if enqueue:
         for document_id in document_ids:
-            await async_enqueue_document_rag(document_id)
+            await async_enqueue_document_rag(document_id, parent_request_id=None)
         return len(document_ids)
 
     service = RAGIndexingService(session_factory)

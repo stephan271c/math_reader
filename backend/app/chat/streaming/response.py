@@ -29,7 +29,8 @@ from app.chat.streaming.protocol import (
     encode_ui_sse_chunk,
 )
 from app.chat.runs.turn_locks import ThreadTurnLock
-from app.observability.context import bind_correlation_context
+from app.core.request_id import get_request_id
+from app.observability.contracts import CorrelationSnapshot
 
 __all__ = [
     "stream_chat_response",
@@ -67,22 +68,22 @@ async def stream_chat_response(
     error_type: str | None = None
     error_message: str | None = None
     try:
-        with bind_correlation_context(correlation):
-            async for chunk in _stream_agent_chunks(
-                request=request,
-                prepared=prepared,
-                state=state,
-            ):
-                if isinstance(chunk, ErrorChunk):
-                    status = "failed"
-                    error_type = "ChatStreamError"
-                    error_message = chunk.error_text
-                if isinstance(chunk, FinishChunk) and chunk.finish_reason == "error":
-                    status = "failed"
-                    error_type = error_type or "ChatStreamError"
-                yield encode_ui_sse_chunk(chunk)
-            status = status or "completed"
-            yield encode_ui_done()
+        async for chunk in _stream_agent_chunks(
+            request=request,
+            prepared=prepared,
+            state=state,
+            correlation=correlation,
+        ):
+            if isinstance(chunk, ErrorChunk):
+                status = "failed"
+                error_type = "ChatStreamError"
+                error_message = chunk.error_text
+            if isinstance(chunk, FinishChunk) and chunk.finish_reason == "error":
+                status = "failed"
+                error_type = error_type or "ChatStreamError"
+            yield encode_ui_sse_chunk(chunk)
+        status = status or "completed"
+        yield encode_ui_done()
     except (asyncio.CancelledError, GeneratorExit) as exc:
         status = "cancelled"
         error_type = type(exc).__name__
@@ -111,6 +112,7 @@ async def _stream_agent_chunks(
     request: Request,
     prepared: PreparedChatRun,
     state: AssistantStreamState,
+    correlation: CorrelationSnapshot,
 ) -> AsyncIterator[StreamChunk]:
     agent = await get_pdf_chat_agent(request)
     thread_id = prepared.thread_id
@@ -134,7 +136,10 @@ async def _stream_agent_chunks(
                 checkpoint_id=prepared.checkpoint_id,
                 turn_id=str(prepared.turn_id),
             ),
-            context=prepared.context,
+            context=_agent_context_with_observability(
+                prepared=prepared,
+                correlation=correlation,
+            ),
             stream_mode=["updates", "messages"],
             version="v2",
         ):
@@ -171,20 +176,40 @@ def _stream_correlation(
     request: Request,
     prepared: PreparedChatRun,
     assistant_message_id: UUID,
+) -> CorrelationSnapshot:
+    return CorrelationSnapshot(
+        request_id=get_request_id(request),
+        project_id=_parse_uuid(prepared.context.get("project_id"), "project_id"),
+        thread_id=prepared.thread_id,
+        chat_message_id=assistant_message_id,
+        chat_turn_id=prepared.turn_id,
+    )
+
+
+def _agent_context_with_observability(
+    *,
+    prepared: PreparedChatRun,
+    correlation: CorrelationSnapshot,
 ) -> dict[str, Any]:
     return {
-        "request_id": getattr(request.state, "request_id", None),
-        "project_id": _uuid_or_none(prepared.context.get("project_id")),
-        "thread_id": prepared.thread_id,
-        "chat_message_id": assistant_message_id,
-        "chat_turn_id": prepared.turn_id,
+        **prepared.context,
+        "observabilityRequestId": correlation.request_id,
+        "observabilityThreadId": str(correlation.thread_id)
+        if correlation.thread_id is not None
+        else None,
+        "observabilityChatMessageId": str(correlation.chat_message_id)
+        if correlation.chat_message_id is not None
+        else None,
+        "observabilityChatTurnId": str(correlation.chat_turn_id)
+        if correlation.chat_turn_id is not None
+        else None,
     }
 
 
-def _uuid_or_none(value: object | None) -> UUID | None:
+def _parse_uuid(value: object | None, field_name: str) -> UUID | None:
     if value is None:
         return None
     try:
         return UUID(str(value))
-    except ValueError:
-        return None
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError(f"Invalid {field_name} UUID: {value!r}.") from None

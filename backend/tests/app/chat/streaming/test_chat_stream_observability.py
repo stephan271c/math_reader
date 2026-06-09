@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from app.chat.observability import ChatObservabilityRecorder
 from app.core.config import Settings
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 from tests.app.chat_streaming_helpers import (
@@ -250,14 +251,18 @@ async def test_chat_llm_observability_db_failure_does_not_raise(
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        async def record_llm_usage(self, **kwargs) -> None:
+        async def record_llm_usage_record(self, *args, **kwargs) -> None:
             raise RuntimeError("db unavailable")
 
     monkeypatch.setattr(
         "app.chat.observability.ObservabilityService",
         _BrokenObservabilityService,
     )
-    recorder = ChatObservabilityRecorder(session_factory, Settings(_env_file=None))
+    recorder = ChatObservabilityRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        correlation=CorrelationSnapshot(),
+    )
 
     await recorder.record_model_success(
         model=_UsageStreamingChatModel(),

@@ -36,9 +36,12 @@ class ChatObservabilityRecorder:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
+        *,
+        correlation: CorrelationSnapshot,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
+        self.correlation = correlation
 
     async def record_model_success(
         self,
@@ -96,9 +99,7 @@ class ChatObservabilityRecorder:
         )
 
     async def _record_llm_usage(self, **kwargs: Any) -> None:
-        correlation = CorrelationSnapshot.from_context().merge(
-            llm_call_id=kwargs.pop("llm_call_id")
-        )
+        correlation = self.correlation.merge(llm_call_id=kwargs.pop("llm_call_id"))
         try:
             await ObservabilityService(
                 self.session_factory,
@@ -117,7 +118,7 @@ class ChatObservabilityRecorder:
 async def record_chat_stream_timing(
     *,
     service: ObservabilityService | None,
-    correlation: Mapping[str, Any],
+    correlation: CorrelationSnapshot,
     status: str,
     duration_ms: int,
     error_type: str | None = None,
@@ -133,7 +134,7 @@ async def record_chat_stream_timing(
                 message=f"PDF chat stream {status}.",
                 level=level,
                 logger_name=__name__,
-                correlation=CorrelationSnapshot.from_context().merge(correlation),
+                correlation=correlation,
                 status=status,
                 duration_ms=duration_ms,
                 error_type=error_type,

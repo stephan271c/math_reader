@@ -8,8 +8,8 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.observability.repository import (
-    ObservabilityRepository,
+from app.observability.queries import ObservabilityQueryService
+from app.observability.read_models import (
     ObservabilityTimelineFilters,
     ObservabilityUsageFilters,
 )
@@ -34,11 +34,11 @@ UsageGroupByParam = Annotated[
         "document",
         "thread",
         "chat_turn",
-    ]
-    | None,
-    Query(description="Return a duplicate selected grouping in the groups field."),
+    ],
+    Query(description="Select the single usage grouping returned in groups."),
 ]
 LimitParam = Annotated[int, Query(ge=1, le=500)]
+GroupLimitParam = Annotated[int, Query(ge=1, le=500)]
 
 
 @router.get(
@@ -80,7 +80,7 @@ async def list_observability_events(
         limit=limit,
     )
     return ObservabilityTimelineResponse.model_validate(
-        await ObservabilityRepository(session).list_timeline(filters)
+        await ObservabilityQueryService(session).list_timeline(filters)
     )
 
 
@@ -90,6 +90,7 @@ async def list_observability_events(
     operation_id="getObservabilityUsageSummary",
 )
 async def get_observability_usage_summary(
+    request_id: str | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     document_id: UUID | None = None,
@@ -100,10 +101,12 @@ async def get_observability_usage_summary(
     operation: str | None = None,
     provider: str | None = None,
     model: str | None = None,
-    group_by: UsageGroupByParam = None,
+    group_by: UsageGroupByParam = "day",
+    group_limit: GroupLimitParam = 100,
     session: AsyncSession = Depends(get_session),
 ) -> UsageSummaryResponse:
     filters = ObservabilityUsageFilters(
+        request_id=request_id,
         since=since,
         until=until,
         document_id=document_id,
@@ -116,8 +119,9 @@ async def get_observability_usage_summary(
         model=model,
     )
     return UsageSummaryResponse.model_validate(
-        await ObservabilityRepository(session).usage_summary(
+        await ObservabilityQueryService(session).usage_summary(
             filters,
             group_by=group_by,
+            group_limit=group_limit,
         )
     )

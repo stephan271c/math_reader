@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from decimal import Decimal
 import logging
 from typing import Any
@@ -39,7 +38,7 @@ class ObservabilityService:
         message: str,
         level: str = "info",
         logger_name: str | None = None,
-        correlation: Mapping[str, Any] | None = None,
+        correlation: CorrelationSnapshot,
         status: str | None = None,
         duration_ms: int | None = None,
         error_type: str | None = None,
@@ -53,7 +52,7 @@ class ObservabilityService:
                 message=message,
                 level=level,
                 logger_name=logger_name,
-                correlation=_correlation_from_context(correlation),
+                correlation=correlation,
                 status=status,
                 duration_ms=duration_ms,
                 error_type=error_type,
@@ -107,7 +106,7 @@ class ObservabilityService:
         message: str,
         level: str = "info",
         logger_name: str | None = None,
-        correlation: Mapping[str, Any] | None = None,
+        correlation: CorrelationSnapshot,
         status: str | None = None,
         duration_ms: int | None = None,
         error_type: str | None = None,
@@ -122,7 +121,7 @@ class ObservabilityService:
                 message=message,
                 level=level,
                 logger_name=logger_name,
-                correlation=_correlation_from_context(correlation),
+                correlation=correlation,
                 status=status,
                 duration_ms=duration_ms,
                 error_type=error_type,
@@ -175,7 +174,7 @@ class ObservabilityService:
         event_type: str,
         message: str,
         level: str = "info",
-        correlation: Mapping[str, Any] | None = None,
+        correlation: CorrelationSnapshot,
         **kwargs: Any,
     ) -> None:
         await self.record_event_record(
@@ -183,9 +182,7 @@ class ObservabilityService:
                 event_type=event_type,
                 message=message,
                 level=level,
-                correlation=_correlation_from_context(correlation).merge(
-                    pipeline_phase=pipeline_phase
-                ),
+                correlation=correlation.merge(pipeline_phase=pipeline_phase),
                 logger_name=kwargs.pop("logger_name", None),
                 status=kwargs.pop("status", None),
                 duration_ms=kwargs.pop("duration_ms", None),
@@ -205,6 +202,7 @@ class ObservabilityService:
         duration_ms: int,
         failed: bool,
         slow: bool,
+        correlation: CorrelationSnapshot,
         client_host: str | None = None,
         route_path: str | None = None,
         error_type: str | None = None,
@@ -221,6 +219,7 @@ class ObservabilityService:
             duration_ms=duration_ms,
             error_type=error_type,
             error_message=error_message,
+            correlation=correlation,
             payload_json={
                 "method": method,
                 "path": path,
@@ -237,7 +236,7 @@ class ObservabilityService:
         *,
         operation: str,
         success: bool,
-        correlation: Mapping[str, Any] | None = None,
+        correlation: CorrelationSnapshot,
         provider: str | None = None,
         model: str | None = None,
         input_tokens: int | None = None,
@@ -260,7 +259,7 @@ class ObservabilityService:
             LlmUsageRecord(
                 operation=operation,
                 success=success,
-                correlation=_correlation_from_context(correlation),
+                correlation=correlation,
                 provider=provider,
                 model=model,
                 input_tokens=input_tokens,
@@ -332,12 +331,6 @@ class ObservabilityService:
             if raise_on_error:
                 raise
             logger.warning("Failed to record LLM usage event.", exc_info=True)
-
-
-def _correlation_from_context(
-    correlation: Mapping[str, Any] | CorrelationSnapshot | None = None,
-) -> CorrelationSnapshot:
-    return CorrelationSnapshot.from_context().merge(correlation)
 
 
 def _sanitized_event_fields(

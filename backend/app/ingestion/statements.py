@@ -20,6 +20,7 @@ from app.ingestion.statement_observability import (
     statement_pipeline_observer,
     statement_stage_recorder,
 )
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import run_observed_stage
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -63,11 +64,13 @@ class StatementExtractionService:
         config: StatementPipelineConfig,
         extraction_payloads: list[dict] | None = None,
         force_refresh: bool = False,
+        correlation: CorrelationSnapshot | None = None,
     ) -> dict:
         stage_recorder = statement_stage_recorder(
             self.session_factory,
             self.settings,
             document_id=document_id,
+            correlation=correlation,
             logger=logger,
             logger_name=__name__,
         )
@@ -75,6 +78,8 @@ class StatementExtractionService:
             self.session_factory,
             self.settings,
             document_id=document_id,
+            operation="statement_extraction",
+            correlation=correlation,
             logger=logger,
         )
         source_ocr = await run_observed_stage(
@@ -121,8 +126,7 @@ class StatementExtractionService:
             force_refresh=force_refresh,
             progress_callback=report_progress,
             observer=statement_pipeline_observer(stage_recorder),
-            usage_observer=usage_recorder.record_llm_usage,
-            usage_operation="statement_extraction",
+            usage_observer=usage_recorder,
         )
         stored = await run_observed_stage(
             recorder=stage_recorder,

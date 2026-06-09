@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.chat.runs.turn_locks import ThreadTurnLock, get_thread_turn_lock_manager
 from app.core.config import get_settings
+from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repository import DocumentsRepository
 from app.documents.schemas import DocumentRead
@@ -239,6 +240,7 @@ async def list_project_documents(
 )
 async def upload_project_document(
     project_id: UUID,
+    request: Request,
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     extraction_api_key: str | None = Form(default=None),
@@ -274,6 +276,7 @@ async def upload_project_document(
             await ingest.enqueue_ocr_task(
                 document.id,
                 extraction_config=extraction_config,
+                parent_request_id=get_request_id(request),
             )
         except Exception:
             document = await ingest.record_ocr_enqueue_failure(document.id)

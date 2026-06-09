@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.core.config import Settings
 from app.ingestion.statement_observability import StatementLlmUsageRecorder
+from app.observability.contracts import CorrelationSnapshot, LlmUsageTelemetry
 from app.observability.models import LlmUsageEvent
 
 
@@ -19,33 +20,42 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
         session_factory,
         Settings(_env_file=None),
         document_id=document_id,
+        operation="statement_extraction",
+        correlation=CorrelationSnapshot(
+            document_id=document_id,
+            celery_task_id="statement-task-id",
+            parent_request_id="req_parent",
+            pipeline_phase="statement_extraction",
+        ),
         logger=logging.getLogger("tests.statement_observability"),
     )
 
     await recorder.record_llm_usage(
-        operation="statement_extraction",
-        success=True,
-        llm_call_id="llm-call-id",
-        provider="openrouter",
-        model="provider/model",
-        input_tokens=10,
-        cached_input_tokens=4,
-        output_tokens=6,
-        reasoning_tokens=2,
-        total_tokens=16,
-        cost_usd=Decimal("0.0012"),
-        cost_source="litellm_response",
-        raw_usage_json={"prompt_tokens": 10},
-        raw_response_metadata_json={"model": "provider/model"},
-        observability_metadata_json={
-            "chunk": {
-                "chunk_id": "chunk_001",
-                "chunk_index": 1,
-                "chunk_total": 1,
-                "chunk_char_count": 16,
-                "source_offsets": {"start": 0, "end": 16},
-            }
-        },
+        LlmUsageTelemetry(
+            operation="statement_extraction",
+            success=True,
+            llm_call_id="llm-call-id",
+            provider="openrouter",
+            model="provider/model",
+            input_tokens=10,
+            cached_input_tokens=4,
+            output_tokens=6,
+            reasoning_tokens=2,
+            total_tokens=16,
+            cost_usd=Decimal("0.0012"),
+            cost_source="litellm_response",
+            raw_usage_json={"prompt_tokens": 10},
+            raw_response_metadata_json={"model": "provider/model"},
+            observability_metadata_json={
+                "chunk": {
+                    "chunk_id": "chunk_001",
+                    "chunk_index": 1,
+                    "chunk_total": 1,
+                    "chunk_char_count": 16,
+                    "source_offsets": {"start": 0, "end": 16},
+                }
+            },
+        )
     )
 
     async with session_factory() as session:
@@ -57,6 +67,8 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
 
     assert event.operation == "statement_extraction"
     assert event.pipeline_phase == "statement_extraction"
+    assert event.celery_task_id == "statement-task-id"
+    assert event.parent_request_id == "req_parent"
     assert event.llm_call_id == "llm-call-id"
     assert event.provider == "openrouter"
     assert event.model == "provider/model"
