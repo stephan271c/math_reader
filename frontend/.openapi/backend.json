@@ -601,12 +601,12 @@
             "type": "string"
           },
           "page_index": {
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Page Index",
             "type": "integer"
           },
           "page_number": {
-            "minimum": 1.0,
+            "minimum": 1,
             "title": "Page Number",
             "type": "integer"
           }
@@ -826,7 +826,7 @@
       "DocumentProcessingProgress": {
         "properties": {
           "completed": {
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Completed",
             "type": "integer"
           },
@@ -853,7 +853,7 @@
           "total": {
             "anyOf": [
               {
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               {
@@ -1300,7 +1300,7 @@
           "chunk_limit": {
             "anyOf": [
               {
-                "minimum": 1.0,
+                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -1401,7 +1401,7 @@
             "title": "Line Index"
           },
           "page_index": {
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Page Index",
             "type": "integer"
           }
@@ -1442,7 +1442,7 @@
             "type": "array"
           },
           "page_index": {
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Page Index",
             "type": "integer"
           }
@@ -1928,6 +1928,118 @@
         "title": "SelectionInput",
         "type": "object"
       },
+      "SelectionMarkdownLocation": {
+        "properties": {
+          "end_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Line"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset"
+          },
+          "start_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Line"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset"
+          }
+        },
+        "required": [
+          "start_line",
+          "end_line",
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "SelectionMarkdownLocation",
+        "type": "object"
+      },
+      "SelectionMarkdownLocationInput": {
+        "properties": {
+          "end_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Line"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset"
+          },
+          "start_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Line"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset"
+          }
+        },
+        "required": [
+          "start_line",
+          "end_line",
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "SelectionMarkdownLocationInput",
+        "type": "object"
+      },
       "SelectionOffsetRange": {
         "properties": {
           "end": {
@@ -1984,7 +2096,7 @@
       "SelectionPageRequest": {
         "properties": {
           "page_index": {
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Page Index",
             "type": "integer"
           },
@@ -2060,6 +2172,9 @@
             "title": "Labels",
             "type": "array"
           },
+          "markdown_location": {
+            "$ref": "#/components/schemas/SelectionMarkdownLocation"
+          },
           "matched_parts": {
             "items": {
               "type": "string"
@@ -2070,6 +2185,9 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "proof_markdown_location": {
+            "$ref": "#/components/schemas/SelectionMarkdownLocation"
           },
           "reference_names": {
             "items": {
@@ -2165,6 +2283,9 @@
             "title": "Labels",
             "type": "array"
           },
+          "markdown_location": {
+            "$ref": "#/components/schemas/SelectionMarkdownLocationInput"
+          },
           "matched_parts": {
             "items": {
               "type": "string"
@@ -2175,6 +2296,9 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "proof_markdown_location": {
+            "$ref": "#/components/schemas/SelectionMarkdownLocationInput"
           },
           "reference_names": {
             "items": {

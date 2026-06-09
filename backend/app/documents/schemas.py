@@ -51,6 +51,22 @@ class SelectionResolveRequest(BaseModel):
     text: str = Field(min_length=1)
 
 
+class SelectionMarkdownLocation(BaseModel):
+    start_line: int | None
+    end_line: int | None
+    start_offset: int | None
+    end_offset: int | None
+
+
+def empty_selection_markdown_location() -> SelectionMarkdownLocation:
+    return SelectionMarkdownLocation(
+        start_line=None,
+        end_line=None,
+        start_offset=None,
+        end_offset=None,
+    )
+
+
 class SelectionStatementContext(BaseModel):
     statement_index: int
     name: str
@@ -64,6 +80,12 @@ class SelectionStatementContext(BaseModel):
     used_by_names: list[str] = Field(default_factory=list)
     matched_parts: list[str] = Field(default_factory=list)
     coverage: float | None = None
+    markdown_location: SelectionMarkdownLocation = Field(
+        default_factory=empty_selection_markdown_location
+    )
+    proof_markdown_location: SelectionMarkdownLocation = Field(
+        default_factory=empty_selection_markdown_location
+    )
 
 
 class SelectionOffsetRange(BaseModel):

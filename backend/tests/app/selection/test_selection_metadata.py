@@ -80,6 +80,18 @@ def test_selection_input_from_metadata_parses_full_selection() -> None:
                 "used_by_names": ["Corollary 1"],
                 "matched_parts": ["Theorem"],
                 "coverage": 0.75,
+                "markdown_location": {
+                    "start_line": 10,
+                    "end_line": 12,
+                    "start_offset": 100,
+                    "end_offset": 150,
+                },
+                "proof_markdown_location": {
+                    "start_line": 13,
+                    "end_line": 20,
+                    "start_offset": 151,
+                    "end_offset": 300,
+                },
             }
         ],
         "selection_expansion": {
@@ -116,6 +128,18 @@ def test_selection_input_from_metadata_parses_full_selection() -> None:
                 "used_by_names": ["Corollary 1"],
                 "matched_parts": ["Theorem"],
                 "coverage": 0.75,
+                "markdown_location": {
+                    "start_line": 10,
+                    "end_line": 12,
+                    "start_offset": 100,
+                    "end_offset": 150,
+                },
+                "proof_markdown_location": {
+                    "start_line": 13,
+                    "end_line": 20,
+                    "start_offset": 151,
+                    "end_offset": 300,
+                },
             }
         ],
         "selection_expansion": {
@@ -125,6 +149,36 @@ def test_selection_input_from_metadata_parses_full_selection() -> None:
             "expanded_statement_indices": [1, 2],
             "expanded_statement_names": ["Theorem 1"],
         },
+    }
+
+
+def test_selection_input_from_metadata_accepts_old_statements_without_locations() -> (
+    None
+):
+    metadata = {
+        "document_id": "doc-1",
+        "text": "selected text",
+        "pages": [],
+        "statements": [
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "matched_parts": ["statement"],
+            }
+        ],
+    }
+
+    assert selection_input_from_metadata(metadata) == {
+        "document_id": "doc-1",
+        "pages": [],
+        "text": "selected text",
+        "statements": [
+            {
+                "statement_index": 1,
+                "name": "Theorem 1",
+                "matched_parts": ["statement"],
+            }
+        ],
     }
 
 
@@ -188,6 +242,23 @@ def test_selection_input_from_metadata_rejects_malformed_statements() -> None:
                 "text": "selected",
                 "pages": [],
                 "statements": [{"statement_index": 1, "name": 2}],
+            }
+        )
+        is None
+    )
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [],
+                "statements": [
+                    {
+                        "statement_index": 1,
+                        "name": "Theorem 1",
+                        "markdown_location": {"start_line": True},
+                    }
+                ],
             }
         )
         is None

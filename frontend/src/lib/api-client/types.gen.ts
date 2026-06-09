@@ -993,6 +993,50 @@ export type SelectionInput = {
 };
 
 /**
+ * SelectionMarkdownLocation
+ */
+export type SelectionMarkdownLocation = {
+    /**
+     * End Line
+     */
+    end_line: number | null;
+    /**
+     * End Offset
+     */
+    end_offset: number | null;
+    /**
+     * Start Line
+     */
+    start_line: number | null;
+    /**
+     * Start Offset
+     */
+    start_offset: number | null;
+};
+
+/**
+ * SelectionMarkdownLocationInput
+ */
+export type SelectionMarkdownLocationInput = {
+    /**
+     * End Line
+     */
+    end_line: number | null;
+    /**
+     * End Offset
+     */
+    end_offset: number | null;
+    /**
+     * Start Line
+     */
+    start_line: number | null;
+    /**
+     * Start Offset
+     */
+    start_offset: number | null;
+};
+
+/**
  * SelectionOffsetRange
  */
 export type SelectionOffsetRange = {
@@ -1070,6 +1114,7 @@ export type SelectionStatementContext = {
     labels?: Array<{
         [key: string]: unknown;
     }>;
+    markdown_location?: SelectionMarkdownLocation;
     /**
      * Matched Parts
      */
@@ -1078,6 +1123,7 @@ export type SelectionStatementContext = {
      * Name
      */
     name: string;
+    proof_markdown_location?: SelectionMarkdownLocation;
     /**
      * Reference Names
      */
@@ -1126,6 +1172,7 @@ export type SelectionStatementInput = {
     labels?: Array<{
         [key: string]: unknown;
     }>;
+    markdown_location?: SelectionMarkdownLocationInput;
     /**
      * Matched Parts
      */
@@ -1134,6 +1181,7 @@ export type SelectionStatementInput = {
      * Name
      */
     name: string;
+    proof_markdown_location?: SelectionMarkdownLocationInput;
     /**
      * Reference Names
      */

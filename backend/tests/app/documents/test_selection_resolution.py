@@ -12,6 +12,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import Rect, SelectionPageRequest, SelectionStatementContext
 from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
+    SelectionMarkdownLocationDraft,
     SelectionResolutionService,
     SelectionStatementDraft,
 )
@@ -321,6 +322,18 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
     assert result["statements"][0]["reference_names"] == ["Theorem 0"]
     assert result["statements"][0]["used_by_names"] == ["Corollary 4"]
     assert result["statements"][0]["matched_parts"] == ["statement"]
+    assert result["statements"][0]["markdown_location"] == {
+        "start_line": 1,
+        "end_line": 1,
+        "start_offset": 0,
+        "end_offset": len(statement),
+    }
+    assert result["statements"][0]["proof_markdown_location"] == {
+        "start_line": 2,
+        "end_line": 2,
+        "start_offset": len(statement) + 1,
+        "end_offset": len(markdown),
+    }
 
 
 async def test_selection_resolution_expands_statement_and_proof(
@@ -443,6 +456,18 @@ async def test_selection_resolution_expands_statement_and_proof(
         }
     ]
     assert result["statements"][0]["coverage"] >= 0.5
+    assert result["statements"][0]["markdown_location"] == {
+        "start_line": 1,
+        "end_line": 1,
+        "start_offset": 0,
+        "end_offset": len(statement),
+    }
+    assert result["statements"][0]["proof_markdown_location"] == {
+        "start_line": 2,
+        "end_line": 2,
+        "start_offset": len(statement) + 1,
+        "end_offset": len(markdown),
+    }
 
 
 async def test_selection_resolution_expands_statement_without_proof(
@@ -527,6 +552,18 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
         used_by_names=["Corollary 9"],
         matched_parts=["statement"],
         coverage=0.123456,
+        markdown_location=SelectionMarkdownLocationDraft(
+            start_line=10,
+            end_line=12,
+            start_offset=3,
+            end_offset=14,
+        ),
+        proof_markdown_location=SelectionMarkdownLocationDraft(
+            start_line=13,
+            end_line=20,
+            start_offset=15,
+            end_offset=40,
+        ),
     )
     draft = ResolvedSelectionDraft.from_resolution_result(
         document_id=uuid4(),
@@ -625,6 +662,18 @@ def test_selection_statement_draft_serializes_selection_response_fields_only() -
         "used_by_names": ["Corollary 9"],
         "matched_parts": ["statement"],
         "coverage": 0.9877,
+        "markdown_location": {
+            "start_line": 1,
+            "end_line": 2,
+            "start_offset": 10,
+            "end_offset": 45,
+        },
+        "proof_markdown_location": {
+            "start_line": 3,
+            "end_line": 4,
+            "start_offset": 46,
+            "end_offset": 83,
+        },
     }
     assert {
         "pdf_regions",
@@ -635,6 +684,8 @@ def test_selection_statement_draft_serializes_selection_response_fields_only() -
         "markdown_end_offset",
         "markdown_start_line",
         "markdown_end_line",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
         "page_indices",
         "proof_markdown_start_offset",
         "proof_markdown_end_offset",

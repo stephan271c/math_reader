@@ -32,6 +32,13 @@ class SelectionOffsetRange(TypedDict):
     end: int | None
 
 
+class SelectionMarkdownLocationInput(TypedDict):
+    start_line: int | None
+    end_line: int | None
+    start_offset: int | None
+    end_offset: int | None
+
+
 class SelectionStatementInput(TypedDict):
     statement_index: int
     name: str
@@ -45,6 +52,8 @@ class SelectionStatementInput(TypedDict):
     used_by_names: NotRequired[list[str]]
     matched_parts: NotRequired[list[str]]
     coverage: NotRequired[float | None]
+    markdown_location: NotRequired[SelectionMarkdownLocationInput]
+    proof_markdown_location: NotRequired[SelectionMarkdownLocationInput]
 
 
 class SelectionExpansionInput(TypedDict):
@@ -216,7 +225,27 @@ def _selection_statement_from_metadata(
             if coverage is None:
                 return None
         statement["coverage"] = coverage
+    for key in ("markdown_location", "proof_markdown_location"):
+        if key in value:
+            location = _selection_markdown_location_from_metadata(value.get(key))
+            if location is None:
+                return None
+            statement[key] = location
     return cast(SelectionStatementInput, statement)
+
+
+def _selection_markdown_location_from_metadata(
+    value: object,
+) -> SelectionMarkdownLocationInput | None:
+    if not isinstance(value, Mapping):
+        return None
+    location: dict[str, int | None] = {}
+    for key in ("start_line", "end_line", "start_offset", "end_offset"):
+        candidate = value.get(key)
+        if candidate is not None and not is_strict_int(candidate):
+            return None
+        location[key] = candidate
+    return cast(SelectionMarkdownLocationInput, location)
 
 
 def _selection_expansion_from_metadata(

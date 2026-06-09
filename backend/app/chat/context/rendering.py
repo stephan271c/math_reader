@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any, cast
 
@@ -320,6 +320,36 @@ def _render_selection_statement(statement: SelectionStatementInput) -> list[str]
         attrs.append("matched " + ", ".join(matched_parts))
 
     lines = [" ".join(attrs)]
+    markdown_location = statement.get("markdown_location")
+    markdown_line_range = _selection_location_range(
+        markdown_location,
+        start_key="start_line",
+        end_key="end_line",
+    )
+    markdown_offset_range = _selection_location_range(
+        markdown_location,
+        start_key="start_offset",
+        end_key="end_offset",
+    )
+    proof_markdown_location = statement.get("proof_markdown_location")
+    proof_markdown_line_range = _selection_location_range(
+        proof_markdown_location,
+        start_key="start_line",
+        end_key="end_line",
+    )
+    proof_markdown_offset_range = _selection_location_range(
+        proof_markdown_location,
+        start_key="start_offset",
+        end_key="end_offset",
+    )
+    if markdown_line_range is not None:
+        lines.append(f"  markdown_lines: {markdown_line_range}")
+    if markdown_offset_range is not None:
+        lines.append(f"  markdown_offsets: {markdown_offset_range}")
+    if proof_markdown_line_range is not None:
+        lines.append(f"  proof_markdown_lines: {proof_markdown_line_range}")
+    if proof_markdown_offset_range is not None:
+        lines.append(f"  proof_markdown_offsets: {proof_markdown_offset_range}")
     references = _list_of_renderable_statement_links(statement.get("reference_names"))
     used_by = _list_of_renderable_statement_links(statement.get("used_by_names"))
     if references:
@@ -327,6 +357,17 @@ def _render_selection_statement(statement: SelectionStatementInput) -> list[str]
     if used_by:
         lines.append(f"  used_by: {_format_statement_links(used_by)}")
     return lines
+
+
+def _selection_location_range(
+    value: object,
+    *,
+    start_key: str,
+    end_key: str,
+) -> str | None:
+    if not isinstance(value, Mapping):
+        return None
+    return _format_line_range(value.get(start_key), value.get(end_key))
 
 
 def _list_of_renderable_statement_links(value: list[str] | None) -> list[str]:

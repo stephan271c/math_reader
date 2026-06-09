@@ -150,6 +150,18 @@ def test_generated_context_messages_precede_human_message() -> None:
                 "used_by_names": ["Corollary 3"],
                 "matched_parts": ["statement"],
                 "coverage": 0.75,
+                "markdown_location": {
+                    "start_line": 10,
+                    "end_line": 12,
+                    "start_offset": 100,
+                    "end_offset": 180,
+                },
+                "proof_markdown_location": {
+                    "start_line": 13,
+                    "end_line": 30,
+                    "start_offset": 181,
+                    "end_offset": 620,
+                },
             }
         ],
         "selection_expansion": {
@@ -192,6 +204,10 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "Expanded statements: Theorem 2" in str(messages[0].content)
     assert "Theorem 2" in str(messages[0].content)
     assert "(index 2)" not in str(messages[0].content)
+    assert "markdown_lines: 10-12" in str(messages[0].content)
+    assert "markdown_offsets: 100-180" in str(messages[0].content)
+    assert "proof_markdown_lines: 13-30" in str(messages[0].content)
+    assert "proof_markdown_offsets: 181-620" in str(messages[0].content)
     assert "references: Lemma 1" in str(messages[0].content)
     assert "used_by: Corollary 3" in str(messages[0].content)
     assert "references: 1" not in str(messages[0].content)
@@ -326,6 +342,39 @@ def test_active_selection_context_normalizes_and_escapes_document_title() -> Non
     )
     assert "\n</active_selection><fake>" not in content
     assert content.count("</active_selection>") == 1
+
+
+def test_active_selection_context_renders_partial_statement_locations() -> None:
+    content = render_active_selection_context(
+        {
+            "document_id": "doc-1",
+            "pages": [],
+            "text": "Selected theorem text",
+            "statements": [
+                {
+                    "statement_index": 2,
+                    "name": "Theorem 2",
+                    "markdown_location": {
+                        "start_line": 10,
+                        "end_line": None,
+                        "start_offset": 100,
+                        "end_offset": None,
+                    },
+                    "proof_markdown_location": {
+                        "start_line": None,
+                        "end_line": 30,
+                        "start_offset": None,
+                        "end_offset": 620,
+                    },
+                }
+            ],
+        }
+    )
+
+    assert "markdown_lines: 10" in content
+    assert "markdown_offsets: 100" in content
+    assert "proof_markdown_lines: 30" in content
+    assert "proof_markdown_offsets: 620" in content
 
 
 def test_generated_context_omits_reading_position_when_not_changed() -> None:
