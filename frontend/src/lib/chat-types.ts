@@ -23,7 +23,9 @@ export interface DocumentSummary {
 export interface RetrievalResult {
   document_id: string;
   document_title: string;
+  document_ref?: string;
   chunk_id: string;
+  source_ref?: string;
   citation_id: string;
   score: number;
   text: string;
@@ -125,7 +127,9 @@ export interface StatementSearchSourceData {
 
 export interface RagSourceData {
   sourceId: string;
+  sourceRef: string;
   documentId: string;
+  documentRef: string;
   documentTitle: string;
   chunkId: string;
   citationId: string;

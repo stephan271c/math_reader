@@ -146,7 +146,9 @@ class DataStatementSearchSourceChunk(StreamChunkModel):
 
 class RagCitationSource(StreamChunkModel):
     source_id: str = Field(alias="sourceId")
+    source_ref: str = Field(alias="sourceRef")
     document_id: str = Field(alias="documentId")
+    document_ref: str = Field(alias="documentRef")
     document_title: str = Field(alias="documentTitle")
     chunk_id: str = Field(alias="chunkId")
     citation_id: str = Field(alias="citationId")

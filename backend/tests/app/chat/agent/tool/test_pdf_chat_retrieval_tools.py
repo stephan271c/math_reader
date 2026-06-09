@@ -228,14 +228,31 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         "first-chunk",
     ]
     assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
+    assert [item["document_ref"] for item in project_results] == ["D1", "D2"]
+    assert [item["source_ref"] for item in project_results] == [
+        "D1:second-chunk",
+        "D2:first-chunk",
+    ]
+    assert document_results[0]["document_ref"] == "D1"
+    assert document_results[0]["source_ref"] == "second-chunk"
     assert project_artifact["toolCallId"] == "call-rag"
     assert [source["chunkId"] for source in project_artifact["sources"]] == [
         "second-chunk",
         "first-chunk",
     ]
+    assert [source["documentRef"] for source in project_artifact["sources"]] == [
+        "D1",
+        "D2",
+    ]
+    assert [source["sourceRef"] for source in project_artifact["sources"]] == [
+        "D1:second-chunk",
+        "D2:first-chunk",
+    ]
     assert [source["chunkId"] for source in document_artifact["sources"]] == [
         "second-chunk"
     ]
+    assert document_artifact["sources"][0]["documentRef"] == "D1"
+    assert document_artifact["sources"][0]["sourceRef"] == "second-chunk"
     assert (
         project_results[0]["citation_id"]
         == f"{second_document['id']}:chunk:second-chunk"

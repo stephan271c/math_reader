@@ -153,7 +153,9 @@ def test_rag_sources_data_part_persistence() -> None:
         "sources": [
             {
                 "sourceId": "doc-1:chunk:chunk_001",
+                "sourceRef": "chunk_001",
                 "documentId": "doc-1",
+                "documentRef": "D1",
                 "documentTitle": "Doc One",
                 "chunkId": "chunk_001",
                 "citationId": "doc-1:chunk:chunk_001",

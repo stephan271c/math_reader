@@ -195,7 +195,7 @@ test("readChatSse parses AI SDK UI message stream chunks", async () => {
       'data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"list_project_documents","input":{},"title":"Listing documents"}\n\n',
       'data: {"type":"tool-output-available","toolCallId":"call-1","output":[]}\n\n',
       'data: {"type":"data-statement-search-source","id":"call-1","data":{"toolCallId":"call-1","document_id":"doc-active","document_title":"Active Notes","statement_index":4,"name":"Lemma 4.4","targets":[{"kind":"statement","label":"Highlight statement","page_indices":[2],"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[]}]}}\n\n',
-      'data: {"type":"data-rag-sources","id":"call-rag","data":{"toolCallId":"call-rag","sources":[{"sourceId":"doc-active:chunk:chunk_001","documentId":"doc-active","documentTitle":"Active Notes","chunkId":"chunk_001","citationId":"doc-active:chunk:chunk_001","title":"Active Notes","pageIndices":[2],"markdownStartLine":20,"markdownEndLine":30,"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[],"snippet":"Chunk preview"}]}}\n\n',
+      'data: {"type":"data-rag-sources","id":"call-rag","data":{"toolCallId":"call-rag","sources":[{"sourceId":"doc-active:chunk:chunk_001","sourceRef":"chunk_001","documentId":"doc-active","documentRef":"D1","documentTitle":"Active Notes","chunkId":"chunk_001","citationId":"doc-active:chunk:chunk_001","title":"Active Notes","pageIndices":[2],"markdownStartLine":20,"markdownEndLine":30,"line_regions":[{"page_index":2,"bbox_2d":[1,2,3,4]}],"pdf_regions":[],"snippet":"Chunk preview"}]}}\n\n',
       'data: {"type":"finish-step"}\n\n',
       'data: {"type":"text-start","id":"text-1"}\n\n',
       'data: {"type":"text-delta","id":"text-1","delta":"Hello"}\n\n',
@@ -387,7 +387,9 @@ test("listChatThreadMessagesForApi preserves selection and filters persisted ui 
                   sources: [
                     {
                       sourceId: "doc-1:chunk:chunk_001",
+                      sourceRef: "chunk_001",
                       documentId: "doc-1",
+                      documentRef: "D1",
                       documentTitle: "Alpha Notes",
                       chunkId: "chunk_001",
                       citationId: "doc-1:chunk:chunk_001",

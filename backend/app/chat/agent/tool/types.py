@@ -61,7 +61,9 @@ class RetrievalModelStatementContextResult(TypedDict):
 class RetrievalModelResult(TypedDict):
     document_id: str
     document_title: str
+    document_ref: str
     chunk_id: str
+    source_ref: str
     citation_id: str
     score: float
     text: str
@@ -71,7 +73,9 @@ class RetrievalModelResult(TypedDict):
 
 class RetrievalArtifactSource(TypedDict):
     sourceId: str
+    sourceRef: str
     documentId: str
+    documentRef: str
     documentTitle: str
     chunkId: str
     citationId: str

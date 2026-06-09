@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.project_scope import ProjectScope
 from app.chat.agent.tool.artifacts import (
+    retrieval_citation_refs,
     retrieval_model_result,
     retrieval_source_artifact,
 )
@@ -53,10 +54,12 @@ async def retrieve_project_context_impl(
             results=retrieval_results,
             document_titles=document_titles,
         )
+        citation_refs = retrieval_citation_refs(retrieval_results)
         model_result = [
             retrieval_model_result(
                 item,
                 document_title=document_titles.get(item.document_id, "Untitled"),
+                citation_ref=citation_refs[(item.document_id, item.chunk_id)],
                 statements=statement_contexts.get(
                     (item.document_id, item.chunk_id),
                     [],
@@ -67,6 +70,7 @@ async def retrieve_project_context_impl(
         artifact = retrieval_source_artifact(
             retrieval_results,
             document_titles=document_titles,
+            citation_refs=citation_refs,
             tool_call_id=tool_call_id,
         )
         return model_result, artifact

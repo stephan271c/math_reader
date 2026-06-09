@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from app.chat.agent.tool.types import (
@@ -15,21 +16,52 @@ from app.statement_index.types import StatementContextResult
 RETRIEVAL_SNIPPET_MAX_CHARS = 320
 
 
+@dataclass(frozen=True, slots=True)
+class RetrievalCitationRef:
+    document_ref: str
+    source_ref: str
+
+
 def _citation_id(document_id: str, chunk_id: str) -> str:
     return f"{document_id}:chunk:{chunk_id}"
+
+
+def retrieval_citation_refs(
+    results: list[RetrievalResult],
+) -> dict[tuple[UUID, str], RetrievalCitationRef]:
+    document_ids = list(dict.fromkeys(item.document_id for item in results))
+    document_refs = {
+        document_id: f"D{index}"
+        for index, document_id in enumerate(document_ids, start=1)
+    }
+    needs_document_ref = len(document_ids) > 1
+    return {
+        (item.document_id, item.chunk_id): RetrievalCitationRef(
+            document_ref=document_refs[item.document_id],
+            source_ref=(
+                f"{document_refs[item.document_id]}:{item.chunk_id}"
+                if needs_document_ref
+                else item.chunk_id
+            ),
+        )
+        for item in results
+    }
 
 
 def retrieval_model_result(
     item: RetrievalResult,
     *,
     document_title: str,
+    citation_ref: RetrievalCitationRef,
     statements: list[StatementContextResult] | None = None,
 ) -> RetrievalModelResult:
     document_id = str(item.document_id)
     return {
         "document_id": document_id,
         "document_title": document_title,
+        "document_ref": citation_ref.document_ref,
         "chunk_id": item.chunk_id,
+        "source_ref": citation_ref.source_ref,
         "citation_id": _citation_id(document_id, item.chunk_id),
         "score": item.score,
         "text": item.text,
@@ -75,6 +107,7 @@ def retrieval_source_artifact(
     results: list[RetrievalResult],
     *,
     document_titles: dict[UUID, str],
+    citation_refs: dict[tuple[UUID, str], RetrievalCitationRef],
     tool_call_id: str | None,
 ) -> RetrievalSourceArtifact:
     return {
@@ -83,6 +116,7 @@ def retrieval_source_artifact(
             retrieval_artifact_source(
                 item,
                 document_title=document_titles.get(item.document_id, "Untitled"),
+                citation_ref=citation_refs[(item.document_id, item.chunk_id)],
             )
             for item in results
         ],
@@ -93,12 +127,15 @@ def retrieval_artifact_source(
     item: RetrievalResult,
     *,
     document_title: str,
+    citation_ref: RetrievalCitationRef,
 ) -> RetrievalArtifactSource:
     document_id = str(item.document_id)
     citation_id = _citation_id(document_id, item.chunk_id)
     return {
         "sourceId": citation_id,
+        "sourceRef": citation_ref.source_ref,
         "documentId": document_id,
+        "documentRef": citation_ref.document_ref,
         "documentTitle": document_title,
         "chunkId": item.chunk_id,
         "citationId": citation_id,

@@ -8,8 +8,10 @@ export type CitationTarget = {
   kind: "chunk" | "statement";
   label: string;
   documentId: string;
+  documentRef?: string;
   documentTitle?: string;
   chunkId?: string;
+  sourceRef?: string;
   statementIndex?: number;
   name?: string;
   statementType?: string | null;
@@ -99,14 +101,18 @@ function chunkTarget(payload: Record<string, unknown>): CitationTarget | null {
   const pages = pageIndices(payload.page_indices);
   const regions = preferRegions(payload);
   if (!pages.length && !regions.length) return null;
+  const documentRef = stringValue(payload.document_ref);
+  const sourceRef = stringValue(payload.source_ref);
 
   return {
     id: `${documentId}:chunk:${chunkId}`,
     kind: "chunk",
     label: chunkId,
     documentId,
+    ...(documentRef ? { documentRef } : {}),
     documentTitle: stringValue(payload.document_title),
     chunkId,
+    ...(sourceRef ? { sourceRef } : {}),
     pageIndices: pages,
     markdownStartLine: numberValue(payload.markdown_start_line) ?? null,
     markdownEndLine: numberValue(payload.markdown_end_line) ?? null,
@@ -124,6 +130,8 @@ function ragSourceTarget(
   const pages = pageIndices(payload.pageIndices);
   const regions = preferRegions(payload);
   if (!pages.length && !regions.length) return null;
+  const documentRef = stringValue(payload.documentRef);
+  const sourceRef = stringValue(payload.sourceRef);
 
   return {
     id:
@@ -133,9 +141,11 @@ function ragSourceTarget(
     kind: "chunk",
     label: chunkId,
     documentId,
+    ...(documentRef ? { documentRef } : {}),
     documentTitle:
       stringValue(payload.documentTitle) ?? stringValue(payload.title),
     chunkId,
+    ...(sourceRef ? { sourceRef } : {}),
     pageIndices: pages,
     markdownStartLine: numberValue(payload.markdownStartLine) ?? null,
     markdownEndLine: numberValue(payload.markdownEndLine) ?? null,
@@ -524,8 +534,14 @@ function replaceSourceTokens(
   const documentLabels = documentDisplayLabels(targets);
   const targetsById = new Map(targets.map((target) => [target.id, target]));
   const chunkTargets = targets.filter((target) => target.kind === "chunk");
+  const targetsBySourceRef = new Map<string, CitationTarget[]>();
   const chunksByChunkId = new Map<string, CitationTarget[]>();
   for (const target of chunkTargets) {
+    if (target.sourceRef) {
+      const existing = targetsBySourceRef.get(target.sourceRef) ?? [];
+      existing.push(target);
+      targetsBySourceRef.set(target.sourceRef, existing);
+    }
     if (!target.chunkId) continue;
     const existing = chunksByChunkId.get(target.chunkId) ?? [];
     existing.push(target);
@@ -533,12 +549,25 @@ function replaceSourceTokens(
   }
   const citedTargets: CitationTarget[] = [];
   let changed = false;
+  const uniqueSourceRefTarget = (
+    sourceRef: string | null,
+  ): CitationTarget | null => {
+    if (!sourceRef) return null;
+    const matches = targetsBySourceRef.get(sourceRef) ?? [];
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const uniqueChunkTarget = (chunkId: string | null): CitationTarget | null => {
+    if (!chunkId) return null;
+    const matches = chunksByChunkId.get(chunkId) ?? [];
+    return matches.length === 1 ? matches[0] : null;
+  };
   const output = text.replace(sourceTokenRegex(), (token, rawId: string) => {
     const exactTarget = targetsById.get(rawId);
-    const bareChunkMatches = chunksByChunkId.get(rawId) ?? [];
     const target =
       exactTarget ??
-      (bareChunkMatches.length === 1 ? bareChunkMatches[0] : null);
+      uniqueSourceRefTarget(rawId) ??
+      uniqueChunkTarget(rawId) ??
+      null;
     if (!target) return token;
     const index = targetIndexes.get(target.id);
     if (index === undefined) return token;

@@ -89,7 +89,9 @@ const ragSourcesPart = {
     sources: [
       {
         sourceId: "doc-1:chunk:chunk_001",
+        sourceRef: "chunk_001",
         documentId: "doc-1",
+        documentRef: "D1",
         documentTitle: "Alpha Notes",
         chunkId: "chunk_001",
         citationId: "doc-1:chunk:chunk_001",
@@ -205,8 +207,10 @@ test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
     kind: "chunk",
     label: "chunk_001",
     documentId: "doc-1",
+    documentRef: "D1",
     documentTitle: "Alpha Notes",
     chunkId: "chunk_001",
+    sourceRef: "chunk_001",
     pageIndices: [0],
     markdownStartLine: 10,
     markdownEndLine: 12,
@@ -890,6 +894,102 @@ test("document-qualified source token resolves the intended target", () => {
   assert.deepEqual(annotation.explicitChunkTargetIds, [
     "doc-2:chunk:chunk_001",
   ]);
+});
+
+test("aliased source ref token resolves the intended target when chunk ids repeat", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_026",
+      source_ref: "D1:chunk_026",
+      citation_id: "doc-1:chunk:chunk_026",
+      text: "First document",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Beta Notes",
+      chunk_id: "chunk_026",
+      source_ref: "D2:chunk_026",
+      citation_id: "doc-2:chunk:chunk_026",
+      text: "Second document",
+      page_indices: [1],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:D2:chunk_026].",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "Use [Beta Notes (chunk 26)](citation:doc-2%3Achunk%3Achunk_026).",
+  );
+  assert.deepEqual(annotation.explicitChunkTargetIds, [
+    "doc-2:chunk:chunk_026",
+  ]);
+});
+
+test("duplicate source ref token stays literal when ambiguous", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_026",
+      source_ref: "D1:chunk_026",
+      citation_id: "doc-1:chunk:chunk_026",
+      text: "First result set",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Beta Notes",
+      chunk_id: "chunk_026",
+      source_ref: "D1:chunk_026",
+      citation_id: "doc-2:chunk:chunk_026",
+      text: "Second result set",
+      page_indices: [1],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:D1:chunk_026].",
+    targets,
+  );
+
+  assert.equal(annotation.markdown, "Use [source:D1:chunk_026].");
+  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+});
+
+test("legacy UUID-like source token stays literal when chunk id is ambiguous", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_026",
+      citation_id: "doc-1:chunk:chunk_026",
+      text: "First document",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Beta Notes",
+      chunk_id: "chunk_026",
+      citation_id: "doc-2:chunk:chunk_026",
+      text: "Second document",
+      page_indices: [1],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:doc-typo:chunk:chunk_026].",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "Use [source:doc-typo:chunk:chunk_026].",
+  );
+  assert.deepEqual(annotation.explicitChunkTargetIds, []);
 });
 
 test("document-qualified source token includes ordinal when document titles are duplicated", () => {

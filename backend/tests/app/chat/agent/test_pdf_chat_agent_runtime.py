@@ -652,7 +652,9 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         {
             "document_id": document["id"],
             "document_title": "paper",
+            "document_ref": "D1",
             "chunk_id": "chunk-1",
+            "source_ref": "chunk-1",
             "citation_id": f"{document['id']}:chunk:chunk-1",
             "score": 0.03278688524590164,
             "text": "This theorem statement is stored for retrieval.",
