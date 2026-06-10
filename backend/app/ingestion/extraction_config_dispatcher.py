@@ -180,7 +180,7 @@ def _enqueue_document_ocr(
     extraction_config_reference: ExtractionConfigReferencePayload | None,
     parent_request_id: str | None,
 ) -> EnqueuedPipelineTask:
-    from app.ingestion.tasks import enqueue_document_ocr
+    from app.document_pipeline.dispatch import enqueue_document_ocr
 
     return enqueue_document_ocr(
         document_id,
@@ -195,7 +195,7 @@ def _enqueue_document_statements(
     force_refresh: bool,
     parent_request_id: str | None,
 ) -> EnqueuedPipelineTask:
-    from app.ingestion.tasks import enqueue_document_statements
+    from app.document_pipeline.dispatch import enqueue_document_statements
 
     return enqueue_document_statements(
         document_id,

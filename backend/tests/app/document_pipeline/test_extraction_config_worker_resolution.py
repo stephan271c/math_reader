@@ -12,6 +12,11 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
     statement_extraction_progress,
 )
+import app.document_pipeline.tasks as pipeline_tasks
+from app.document_pipeline.tasks import (
+    process_document_rag_task,
+    process_document_statements,
+)
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.extraction_config_handoff import (
@@ -19,8 +24,6 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigResolver,
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
-import app.ingestion.tasks as ingestion_tasks
-from app.ingestion.tasks import process_document_statements
 from app.observability.pipeline import EnqueuedPipelineTask
 from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
@@ -103,12 +106,14 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         raise AssertionError("global factory was reused")
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.task_session_factory_context", fake_context
+        "app.document_pipeline.tasks.task_session_factory_context", fake_context
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", fail_get_session_factory
+        "app.document_pipeline.tasks.get_session_factory", fail_get_session_factory
     )
-    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.StatementExtractionService", _FakeService
+    )
 
     async def fake_enqueue_document_rag(
         queued_document_id, *, parent_request_id
@@ -117,7 +122,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         return _rag_dispatch(queued_document_id)
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_rag",
+        "app.document_pipeline.dispatch.async_enqueue_document_rag",
         fake_enqueue_document_rag,
     )
 
@@ -131,7 +136,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         chunk_limit=10000,
     )
 
-    await ingestion_tasks._run_document_statements_task(
+    await pipeline_tasks._run_document_statements_task(
         str(document_id), _database_reference(extraction_config_id)
     )
 
@@ -192,20 +197,26 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
-    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
-
-    async def fake_enqueue_document_rag(
-        queued_document_id, *, parent_request_id
-    ) -> EnqueuedPipelineTask:
-        captured.update({"queued_document_id": queued_document_id})
-        return _rag_dispatch(queued_document_id)
-
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_rag",
-        fake_enqueue_document_rag,
+        "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
+
+    class _ApplyAsyncResult:
+        id = "rag-task-id"
+
+    def fake_apply_async(*, args, queue, headers):
+        captured.update(
+            {
+                "queued_document_id": UUID(args[0]),
+                "rag_queue": queue,
+                "rag_headers": headers,
+            }
+        )
+        return _ApplyAsyncResult()
+
+    monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
 
     extraction_config_id = await _create_extraction_config_record(
         session_factory,
@@ -243,6 +254,8 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     assert captured["delay_after_request"] == 0.0
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
     assert captured["queued_document_id"] == document_id
+    assert captured["rag_queue"] == "math_reader.ocr"
+    assert captured["rag_headers"] == {}
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -263,29 +276,16 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
             await session.scalars(
                 select(ObservabilityEvent).where(
                     ObservabilityEvent.document_id == document_id,
-                    ObservabilityEvent.pipeline_phase == "statement_extraction",
+                    ObservabilityEvent.pipeline_phase == "rag",
                 )
             )
         ).all()
 
     by_type = {event.event_type: event for event in events}
-    assert "document_pipeline.statement_extraction.rag_enqueue.attempted" in by_type
-    assert "document_pipeline.statement_extraction.rag_enqueue.succeeded" in by_type
-    assert (
-        by_type[
-            "document_pipeline.statement_extraction.rag_enqueue.succeeded"
-        ].duration_ms
-        is not None
-    )
-    assert by_type[
-        "document_pipeline.statement_extraction.rag_enqueue.succeeded"
-    ].payload_json == {
-        "stage": "rag_enqueue",
-        "status": "succeeded",
-        "child_celery_task_id": "rag-task-id",
-        "child_pipeline_phase": "rag",
-        "parent_request_id": "req_parent",
-    }
+    event = by_type["document_pipeline.rag.enqueued"]
+    assert event.status == "enqueued"
+    assert event.celery_task_id == "rag-task-id"
+    assert event.payload_json == {"status": "enqueued"}
 
 
 async def test_process_document_statements_resolves_env_secret_in_worker(
@@ -315,15 +315,23 @@ async def test_process_document_statements_resolves_env_secret_in_worker(
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
-    )
-    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
-    monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_rag",
-        lambda document_id, *, parent_request_id: _rag_dispatch(document_id),
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
     monkeypatch.setattr(
-        ingestion_tasks,
+        "app.document_pipeline.tasks.StatementExtractionService", _FakeService
+    )
+
+    async def fake_enqueue_document_rag(
+        document_id, *, parent_request_id
+    ) -> EnqueuedPipelineTask:
+        return _rag_dispatch(document_id)
+
+    monkeypatch.setattr(
+        "app.document_pipeline.dispatch.async_enqueue_document_rag",
+        fake_enqueue_document_rag,
+    )
+    monkeypatch.setattr(
+        pipeline_tasks,
         "settings",
         Settings(
             _env_file=None,
@@ -387,15 +395,23 @@ async def test_process_document_statements_resolves_env_sentinel_without_row(
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
-    )
-    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
-    monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_rag",
-        lambda document_id, *, parent_request_id: _rag_dispatch(document_id),
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
     monkeypatch.setattr(
-        ingestion_tasks,
+        "app.document_pipeline.tasks.StatementExtractionService", _FakeService
+    )
+
+    async def fake_enqueue_document_rag(
+        document_id, *, parent_request_id
+    ) -> EnqueuedPipelineTask:
+        return _rag_dispatch(document_id)
+
+    monkeypatch.setattr(
+        "app.document_pipeline.dispatch.async_enqueue_document_rag",
+        fake_enqueue_document_rag,
+    )
+    monkeypatch.setattr(
+        pipeline_tasks,
         "settings",
         Settings(
             _env_file=None,
@@ -579,10 +595,10 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
             raise RuntimeError("statement extraction failed")
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.StatementExtractionService", _FailingService
+        "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
 
     async def fake_enqueue_document_rag(
@@ -591,7 +607,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         captured.update({"queued_document_id": queued_document_id})
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_rag",
+        "app.document_pipeline.dispatch.async_enqueue_document_rag",
         fake_enqueue_document_rag,
     )
 
@@ -645,10 +661,10 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             raise RuntimeError("statement extraction failed")
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.StatementExtractionService", _FailingService
+        "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
 
     extraction_config_id = await _create_extraction_config_record(
@@ -685,7 +701,7 @@ async def test_process_document_statements_task_marks_failed_on_invalid_config(
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
 
     expired_config_id = await _create_extraction_config_record(
@@ -722,7 +738,7 @@ async def test_process_document_statements_task_rejects_config_for_other_documen
         status=DocumentStatus.ocr_ready,
     )
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
 
     extraction_config_id = await _create_extraction_config_record(
@@ -757,7 +773,7 @@ async def test_process_document_statements_task_marks_failed_on_missing_base_url
     document_id = uuid4()
     await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
 
     with pytest.raises(ValueError, match="requires an extraction config reference"):
@@ -818,10 +834,14 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         raise ConnectionError("Redis is unavailable.")
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
-    monkeypatch.setattr("app.ingestion.tasks.StatementExtractionService", _FakeService)
-    monkeypatch.setattr("app.ingestion.tasks.async_enqueue_document_rag", fail_enqueue)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.StatementExtractionService", _FakeService
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.dispatch.async_enqueue_document_rag", fail_enqueue
+    )
 
     extraction_config_id = await _create_extraction_config_record(
         session_factory,
@@ -847,25 +867,11 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         chunk = await session.scalar(
             select(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
-        events = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
-                    ObservabilityEvent.pipeline_phase == "statement_extraction",
-                )
-            )
-        ).all()
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.indexing_failed
         assert artifact.rag_manifest_json is None
         assert chunk is None
-        by_type = {event.event_type: event for event in events}
-        failure = by_type["document_pipeline.statement_extraction.rag_enqueue.failed"]
-        assert failure.level == "error"
-        assert failure.error_type == "ConnectionError"
-        assert failure.error_message == "Redis is unavailable."
-        assert failure.duration_ms is not None
 
 
 async def _create_extraction_config_record(

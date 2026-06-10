@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.document_pipeline.dispatch import async_enqueue_document_rag
 from app.documents.models import Document, DocumentArtifact
 from app.rag.config import app_rag_chunking_config
 from app.rag.indexing import RAGIndexingService
-from app.rag.tasks import async_enqueue_document_rag
 from app.statement_index.models import DocumentStatement
 
 

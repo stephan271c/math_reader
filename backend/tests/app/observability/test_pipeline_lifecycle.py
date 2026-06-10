@@ -8,7 +8,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
-import app.ingestion.tasks as ingestion_tasks
+import app.document_pipeline.dispatch as pipeline_dispatch
+import app.document_pipeline.tasks as pipeline_tasks
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.models import ObservabilityEvent
 import app.observability.pipeline as pipeline
@@ -18,7 +19,6 @@ from app.observability.pipeline import (
     PipelineTaskOutcome,
     run_pipeline_task_lifecycle,
 )
-import app.rag.tasks as rag_tasks
 
 
 class _ApplyAsyncResult:
@@ -118,14 +118,14 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
         captured["retry_attempt"] = retry_attempt
 
     monkeypatch.setattr(
-        ingestion_tasks.process_document_ocr_task,
+        pipeline_tasks.process_document_ocr_task,
         "apply_async",
         fake_apply_async,
     )
     monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", fake_record_enqueue)
 
     extraction_config_reference = {"kind": "database", "config_id": str(uuid4())}
-    result = ingestion_tasks.enqueue_document_ocr(
+    result = pipeline_dispatch.enqueue_document_ocr(
         document_id,
         extraction_config_reference,
         parent_request_id="req_current",
@@ -153,14 +153,14 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
         calls.append("record_enqueue")
 
     monkeypatch.setattr(
-        ingestion_tasks.process_document_ocr_task,
+        pipeline_tasks.process_document_ocr_task,
         "apply_async",
         fail_apply_async,
     )
     monkeypatch.setattr(pipeline, "record_enqueued_pipeline_task", record_enqueue)
 
     with pytest.raises(ConnectionError, match="redis unavailable"):
-        ingestion_tasks.enqueue_document_ocr(
+        pipeline_dispatch.enqueue_document_ocr(
             uuid4(),
             None,
             parent_request_id=None,
@@ -173,26 +173,26 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
     ("enqueue", "task_path"),
     [
         (
-            lambda document_id: ingestion_tasks.enqueue_document_ocr(
+            lambda document_id: pipeline_dispatch.enqueue_document_ocr(
                 document_id,
                 parent_request_id=None,
             ),
-            ingestion_tasks.process_document_ocr_task,
+            pipeline_tasks.process_document_ocr_task,
         ),
         (
-            lambda document_id: ingestion_tasks.enqueue_document_statements(
+            lambda document_id: pipeline_dispatch.enqueue_document_statements(
                 document_id,
                 {"kind": "database", "config_id": str(uuid4())},
                 parent_request_id=None,
             ),
-            ingestion_tasks.process_document_statements_task,
+            pipeline_tasks.process_document_statements_task,
         ),
         (
-            lambda document_id: rag_tasks.enqueue_document_rag(
+            lambda document_id: pipeline_dispatch.enqueue_document_rag(
                 document_id,
                 parent_request_id=None,
             ),
-            rag_tasks.process_document_rag_task,
+            pipeline_tasks.process_document_rag_task,
         ),
     ],
 )
@@ -223,17 +223,17 @@ def test_malformed_document_id_fails_before_enqueue_dispatch(
     ("task", "args", "phase"),
     [
         (
-            ingestion_tasks.process_document_ocr_task,
+            pipeline_tasks.process_document_ocr_task,
             ("not-a-uuid", None),
             "ocr",
         ),
         (
-            ingestion_tasks.process_document_statements_task,
+            pipeline_tasks.process_document_statements_task,
             ("not-a-uuid", None),
             "statement_extraction",
         ),
         (
-            rag_tasks.process_document_rag_task,
+            pipeline_tasks.process_document_rag_task,
             ("not-a-uuid",),
             "rag",
         ),
@@ -307,29 +307,29 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
     ("enqueue", "task_path", "helper_name"),
     [
         (
-            lambda document_id: ingestion_tasks.enqueue_document_ocr(
+            lambda document_id: pipeline_dispatch.enqueue_document_ocr(
                 document_id,
                 None,
                 parent_request_id=None,
             ),
-            ingestion_tasks.process_document_ocr_task,
+            pipeline_tasks.process_document_ocr_task,
             "enqueue_document_ocr",
         ),
         (
-            lambda document_id: ingestion_tasks.enqueue_document_statements(
+            lambda document_id: pipeline_dispatch.enqueue_document_statements(
                 document_id,
                 {"kind": "database", "config_id": str(uuid4())},
                 parent_request_id=None,
             ),
-            ingestion_tasks.process_document_statements_task,
+            pipeline_tasks.process_document_statements_task,
             "enqueue_document_statements",
         ),
         (
-            lambda document_id: rag_tasks.enqueue_document_rag(
+            lambda document_id: pipeline_dispatch.enqueue_document_rag(
                 document_id,
                 parent_request_id=None,
             ),
-            rag_tasks.process_document_rag_task,
+            pipeline_tasks.process_document_rag_task,
             "enqueue_document_rag",
         ),
     ],
@@ -379,7 +379,7 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
         captured["retry_attempt"] = retry_attempt
 
     monkeypatch.setattr(
-        rag_tasks.process_document_rag_task,
+        pipeline_tasks.process_document_rag_task,
         "apply_async",
         fake_apply_async,
     )
@@ -388,7 +388,7 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
         pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
-    result = await rag_tasks.async_enqueue_document_rag(
+    result = await pipeline_dispatch.async_enqueue_document_rag(
         document_id,
         parent_request_id="req_current",
     )
@@ -431,7 +431,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         captured["retry_attempt"] = retry_attempt
 
     monkeypatch.setattr(
-        ingestion_tasks.process_document_ocr_task,
+        pipeline_tasks.process_document_ocr_task,
         "apply_async",
         fake_apply_async,
     )
@@ -440,7 +440,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
-    result = await ingestion_tasks.async_enqueue_document_ocr(
+    result = await pipeline_dispatch.async_enqueue_document_ocr(
         document_id,
         extraction_config_reference,
         parent_request_id="req_current",
@@ -485,7 +485,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         captured["retry_attempt"] = retry_attempt
 
     monkeypatch.setattr(
-        ingestion_tasks.process_document_statements_task,
+        pipeline_tasks.process_document_statements_task,
         "apply_async",
         fake_apply_async,
     )
@@ -494,7 +494,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         pipeline, "async_record_enqueued_pipeline_task", fake_async_recording
     )
 
-    result = await ingestion_tasks.async_enqueue_document_statements(
+    result = await pipeline_dispatch.async_enqueue_document_statements(
         document_id,
         extraction_config_reference,
         force_refresh=True,
@@ -584,7 +584,7 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
     [
         (
             "ocr",
-            lambda document_id, correlation: ingestion_tasks._run_document_ocr_task(
+            lambda document_id, correlation: pipeline_tasks._run_document_ocr_task(
                 str(document_id),
                 parent_request_id=correlation.parent_request_id,
                 correlation=correlation,
@@ -593,7 +593,7 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
         (
             "statement_extraction",
             lambda document_id, correlation: (
-                ingestion_tasks._run_document_statements_task(
+                pipeline_tasks._run_document_statements_task(
                     str(document_id),
                     None,
                     parent_request_id=correlation.parent_request_id,
@@ -603,7 +603,7 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
         ),
         (
             "rag",
-            lambda document_id, correlation: rag_tasks._run_document_rag_task(
+            lambda document_id, correlation: pipeline_tasks._run_document_rag_task(
                 str(document_id),
                 correlation=correlation,
             ),

@@ -6,11 +6,12 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from app.document_pipeline.state import DocumentPipelineStateService
+from app.document_pipeline.dispatch import enqueue_document_ocr
+from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
-from app.ingestion.tasks import enqueue_document_ocr, process_document_ocr_task
 import app.observability.pipeline as pipeline
 
 
@@ -20,7 +21,7 @@ def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
         yield session_factory
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.task_session_factory_context",
+        "app.document_pipeline.tasks.task_session_factory_context",
         fake_context,
     )
 
@@ -74,7 +75,7 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
         async def process_document(self, document_id: UUID, *, correlation) -> None:
             captured["document_id"] = document_id
 
-    monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
 
     async def fake_enqueue_document_statements(
         document_id, extraction_config_reference, *, parent_request_id
@@ -88,7 +89,7 @@ def test_process_document_ocr_task_invokes_service_and_enqueues_statements(
         )
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_statements",
+        "app.document_pipeline.dispatch.async_enqueue_document_statements",
         fake_enqueue_document_statements,
     )
 
@@ -113,7 +114,7 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
         async def process_document(self, document_id: UUID, *, correlation) -> None:
             captured["document_id"] = document_id
 
-    monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
 
     async def fake_enqueue_document_statements(
         document_id, extraction_config_reference, *, parent_request_id
@@ -121,7 +122,7 @@ def test_process_document_ocr_task_skips_statements_without_config(monkeypatch) 
         captured.update({"enqueued": True})
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_statements",
+        "app.document_pipeline.dispatch.async_enqueue_document_statements",
         fake_enqueue_document_statements,
     )
 
@@ -145,7 +146,9 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
         async def process_document(self, document_id: UUID, *, correlation) -> None:
             raise RuntimeError("ocr failed")
 
-    monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FailingService)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.DocumentOcrService", _FailingService
+    )
 
     async def fake_enqueue_document_statements(
         document_id, extraction_config_reference, *, parent_request_id
@@ -153,7 +156,7 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
         captured.update({"enqueued": True})
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_statements",
+        "app.document_pipeline.dispatch.async_enqueue_document_statements",
         fake_enqueue_document_statements,
     )
 
@@ -221,9 +224,10 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)
-    monkeypatch.setattr("app.ingestion.tasks.DocumentOcrService", _FakeService)
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_statements", fail_enqueue
+        "app.document_pipeline.dispatch.async_enqueue_document_statements",
+        fail_enqueue,
     )
 
     try:

@@ -38,4 +38,6 @@ def _configure_celery_logging(**_: object) -> None:
     configure_logging(settings)
 
 
-celery_app.autodiscover_tasks(["app.ingestion", "app.rag"])
+import app.document_pipeline.tasks  # noqa: E402, F401
+
+celery_app.autodiscover_tasks(["app.document_pipeline", "app.ingestion", "app.rag"])

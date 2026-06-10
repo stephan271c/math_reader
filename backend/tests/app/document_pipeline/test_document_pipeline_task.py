@@ -9,24 +9,24 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
-from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.extraction_config_handoff import ExtractionConfigReference
-import app.ingestion.tasks as ingestion_tasks
-import app.observability.pipeline as pipeline
-import app.rag.tasks as rag_tasks
-from app.rag.models import DocumentChunk
-from app.rag.tasks import (
+import app.document_pipeline.dispatch as pipeline_dispatch
+import app.document_pipeline.tasks as pipeline_tasks
+from app.document_pipeline.dispatch import (
+    enqueue_document_ocr,
     enqueue_document_rag,
+    enqueue_document_statements,
+)
+from app.document_pipeline.tasks import (
+    process_document_ocr_task,
     process_document_rag,
     process_document_rag_task,
-)
-from app.ingestion.tasks import (
-    enqueue_document_ocr,
-    enqueue_document_statements,
-    process_document_ocr_task,
     process_document_statements,
     process_document_statements_task,
 )
+from app.ingestion.ocr import DocumentOcrService
+from app.ingestion.extraction_config_handoff import ExtractionConfigReference
+import app.observability.pipeline as pipeline
+from app.rag.models import DocumentChunk
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -214,17 +214,17 @@ def test_imported_task_modules_ignore_queue_env_vars(
         captured["rag_headers"] = headers
 
     monkeypatch.setattr(
-        ingestion_tasks.process_document_ocr_task,
+        pipeline_tasks.process_document_ocr_task,
         "apply_async",
         capture_ocr_task,
     )
     monkeypatch.setattr(
-        ingestion_tasks.process_document_statements_task,
+        pipeline_tasks.process_document_statements_task,
         "apply_async",
         capture_statement_task,
     )
     monkeypatch.setattr(
-        rag_tasks.process_document_rag_task, "apply_async", capture_rag_task
+        pipeline_tasks.process_document_rag_task, "apply_async", capture_rag_task
     )
     monkeypatch.setattr(
         pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
@@ -235,7 +235,7 @@ def test_imported_task_modules_ignore_queue_env_vars(
     extraction_config_reference = ExtractionConfigReference.database(
         UUID(extraction_config_id)
     ).to_task_arg()
-    ingestion_tasks.enqueue_document_ocr(document_id, extraction_config_reference)
+    pipeline_dispatch.enqueue_document_ocr(document_id, extraction_config_reference)
     enqueue_document_statements(document_id, extraction_config_reference)
     enqueue_document_rag(document_id)
 
@@ -287,7 +287,7 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
         captured["force_refresh"] = force_refresh
 
     monkeypatch.setattr(
-        ingestion_tasks,
+        pipeline_tasks,
         "_run_document_statements_task",
         fake_run_document_statements_task,
     )
@@ -315,7 +315,7 @@ def test_process_document_rag_task_delegates_to_scoped_runner(
         captured["document_id"] = document_id
 
     monkeypatch.setattr(
-        rag_tasks,
+        pipeline_tasks,
         "_run_document_rag_task",
         fake_run_document_rag_task,
     )
@@ -361,11 +361,15 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
     def fail_get_session_factory():
         raise AssertionError("global factory was reused")
 
-    monkeypatch.setattr("app.rag.tasks.task_session_factory_context", fake_context)
-    monkeypatch.setattr("app.rag.tasks.get_session_factory", fail_get_session_factory)
-    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.task_session_factory_context", fake_context
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", fail_get_session_factory
+    )
+    monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
 
-    await rag_tasks._run_document_rag_task(str(document_id))
+    await pipeline_tasks._run_document_rag_task(str(document_id))
 
     assert captured["entries"] == 1
     assert captured["exits"] == 1
@@ -392,14 +396,14 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
 ) -> None:
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        "app.ingestion.tasks.get_session_factory", lambda: session_factory
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
 
     async def fake_enqueue_document_rag(document_id, *, parent_request_id) -> None:
         captured.update({"queued_document_id": document_id})
 
     monkeypatch.setattr(
-        "app.ingestion.tasks.async_enqueue_document_rag",
+        "app.document_pipeline.dispatch.async_enqueue_document_rag",
         fake_enqueue_document_rag,
     )
 
@@ -450,8 +454,10 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
             return {"rag_manifest": {"chunk_count": 0}, "chunks": []}
 
     captured: dict[str, object] = {}
-    monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FakeService)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
 
     await process_document_rag(str(document_id))
 
@@ -491,8 +497,12 @@ async def test_process_document_rag_task_marks_failed_on_exception(
         async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
             raise RuntimeError("index failed")
 
-    monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _FailingService)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.RAGIndexingService", _FailingService
+    )
 
     try:
         await process_document_rag(str(document_id))
@@ -520,8 +530,12 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
         async def run_rag_chunking(self, *, document_id: UUID, config, correlation):
             captured["document_id"] = document_id
 
-    monkeypatch.setattr("app.rag.tasks.get_session_factory", lambda: session_factory)
-    monkeypatch.setattr("app.rag.tasks.RAGIndexingService", _UnexpectedService)
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.RAGIndexingService", _UnexpectedService
+    )
 
     await process_document_rag(str(uuid4()))
 

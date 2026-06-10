@@ -22,6 +22,10 @@ from app.documents.exceptions import (
 from app.documents.models import Document
 from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
+from app.document_pipeline.dispatch import (
+    enqueue_document_ocr,
+    enqueue_document_statements,
+)
 from app.ingestion.extraction_config_dispatcher import (
     ExtractionConfigHandoffDispatcher,
     ExtractionConfigReferencePayload,
@@ -29,7 +33,6 @@ from app.ingestion.extraction_config_dispatcher import (
 from app.ingestion.schemas import (
     ResolvedExtractionPipelineConfig,
 )
-from app.ingestion.tasks import enqueue_document_ocr, enqueue_document_statements
 from app.projects.repository import ProjectsRepository
 
 
