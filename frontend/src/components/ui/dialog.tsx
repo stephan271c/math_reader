@@ -2,13 +2,26 @@ import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 
+import { useOverlayPortalContainer } from "@/components/ui/overlay-portal";
 import { cn } from "@/lib/utils";
 
 const Dialog = DialogPrimitive.Root;
 
 const DialogTrigger = DialogPrimitive.Trigger;
 
-const DialogPortal = DialogPrimitive.Portal;
+function DialogPortal({
+  container,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Portal>) {
+  const overlayPortalContainer = useOverlayPortalContainer();
+
+  return (
+    <DialogPrimitive.Portal
+      container={container ?? overlayPortalContainer ?? undefined}
+      {...props}
+    />
+  );
+}
 
 const DialogClose = DialogPrimitive.Close;
 

@@ -27,6 +27,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
 import { cn } from "@/lib/utils";
@@ -119,6 +120,8 @@ export function ReaderWorkspace() {
   const [resizingTarget, setResizingTarget] = useState<ResizeTarget | null>(
     null,
   );
+  const [overlayPortalContainer, setOverlayPortalContainer] =
+    useState<HTMLElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const resizeStateRef = useRef<ResizeState | null>(null);
   const { projects, projectId } = useProject();
@@ -379,155 +382,168 @@ export function ReaderWorkspace() {
     [getRightMax],
   );
 
+  const setOverlayPortalRef = useCallback((element: HTMLDivElement | null) => {
+    setOverlayPortalContainer(element);
+  }, []);
+
   const gridTemplateColumns = leftPanelCollapsed
     ? `${LEFT_PANEL_COLLAPSED_WIDTH}px minmax(0, 1fr) ${rightPanelWidth}px`
     : `${leftPanelWidth}px minmax(0, 1fr) ${rightPanelWidth}px`;
 
   return (
-    <div
-      ref={workspaceRef}
-      className={cn(
-        "flex h-screen w-full flex-col overflow-hidden bg-workspace-gradient text-slate-950 lg:grid",
-        resizingTarget && "cursor-col-resize",
-      )}
-      style={{ gridTemplateColumns }}
-    >
-      <aside className="relative z-20 hidden h-full min-w-0 shrink-0 overflow-hidden border-r border-white/70 bg-white/78 backdrop-blur-xl lg:flex">
-        {leftPanelCollapsed ? (
-          <div className="flex h-full w-full flex-col items-center border-r border-white/40 bg-white/90 py-3">
-            <Button
-              variant="ghost"
-              size="icon"
-              title="Open navigation panel"
-              aria-label="Open navigation panel"
-              onClick={() => setLeftPanelCollapsed(false)}
-            >
-              <PanelLeftOpen className="size-4" />
-            </Button>
-          </div>
-        ) : (
-          <>
-            <NavigationSidebar />
-            <Button
-              variant="ghost"
-              size="icon"
-              title="Collapse navigation panel"
-              aria-label="Collapse navigation panel"
-              onClick={() => setLeftPanelCollapsed(true)}
-              className="absolute right-2 top-3 z-30 size-8 bg-white/85 shadow-sm hover:bg-white"
-            >
-              <PanelLeftClose className="size-4" />
-            </Button>
-          </>
+    <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
+      <div
+        ref={workspaceRef}
+        data-testid="reader-workspace"
+        className={cn(
+          "flex h-screen w-full flex-col overflow-hidden bg-workspace-gradient text-slate-950 lg:grid",
+          resizingTarget && "cursor-col-resize",
         )}
-      </aside>
+        style={{ gridTemplateColumns }}
+      >
+        <aside className="relative z-20 hidden h-full min-w-0 shrink-0 overflow-hidden border-r border-white/70 bg-white/78 backdrop-blur-xl lg:flex">
+          {leftPanelCollapsed ? (
+            <div className="flex h-full w-full flex-col items-center border-r border-white/40 bg-white/90 py-3">
+              <Button
+                variant="ghost"
+                size="icon"
+                title="Open navigation panel"
+                aria-label="Open navigation panel"
+                onClick={() => setLeftPanelCollapsed(false)}
+              >
+                <PanelLeftOpen className="size-4" />
+              </Button>
+            </div>
+          ) : (
+            <>
+              <NavigationSidebar />
+              <Button
+                variant="ghost"
+                size="icon"
+                title="Collapse navigation panel"
+                aria-label="Collapse navigation panel"
+                onClick={() => setLeftPanelCollapsed(true)}
+                className="absolute right-2 top-3 z-30 size-8 bg-white/85 shadow-sm hover:bg-white"
+              >
+                <PanelLeftClose className="size-4" />
+              </Button>
+            </>
+          )}
+        </aside>
 
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col transform overflow-hidden">
-        {!leftPanelCollapsed && (
+        <div className="relative z-10 flex min-w-0 flex-1 flex-col transform overflow-hidden">
+          {!leftPanelCollapsed && (
+            <ResizeHandle
+              label="Resize navigation panel"
+              active={resizingTarget === "left"}
+              onPointerDown={(event) => startResize("left", event)}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  adjustLeftPanelWidth(-RESIZE_STEP);
+                }
+                if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  adjustLeftPanelWidth(RESIZE_STEP);
+                }
+              }}
+            />
+          )}
+
+          <div className="border-b border-white/70 bg-white/60 px-3 py-3 backdrop-blur lg:hidden">
+            <div className="flex items-center justify-between gap-3">
+              <Button
+                variant="outline"
+                size="icon"
+                title="Open navigation panel"
+                aria-label="Open navigation panel"
+                onClick={() => setLeftMobileOpen(true)}
+              >
+                <Menu className="size-4" />
+              </Button>
+
+              <div className="min-w-0 flex-1 text-center">
+                <p className="truncate text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
+                  {activeProject?.name || "Math Reader"}
+                </p>
+                <p className="truncate text-sm font-semibold text-slate-900">
+                  {activeDocument?.name || "PDF Workspace"}
+                </p>
+              </div>
+
+              <Button
+                variant="outline"
+                size="icon"
+                title="Open chat panel"
+                aria-label="Open chat panel"
+                onClick={() => setChatMobileOpen(true)}
+              >
+                <MessageSquareText className="size-4" />
+              </Button>
+            </div>
+          </div>
+
+          <main className="min-h-0 min-w-0 flex-1">
+            <div className="h-full min-h-0 min-w-0">
+              <PdfViewerCenter />
+            </div>
+          </main>
+        </div>
+
+        <aside
+          className={cn(
+            "relative z-20 hidden h-full min-w-0 shrink-0 border-l border-white/70 bg-white/82 backdrop-blur-xl lg:flex",
+          )}
+        >
           <ResizeHandle
-            label="Resize navigation panel"
-            active={resizingTarget === "left"}
-            onPointerDown={(event) => startResize("left", event)}
+            label="Resize chat panel"
+            active={resizingTarget === "right"}
+            onPointerDown={(event) => startResize("right", event)}
             onKeyDown={(event) => {
               if (event.key === "ArrowLeft") {
                 event.preventDefault();
-                adjustLeftPanelWidth(-RESIZE_STEP);
+                adjustRightPanelWidth(RESIZE_STEP);
               }
               if (event.key === "ArrowRight") {
                 event.preventDefault();
-                adjustLeftPanelWidth(RESIZE_STEP);
+                adjustRightPanelWidth(-RESIZE_STEP);
               }
             }}
           />
-        )}
+          <ChatPanel />
+        </aside>
 
-        <div className="border-b border-white/70 bg-white/60 px-3 py-3 backdrop-blur lg:hidden">
-          <div className="flex items-center justify-between gap-3">
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setLeftMobileOpen(true)}
-            >
-              <Menu className="size-4" />
-            </Button>
-
-            <div className="min-w-0 flex-1 text-center">
-              <p className="truncate text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                {activeProject?.name || "Math Reader"}
-              </p>
-              <p className="truncate text-sm font-semibold text-slate-900">
-                {activeDocument?.name || "PDF Workspace"}
-              </p>
+        <Sheet open={leftMobileOpen} onOpenChange={setLeftMobileOpen}>
+          <SheetContent
+            side="left"
+            className="flex w-[92vw] max-w-none flex-col p-0 sm:max-w-md"
+          >
+            <SheetHeader className="border-b border-slate-200">
+              <SheetTitle>Navigation</SheetTitle>
+            </SheetHeader>
+            <div className="min-h-0 flex-1">
+              <NavigationSidebar onNavigate={() => setLeftMobileOpen(false)} />
             </div>
+          </SheetContent>
+        </Sheet>
 
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setChatMobileOpen(true)}
-            >
-              <MessageSquareText className="size-4" />
-            </Button>
-          </div>
-        </div>
+        <Sheet open={chatMobileOpen} onOpenChange={setChatMobileOpen}>
+          <SheetContent
+            side="right"
+            className="flex w-[96vw] max-w-none flex-col p-0 sm:max-w-xl"
+          >
+            <SheetHeader className="sr-only">
+              <SheetTitle>Chat</SheetTitle>
+            </SheetHeader>
+            <div className="min-h-0 flex-1">
+              <ChatPanel />
+            </div>
+          </SheetContent>
+        </Sheet>
 
-        <main className="min-h-0 min-w-0 flex-1">
-          <div className="h-full min-h-0 min-w-0">
-            <PdfViewerCenter />
-          </div>
-        </main>
+        <div ref={setOverlayPortalRef} className="contents" />
       </div>
-
-      <aside
-        className={cn(
-          "relative z-20 hidden h-full min-w-0 shrink-0 border-l border-white/70 bg-white/82 backdrop-blur-xl lg:flex",
-        )}
-      >
-        <ResizeHandle
-          label="Resize chat panel"
-          active={resizingTarget === "right"}
-          onPointerDown={(event) => startResize("right", event)}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowLeft") {
-              event.preventDefault();
-              adjustRightPanelWidth(RESIZE_STEP);
-            }
-            if (event.key === "ArrowRight") {
-              event.preventDefault();
-              adjustRightPanelWidth(-RESIZE_STEP);
-            }
-          }}
-        />
-        <ChatPanel />
-      </aside>
-
-      <Sheet open={leftMobileOpen} onOpenChange={setLeftMobileOpen}>
-        <SheetContent
-          side="left"
-          className="flex w-[92vw] max-w-none flex-col p-0 sm:max-w-md"
-        >
-          <SheetHeader className="border-b border-slate-200">
-            <SheetTitle>Navigation</SheetTitle>
-          </SheetHeader>
-          <div className="min-h-0 flex-1">
-            <NavigationSidebar onNavigate={() => setLeftMobileOpen(false)} />
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={chatMobileOpen} onOpenChange={setChatMobileOpen}>
-        <SheetContent
-          side="right"
-          className="flex w-[96vw] max-w-none flex-col p-0 sm:max-w-xl"
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>Chat</SheetTitle>
-          </SheetHeader>
-          <div className="min-h-0 flex-1">
-            <ChatPanel />
-          </div>
-        </SheetContent>
-      </Sheet>
-    </div>
+    </OverlayPortalContainerContext.Provider>
   );
 }
 
