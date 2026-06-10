@@ -4,6 +4,11 @@ from celery import Celery, signals
 
 import app.db.models  # noqa: F401
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
+from app.document_pipeline.task_names import (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_RAG_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+)
 from app.observability.logging import configure_logging
 
 
@@ -17,15 +22,9 @@ celery_app = Celery(
 celery_app.conf.update(
     task_default_queue=DOCUMENT_PIPELINE_QUEUE_NAME,
     task_routes={
-        "app.ingestion.tasks.process_document_ocr_task": {
-            "queue": DOCUMENT_PIPELINE_QUEUE_NAME
-        },
-        "app.ingestion.tasks.process_document_statements_task": {
-            "queue": DOCUMENT_PIPELINE_QUEUE_NAME
-        },
-        "app.rag.tasks.process_document_rag_task": {
-            "queue": DOCUMENT_PIPELINE_QUEUE_NAME
-        },
+        DOCUMENT_OCR_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
+        DOCUMENT_STATEMENTS_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
+        DOCUMENT_RAG_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
     },
     task_serializer="json",
     accept_content=["json"],
@@ -39,5 +38,3 @@ def _configure_celery_logging(**_: object) -> None:
 
 
 import app.document_pipeline.tasks  # noqa: E402, F401
-
-celery_app.autodiscover_tasks(["app.document_pipeline", "app.ingestion", "app.rag"])

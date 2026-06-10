@@ -1,0 +1,13 @@
+from __future__ import annotations
+
+DOCUMENT_OCR_TASK_NAME = "app.document_pipeline.tasks.process_document_ocr_task"
+DOCUMENT_STATEMENTS_TASK_NAME = (
+    "app.document_pipeline.tasks.process_document_statements_task"
+)
+DOCUMENT_RAG_TASK_NAME = "app.document_pipeline.tasks.process_document_rag_task"
+
+DOCUMENT_PIPELINE_TASK_NAMES = (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+    DOCUMENT_RAG_TASK_NAME,
+)

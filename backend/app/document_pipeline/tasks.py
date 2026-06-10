@@ -12,6 +12,11 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
+from app.document_pipeline.task_names import (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_RAG_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+)
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
     ExtractionConfigResolver,
@@ -112,7 +117,7 @@ async def _run_document_ocr_task(
 
 @celery_app.task(
     bind=True,
-    name="app.ingestion.tasks.process_document_ocr_task",
+    name=DOCUMENT_OCR_TASK_NAME,
     soft_time_limit=settings.ocr_task_soft_time_limit_seconds,
     time_limit=settings.ocr_task_time_limit_seconds,
     lazy=False,
@@ -234,7 +239,7 @@ async def _run_document_statements_task(
 
 @celery_app.task(
     bind=True,
-    name="app.ingestion.tasks.process_document_statements_task",
+    name=DOCUMENT_STATEMENTS_TASK_NAME,
     soft_time_limit=settings.statement_task_soft_time_limit_seconds,
     time_limit=settings.statement_task_time_limit_seconds,
     lazy=False,
@@ -314,7 +319,7 @@ async def _run_document_rag_task(
 
 @celery_app.task(
     bind=True,
-    name="app.rag.tasks.process_document_rag_task",
+    name=DOCUMENT_RAG_TASK_NAME,
     soft_time_limit=settings.rag_task_soft_time_limit_seconds,
     time_limit=settings.rag_task_time_limit_seconds,
     lazy=False,

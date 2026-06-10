@@ -6,7 +6,14 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
+from app.celery_app import celery_app
 from app.core.config import get_settings
+from app.document_pipeline.task_names import (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_PIPELINE_TASK_NAMES,
+    DOCUMENT_RAG_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+)
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus
 import app.document_pipeline.dispatch as pipeline_dispatch
@@ -174,6 +181,35 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
     assert captured["headers"] == {}
     assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
     assert dispatch.pipeline_phase == "rag"
+
+
+def test_document_pipeline_task_names_are_registered_without_legacy_names() -> None:
+    assert process_document_ocr_task.name == DOCUMENT_OCR_TASK_NAME
+    assert process_document_statements_task.name == DOCUMENT_STATEMENTS_TASK_NAME
+    assert process_document_rag_task.name == DOCUMENT_RAG_TASK_NAME
+
+    for task_name in DOCUMENT_PIPELINE_TASK_NAMES:
+        assert task_name in celery_app.tasks
+        assert celery_app.conf.task_routes[task_name] == {"queue": "math_reader.ocr"}
+
+    assert "app.ingestion.tasks.process_document_ocr_task" not in celery_app.tasks
+    assert (
+        "app.ingestion.tasks.process_document_statements_task" not in celery_app.tasks
+    )
+    assert "app.rag.tasks.process_document_rag_task" not in celery_app.tasks
+
+    routed_document_pipeline_tasks = {
+        task_name
+        for task_name in celery_app.conf.task_routes
+        if task_name.endswith(
+            (
+                "process_document_ocr_task",
+                "process_document_statements_task",
+                "process_document_rag_task",
+            )
+        )
+    }
+    assert routed_document_pipeline_tasks == set(DOCUMENT_PIPELINE_TASK_NAMES)
 
 
 @pytest.mark.parametrize(
