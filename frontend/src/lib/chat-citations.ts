@@ -373,7 +373,7 @@ export function citationUrlTransform(url: string, key: string): string {
 }
 
 function sourceTokenRegex(): RegExp {
-  return /\[(?:source|citation):([^\]\s]+)\]/gi;
+  return /\[(?:source|citation):([^\]]+)\]/gi;
 }
 
 export function citationDocumentIdsFromMessages(
@@ -561,19 +561,38 @@ function replaceSourceTokens(
     const matches = chunksByChunkId.get(chunkId) ?? [];
     return matches.length === 1 ? matches[0] : null;
   };
-  const output = text.replace(sourceTokenRegex(), (token, rawId: string) => {
+  const resolveSourceRef = (rawId: string): CitationTarget | null => {
     const exactTarget = targetsById.get(rawId);
-    const target =
+    return (
       exactTarget ??
       uniqueSourceRefTarget(rawId) ??
       uniqueChunkTarget(rawId) ??
-      null;
-    if (!target) return token;
-    const index = targetIndexes.get(target.id);
-    if (index === undefined) return token;
-    citedTargets.push(target);
+      null
+    );
+  };
+  const output = text.replace(sourceTokenRegex(), (token, rawIds: string) => {
+    const sourceRefs = rawIds
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (!sourceRefs.length) return token;
+
+    const resolvedTargets: { target: CitationTarget; index: number }[] = [];
+    for (const sourceRef of sourceRefs) {
+      const target = resolveSourceRef(sourceRef);
+      if (!target) return token;
+      const index = targetIndexes.get(target.id);
+      if (index === undefined) return token;
+      resolvedTargets.push({ target, index });
+    }
+
+    const renderedTokens = resolvedTargets.map(({ target, index }) => {
+      citedTargets.push(target);
+      return sourceTokenMarkdown(target, index, documentLabels);
+    });
+
     changed = true;
-    return sourceTokenMarkdown(target, index, documentLabels);
+    return renderedTokens.join(", ");
   });
   return { text: output, citedTargets, changed };
 }

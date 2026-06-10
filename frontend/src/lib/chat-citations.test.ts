@@ -619,6 +619,136 @@ test("explicit source token for chunk 1 leaves chunks 2 and 3 in other sources r
   );
 });
 
+test("grouped source token renders separate chunk citation links", () => {
+  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
+  const annotation = annotateMarkdownWithCitations(
+    "This follows from [source:chunk_001, chunk_002].",
+    targets,
+  );
+  const row = fallbackSourceRow(targets, annotation);
+
+  assert.equal(
+    annotation.markdown,
+    "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
+  );
+  assert.deepEqual(annotation.explicitChunkTargetIds, [
+    "doc-1:chunk:chunk_001",
+    "doc-1:chunk:chunk_002",
+  ]);
+  assert.equal(row?.label, "Other sources");
+  assert.deepEqual(
+    row?.targets.map((target) => target.id),
+    ["doc-1:chunk:chunk_003"],
+  );
+});
+
+test("grouped citation token renders separate chunk citation links", () => {
+  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
+  const annotation = annotateMarkdownWithCitations(
+    "This follows from [citation:chunk_001, chunk_002].",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
+  );
+  assert.deepEqual(annotation.explicitChunkTargetIds, [
+    "doc-1:chunk:chunk_001",
+    "doc-1:chunk:chunk_002",
+  ]);
+});
+
+test("grouped aliased source refs resolve separate chunks", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_001",
+      source_ref: "D1:chunk_001",
+      citation_id: "doc-1:chunk:chunk_001",
+      text: "First chunk",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_002",
+      source_ref: "D1:chunk_002",
+      citation_id: "doc-1:chunk:chunk_002",
+      text: "Second chunk",
+      page_indices: [1],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:D1:chunk_001, D1:chunk_002].",
+    targets,
+  );
+
+  assert.equal(
+    annotation.markdown,
+    "Use [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
+  );
+  assert.deepEqual(annotation.explicitChunkTargetIds, [
+    "doc-1:chunk:chunk_001",
+    "doc-1:chunk:chunk_002",
+  ]);
+});
+
+test("partially unresolved grouped source token stays literal", () => {
+  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:chunk_001, chunk_999].",
+    targets,
+  );
+  const row = fallbackSourceRow(targets, annotation);
+
+  assert.equal(annotation.markdown, "Use [source:chunk_001, chunk_999].");
+  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+  assert.equal(row?.label, "Sources");
+  assert.deepEqual(
+    row?.targets.map((target) => target.id),
+    [
+      "doc-1:chunk:chunk_001",
+      "doc-1:chunk:chunk_002",
+      "doc-1:chunk:chunk_003",
+    ],
+  );
+});
+
+test("ambiguous grouped source token stays literal", () => {
+  const targets = extractCitationTargetsFromToolPayload([
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_001",
+      text: "First document",
+      page_indices: [0],
+    },
+    {
+      document_id: "doc-2",
+      document_title: "Beta Notes",
+      chunk_id: "chunk_001",
+      text: "Second document",
+      page_indices: [1],
+    },
+    {
+      document_id: "doc-1",
+      document_title: "Alpha Notes",
+      chunk_id: "chunk_002",
+      text: "Second chunk",
+      page_indices: [0],
+    },
+  ]);
+  const annotation = annotateMarkdownWithCitations(
+    "Use [source:chunk_001, chunk_002].",
+    targets,
+  );
+
+  assert.equal(annotation.markdown, "Use [source:chunk_001, chunk_002].");
+  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+});
+
 test("explicit source token for statement renders document title and statement name", () => {
   const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
   const annotation = annotateMarkdownWithCitations(
