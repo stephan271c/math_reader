@@ -1,3 +1,11 @@
+"""Document API integration tests.
+
+Scenario map:
+- stale shard rebuild/fallback;
+- source hash validation gates current page-shard reuse;
+- missing shard fallback/raw resolution.
+"""
+
 from __future__ import annotations
 
 import hashlib

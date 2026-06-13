@@ -1,3 +1,12 @@
+"""Layout alignment scenario tests.
+
+Scenario map:
+- candidate mode contracts for exact/prefix/suffix, compact, gapped-edge, and
+  fuzzy anchors;
+- monotonic guard behavior through ordered block-window alignment;
+- bounded anchor interpolation as separate inferred line-region behavior.
+"""
+
 from __future__ import annotations
 
 import math

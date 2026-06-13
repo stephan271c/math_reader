@@ -1,4 +1,10 @@
-"""Tests for doc_processing.selection.alignment."""
+"""Tests for doc_processing.selection.alignment.
+
+Scenario map:
+- exact line alignment, normalization differences, compact PDF lines, bounded
+  interpolation, unbounded gaps, unmapped raw PDF lines, page-local OCR indexing,
+  and shard JSON/source-hash shape.
+"""
 
 from __future__ import annotations
 
@@ -31,9 +37,9 @@ from doc_processing.matching.tokens import normalize_tokens_with_spans, token_va
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
-    _build_page_shard_from_parts,
     _bbox_index_for_page,
     _build_source_hashes,
+    _serialize_page_shard_from_alignment_parts,
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
 )
@@ -192,7 +198,7 @@ def _build_page_alignment_for_fragment_lines(
         line_regions=line_regions,
     )
     source_hashes = _build_source_hashes(markdown_text, [], None)
-    shard = _build_page_shard_from_parts(
+    shard = _serialize_page_shard_from_alignment_parts(
         document_id="test-doc",
         page_index=0,
         source_hashes=source_hashes,

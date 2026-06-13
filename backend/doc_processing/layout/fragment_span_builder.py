@@ -25,6 +25,11 @@ from doc_processing.extraction.statement_offsets import find_statement_span_near
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 
 
+# ---------------------------------------------------------------------------
+# Page-local OCR block windows
+# ---------------------------------------------------------------------------
+
+
 def _window_block_regions(
     block_spans: list[MarkdownBlockSpan],
     region_for_block: Callable[[IndexedOcrBlock], BlockRegion],
@@ -59,6 +64,11 @@ def _window_alignment_is_weak(fragments: list[DocumentFragmentSpan]) -> bool:
             elif is_fuzzy_line_anchor(line_region):
                 fuzzy_anchors += 1
     return strong_anchors == 0
+
+
+# ---------------------------------------------------------------------------
+# PDF-line to markdown-fragment alignment
+# ---------------------------------------------------------------------------
 
 
 def _align_block_line_fragments(
@@ -100,24 +110,32 @@ def _align_block_line_fragments(
         )
         for line_index, line in enumerate(lines)
     ]
-    selected = select_monotonic_line_candidates(candidates_by_line)
+    monotonic_mapping = select_monotonic_line_candidates(candidates_by_line)
 
     segment_start = 0
-    while segment_start < len(selected):
-        if selected[segment_start] is not None:
+    while segment_start < len(monotonic_mapping):
+        if monotonic_mapping[segment_start] is not None:
             segment_start += 1
             continue
         segment_end = segment_start
-        while segment_end < len(selected) and selected[segment_end] is None:
+        while (
+            segment_end < len(monotonic_mapping)
+            and monotonic_mapping[segment_end] is None
+        ):
             segment_end += 1
 
         left_boundary = 0
         right_boundary = len(block_tokens)
-        if segment_start > 0 and selected[segment_start - 1] is not None:
-            left_boundary = selected[segment_start - 1].token_end
-        if segment_end < len(selected) and selected[segment_end] is not None:
-            right_boundary = selected[segment_end].token_start
+        if segment_start > 0 and monotonic_mapping[segment_start - 1] is not None:
+            left_boundary = monotonic_mapping[segment_start - 1].token_end
+        if (
+            segment_end < len(monotonic_mapping)
+            and monotonic_mapping[segment_end] is not None
+        ):
+            right_boundary = monotonic_mapping[segment_end].token_start
 
+        # This is the block-window interpolation layer: unresolved lines are
+        # retried only inside the token bounds supplied by neighboring anchors.
         resolved_segment = resolve_unanchored_segment(
             lines=lines,
             segment_indices=list(range(segment_start, segment_end)),
@@ -130,12 +148,14 @@ def _align_block_line_fragments(
             range(segment_start, segment_end), resolved_segment, strict=True
         ):
             if candidate is not None:
-                selected[line_index] = candidate
+                monotonic_mapping[line_index] = candidate
         segment_start = segment_end
 
     fragments: list[DocumentFragmentSpan] = []
     unresolved: list[int] = []
-    for line_index, (line, candidate) in enumerate(zip(lines, selected, strict=True)):
+    for line_index, (line, candidate) in enumerate(
+        zip(lines, monotonic_mapping, strict=True)
+    ):
         if candidate is None:
             unresolved.append(line_index)
             continue
@@ -147,7 +167,7 @@ def _align_block_line_fragments(
                     block_spans=block_spans,
                     lines=lines,
                     unresolved_line_indices=unresolved,
-                    selected=selected,
+                    selected=monotonic_mapping,
                     block_tokens=block_tokens,
                     region_for_block=region_for_block,
                 )
@@ -176,7 +196,7 @@ def _align_block_line_fragments(
                 block_spans=block_spans,
                 lines=lines,
                 unresolved_line_indices=unresolved,
-                selected=selected,
+                selected=monotonic_mapping,
                 block_tokens=block_tokens,
                 region_for_block=region_for_block,
             )
@@ -204,6 +224,11 @@ def _window_alignment_score(
             if is_strong_line_anchor(line_region, include_fuzzy=True):
                 anchors += 1
     return anchors, lines, covered_chars
+
+
+# ---------------------------------------------------------------------------
+# Public fragment-span builders
+# ---------------------------------------------------------------------------
 
 
 def build_document_fragment_spans(

@@ -105,6 +105,7 @@ def gapped_edge_line_span_candidates(
     start_token: int,
     end_token: int,
 ) -> list[LineSpanCandidate]:
+    """Match a line by reliable prefix and suffix anchors around a noisy middle."""
     full_tokens = list(line.line_tokens)
     if len(full_tokens) < 5:
         return []
@@ -268,6 +269,7 @@ def _variant_span_candidates(
     start_token: int,
     end_token: int,
 ) -> list[LineSpanCandidate]:
+    """Generate exact and fuzzy candidates for one full/prefix/suffix variant."""
     if not variant_tokens:
         return []
 
@@ -333,6 +335,12 @@ def line_span_candidates_for_window(
     end_token: int,
     include_gapped_edge: bool = False,
 ) -> list[LineSpanCandidate]:
+    """Generate line-to-markdown token candidates for a bounded OCR window.
+
+    Ordinary block-window alignment tries exact, fuzzy, and compact candidates.
+    Later fragment-splitting passes may opt into gapped-edge candidates because
+    geometry and earlier anchors have already narrowed the search window.
+    """
     if not block_tokens or start_token >= end_token:
         return []
 

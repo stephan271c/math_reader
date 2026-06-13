@@ -1,22 +1,18 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from typing import Any, Literal
 
+from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
     split_markdown_sentences,
 )
-from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
-from doc_processing.matching.tokens import NormalizedToken, normalize_tokens_with_spans
+from doc_processing.selection.raw_edge_policy import (
+    RawEdgePolicyResult,
+    apply_raw_edge_policy,
+)
 
-_WHITESPACE_RE = re.compile(r"\s+")
-_RAW_EDGE_MIN_MATCH_TOKENS = 3
-_RAW_EDGE_MAX_MATCH_TOKENS = 24
-_LOW_CONFIDENCE_RAW_FALLBACK_SCORE = 0.25
-_RELATED_RAW_SELECTION_MIN_SCORE = 0.55
 _LINE_OVERLAP_THRESHOLD = 0.15
 
 BaseSelectionResolutionMethod = Literal[
@@ -174,14 +170,6 @@ class _ResolvedSelectionParts:
     partial_line_expansion_count: int
 
 
-@dataclass(frozen=True, slots=True)
-class _RawEdgePolicyResult:
-    text: str
-    text_match_score: float
-    preserved_raw_edges: bool
-    fell_back_to_raw: bool
-
-
 class _PartsAccumulator:
     def __init__(self, sentence_spans: list[MarkdownSentenceSpan]) -> None:
         self.text_parts: list[str] = []
@@ -260,144 +248,17 @@ class _PartsAccumulator:
         )
 
 
-def _normalize_text(value: str) -> str:
-    return _WHITESPACE_RE.sub(" ", value).strip().lower()
+def _join_selection_parts(parts: list[str]) -> str:
+    return " ".join(part.strip() for part in parts if part.strip())
 
 
 def _compact_normalized_text(value: str) -> str:
     return normalize_geometry_match_text(value).replace(" ", "")
 
 
-def _selection_text_is_related(
-    *,
-    raw_text: str,
-    result_text: str,
-    text_match_score: float,
-) -> bool:
-    raw_normalized = _normalize_text(raw_text)
-    result_normalized = _normalize_text(result_text)
-    if not raw_normalized or not result_normalized:
-        return True
-    if raw_normalized in result_normalized or result_normalized in raw_normalized:
-        return True
-
-    raw_compact = _compact_normalized_text(raw_text)
-    result_compact = _compact_normalized_text(result_text)
-    if not raw_compact or not result_compact:
-        return True
-    if raw_compact in result_compact or result_compact in raw_compact:
-        return True
-
-    return text_match_score >= _RELATED_RAW_SELECTION_MIN_SCORE
-
-
-def _comparison_tokens(value: str) -> list[NormalizedToken]:
-    return normalize_tokens_with_spans(value, normalize_geometry_match_text)
-
-
-def _minimum_edge_match_tokens(result_token_count: int) -> int:
-    return min(_RAW_EDGE_MIN_MATCH_TOKENS, max(1, result_token_count))
-
-
-def _find_result_prefix_in_raw(
-    raw_tokens: list[NormalizedToken],
-    result_tokens: list[NormalizedToken],
-) -> tuple[int, int] | None:
-    if not raw_tokens or not result_tokens:
-        return None
-
-    min_len = _minimum_edge_match_tokens(len(result_tokens))
-    max_len = min(_RAW_EDGE_MAX_MATCH_TOKENS, len(result_tokens), len(raw_tokens))
-    if max_len < min_len:
-        return None
-
-    result_values = [token.value for token in result_tokens]
-    raw_values = [token.value for token in raw_tokens]
-    best: tuple[int, int] | None = None
-    for length in range(max_len, min_len - 1, -1):
-        needle = result_values[:length]
-        max_start = len(raw_values) - length
-        for raw_start in range(0, max_start + 1):
-            if raw_values[raw_start : raw_start + length] == needle:
-                return raw_start, raw_start + length
-    return best
-
-
-def _find_result_suffix_in_raw(
-    raw_tokens: list[NormalizedToken],
-    result_tokens: list[NormalizedToken],
-) -> tuple[int, int] | None:
-    if not raw_tokens or not result_tokens:
-        return None
-
-    min_len = _minimum_edge_match_tokens(len(result_tokens))
-    max_len = min(_RAW_EDGE_MAX_MATCH_TOKENS, len(result_tokens), len(raw_tokens))
-    if max_len < min_len:
-        return None
-
-    result_values = [token.value for token in result_tokens]
-    raw_values = [token.value for token in raw_tokens]
-    for length in range(max_len, min_len - 1, -1):
-        needle = result_values[-length:]
-        max_start = len(raw_values) - length
-        for raw_start in range(max_start, -1, -1):
-            if raw_values[raw_start : raw_start + length] == needle:
-                return raw_start, raw_start + length
-    return None
-
-
-def _join_selection_parts(parts: list[str]) -> str:
-    return " ".join(part.strip() for part in parts if part.strip())
-
-
-def _preserve_raw_selection_edges(
-    *,
-    raw_text: str,
-    result_text: str,
-    text_match_score: float,
-) -> tuple[str, bool, bool]:
-    """Return text that is never narrower than a reliable raw PDF selection."""
-    if not raw_text.strip() or not result_text.strip():
-        return result_text, False, False
-
-    raw_tokens = _comparison_tokens(raw_text)
-    result_tokens = _comparison_tokens(result_text)
-    if not raw_tokens or not result_tokens:
-        return result_text, False, False
-
-    prefix_match = _find_result_prefix_in_raw(raw_tokens, result_tokens)
-    suffix_match = _find_result_suffix_in_raw(raw_tokens, result_tokens)
-    prefix = ""
-    suffix = ""
-
-    if prefix_match is not None:
-        raw_start, _raw_end = prefix_match
-        if raw_start > 0:
-            prefix = raw_text[: raw_tokens[raw_start].raw_start]
-
-    if suffix_match is not None:
-        _raw_start, raw_end = suffix_match
-        if raw_end < len(raw_tokens):
-            suffix = raw_text[raw_tokens[raw_end - 1].raw_end :]
-
-    if prefix or suffix:
-        return _join_selection_parts([prefix, result_text, suffix]), True, False
-
-    if (
-        prefix_match is None
-        and suffix_match is None
-        and (
-            text_match_score < _LOW_CONFIDENCE_RAW_FALLBACK_SCORE
-            or not _selection_text_is_related(
-                raw_text=raw_text,
-                result_text=result_text,
-                text_match_score=text_match_score,
-            )
-        )
-    ):
-        return raw_text, False, True
-
-    return result_text, False, False
+# ---------------------------------------------------------------------------
+# Selection geometry and alignment-shard parsing
+# ---------------------------------------------------------------------------
 
 
 def _rect_overlap(
@@ -587,6 +448,11 @@ def _fragment_offsets_from_mapping(value: object) -> tuple[int | None, int | Non
     return start, end
 
 
+# ---------------------------------------------------------------------------
+# Runtime alignment resolution pipeline
+# ---------------------------------------------------------------------------
+
+
 def resolve_from_alignment_index(
     *,
     alignment: dict[str, Any],
@@ -594,7 +460,15 @@ def resolve_from_alignment_index(
     raw_text: str,
     markdown_text: str | None = None,
 ) -> SelectionResolutionResult | None:
-    """Resolve selection geometry through the cached line alignment index."""
+    """Resolve selection geometry through cached page-shard line records.
+
+    Runtime flow:
+    1. parse page rects and shard line records;
+    2. select aligned lines by rectangle geometry;
+    3. assemble mapped markdown fragments with raw PDF fallback lines;
+    4. preserve reliable raw selection edges or fall back to raw text;
+    5. classify the base resolution method and attach debug metrics.
+    """
     inputs = _parse_resolution_inputs(
         alignment=alignment,
         pages=pages,
@@ -607,51 +481,47 @@ def resolve_from_alignment_index(
     if not selected_lines:
         return None
 
-    parts = _resolve_selection_parts(
+    resolved_parts = _resolve_selection_parts(
         selected_lines=selected_lines,
         raw_text=raw_text,
         markdown_text=markdown_text,
         sentence_spans=inputs.sentence_spans,
     )
-    if not parts.text:
+    if not resolved_parts.text:
         return None
 
-    raw_policy = _apply_raw_edge_policy(raw_text=raw_text, result_text=parts.text)
-    if raw_policy.fell_back_to_raw:
-        parts = _with_cleared_mapped_metadata(parts)
+    raw_edge_policy = apply_raw_edge_policy(
+        raw_text=raw_text,
+        result_text=resolved_parts.text,
+    )
+    if raw_edge_policy.fell_back_to_raw:
+        resolved_parts = _with_cleared_mapped_metadata(resolved_parts)
 
     resolution_method = _resolution_method_for_parts(
-        mapped_line_count=parts.mapped_line_count,
-        raw_line_count=parts.raw_line_count,
-        preserved_raw_edges=raw_policy.preserved_raw_edges,
-        fell_back_to_raw=raw_policy.fell_back_to_raw,
+        mapped_line_count=resolved_parts.mapped_line_count,
+        raw_line_count=resolved_parts.raw_line_count,
+        preserved_raw_edges=raw_edge_policy.preserved_raw_edges,
+        fell_back_to_raw=raw_edge_policy.fell_back_to_raw,
     )
-    text_match_score = round(raw_policy.text_match_score, 4)
-    debug_metrics = SelectionResolutionDebugMetrics(
+    text_match_score = round(raw_edge_policy.text_match_score, 4)
+    debug_metrics = _build_resolution_debug_metrics(
         resolution_method=resolution_method,
-        final_resolution_method=resolution_method,
         text_match_score=text_match_score,
-        raw_text_length=len(raw_text),
-        resolved_text_length=len(raw_policy.text),
+        raw_text=raw_text,
+        resolved_text=raw_edge_policy.text,
         selected_line_count=len(selected_lines),
-        mapped_line_count=parts.mapped_line_count,
-        raw_line_count=parts.raw_line_count,
         selected_page_indices=tuple(sorted(inputs.page_rects)),
-        preserved_raw_edges=raw_policy.preserved_raw_edges,
-        fell_back_to_raw=raw_policy.fell_back_to_raw,
-        partial_line_expanded=parts.partial_line_expanded,
-        partial_line_expansion_count=parts.partial_line_expansion_count,
-        has_source_offsets=parts.source_offsets.has_valid_span,
-        statement_expanded=False,
+        resolved_parts=resolved_parts,
+        raw_edge_policy=raw_edge_policy,
     )
     return SelectionResolutionResult(
-        text=raw_policy.text,
+        text=raw_edge_policy.text,
         raw_pdf_text=raw_text,
-        sentence_indices=parts.sentence_indices,
-        source_offsets=parts.source_offsets,
-        matched_page_indices=parts.matched_page_indices,
-        line_regions=parts.line_regions,
-        matched_blocks_by_page=parts.matched_blocks_by_page,
+        sentence_indices=resolved_parts.sentence_indices,
+        source_offsets=resolved_parts.source_offsets,
+        matched_page_indices=resolved_parts.matched_page_indices,
+        line_regions=resolved_parts.line_regions,
+        matched_blocks_by_page=resolved_parts.matched_blocks_by_page,
         text_match_score=text_match_score,
         resolution_method=resolution_method,
         debug_metrics=debug_metrics,
@@ -683,6 +553,11 @@ def _select_alignment_lines(
         )
     )
     return tuple(selected_lines)
+
+
+# ---------------------------------------------------------------------------
+# Selected-line text assembly
+# ---------------------------------------------------------------------------
 
 
 def _resolve_selection_parts(
@@ -758,6 +633,11 @@ def _resolve_selection_parts(
                         accumulator.text_parts.append(text)
 
     return accumulator.freeze()
+
+
+# ---------------------------------------------------------------------------
+# Partial-line expansion and bounded line groups
+# ---------------------------------------------------------------------------
 
 
 def _partial_line_expansion_candidate(
@@ -914,31 +794,9 @@ def _fragment_offsets(fragment: _AlignmentFragment) -> tuple[int, int] | None:
     return fragment.markdown_start, fragment.markdown_end
 
 
-def _apply_raw_edge_policy(*, raw_text: str, result_text: str) -> _RawEdgePolicyResult:
-    best_text_score = 0.0
-    if raw_text.strip():
-        best_text_score = SequenceMatcher(
-            None, _normalize_text(raw_text), _normalize_text(result_text)
-        ).ratio()
-
-    result_text, preserved_raw_edges, fell_back_to_raw = _preserve_raw_selection_edges(
-        raw_text=raw_text,
-        result_text=result_text,
-        text_match_score=best_text_score,
-    )
-    if raw_text.strip():
-        best_text_score = SequenceMatcher(
-            None, _normalize_text(raw_text), _normalize_text(result_text)
-        ).ratio()
-    if fell_back_to_raw:
-        best_text_score = 0.0
-
-    return _RawEdgePolicyResult(
-        text=result_text,
-        text_match_score=best_text_score,
-        preserved_raw_edges=preserved_raw_edges,
-        fell_back_to_raw=fell_back_to_raw,
-    )
+# ---------------------------------------------------------------------------
+# Raw fallback, method classification, and debug metrics
+# ---------------------------------------------------------------------------
 
 
 def _with_cleared_mapped_metadata(
@@ -976,6 +834,36 @@ def _resolution_method_for_parts(
     if fell_back_to_raw:
         resolution_method = "raw_pdf_text"
     return resolution_method
+
+
+def _build_resolution_debug_metrics(
+    *,
+    resolution_method: BaseSelectionResolutionMethod,
+    text_match_score: float,
+    raw_text: str,
+    resolved_text: str,
+    selected_line_count: int,
+    selected_page_indices: tuple[int, ...],
+    resolved_parts: _ResolvedSelectionParts,
+    raw_edge_policy: RawEdgePolicyResult,
+) -> SelectionResolutionDebugMetrics:
+    return SelectionResolutionDebugMetrics(
+        resolution_method=resolution_method,
+        final_resolution_method=resolution_method,
+        text_match_score=text_match_score,
+        raw_text_length=len(raw_text),
+        resolved_text_length=len(resolved_text),
+        selected_line_count=selected_line_count,
+        mapped_line_count=resolved_parts.mapped_line_count,
+        raw_line_count=resolved_parts.raw_line_count,
+        selected_page_indices=selected_page_indices,
+        preserved_raw_edges=raw_edge_policy.preserved_raw_edges,
+        fell_back_to_raw=raw_edge_policy.fell_back_to_raw,
+        partial_line_expanded=resolved_parts.partial_line_expanded,
+        partial_line_expansion_count=resolved_parts.partial_line_expansion_count,
+        has_source_offsets=resolved_parts.source_offsets.has_valid_span,
+        statement_expanded=False,
+    )
 
 
 def _sentence_indices_for_span(

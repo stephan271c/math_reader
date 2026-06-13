@@ -1,3 +1,13 @@
+"""Selection resolution service and runtime pipeline tests.
+
+Scenario map:
+- raw fallback for missing/unmatched alignment;
+- raw-edge preservation around mapped markdown;
+- partial-line selection expansion;
+- bounded markdown span inference with raw edges preserved outside it;
+- statement expansion after alignment.
+"""
+
 from __future__ import annotations
 
 from dataclasses import replace

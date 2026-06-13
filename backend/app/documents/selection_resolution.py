@@ -365,7 +365,7 @@ class SelectionResolutionService:
         raw_text: str,
         session: AsyncSession,
     ) -> ResolvedSelectionResponse:
-        """Resolve selection geometry using cached page alignment shards."""
+        """Resolve selection geometry, then optionally expand to statements."""
         artifact = document.artifact
         if artifact is None or artifact.ocr_markdown is None:
             return self._raw_fallback(document.id, raw_text).to_response()
@@ -378,22 +378,16 @@ class SelectionResolutionService:
             page_indices=page_indices,
             session=session,
         )
-        alignment = {
-            "lines": [
-                line
-                for page in alignment_pages
-                for line in page.get("lines", [])
-                if isinstance(line, dict)
-            ]
-        }
 
         result = resolve_from_alignment_index(
-            alignment=alignment,
+            alignment=_alignment_index_from_page_shards(alignment_pages),
             pages=pages,
             raw_text=raw_text,
             markdown_text=artifact.ocr_markdown,
         )
         if result is not None:
+            # Statement expansion is post-processing. It never changes the
+            # alignment index or the source-offset resolution policy itself.
             draft = ResolvedSelectionDraft.from_resolution_result(
                 document_id=document.id,
                 result=result,
@@ -512,6 +506,19 @@ class SelectionResolutionService:
                 statement_expanded=False,
             ),
         )
+
+
+def _alignment_index_from_page_shards(
+    alignment_pages: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    return {
+        "lines": [
+            line
+            for page in alignment_pages
+            for line in page.get("lines", [])
+            if isinstance(line, dict)
+        ]
+    }
 
 
 def _apply_statement_expansion(

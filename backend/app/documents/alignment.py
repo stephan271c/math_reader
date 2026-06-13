@@ -38,6 +38,14 @@ class AlignmentRebuildResult:
 
 
 class AlignmentIndexService:
+    """Build and serve current page-sharded selection alignment indexes.
+
+    Currentness is owned here rather than by runtime selection resolution:
+    stored shards are trusted only when their alignment version and source
+    hashes match the document artifact, otherwise this service attempts a
+    rebuild and returns no stale shards if that rebuild cannot be verified.
+    """
+
     async def rebuild_alignment_pages(
         self,
         *,
@@ -141,6 +149,8 @@ class AlignmentIndexService:
         ):
             return [page.alignment_json for page in stored_pages]
 
+        # Missing or stale page shards are rebuilt as a set, then validated
+        # against freshly loaded source hashes before any shard JSON is returned.
         rebuilt = await self.rebuild_alignment_pages(
             document=document,
             session=session,

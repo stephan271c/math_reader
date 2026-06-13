@@ -1,3 +1,10 @@
+"""Alignment index service tests.
+
+Scenario map:
+- page shard production lifecycle;
+- source-hash currentness/rebuild ownership remains in AlignmentIndexService.
+"""
+
 from __future__ import annotations
 
 import asyncio

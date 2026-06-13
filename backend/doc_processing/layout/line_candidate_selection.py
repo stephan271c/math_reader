@@ -8,6 +8,13 @@ from .layout_region_types import LineSpanCandidate
 def select_monotonic_line_candidates(
     candidates_by_line: list[list[LineSpanCandidate]],
 ) -> list[LineSpanCandidate | None]:
+    """Choose a line-to-token mapping that preserves rendered line order.
+
+    Candidate generation can produce plausible fuzzy or edge matches in several
+    places. This guardrail rejects any sequence that would move backward in OCR
+    token order, then optimizes for the most mapped lines and total score.
+    """
+
     @lru_cache(maxsize=None)
     def solve(line_index: int, next_token: int) -> tuple[LineSpanCandidate | None, ...]:
         if line_index >= len(candidates_by_line):

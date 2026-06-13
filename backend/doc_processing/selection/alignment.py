@@ -131,7 +131,7 @@ def _markdown_line_number_for_char_offset(
 
 
 # ---------------------------------------------------------------------------
-# Index builder
+# Markdown and line-region helpers
 # ---------------------------------------------------------------------------
 
 
@@ -238,6 +238,12 @@ def _line_span_candidates_for_selection(
     block_tokens: list[NormalizedToken],
     block_values: list[str],
 ) -> list[LineSpanCandidate]:
+    """Candidate policy for splitting a shard fragment back onto PDF lines.
+
+    This second pass is stricter than block-window alignment for fuzzy matches
+    and allows gapped-edge candidates because the fragment is already bounded by
+    an earlier page/block alignment decision.
+    """
     candidates = line_span_candidates_for_window(
         candidate_line,
         line_offset=line_offset,
@@ -295,6 +301,11 @@ def _markdown_slice_for_relative_span(
     return fragment_start + span.start, fragment_start + span.end, text
 
 
+# ---------------------------------------------------------------------------
+# Fragment-to-line-record attachment
+# ---------------------------------------------------------------------------
+
+
 def _interpolate_bounded_line_slices(
     *,
     fragment_start: int,
@@ -303,6 +314,11 @@ def _interpolate_bounded_line_slices(
     candidate_lines: list[CandidateLine],
     selected: list[LineSpanCandidate | None],
 ) -> list[tuple[dict[str, Any], int, int, str]]:
+    """Fill only unresolved line slices bounded by mapped neighbors.
+
+    Unbounded runs deliberately remain unmapped so runtime resolution can fall
+    back to raw PDF text for those edges.
+    """
     slices: list[tuple[dict[str, Any], int, int, str]] = []
     run_start = 0
     while run_start < len(selected):
@@ -383,7 +399,7 @@ def _interpolate_bounded_line_slices(
     return slices
 
 
-def _split_markdown_fragment_by_lines(
+def _split_multiline_fragment_by_pdf_lines(
     *,
     fragment_start: int,
     fragment_text: str,
@@ -431,10 +447,12 @@ def _split_markdown_fragment_by_lines(
         )
         for index, candidate_line in enumerate(candidate_lines)
     ]
-    selected = select_monotonic_line_candidates(candidates_by_line)
+    monotonic_mapping = select_monotonic_line_candidates(candidates_by_line)
     slices: list[tuple[dict[str, Any], int, int, str]] = []
 
-    for candidate_line, candidate in zip(candidate_lines, selected, strict=True):
+    for candidate_line, candidate in zip(
+        candidate_lines, monotonic_mapping, strict=True
+    ):
         if candidate is None:
             continue
         markdown_slice = _markdown_slice_for_token_span(
@@ -458,7 +476,7 @@ def _split_markdown_fragment_by_lines(
             fragment_text=fragment_text,
             block_tokens=block_tokens,
             candidate_lines=candidate_lines,
-            selected=selected,
+            selected=monotonic_mapping,
         )
     )
     slices.sort(key=lambda item: (item[1], item[2], _line_region_sort_key(item[0])))
@@ -479,12 +497,13 @@ def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _apply_fragment_spans_to_line_records(
+def _attach_fragment_spans_to_pdf_line_records(
     *,
     markdown_text: str,
     fragment_spans: list[DocumentFragmentSpan],
     line_records_by_index: dict[int, dict[str, Any]],
 ) -> None:
+    """Attach markdown offsets to page line records without changing shard shape."""
     fragment_seen_by_line: dict[int, set[tuple[int, int, str]]] = {
         line_index: set() for line_index in line_records_by_index
     }
@@ -495,7 +514,7 @@ def _apply_fragment_spans_to_line_records(
             continue
         fragment_start, _fragment_end, fragment_text = trimmed
         line_regions = [lr for lr in frag.line_regions if isinstance(lr, dict)]
-        split_fragments = _split_markdown_fragment_by_lines(
+        split_fragments = _split_multiline_fragment_by_pdf_lines(
             fragment_start=fragment_start,
             fragment_text=fragment_text,
             line_regions=line_regions,
@@ -626,6 +645,11 @@ def _page_window_from_lines(
     )
 
 
+# ---------------------------------------------------------------------------
+# Page-shard build orchestration
+# ---------------------------------------------------------------------------
+
+
 def _line_region_matcher(
     pdf_line_index: dict[str, Any] | None,
 ):
@@ -661,6 +685,47 @@ def _global_block_start_for_page(
     return retained_block_starts[page_index]
 
 
+def _build_alignment_shard_for_page(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: OcrBlocksPayload,
+    page_index: int,
+    global_block_start: int | None,
+    source_hashes: dict[str, str | None],
+    pdf_line_index: dict[str, Any] | None,
+    markdown_cursor: int,
+) -> tuple[SelectionAlignmentPageShard, int]:
+    """Run the page-local build pipeline and serialize one alignment shard."""
+    bbox_index = _bbox_index_for_page(
+        document_id=document_id,
+        ocr_blocks=ocr_blocks,
+        page_index=page_index,
+        global_block_start=global_block_start,
+    )
+    fragment_spans, next_markdown_cursor = build_page_fragment_spans(
+        document_markdown=markdown_text,
+        bbox_index=bbox_index,
+        pdf_line_index=pdf_line_index,
+        page_index=page_index,
+        start_cursor=markdown_cursor,
+        line_region_matcher=_line_region_matcher(pdf_line_index)
+        if pdf_line_index is not None
+        else None,
+    )
+    return (
+        _serialize_page_shard_from_alignment_parts(
+            document_id=document_id,
+            page_index=page_index,
+            source_hashes=source_hashes,
+            markdown_text=markdown_text,
+            pdf_line_index=pdf_line_index,
+            fragment_spans=fragment_spans,
+        ),
+        next_markdown_cursor,
+    )
+
+
 def iter_selection_alignment_page_shards(
     *,
     document_id: str,
@@ -668,7 +733,15 @@ def iter_selection_alignment_page_shards(
     ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None,
 ) -> Iterator[SelectionAlignmentPageShard]:
-    """Yield canonical page-sharded selection alignment JSON payloads."""
+    """Yield canonical page-sharded selection alignment JSON payloads.
+
+    Build-time flow:
+    1. hash source inputs for currentness validation;
+    2. extract rendered PDF line pages when a source PDF exists;
+    3. build a page-local OCR geometry index;
+    4. align OCR markdown fragments to candidate PDF lines;
+    5. attach fragment offsets to line records and emit shard JSON.
+    """
     source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
 
@@ -681,84 +754,53 @@ def iter_selection_alignment_page_shards(
         page_index = int(page_meta.get("page_index", 0))
         pdf_page_indexes.add(page_index)
         yielded_pages.add(page_index)
-        bbox_index = _bbox_index_for_page(
+        shard, markdown_cursor = _build_alignment_shard_for_page(
             document_id=document_id,
+            markdown_text=markdown_text,
             ocr_blocks=ocr_blocks,
             page_index=page_index,
             global_block_start=_global_block_start_for_page(
                 retained_block_starts,
                 page_index,
             ),
-        )
-        fragment_spans, markdown_cursor = build_page_fragment_spans(
-            document_markdown=markdown_text,
-            bbox_index=bbox_index,
-            pdf_line_index=pdf_line_index,
-            page_index=page_index,
-            start_cursor=markdown_cursor,
-            line_region_matcher=_line_region_matcher(pdf_line_index),
-        )
-        yield _build_page_shard_from_parts(
-            document_id=document_id,
-            page_index=page_index,
             source_hashes=source_hashes,
-            markdown_text=markdown_text,
             pdf_line_index=pdf_line_index,
-            fragment_spans=fragment_spans,
+            markdown_cursor=markdown_cursor,
         )
+        yield shard
 
     if not pdf_page_indexes and ocr_blocks:
         for page_index in range(len(ocr_blocks)):
             yielded_pages.add(page_index)
-            bbox_index = _bbox_index_for_page(
+            shard, markdown_cursor = _build_alignment_shard_for_page(
                 document_id=document_id,
+                markdown_text=markdown_text,
                 ocr_blocks=ocr_blocks,
                 page_index=page_index,
                 global_block_start=retained_block_starts[page_index],
-            )
-            fragment_spans, markdown_cursor = build_page_fragment_spans(
-                document_markdown=markdown_text,
-                bbox_index=bbox_index,
-                pdf_line_index=None,
-                page_index=page_index,
-                start_cursor=markdown_cursor,
-            )
-            yield _build_page_shard_from_parts(
-                document_id=document_id,
-                page_index=page_index,
                 source_hashes=source_hashes,
-                markdown_text=markdown_text,
                 pdf_line_index=None,
-                fragment_spans=fragment_spans,
+                markdown_cursor=markdown_cursor,
             )
+            yield shard
 
     for page_index in range(len(ocr_blocks)):
         if page_index in yielded_pages:
             continue
-        bbox_index = _bbox_index_for_page(
+        shard, markdown_cursor = _build_alignment_shard_for_page(
             document_id=document_id,
+            markdown_text=markdown_text,
             ocr_blocks=ocr_blocks,
             page_index=page_index,
             global_block_start=retained_block_starts[page_index],
-        )
-        fragment_spans, markdown_cursor = build_page_fragment_spans(
-            document_markdown=markdown_text,
-            bbox_index=bbox_index,
-            pdf_line_index=None,
-            page_index=page_index,
-            start_cursor=markdown_cursor,
-        )
-        yield _build_page_shard_from_parts(
-            document_id=document_id,
-            page_index=page_index,
             source_hashes=source_hashes,
-            markdown_text=markdown_text,
             pdf_line_index=None,
-            fragment_spans=fragment_spans,
+            markdown_cursor=markdown_cursor,
         )
+        yield shard
 
 
-def _build_page_shard_from_parts(
+def _serialize_page_shard_from_alignment_parts(
     *,
     document_id: str,
     page_index: int,
@@ -767,6 +809,7 @@ def _build_page_shard_from_parts(
     pdf_line_index: dict[str, Any] | None,
     fragment_spans: list[DocumentFragmentSpan],
 ) -> SelectionAlignmentPageShard:
+    """Serialize line records and page summary into the stable shard payload."""
     line_records_by_index: dict[int, dict[str, Any]] = {}
     if pdf_line_index:
         for line in pdf_line_index.get("lines", []):
@@ -777,7 +820,7 @@ def _build_page_shard_from_parts(
                 continue
             line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
 
-    _apply_fragment_spans_to_line_records(
+    _attach_fragment_spans_to_pdf_line_records(
         markdown_text=markdown_text,
         fragment_spans=fragment_spans,
         line_records_by_index=line_records_by_index,
