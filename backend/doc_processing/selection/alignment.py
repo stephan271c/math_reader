@@ -696,13 +696,15 @@ def _build_alignment_shard_for_page(
     pdf_line_index: dict[str, Any] | None,
     markdown_cursor: int,
 ) -> tuple[SelectionAlignmentPageShard, int]:
-    """Run the page-local build pipeline and serialize one alignment shard."""
+    """Build one page's block-window alignments, then serialize its shard."""
     bbox_index = _bbox_index_for_page(
         document_id=document_id,
         ocr_blocks=ocr_blocks,
         page_index=page_index,
         global_block_start=global_block_start,
     )
+    # Fragment-span construction owns the OCR-block/window line-alignment
+    # policy; this layer attaches those spans to stable page-shard records.
     fragment_spans, next_markdown_cursor = build_page_fragment_spans(
         document_markdown=markdown_text,
         bbox_index=bbox_index,

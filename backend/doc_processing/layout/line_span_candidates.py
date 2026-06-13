@@ -20,6 +20,49 @@ from doc_processing.matching.tokens import (
     raw_span_for_token_range,
 )
 
+# ---------------------------------------------------------------------------
+# Candidate policy
+# ---------------------------------------------------------------------------
+#
+# Ordinary block-window alignment emits exact, fuzzy, and compact candidates.
+# Gapped-edge candidates are deliberately opt-in for the later bounded
+# fragment-splitting pass, where geometry and earlier anchors have narrowed the
+# search window enough to tolerate a noisy middle.
+
+_FUZZY_WINDOW_MIN_SLACK = 2
+
+_EXACT_BASE_SCORE_BY_VARIANT: dict[TokenVariantMode, float] = {
+    "full": 100.0,
+    "prefix": 72.0,
+    "suffix": 72.0,
+}
+_EXACT_COVERAGE_WEIGHT = 18.0
+_EXACT_SPATIAL_WEIGHT = 8.0
+_EXACT_SPAN_PENALTY_WEIGHT = 1.5
+
+_FUZZY_BASE_SCORE_BY_VARIANT: dict[TokenVariantMode, float] = {
+    "full": 82.0,
+    "prefix": 66.0,
+    "suffix": 66.0,
+}
+_FUZZY_COMPOSITE_WEIGHT = 0.18
+_FUZZY_TOKEN_SET_WEIGHT = 0.10
+_FUZZY_SPATIAL_WEIGHT = 6.0
+_FUZZY_SPAN_PENALTY_WEIGHT = 1.0
+
+_COMPACT_LONG_TOKEN_MIN_CHARS = 16
+_COMPACT_LINE_MIN_CHARS = 16
+_COMPACT_BASE_SCORE = 104.0
+_COMPACT_COVERAGE_WEIGHT = 18.0
+_COMPACT_SPATIAL_WEIGHT = 8.0
+
+_GAPPED_EDGE_COUNTS = (6, 4, 3, 2)
+_GAPPED_EDGE_TOP_ANCHOR_LIMIT = 6
+_GAPPED_EDGE_PREFIX_WEIGHT = 0.45
+_GAPPED_EDGE_SUFFIX_WEIGHT = 0.45
+_GAPPED_EDGE_COVERAGE_WEIGHT = 18.0
+_GAPPED_EDGE_GAP_PENALTY_WEIGHT = 1.25
+
 _FUZZY_CANDIDATE_MODE_BY_VARIANT: dict[TokenVariantMode, LineFuzzyCandidateMode] = {
     "full": "fuzzy_full",
     "prefix": "fuzzy_prefix",
@@ -29,7 +72,7 @@ _FUZZY_CANDIDATE_MODE_BY_VARIANT: dict[TokenVariantMode, LineFuzzyCandidateMode]
 
 def _window_length_bounds(expected_len: int, available_len: int) -> range:
     expected_len = max(1, expected_len)
-    slack = max(2, expected_len // 2)
+    slack = max(_FUZZY_WINDOW_MIN_SLACK, expected_len // 2)
     lower = max(1, expected_len - slack)
     upper = min(available_len, expected_len + slack)
     return range(lower, upper + 1)
@@ -73,13 +116,12 @@ def _fuzzy_line_span_candidates(
             if raw_span is None:
                 continue
             span_penalty = abs(span_len - len(variant_tokens))
-            base_score = 82.0 if mode == "full" else 66.0
             score = round(
-                base_score
-                + 0.18 * composite
-                + 0.10 * scores["token_set_ratio"]
-                + 6.0 * line.spatial_score
-                - 1.0 * span_penalty,
+                _FUZZY_BASE_SCORE_BY_VARIANT[mode]
+                + _FUZZY_COMPOSITE_WEIGHT * composite
+                + _FUZZY_TOKEN_SET_WEIGHT * scores["token_set_ratio"]
+                + _FUZZY_SPATIAL_WEIGHT * line.spatial_score
+                - _FUZZY_SPAN_PENALTY_WEIGHT * span_penalty,
                 4,
             )
             candidates.append(
@@ -110,7 +152,9 @@ def gapped_edge_line_span_candidates(
     if len(full_tokens) < 5:
         return []
 
-    edge_counts = [count for count in (6, 4, 3, 2) if len(full_tokens) >= count * 2 + 1]
+    edge_counts = [
+        count for count in _GAPPED_EDGE_COUNTS if len(full_tokens) >= count * 2 + 1
+    ]
     if not edge_counts:
         return []
 
@@ -147,8 +191,8 @@ def gapped_edge_line_span_candidates(
             if not suffix_candidates:
                 continue
 
-            for prefix in prefix_candidates[:6]:
-                for suffix in suffix_candidates[:6]:
+            for prefix in prefix_candidates[:_GAPPED_EDGE_TOP_ANCHOR_LIMIT]:
+                for suffix in suffix_candidates[:_GAPPED_EDGE_TOP_ANCHOR_LIMIT]:
                     if suffix.token_start < prefix.token_end:
                         continue
                     if suffix.token_end > end_token or prefix.token_start < start_token:
@@ -159,10 +203,10 @@ def gapped_edge_line_span_candidates(
                     coverage = (prefix_count + suffix_count) / len(full_tokens)
                     gap_penalty = abs(actual_middle - expected_middle)
                     score = round(
-                        0.45 * prefix.score
-                        + 0.45 * suffix.score
-                        + 18.0 * coverage
-                        - 1.25 * gap_penalty,
+                        _GAPPED_EDGE_PREFIX_WEIGHT * prefix.score
+                        + _GAPPED_EDGE_SUFFIX_WEIGHT * suffix.score
+                        + _GAPPED_EDGE_COVERAGE_WEIGHT * coverage
+                        - _GAPPED_EDGE_GAP_PENALTY_WEIGHT * gap_penalty,
                         4,
                     )
                     candidate = LineSpanCandidate(
@@ -194,12 +238,14 @@ def compact_line_span_candidates(
 
     line_text = str(line.line.get("text") or "")
     line_has_rendered_spaces = bool(re.search(r"\s", line_text.strip()))
-    has_long_compact_token = any(len(token) >= 16 for token in line.line_tokens)
+    has_long_compact_token = any(
+        len(token) >= _COMPACT_LONG_TOKEN_MIN_CHARS for token in line.line_tokens
+    )
     if line_has_rendered_spaces and not has_long_compact_token:
         return []
 
     compact_line = "".join(token.replace("-", "") for token in line.line_tokens)
-    if len(compact_line) < 16:
+    if len(compact_line) < _COMPACT_LINE_MIN_CHARS:
         return []
 
     compact_block_parts: list[str] = []
@@ -248,7 +294,10 @@ def compact_line_span_candidates(
                     raw_start=raw_span[0],
                     raw_end=raw_span[1],
                     score=round(
-                        104.0 + 18.0 * coverage_ratio + 8.0 * line.spatial_score, 4
+                        _COMPACT_BASE_SCORE
+                        + _COMPACT_COVERAGE_WEIGHT * coverage_ratio
+                        + _COMPACT_SPATIAL_WEIGHT * line.spatial_score,
+                        4,
                     ),
                     mode="compact_full",
                 )
@@ -292,7 +341,6 @@ def _variant_span_candidates(
 
         coverage_ratio = token_count / max(1, len(line.line_tokens))
         span_penalty = max(0.0, (token_end - token_start) - token_count)
-        base_score = 100.0 if mode == "full" else 72.0
         candidate = LineSpanCandidate(
             line_offset=line_offset,
             token_start=token_start,
@@ -300,10 +348,10 @@ def _variant_span_candidates(
             raw_start=raw_span[0],
             raw_end=raw_span[1],
             score=round(
-                base_score
-                + 18.0 * coverage_ratio
-                + 8.0 * line.spatial_score
-                - 1.5 * span_penalty,
+                _EXACT_BASE_SCORE_BY_VARIANT[mode]
+                + _EXACT_COVERAGE_WEIGHT * coverage_ratio
+                + _EXACT_SPATIAL_WEIGHT * line.spatial_score
+                - _EXACT_SPAN_PENALTY_WEIGHT * span_penalty,
                 4,
             ),
             mode=mode,
