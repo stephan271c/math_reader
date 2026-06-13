@@ -63,12 +63,12 @@ class _FailingParser(_SuccessfulParser):
 
 
 class _SuccessfulAlignmentIndexService:
-    async def rebuild_alignment_pages(self, **kwargs) -> bool:
+    async def rebuild_all_alignment_pages(self, **kwargs) -> bool:
         return True
 
 
 class _WarningAlignmentIndexService:
-    async def rebuild_alignment_pages(self, **kwargs) -> bool:
+    async def rebuild_all_alignment_pages(self, **kwargs) -> bool:
         return False
 
 

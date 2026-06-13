@@ -1584,7 +1584,7 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     assert response.json()["error"]["code"] == "document_pdf_not_found"
 
 
-async def test_selection_resolve_rebuilds_stale_alignment_once(
+async def test_selection_resolve_rebuilds_stale_alignment_cache_once(
     client,
     session_factory,
 ) -> None:
@@ -1611,7 +1611,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
         document_id = document.id
 
     calls: list[str] = []
-    original_rebuild = AlignmentIndexService.rebuild_alignment_pages
+    original_rebuild = AlignmentIndexService.rebuild_all_alignment_pages
 
     async def fake_rebuild(self, *, document, session, commit_on_rebuild=True):
         del self
@@ -1667,7 +1667,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             await session.commit()
         return True
 
-    AlignmentIndexService.rebuild_alignment_pages = fake_rebuild
+    AlignmentIndexService.rebuild_all_alignment_pages = fake_rebuild
     try:
         response = await client.post(
             f"/api/v1/documents/{document_id}/selection/resolve",
@@ -1682,7 +1682,7 @@ async def test_selection_resolve_rebuilds_stale_alignment_once(
             },
         )
     finally:
-        AlignmentIndexService.rebuild_alignment_pages = original_rebuild
+        AlignmentIndexService.rebuild_all_alignment_pages = original_rebuild
 
     assert response.status_code == 200
     payload = response.json()

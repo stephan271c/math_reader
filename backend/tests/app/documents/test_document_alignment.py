@@ -20,7 +20,110 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 
 
-async def test_rebuild_alignment_pages_stops_producer_on_cancellation(
+async def test_get_current_page_shards_allows_empty_page_indices_without_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document = Document(
+        title="No Artifact",
+        original_filename="no-artifact.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="a" * 64,
+        status=DocumentStatus.uploaded,
+    )
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().get_current_page_shards(
+            document=document,
+            page_indices=set(),
+            session=session,
+            commit_on_rebuild=False,
+        )
+
+    assert result == []
+
+
+async def test_get_current_page_shards_requires_loaded_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document = Document(
+        title="Missing Artifact",
+        original_filename="missing-artifact.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="b" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(
+            ValueError,
+            match="requires a document loaded for selection resolution",
+        ):
+            await AlignmentIndexService().get_current_page_shards(
+                document=document,
+                page_indices={0},
+                session=session,
+                commit_on_rebuild=False,
+            )
+
+
+async def test_get_current_page_shards_requires_ocr_markdown(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document = Document(
+        title="Missing OCR Markdown",
+        original_filename="missing-ocr-markdown.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="d" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    document.artifact = DocumentArtifact(
+        source_pdf=b"pdf",
+        ocr_markdown=None,
+        ocr_blocks_json=[],
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(
+            ValueError,
+            match="requires a document loaded for selection resolution",
+        ):
+            await AlignmentIndexService().get_current_page_shards(
+                document=document,
+                page_indices={0},
+                session=session,
+                commit_on_rebuild=False,
+            )
+
+
+async def test_get_current_page_summary_requires_loaded_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document = Document(
+        title="Missing Artifact",
+        original_filename="missing-artifact.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="e" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(
+            ValueError,
+            match="requires a document loaded for page summary",
+        ):
+            await AlignmentIndexService().get_current_page_summary(
+                document=document,
+                page_index=0,
+                session=session,
+                commit_on_rebuild=False,
+            )
+
+
+async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -74,7 +177,7 @@ async def test_rebuild_alignment_pages_stops_producer_on_cancellation(
         )
 
         task = asyncio.create_task(
-            AlignmentIndexService().rebuild_alignment_pages(
+            AlignmentIndexService().rebuild_all_alignment_pages(
                 document=document,
                 session=session,
                 commit_on_rebuild=False,

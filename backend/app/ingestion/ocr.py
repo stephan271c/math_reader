@@ -203,7 +203,7 @@ class DocumentOcrService:
             )
             try:
                 alignment_result = (
-                    await AlignmentIndexService().rebuild_alignment_pages(
+                    await AlignmentIndexService().rebuild_all_alignment_pages(
                         document=document,
                         session=session,
                         commit_on_rebuild=False,

@@ -22,7 +22,7 @@ from doc_processing.selection.alignment import (
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
-    _fake_rebuild_alignment_pages,
+    _fake_rebuild_all_alignment_pages,
     _page_alignment_json,
     _service_request,
 )
@@ -135,15 +135,15 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     }
 
 
-async def test_prepare_new_run_uses_rebuilt_alignment_for_initial_page(
+async def test_prepare_new_run_uses_rebuilt_alignment_cache_for_initial_page(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_alignment_pages",
-        _fake_rebuild_alignment_pages,
+        "rebuild_all_alignment_pages",
+        _fake_rebuild_all_alignment_pages,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -194,7 +194,11 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
         del args, kwargs
         raise AssertionError("page summary should avoid alignment rebuild")
 
-    monkeypatch.setattr(AlignmentIndexService, "rebuild_alignment_pages", fail_rebuild)
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages",
+        fail_rebuild,
+    )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     source_hashes = _build_source_hashes(
@@ -263,8 +267,8 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
 ) -> None:
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_alignment_pages",
-        _fake_rebuild_alignment_pages,
+        "rebuild_all_alignment_pages",
+        _fake_rebuild_all_alignment_pages,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -326,7 +330,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
     }
 
 
-async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
+async def test_prepare_new_run_rolls_back_alignment_cache_rebuild_with_chat_run(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -337,8 +341,8 @@ async def test_prepare_new_run_rolls_back_page_alignment_rebuild_with_chat_run(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_alignment_pages",
-        _fake_rebuild_alignment_pages,
+        "rebuild_all_alignment_pages",
+        _fake_rebuild_all_alignment_pages,
     )
     monkeypatch.setattr(
         chat_turn_context_module,

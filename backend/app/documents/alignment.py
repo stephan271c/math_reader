@@ -46,7 +46,7 @@ class AlignmentIndexService:
     rebuild and returns no stale shards if that rebuild cannot be verified.
     """
 
-    async def rebuild_alignment_pages(
+    async def rebuild_all_alignment_pages(
         self,
         *,
         document: Document,
@@ -132,11 +132,11 @@ class AlignmentIndexService:
         documents = DocumentsRepository(session)
         alignment_pages = DocumentAlignmentRepository(session)
         artifact = document.artifact
-        if artifact is None:
-            document = await documents.get_for_selection_resolution(document.id)
-            artifact = document.artifact if document else None
         if artifact is None or artifact.ocr_markdown is None:
-            return []
+            raise ValueError(
+                "get_current_page_shards requires a document loaded for selection "
+                "resolution"
+            )
 
         current_hashes = artifact_source_hashes(artifact)
         stored_pages = await alignment_pages.list_alignment_pages(
@@ -149,9 +149,9 @@ class AlignmentIndexService:
         ):
             return [page.alignment_json for page in stored_pages]
 
-        # Missing or stale page shards are rebuilt as a set, then validated
-        # against freshly loaded source hashes before any shard JSON is returned.
-        rebuilt = await self.rebuild_alignment_pages(
+        # If any requested shard is missing or stale, rebuild the document-wide
+        # alignment-page cache, then reload and validate only the requested pages.
+        rebuilt = await self.rebuild_all_alignment_pages(
             document=document,
             session=session,
             commit_on_rebuild=commit_on_rebuild,
@@ -185,10 +185,9 @@ class AlignmentIndexService:
         documents = DocumentsRepository(session)
         artifact = document.artifact
         if artifact is None:
-            document = await documents.get_for_page_summary(document.id)
-            artifact = document.artifact if document else None
-        if artifact is None:
-            return None
+            raise ValueError(
+                "get_current_page_summary requires a document loaded for page summary"
+            )
 
         summary = await self._fresh_page_summary(
             document=document,
@@ -199,7 +198,9 @@ class AlignmentIndexService:
         if summary is not None:
             return summary
 
-        rebuilt = await self.rebuild_alignment_pages(
+        # A missing or stale page summary triggers a document-wide cache rebuild;
+        # only the requested page summary is returned after revalidation.
+        rebuilt = await self.rebuild_all_alignment_pages(
             document=document,
             session=session,
             commit_on_rebuild=commit_on_rebuild,

@@ -80,7 +80,7 @@ def _page_alignment_json(
     }
 
 
-async def _fake_rebuild_alignment_pages(
+async def _fake_rebuild_all_alignment_pages(
     self: AlignmentIndexService,
     *,
     document: Document,
