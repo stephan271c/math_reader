@@ -30,8 +30,9 @@ from app.chat.streaming.protocol import (
     encode_ui_sse_chunk,
 )
 from app.chat.runs.turn_locks import ThreadTurnLock
-from app.core.request_id import get_request_id
+from app.core.request_id import require_request_id
 from app.observability.contracts import CorrelationSnapshot
+from app.observability.service import ObservabilityService
 
 __all__ = [
     "stream_chat_response",
@@ -60,7 +61,6 @@ async def stream_chat_response(
     """Route-facing chat stream boundary for SSE generation."""
     state = AssistantStreamState()
     correlation = CorrelationSnapshot(
-        request_id=get_request_id(request),
         thread_id=prepared.thread_id,
         chat_message_id=state.assistant_message_id,
         chat_turn_id=prepared.turn_id,
@@ -70,8 +70,10 @@ async def stream_chat_response(
     error_type: str | None = None
     error_message: str | None = None
     try:
+        request_id = require_request_id(request)
+        correlation = correlation.merge(request_id=request_id)
         correlation = _stream_correlation(
-            request=request,
+            request_id=request_id,
             prepared=prepared,
             assistant_message_id=state.assistant_message_id,
         )
@@ -105,7 +107,7 @@ async def stream_chat_response(
         if turn_lock is not None:
             await asyncio.shield(turn_lock.release())
         await record_chat_stream_timing(
-            service=getattr(request.app.state, "observability_service", None),
+            service=_observability_service(request),
             correlation=correlation,
             status=status or "failed",
             duration_ms=duration_ms(started_at),
@@ -180,12 +182,12 @@ async def _stream_agent_chunks(
 
 def _stream_correlation(
     *,
-    request: Request,
+    request_id: str,
     prepared: PreparedChatRun,
     assistant_message_id: UUID,
 ) -> CorrelationSnapshot:
     return CorrelationSnapshot(
-        request_id=get_request_id(request),
+        request_id=request_id,
         project_id=parse_optional_uuid_boundary(
             prepared.context.get("project_id"),
             "project_id",
@@ -194,6 +196,13 @@ def _stream_correlation(
         chat_message_id=assistant_message_id,
         chat_turn_id=prepared.turn_id,
     )
+
+
+def _observability_service(request: Request) -> ObservabilityService:
+    service = getattr(request.app.state, "observability_service", None)
+    if not isinstance(service, ObservabilityService):
+        raise RuntimeError("FastAPI app state is missing observability_service.")
+    return service
 
 
 def _agent_context_with_observability(

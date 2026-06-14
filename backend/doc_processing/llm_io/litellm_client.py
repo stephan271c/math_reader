@@ -1,3 +1,9 @@
+"""LiteLLM request wrapper with framework-neutral usage callbacks.
+
+The _record_litellm_* helpers notify a usage observer callback only. They do
+not import app observability services or directly persist database rows.
+"""
+
 from __future__ import annotations
 
 import asyncio

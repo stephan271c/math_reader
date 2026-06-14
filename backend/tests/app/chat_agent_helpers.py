@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.runnables import Runnable
@@ -23,6 +23,9 @@ class ScriptedToolChatModel(FakeMessagesListChatModel):
         return self
 
 
+_DEFAULT_OBSERVABILITY_UUID = object()
+
+
 def _pdf_chat_context(
     *,
     project_id: str,
@@ -33,8 +36,13 @@ def _pdf_chat_context(
     agent_base_url: str | None = None,
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
+    observability_request_id: str | None = "req_pdf_chat_test",
+    observability_thread_id: str | None | object = _DEFAULT_OBSERVABILITY_UUID,
+    observability_chat_message_id: str | None | object = _DEFAULT_OBSERVABILITY_UUID,
+    observability_chat_turn_id: str | None | object = _DEFAULT_OBSERVABILITY_UUID,
+    omit_observability_keys: set[str] | None = None,
 ) -> PdfChatContext:
-    return {
+    context: PdfChatContext = {
         "project_id": project_id,
         "selection": selection,
         "currentPdfName": current_pdf_name,
@@ -44,6 +52,29 @@ def _pdf_chat_context(
         "agentProvider": agent_provider,
         "agentBaseUrl": agent_base_url,
     }
+    omitted_keys = omit_observability_keys or set()
+    observability_values = {
+        "observabilityRequestId": observability_request_id,
+        "observabilityThreadId": _observability_uuid_or_default(
+            observability_thread_id
+        ),
+        "observabilityChatMessageId": _observability_uuid_or_default(
+            observability_chat_message_id
+        ),
+        "observabilityChatTurnId": _observability_uuid_or_default(
+            observability_chat_turn_id
+        ),
+    }
+    for key, value in observability_values.items():
+        if key not in omitted_keys:
+            context[key] = value  # type: ignore[literal-required]
+    return context
+
+
+def _observability_uuid_or_default(value: str | None | object) -> str | None:
+    if value is _DEFAULT_OBSERVABILITY_UUID:
+        return str(uuid4())
+    return value  # type: ignore[return-value]
 
 
 def _project_scope(project_id: str) -> ProjectScope:

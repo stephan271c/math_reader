@@ -10,11 +10,24 @@ from app.chat.runs.service import PreparedChatRun
 from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.chat.streaming import response as streaming_response
 from app.chat.streaming.protocol import FinishChunk, StartChunk
+from app.observability.service import ObservabilityService
 
 
-def _stream_test_request(request_id: str):
+_DEFAULT_OBSERVABILITY_SERVICE = object()
+
+
+def _stream_test_request(
+    request_id: str,
+    *,
+    observability_service: object = _DEFAULT_OBSERVABILITY_SERVICE,
+):
+    app_state = SimpleNamespace()
+    if observability_service is _DEFAULT_OBSERVABILITY_SERVICE:
+        app_state.observability_service = object.__new__(ObservabilityService)
+    elif observability_service is not None:
+        app_state.observability_service = observability_service
     return SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(observability_service=object())),
+        app=SimpleNamespace(state=app_state),
         state=SimpleNamespace(request_id=request_id),
     )
 
@@ -89,6 +102,124 @@ async def test_stream_finalization_releases_thread_turn_lock_when_timing_cancell
             )
         ]
 
+    await _assert_thread_lock_released(manager, thread_id)
+
+
+@pytest.mark.parametrize(
+    ("observability_service", "request_id"),
+    (
+        (None, "req_missing_observability_service"),
+        (object(), "req_invalid_observability_service"),
+    ),
+)
+async def test_missing_or_invalid_observability_service_raises_after_releasing_lock(
+    monkeypatch,
+    observability_service: object | None,
+    request_id: str,
+) -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request(
+        request_id,
+        observability_service=observability_service,
+    )
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+    timing_called = False
+
+    async def fake_stream_agent_chunks(**kwargs):
+        del kwargs
+        yield FinishChunk(finish_reason="stop")
+
+    async def capture_record_chat_stream_timing(**kwargs):
+        nonlocal timing_called
+        timing_called = True
+        del kwargs
+
+    monkeypatch.setattr(
+        streaming_response,
+        "_stream_agent_chunks",
+        fake_stream_agent_chunks,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        capture_record_chat_stream_timing,
+    )
+
+    with pytest.raises(RuntimeError, match="observability_service"):
+        [
+            chunk
+            async for chunk in streaming_response.stream_chat_response(
+                request=request,
+                prepared=prepared,
+                turn_lock=turn_lock,
+            )
+        ]
+
+    assert timing_called is False
+    await _assert_thread_lock_released(manager, thread_id)
+
+
+@pytest.mark.parametrize(
+    "request_state",
+    (
+        SimpleNamespace(),
+        SimpleNamespace(request_id="   "),
+    ),
+)
+async def test_missing_or_blank_request_id_raises_before_agent_and_releases_lock(
+    monkeypatch,
+    request_state: SimpleNamespace,
+) -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request("req_placeholder")
+    request.state = request_state
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+    recorded_calls = []
+    stream_called = False
+
+    async def fake_stream_agent_chunks(**kwargs):
+        nonlocal stream_called
+        stream_called = True
+        del kwargs
+        yield FinishChunk(finish_reason="stop")
+
+    async def capture_record_chat_stream_timing(**kwargs):
+        recorded_calls.append(kwargs)
+
+    monkeypatch.setattr(
+        streaming_response,
+        "_stream_agent_chunks",
+        fake_stream_agent_chunks,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        capture_record_chat_stream_timing,
+    )
+
+    with pytest.raises(RuntimeError, match="request.state.request_id"):
+        [
+            chunk
+            async for chunk in streaming_response.stream_chat_response(
+                request=request,
+                prepared=prepared,
+                turn_lock=turn_lock,
+            )
+        ]
+
+    assert stream_called is False
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0]["status"] == "failed"
+    assert recorded_calls[0]["error_type"] == "RuntimeError"
+    correlation = recorded_calls[0]["correlation"]
+    assert correlation.request_id is None
+    assert correlation.thread_id == thread_id
+    assert correlation.chat_message_id is not None
+    assert correlation.chat_turn_id == prepared.turn_id
     await _assert_thread_lock_released(manager, thread_id)
 
 

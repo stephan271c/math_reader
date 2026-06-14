@@ -1,3 +1,10 @@
+"""Chat-specific observability recorders.
+
+These helpers build chat LLM usage and stream timing records, then ask
+ObservabilityService to persist them on a best-effort basis. They are database
+observability helpers, not replacements for ordinary process logging.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -119,15 +126,15 @@ class ChatObservabilityRecorder:
 
 async def record_chat_stream_timing(
     *,
-    service: ObservabilityService | None,
+    service: ObservabilityService,
     correlation: CorrelationSnapshot,
     status: str,
     duration_ms: int,
     error_type: str | None = None,
     error_message: str | None = None,
 ) -> None:
-    if service is None:
-        return
+    if not isinstance(service, ObservabilityService):
+        raise RuntimeError("Chat stream observability service is required.")
     level = "error" if status == "failed" else "info"
     try:
         await service.record_event_record(

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from time import perf_counter
 from typing import Any, Protocol
+from uuid import UUID
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
@@ -162,26 +163,58 @@ def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel 
 
 def _model_call_correlation(context: PdfChatContext | None) -> CorrelationSnapshot:
     if context is None:
-        return CorrelationSnapshot()
+        raise RuntimeError("PDF chat model-call context is required.")
     return CorrelationSnapshot(
-        request_id=context.get("observabilityRequestId"),
+        request_id=_required_context_str(
+            context,
+            "observabilityRequestId",
+            "request id",
+        ),
         project_id=parse_optional_uuid_boundary(
             context.get("project_id"),
             "project_id",
         ),
-        thread_id=parse_optional_uuid_boundary(
-            context.get("observabilityThreadId"),
+        thread_id=_required_context_uuid(
+            context,
+            "observabilityThreadId",
             "thread_id",
         ),
-        chat_message_id=parse_optional_uuid_boundary(
-            context.get("observabilityChatMessageId"),
+        chat_message_id=_required_context_uuid(
+            context,
+            "observabilityChatMessageId",
             "chat_message_id",
         ),
-        chat_turn_id=parse_optional_uuid_boundary(
-            context.get("observabilityChatTurnId"),
+        chat_turn_id=_required_context_uuid(
+            context,
+            "observabilityChatTurnId",
             "chat_turn_id",
         ),
     )
+
+
+def _required_context_str(
+    context: PdfChatContext,
+    key: str,
+    label: str,
+) -> str:
+    value = context.get(key)  # type: ignore[literal-required]
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(f"PDF chat model-call context is missing {label}.")
+    return value
+
+
+def _required_context_uuid(
+    context: PdfChatContext,
+    key: str,
+    field_name: str,
+) -> UUID:
+    value = context.get(key)  # type: ignore[literal-required]
+    if value is None:
+        raise RuntimeError(f"PDF chat model-call context is missing {field_name}.")
+    parsed_value = parse_optional_uuid_boundary(value, field_name)
+    if parsed_value is None:
+        raise RuntimeError(f"PDF chat model-call context is missing {field_name}.")
+    return parsed_value
 
 
 def _registered_tool_names(

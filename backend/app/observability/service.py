@@ -1,3 +1,10 @@
+"""Persistence boundary for observability rows.
+
+ObservabilityService.record_* methods sanitize and write observability database
+rows when database logging is enabled. They do not replace Python logging;
+higher-level recorders decide when an event should also be logged.
+"""
+
 from __future__ import annotations
 
 from decimal import Decimal

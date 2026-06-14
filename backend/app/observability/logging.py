@@ -1,3 +1,10 @@
+"""Application logging configuration.
+
+This module configures normal Python logging and correlation formatting only.
+It does not persist observability database rows; use app.observability.service
+or higher-level recorders for database observability.
+"""
+
 from __future__ import annotations
 
 import logging

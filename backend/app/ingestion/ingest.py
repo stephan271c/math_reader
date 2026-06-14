@@ -129,6 +129,8 @@ class DocumentIngestService:
         return document
 
     async def record_ocr_enqueue_failure(self, document_id: UUID) -> Document:
+        # Domain failure recording: update document state and write a normal log.
+        # This does not create an observability database row.
         document = await self.document_state.mark_ocr_failed(document_id)
         logger.exception(
             "Document %s was saved, but OCR could not be queued.", document_id
@@ -206,6 +208,8 @@ class DocumentIngestService:
     async def record_statement_extraction_enqueue_failure(
         self, document_id: UUID
     ) -> Document:
+        # Domain failure recording: update document state and write a normal log.
+        # This does not create an observability database row.
         document = await self.document_state.mark_statement_failed(document_id)
         logger.exception(
             "Statement extraction for document %s could not be queued.",

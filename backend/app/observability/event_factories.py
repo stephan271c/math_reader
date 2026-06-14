@@ -1,3 +1,9 @@
+"""Pure builders for observability event records.
+
+Factories in this module create structured ObservabilityEventRecord values.
+They do not log or write database rows; callers choose the emitter boundary.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

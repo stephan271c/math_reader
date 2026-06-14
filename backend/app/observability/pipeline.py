@@ -1,3 +1,10 @@
+"""Task-level pipeline observability helpers.
+
+run_pipeline_task_lifecycle() and enqueue recording helpers emit normal log
+lines and best-effort ObservabilityEvent rows for Celery task lifecycle
+events. Use PipelineStageRecorder for finer user-visible pipeline stages.
+"""
+
 from __future__ import annotations
 
 import asyncio

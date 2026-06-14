@@ -55,6 +55,53 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
     }
 
 
+def test_pdf_chat_model_call_correlation_requires_context() -> None:
+    with pytest.raises(RuntimeError, match="context is required"):
+        _model_call_correlation(None)
+
+
+@pytest.mark.parametrize(
+    ("context_key", "field_label"),
+    (
+        ("observabilityRequestId", "request id"),
+        ("observabilityThreadId", "thread_id"),
+        ("observabilityChatMessageId", "chat_message_id"),
+        ("observabilityChatTurnId", "chat_turn_id"),
+    ),
+)
+def test_pdf_chat_model_call_correlation_rejects_missing_observability_key(
+    context_key: str,
+    field_label: str,
+) -> None:
+    context = _pdf_chat_context(
+        project_id=str(uuid4()),
+        omit_observability_keys={context_key},
+    )
+
+    with pytest.raises(RuntimeError, match=field_label):
+        _model_call_correlation(context)
+
+
+@pytest.mark.parametrize(
+    ("context_key", "field_label"),
+    (
+        ("observabilityRequestId", "request id"),
+        ("observabilityThreadId", "thread_id"),
+        ("observabilityChatMessageId", "chat_message_id"),
+        ("observabilityChatTurnId", "chat_turn_id"),
+    ),
+)
+def test_pdf_chat_model_call_correlation_rejects_none_observability_values(
+    context_key: str,
+    field_label: str,
+) -> None:
+    context = _pdf_chat_context(project_id=str(uuid4()))
+    context[context_key] = None  # type: ignore[literal-required]
+
+    with pytest.raises(RuntimeError, match=field_label):
+        _model_call_correlation(context)
+
+
 @pytest.mark.parametrize(
     ("context_key", "field_name"),
     (
@@ -65,7 +112,7 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
     ),
 )
 @pytest.mark.parametrize("value", ("", "   "))
-def test_pdf_chat_model_call_correlation_rejects_blank_uuid_fields(
+def test_pdf_chat_model_call_correlation_rejects_blank_required_fields(
     context_key: str,
     field_name: str,
     value: str,
@@ -75,6 +122,39 @@ def test_pdf_chat_model_call_correlation_rejects_blank_uuid_fields(
 
     with pytest.raises(ValueError, match=field_name):
         _model_call_correlation(context)
+
+
+@pytest.mark.parametrize("value", ("", "   "))
+def test_pdf_chat_model_call_correlation_rejects_blank_request_id(
+    value: str,
+) -> None:
+    context = _pdf_chat_context(project_id=str(uuid4()))
+    context["observabilityRequestId"] = value
+
+    with pytest.raises(RuntimeError, match="request id"):
+        _model_call_correlation(context)
+
+
+def test_pdf_chat_model_call_correlation_uses_routed_observability_context() -> None:
+    project_id = uuid4()
+    thread_id = uuid4()
+    message_id = uuid4()
+    turn_id = uuid4()
+    context = _pdf_chat_context(
+        project_id=str(project_id),
+        observability_request_id="req_pdf_chat_routed",
+        observability_thread_id=str(thread_id),
+        observability_chat_message_id=str(message_id),
+        observability_chat_turn_id=str(turn_id),
+    )
+
+    correlation = _model_call_correlation(context)
+
+    assert correlation.request_id == "req_pdf_chat_routed"
+    assert correlation.project_id == project_id
+    assert correlation.thread_id == thread_id
+    assert correlation.chat_message_id == message_id
+    assert correlation.chat_turn_id == turn_id
 
 
 async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> None:

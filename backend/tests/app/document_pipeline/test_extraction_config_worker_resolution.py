@@ -24,6 +24,7 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigResolver,
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import EnqueuedPipelineTask
 from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
@@ -137,7 +138,13 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     )
 
     await pipeline_tasks._run_document_statements_task(
-        str(document_id), _database_reference(extraction_config_id)
+        str(document_id),
+        _database_reference(extraction_config_id),
+        correlation=CorrelationSnapshot(
+            document_id=document_id,
+            pipeline_phase="statement_extraction",
+            parent_request_id="req_parent",
+        ),
     )
 
     assert captured["entries"] == 1

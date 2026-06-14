@@ -1,3 +1,10 @@
+"""Adapters from statement extraction callbacks to app observability.
+
+doc_processing reports framework-neutral telemetry through observer callbacks.
+This module adapts those callbacks to PipelineStageRecorder and
+ObservabilityService so app code owns logging and database persistence.
+"""
+
 from __future__ import annotations
 
 import logging

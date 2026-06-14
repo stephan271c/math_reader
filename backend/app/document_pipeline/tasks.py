@@ -77,10 +77,11 @@ async def _run_document_ocr_task(
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
+    lifecycle_correlation = _require_lifecycle_correlation(correlation)
     async with task_session_factory_context() as session_factory:
         document_uuid = UUID(document_id)
         task_correlation = _task_correlation(
-            correlation,
+            lifecycle_correlation,
             document_id=document_uuid,
             pipeline_phase="ocr",
             parent_request_id=parent_request_id,
@@ -226,13 +227,14 @@ async def _run_document_statements_task(
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
+    lifecycle_correlation = _require_lifecycle_correlation(correlation)
     async with task_session_factory_context() as session_factory:
         return await process_document_statements(
             document_id,
             extraction_config_reference,
             force_refresh=force_refresh,
             parent_request_id=parent_request_id,
-            correlation=correlation,
+            correlation=lifecycle_correlation,
             session_factory=session_factory,
         )
 
@@ -309,11 +311,12 @@ async def _run_document_rag_task(
     document_id: str,
     correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
+    lifecycle_correlation = _require_lifecycle_correlation(correlation)
     async with task_session_factory_context() as session_factory:
         return await process_document_rag(
             document_id,
             session_factory=session_factory,
-            correlation=correlation,
+            correlation=lifecycle_correlation,
         )
 
 
@@ -351,4 +354,15 @@ def _task_correlation(
         document_id=document_id,
         pipeline_phase=pipeline_phase,
         parent_request_id=base.parent_request_id or parent_request_id,
+    )
+
+
+def _require_lifecycle_correlation(
+    correlation: CorrelationSnapshot | None,
+) -> CorrelationSnapshot:
+    if isinstance(correlation, CorrelationSnapshot):
+        return correlation
+    raise RuntimeError(
+        "Document pipeline task runners require lifecycle correlation from "
+        "run_pipeline_task_lifecycle()."
     )

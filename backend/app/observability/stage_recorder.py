@@ -1,3 +1,11 @@
+"""Pipeline stage observability helpers.
+
+PipelineStageRecorder.record() is the stage-level dual emitter: it writes a
+normal structured log line and stores an ObservabilityEvent row on a
+best-effort basis. Use it for user-visible pipeline timeline stages, not for
+ordinary process logs.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence

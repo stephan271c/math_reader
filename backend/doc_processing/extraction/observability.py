@@ -1,3 +1,9 @@
+"""Framework-neutral statement telemetry callbacks.
+
+doc_processing emits observer callbacks only. App code adapts these callbacks
+to logging and database observability.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable

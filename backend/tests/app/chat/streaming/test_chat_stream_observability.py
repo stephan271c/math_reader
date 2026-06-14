@@ -4,13 +4,14 @@ from collections.abc import AsyncIterator
 import inspect
 from typing import Any
 
+import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain.agents.middleware import ModelResponse
 from sqlalchemy import select
 
-from app.chat.observability import ChatObservabilityRecorder
+from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
 from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
@@ -29,6 +30,17 @@ RAW_PROVIDER_USAGE = {
     "prompt_tokens_details": {"cached_tokens": 3},
     "completion_tokens_details": {"reasoning_tokens": 2},
 }
+
+
+@pytest.mark.parametrize("service", (None, object()))
+async def test_chat_stream_timing_rejects_invalid_service(service: object) -> None:
+    with pytest.raises(RuntimeError, match="observability service"):
+        await record_chat_stream_timing(
+            service=service,  # type: ignore[arg-type]
+            correlation=CorrelationSnapshot(),
+            status="completed",
+            duration_ms=1,
+        )
 
 
 class _UsageStreamingChatModel(BaseChatModel):

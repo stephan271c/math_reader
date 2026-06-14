@@ -26,6 +26,10 @@ def _chat_context() -> PdfChatContext:
         "agentApiKey": None,
         "agentProvider": None,
         "agentBaseUrl": None,
+        "observabilityRequestId": "req_checkpoint_history_test",
+        "observabilityThreadId": str(uuid4()),
+        "observabilityChatMessageId": str(uuid4()),
+        "observabilityChatTurnId": str(uuid4()),
     }
 
 

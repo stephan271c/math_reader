@@ -32,6 +32,7 @@ from app.document_pipeline.tasks import (
 )
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
+from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
 from app.rag.models import DocumentChunk
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -306,6 +307,21 @@ def test_pipeline_tasks_use_dedicated_time_limits() -> None:
     assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
 
 
+@pytest.mark.parametrize(
+    "operation",
+    (
+        lambda document_id: pipeline_tasks._run_document_ocr_task(document_id),
+        lambda document_id: pipeline_tasks._run_document_statements_task(document_id),
+        lambda document_id: pipeline_tasks._run_document_rag_task(document_id),
+    ),
+)
+async def test_private_pipeline_task_runners_require_lifecycle_correlation(
+    operation,
+) -> None:
+    with pytest.raises(RuntimeError, match="lifecycle correlation"):
+        await operation(str(uuid4()))
+
+
 def test_process_document_statements_task_delegates_to_scoped_runner(
     monkeypatch,
 ) -> None:
@@ -405,7 +421,10 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
     )
     monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
 
-    await pipeline_tasks._run_document_rag_task(str(document_id))
+    await pipeline_tasks._run_document_rag_task(
+        str(document_id),
+        correlation=CorrelationSnapshot(document_id=document_id, pipeline_phase="rag"),
+    )
 
     assert captured["entries"] == 1
     assert captured["exits"] == 1
