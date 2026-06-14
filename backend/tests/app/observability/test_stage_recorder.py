@@ -363,81 +363,69 @@ async def test_run_observed_stage_policy_payload_callback_is_copied() -> None:
     assert isinstance(skipped["duration_ms"], int)
 
 
-async def test_run_observed_stage_policy_message_callback_failure_preserves_original_exception(
-    caplog,
-) -> None:
+async def test_run_observed_stage_policy_message_callback_error_propagates() -> None:
     class _OriginalError(Exception):
+        pass
+
+    class _PolicyMessageError(Exception):
         pass
 
     recorder = _StageCallRecorder()
 
     def message_callback(exc: Exception) -> str:
         assert isinstance(exc, _OriginalError)
-        raise RuntimeError("message failed")
+        raise _PolicyMessageError("message failed")
 
-    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
-        with pytest.raises(_OriginalError, match="original"):
-            await run_observed_stage(
-                recorder=recorder,
-                stage="input_load",
-                started_message="Input load started.",
-                completed_message="Input load completed.",
-                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
-                exception_statuses=(
-                    ObservedStageExceptionStatus(
-                        exception_type=_OriginalError,
-                        status="skipped",
-                        message=message_callback,
-                    ),
+    with pytest.raises(_PolicyMessageError, match="message failed"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="input_load",
+            started_message="Input load started.",
+            completed_message="Input load completed.",
+            operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=_OriginalError,
+                    status="skipped",
+                    message=message_callback,
                 ),
-            )
+            ),
+        )
 
-    assert [call["status"] for call in recorder.calls] == ["started", "skipped"]
-    terminal = recorder.calls[1]
-    assert terminal["error_type"] == "_OriginalError"
-    assert terminal["error_message"] == "original"
-    assert terminal["payload_json"]["observability_policy_failed"] is True
-    assert terminal["payload_json"]["policy_error_type"] == "RuntimeError"
-    assert terminal["payload_json"]["policy_error_message"] == "message failed"
+    assert [call["status"] for call in recorder.calls] == ["started"]
 
 
-async def test_run_observed_stage_policy_payload_callback_failure_preserves_original_exception(
-    caplog,
-) -> None:
+async def test_run_observed_stage_policy_payload_callback_error_propagates() -> None:
     class _OriginalError(Exception):
+        pass
+
+    class _PolicyPayloadError(Exception):
         pass
 
     recorder = _StageCallRecorder()
 
     def payload_callback(exc: Exception) -> dict[str, bool]:
         assert isinstance(exc, _OriginalError)
-        raise RuntimeError("payload failed")
+        raise _PolicyPayloadError("payload failed")
 
-    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
-        with pytest.raises(_OriginalError, match="original"):
-            await run_observed_stage(
-                recorder=recorder,
-                stage="vector_write",
-                started_message="Vector write started.",
-                completed_message="Vector write completed.",
-                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
-                exception_statuses=(
-                    ObservedStageExceptionStatus(
-                        exception_type=_OriginalError,
-                        status="skipped",
-                        message="Vector write skipped.",
-                        payload=payload_callback,
-                    ),
+    with pytest.raises(_PolicyPayloadError, match="payload failed"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="vector_write",
+            started_message="Vector write started.",
+            completed_message="Vector write completed.",
+            operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=_OriginalError,
+                    status="skipped",
+                    message="Vector write skipped.",
+                    payload=payload_callback,
                 ),
-            )
+            ),
+        )
 
-    assert [call["status"] for call in recorder.calls] == ["started", "skipped"]
-    terminal = recorder.calls[1]
-    assert terminal["error_type"] == "_OriginalError"
-    assert terminal["error_message"] == "original"
-    assert terminal["payload_json"]["observability_policy_failed"] is True
-    assert terminal["payload_json"]["policy_error_type"] == "RuntimeError"
-    assert terminal["payload_json"]["policy_error_message"] == "payload failed"
+    assert [call["status"] for call in recorder.calls] == ["started"]
 
 
 async def test_run_observed_stage_policy_record_failure_preserves_original_exception(

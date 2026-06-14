@@ -152,40 +152,22 @@ async def run_observed_stage(
     except Exception as exc:
         policy = _exception_status(exception_statuses, exc)
         if policy is not None:
+            message = _policy_message(policy, exc)
+            payload_json = _policy_payload(policy, exc)
             try:
-                policy_kwargs = {
-                    "stage": stage,
-                    "status": policy.status,
-                    "message": _policy_message(policy, exc),
-                    "level": policy.level,
-                    "duration_ms": duration_ms(started_at),
-                    "payload_json": _policy_payload(policy, exc),
-                }
-            except Exception as policy_exc:
-                try:
-                    await recorder.record(
-                        **_policy_failure_fallback_kwargs(
-                            stage=stage,
-                            started_message=started_message,
-                            policy=policy,
-                            original_exc=exc,
-                            policy_exc=policy_exc,
-                            started_at=started_at,
-                        )
-                    )
-                except Exception:
-                    recorder.logger.warning(
-                        "Failed to record observed stage exception policy event.",
-                        exc_info=True,
-                    )
-            else:
-                try:
-                    await recorder.record(**policy_kwargs)
-                except Exception:
-                    recorder.logger.warning(
-                        "Failed to record observed stage exception policy event.",
-                        exc_info=True,
-                    )
+                await recorder.record(
+                    stage=stage,
+                    status=policy.status,
+                    message=message,
+                    level=policy.level,
+                    duration_ms=duration_ms(started_at),
+                    payload_json=payload_json,
+                )
+            except Exception:
+                recorder.logger.warning(
+                    "Failed to record observed stage exception policy event.",
+                    exc_info=True,
+                )
             raise
         await recorder.record(
             stage=stage,
@@ -254,46 +236,6 @@ def _policy_payload(
     if callable(policy.payload):
         return _payload_snapshot(policy.payload(exc))
     return _payload_snapshot(policy.payload)
-
-
-def _policy_failure_fallback_kwargs(
-    *,
-    stage: str,
-    started_message: str,
-    policy: ObservedStageExceptionStatus | None,
-    original_exc: Exception,
-    policy_exc: Exception,
-    started_at: float,
-) -> dict[str, Any]:
-    payload = {
-        "observability_policy_failed": True,
-        "policy_error_type": type(policy_exc).__name__,
-        "policy_error_message": str(policy_exc),
-    }
-    return {
-        "stage": stage,
-        "status": _safe_policy_attr(policy, "status", "failed"),
-        "message": f"{started_message.removesuffix(' started.')} failed.",
-        "level": _safe_policy_attr(policy, "level", "error"),
-        "duration_ms": duration_ms(started_at),
-        "error_type": type(original_exc).__name__,
-        "error_message": str(original_exc),
-        "payload_json": payload,
-    }
-
-
-def _safe_policy_attr(
-    policy: ObservedStageExceptionStatus | None,
-    attr: str,
-    default: str,
-) -> str:
-    if policy is None:
-        return default
-    try:
-        value = getattr(policy, attr)
-    except Exception:  # noqa: BLE001
-        return default
-    return value if isinstance(value, str) else default
 
 
 def _payload_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:

@@ -579,6 +579,78 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
         assert event.pipeline_phase == "ocr"
 
 
+async def test_lifecycle_records_started_and_skipped_events(session_factory) -> None:
+    document_id = uuid4()
+    request = _request(task_id="skipped-task", retries=0)
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        return PipelineTaskOutcome.SKIPPED
+
+    outcome = await run_pipeline_task_lifecycle(
+        document_id=document_id,
+        pipeline_phase="rag",
+        celery_request=request,
+        operation=operation,
+    )
+
+    assert outcome == PipelineTaskOutcome.SKIPPED
+    events = await _events_for_document(session_factory, document_id)
+    statuses = {event.status: event for event in events}
+    assert set(statuses) == {"started", "skipped"}
+    assert statuses["skipped"].event_type == "document_pipeline.rag.skipped"
+    assert statuses["skipped"].payload_json == {
+        "status": "skipped",
+        "retry_attempt": 0,
+    }
+
+
+async def test_lifecycle_treats_none_outcome_as_completed(session_factory) -> None:
+    document_id = uuid4()
+    request = _request(task_id="implicit-completed-task", retries=0)
+
+    async def operation(_correlation: CorrelationSnapshot) -> None:
+        return None
+
+    outcome = await run_pipeline_task_lifecycle(
+        document_id=document_id,
+        pipeline_phase="ocr",
+        celery_request=request,
+        operation=operation,
+    )
+
+    assert outcome == PipelineTaskOutcome.COMPLETED
+    events = await _events_for_document(session_factory, document_id)
+    statuses = {event.status for event in events}
+    assert statuses == {"started", "completed"}
+
+
+async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    request = _request(task_id="invalid-outcome-task", retries=1)
+
+    async def operation(
+        _correlation: CorrelationSnapshot,
+    ) -> PipelineTaskOutcome | None:
+        return "skipped"  # type: ignore[return-value]
+
+    with pytest.raises(TypeError, match="Pipeline lifecycle operation"):
+        await run_pipeline_task_lifecycle(
+            document_id=document_id,
+            pipeline_phase="rag",
+            celery_request=request,
+            operation=operation,
+        )
+
+    events = await _events_for_document(session_factory, document_id)
+    statuses = {event.status: event for event in events}
+    assert set(statuses) == {"started", "failed"}
+    assert statuses["failed"].level == "error"
+    assert statuses["failed"].error_type == "TypeError"
+    assert "Pipeline lifecycle operation" in statuses["failed"].error_message
+
+
 @pytest.mark.parametrize(
     ("pipeline_phase", "operation"),
     [

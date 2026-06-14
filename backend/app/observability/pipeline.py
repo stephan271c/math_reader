@@ -41,6 +41,18 @@ class PipelineTaskOutcome(StrEnum):
     SKIPPED = "skipped"
 
 
+def _pipeline_task_outcome_status(
+    outcome: PipelineTaskOutcome | None,
+) -> PipelineTaskOutcome:
+    if outcome is None:
+        return PipelineTaskOutcome.COMPLETED
+    if isinstance(outcome, PipelineTaskOutcome):
+        return outcome
+    raise TypeError(
+        "Pipeline lifecycle operation must return PipelineTaskOutcome or None."
+    )
+
+
 def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
     if parent_request_id is None or parent_request_id == "":
         return {}
@@ -177,6 +189,7 @@ async def run_pipeline_task_lifecycle(
     )
     try:
         outcome = await operation(correlation)
+        status = _pipeline_task_outcome_status(outcome)
     except Exception as exc:
         await record_pipeline_lifecycle_event(
             pipeline_phase=pipeline_phase,
@@ -192,11 +205,6 @@ async def run_pipeline_task_lifecycle(
         )
         raise
 
-    status = (
-        PipelineTaskOutcome.SKIPPED
-        if outcome == PipelineTaskOutcome.SKIPPED
-        else PipelineTaskOutcome.COMPLETED
-    )
     await record_pipeline_lifecycle_event(
         pipeline_phase=pipeline_phase,
         status=status.value,
