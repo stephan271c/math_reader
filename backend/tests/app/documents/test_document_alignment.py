@@ -177,6 +177,9 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         )
         assert document is not None
         assert document.artifact is not None
+        # Public repository loaders intentionally return complete read shapes.
+        # Expire one field to exercise extractor fail-fast behavior for a broken
+        # ORM shape without reintroducing the generic artifact-field loader in tests.
         session.expire(document.artifact, ["ocr_markdown_sha256"])
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
