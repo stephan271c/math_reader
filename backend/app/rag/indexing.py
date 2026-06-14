@@ -15,6 +15,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
+from app.documents.artifact_repository import require_ocr_source_artifact
 from app.documents.repository import DocumentsRepository
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
@@ -220,10 +221,10 @@ class RAGIndexingService:
                 raise DocumentPipelineDocumentMissing(
                     f"Document {document_id} was not found."
                 )
-            if document.artifact is None or not document.artifact.ocr_markdown:
-                raise ValueError(
-                    f"Document {document_id} does not have OCR markdown available."
-                )
+            artifact = require_ocr_source_artifact(
+                document.artifact,
+                document_id=document_id,
+            )
             resolved_payload = await StatementIndexService(
                 session
             ).get_resolved_payload(document_id=document_id)
@@ -231,22 +232,16 @@ class RAGIndexingService:
                 raise ValueError(
                     f"Document {document_id} does not have resolved statements available."
                 )
-            if document.artifact.ocr_blocks_json is None:
-                raise ValueError(
-                    f"Document {document_id} does not have OCR blocks available."
-                )
 
             return RAGIndexingInput(
                 document_id=document_id,
-                markdown_text=document.artifact.ocr_markdown,
+                markdown_text=artifact.ocr_markdown,
                 resolved_payload=deepcopy(resolved_payload),
-                ocr_blocks=parse_glm_ocr_blocks_payload(
-                    document.artifact.ocr_blocks_json
-                ),
-                source_pdf=document.artifact.source_pdf,
-                source_ocr_markdown_sha256=document.artifact.ocr_markdown_sha256,
-                source_ocr_blocks_sha256=document.artifact.ocr_blocks_sha256,
-                source_pdf_sha256=document.artifact.source_pdf_sha256,
+                ocr_blocks=parse_glm_ocr_blocks_payload(artifact.ocr_blocks_json),
+                source_pdf=artifact.source_pdf,
+                source_ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+                source_ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+                source_pdf_sha256=artifact.source_pdf_sha256,
             )
 
     def _build_rag_result(

@@ -45,6 +45,26 @@ async def _seed_document(
         await session.commit()
 
 
+async def _seed_document_without_artifact(
+    session_factory,
+    *,
+    document_id,
+) -> None:
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=15,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.ocr_ready,
+            )
+        )
+        await session.commit()
+
+
 async def _statement_observability_events(
     session_factory,
     document_id,
@@ -498,24 +518,71 @@ async def test_statement_extraction_service_joins_successful_usage_when_cache_st
     assert "api-key-should-not-persist" not in persisted_json
 
 
-async def test_statement_extraction_service_records_source_ocr_failed(
+@pytest.mark.parametrize(
+    ("artifact_kwargs", "expected_message"),
+    [
+        (None, "OCR markdown"),
+        (
+            {
+                "markdown": "",
+                "blocks": canonical_ocr_payload("Statement text.", index=1),
+            },
+            "OCR markdown",
+        ),
+        (
+            {
+                "markdown": " \n\t",
+                "blocks": canonical_ocr_payload("Statement text.", index=1),
+            },
+            "OCR markdown",
+        ),
+        (
+            {
+                "markdown": "Statement text.",
+                "blocks": None,
+            },
+            "OCR blocks",
+        ),
+    ],
+)
+async def test_statement_extraction_service_records_source_ocr_failed_before_pipeline(
     session_factory,
+    monkeypatch,
+    artifact_kwargs,
+    expected_message,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown="",
-        blocks=canonical_ocr_payload("Statement text.", index=1),
+    if artifact_kwargs is None:
+        await _seed_document_without_artifact(
+            session_factory,
+            document_id=document_id,
+        )
+    else:
+        await _seed_document(
+            session_factory,
+            document_id=document_id,
+            **artifact_kwargs,
+        )
+    pipeline_called = False
+
+    async def fake_run_statement_pipeline_async(**kwargs):
+        nonlocal pipeline_called
+        pipeline_called = True
+        raise AssertionError("pipeline should not be invoked")
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_run_statement_pipeline_async,
     )
 
-    with pytest.raises(ValueError, match="OCR markdown"):
+    with pytest.raises(ValueError, match=expected_message):
         await StatementExtractionService(session_factory).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
             extraction_payloads=[],
         )
 
+    assert pipeline_called is False
     by_type = {
         event.event_type: event
         for event in await _statement_observability_events(session_factory, document_id)
@@ -524,8 +591,11 @@ async def test_statement_extraction_service_records_source_ocr_failed(
     failure = by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failure.level == "error"
     assert failure.error_type == "ValueError"
-    assert "OCR markdown" in (failure.error_message or "")
+    assert expected_message in (failure.error_message or "")
     assert "document_pipeline.statement_extraction.source_ocr.loaded" not in by_type
+    assert (
+        "document_pipeline.statement_extraction.chunks_planned.started" not in by_type
+    )
 
 
 async def test_statement_extraction_service_rejects_malformed_ocr_blocks_before_pipeline(

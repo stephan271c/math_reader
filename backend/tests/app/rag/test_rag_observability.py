@@ -131,6 +131,7 @@ async def test_rag_embedding_observability_reports_executed_model(
     ("markdown", "blocks", "index_statements", "expected_message"),
     [
         (None, canonical_ocr_payload("Theorem 1."), True, "OCR markdown"),
+        (" \n\t", canonical_ocr_payload("Theorem 1."), False, "OCR markdown"),
         (
             "Theorem 1.",
             canonical_ocr_payload("Theorem 1."),
@@ -179,6 +180,14 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     assert failed.payload_json["error_type"] == "ValueError"
     assert expected_message in failed.payload_json["error_message"]
     assert "document_pipeline.rag.chunking.started" not in event_by_type
+    assert "document_pipeline.rag.embedding.started" not in event_by_type
+    assert "document_pipeline.rag.vector_write.started" not in event_by_type
+
+    async with session_factory() as session:
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+    assert chunk is None
 
 
 async def test_rag_input_load_rejects_malformed_ocr_blocks_before_chunking(

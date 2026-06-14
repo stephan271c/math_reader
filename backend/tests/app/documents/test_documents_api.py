@@ -536,6 +536,52 @@ async def test_resume_document_statements_enqueues_without_ocr(
     )
 
 
+async def test_resume_document_statements_rejects_whitespace_only_ocr_markdown(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.statement_failed
+        artifact.ocr_markdown = " \n\t"
+        artifact.ocr_blocks_json = []
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/statements/resume",
+        json={
+            "api_key": "resume-key",
+            "model": "openrouter/owl-alpha",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "chunk_limit": 10000,
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_ocr_not_ready"
+    assert captured_document_tasks.statement_calls == []
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        assert stored.status == DocumentStatus.statement_failed
+
+
 async def test_resume_document_statements_reports_enqueue_failure(
     client,
     session_factory,

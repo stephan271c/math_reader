@@ -20,7 +20,10 @@ from app.documents.exceptions import (
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document
-from app.documents.artifact_repository import DocumentArtifactRepository
+from app.documents.artifact_repository import (
+    DocumentArtifactRepository,
+    require_ocr_source_artifact,
+)
 from app.documents.repository import DocumentsRepository
 from app.document_pipeline.dispatch import (
     enqueue_document_ocr,
@@ -139,12 +142,10 @@ class DocumentIngestService:
         document = await self.documents.get(document_id)
         if document is None:
             raise DocumentNotFoundError()
-        if (
-            document.artifact is None
-            or not document.artifact.ocr_markdown
-            or document.artifact.ocr_blocks_json is None
-        ):
-            raise DocumentOcrNotReadyError()
+        try:
+            require_ocr_source_artifact(document.artifact, document_id=document_id)
+        except ValueError as exc:
+            raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
             return StatementExtractionResumePreparation(

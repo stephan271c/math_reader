@@ -13,6 +13,7 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
     statement_extraction_progress,
 )
+from app.documents.artifact_repository import require_ocr_source_artifact
 from app.documents.repository import DocumentsRepository
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.ingestion.statement_observability import (
@@ -152,20 +153,14 @@ class StatementExtractionService:
                 raise DocumentPipelineDocumentMissing(
                     f"Document {document_id} was not found."
                 )
-            if document.artifact is None or not document.artifact.ocr_markdown:
-                raise ValueError(
-                    f"Document {document_id} does not have OCR markdown available."
-                )
-            if document.artifact.ocr_blocks_json is None:
-                raise ValueError(
-                    f"Document {document_id} does not have OCR blocks available."
-                )
+            artifact = require_ocr_source_artifact(
+                document.artifact,
+                document_id=document_id,
+            )
             return _SourceOcrLoadResult(
-                ocr_markdown=document.artifact.ocr_markdown,
-                ocr_blocks=parse_glm_ocr_blocks_payload(
-                    document.artifact.ocr_blocks_json
-                ),
-                source_pdf=document.artifact.source_pdf,
+                ocr_markdown=artifact.ocr_markdown,
+                ocr_blocks=parse_glm_ocr_blocks_payload(artifact.ocr_blocks_json),
+                source_pdf=artifact.source_pdf,
             )
 
     async def _store_resolved_statements(

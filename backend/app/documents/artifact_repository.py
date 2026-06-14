@@ -47,6 +47,34 @@ def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
     artifact.source_pdf_sha256 = _sha256(artifact.source_pdf)
 
 
+def require_ocr_markdown_artifact(
+    artifact: DocumentArtifact | None,
+    *,
+    document_id: UUID,
+) -> DocumentArtifact:
+    if (
+        artifact is None
+        or not isinstance(artifact.ocr_markdown, str)
+        or not artifact.ocr_markdown.strip()
+    ):
+        raise ValueError(
+            f"Document {document_id} does not have an OCR artifact available "
+            "with OCR markdown."
+        )
+    return artifact
+
+
+def require_ocr_source_artifact(
+    artifact: DocumentArtifact | None,
+    *,
+    document_id: UUID,
+) -> DocumentArtifact:
+    artifact = require_ocr_markdown_artifact(artifact, document_id=document_id)
+    if artifact.ocr_blocks_json is None:
+        raise ValueError(f"Document {document_id} does not have OCR blocks available.")
+    return artifact
+
+
 class DocumentArtifactRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -76,26 +104,29 @@ class DocumentArtifactRepository:
     async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:
         return await self.session.get(DocumentArtifact, document_id)
 
+    async def get_required_ocr_markdown_artifact(
+        self,
+        document_id: UUID,
+    ) -> DocumentArtifact:
+        artifact = await self.get_artifact(document_id)
+        return require_ocr_markdown_artifact(artifact, document_id=document_id)
+
+    async def get_required_ocr_source_artifact(
+        self,
+        document_id: UUID,
+    ) -> DocumentArtifact:
+        artifact = await self.get_artifact(document_id)
+        return require_ocr_source_artifact(artifact, document_id=document_id)
+
     async def get_required_ocr_artifact(
         self,
         document_id: UUID,
         *,
         require_blocks: bool = False,
     ) -> DocumentArtifact:
-        artifact = await self.get_artifact(document_id)
-        if (
-            artifact is None
-            or not isinstance(artifact.ocr_markdown, str)
-            or not artifact.ocr_markdown.strip()
-        ):
-            raise ValueError(
-                f"Document {document_id} does not have an OCR artifact available."
-            )
-        if require_blocks and artifact.ocr_blocks_json is None:
-            raise ValueError(
-                f"Document {document_id} does not have OCR blocks available."
-            )
-        return artifact
+        if require_blocks:
+            return await self.get_required_ocr_source_artifact(document_id)
+        return await self.get_required_ocr_markdown_artifact(document_id)
 
     async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
         artifact = await self.get_artifact(document_id)
