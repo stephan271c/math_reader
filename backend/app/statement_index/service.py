@@ -45,7 +45,7 @@ class StatementIndexService:
         *,
         document_id: UUID,
         app_resolved_statements: AppResolvedStatements,
-        ocr_markdown: str | None = None,
+        ocr_markdown: str,
     ) -> None:
         await self.repository.replace_for_document(
             document_id=document_id,

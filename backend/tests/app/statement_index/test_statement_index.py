@@ -150,6 +150,7 @@ async def _seed_statement_index(
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved({"statements": statements}),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -386,6 +387,7 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(transient_payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         first_hash = await session.scalar(
             select(DocumentStatement.source_resolved_statements_sha256).where(
@@ -396,6 +398,7 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(changed_transient_payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         second_hash = await session.scalar(
             select(DocumentStatement.source_resolved_statements_sha256).where(
@@ -428,7 +431,38 @@ async def test_statement_state_storage_requires_app_resolved_statements(
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=uuid4(),
                 app_resolved_statements={"statements": []},  # type: ignore[arg-type]
+                ocr_markdown=OCR_MARKDOWN,
             )
+
+
+async def test_statement_state_storage_requires_existing_artifact(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=15,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.statements_pending,
+            )
+        )
+        await session.flush()
+
+        with pytest.raises(ValueError, match="OCR artifact available"):
+            await DocumentPipelineStateService(session).store_statement_success(
+                document_id=document_id,
+                app_resolved_statements=_app_resolved({"statements": []}),
+                ocr_markdown=OCR_MARKDOWN,
+            )
+
+        artifact = await session.get(DocumentArtifact, document_id)
+
+    assert artifact is None
 
 
 async def test_statement_index_replacement_requires_app_resolved_statements(
@@ -439,7 +473,44 @@ async def test_statement_index_replacement_requires_app_resolved_statements(
             await StatementIndexRepository(session).replace_for_document(
                 document_id=uuid4(),
                 app_resolved_statements={"statements": []},  # type: ignore[arg-type]
+                ocr_markdown=OCR_MARKDOWN,
             )
+
+
+async def test_statement_index_replacement_requires_markdown_before_deleting_rows(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        await session.flush()
+
+        with pytest.raises(TypeError, match="OCR markdown"):
+            await repository.replace_for_document(
+                document_id=document_id,
+                app_resolved_statements=_app_resolved({"statements": []}),
+                ocr_markdown=None,  # type: ignore[arg-type]
+            )
+
+        rows = (
+            await session.scalars(
+                select(DocumentStatement)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index.asc())
+            )
+        ).all()
+
+    assert [row.statement_text for row in rows] == [
+        "Lemma 1. A.",
+        "Theorem 2. By Lemma 1, B.",
+    ]
 
 
 def test_statement_context_name_requires_app_visible_statement_metadata() -> None:
@@ -625,6 +696,7 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -670,6 +742,7 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -805,6 +878,7 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         first_export = await StatementIndexService(session).get_resolved_payload(
             document_id=document_id
@@ -812,6 +886,7 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(first_export),
+            ocr_markdown=OCR_MARKDOWN,
         )
         second_export = await StatementIndexService(session).get_resolved_payload(
             document_id=document_id
@@ -840,10 +915,12 @@ async def test_statement_index_replacement_is_idempotent_and_dedupes_label_resul
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -910,6 +987,7 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
                     ]
                 }
             ),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -963,6 +1041,7 @@ async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_
                     ]
                 }
             ),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -1339,6 +1418,7 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                     ]
                 }
             ),
+            ocr_markdown="Lemma 1. Compactness.\nTheorem 2. Spectral gap.",
         )
         await repository.replace_for_document(
             document_id=second_document_id,
@@ -1354,6 +1434,7 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                     ]
                 }
             ),
+            ocr_markdown="Theorem 2. Duplicate statement.",
         )
         await repository.replace_for_document(
             document_id=other_document_id,
@@ -1369,6 +1450,7 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                     ]
                 }
             ),
+            ocr_markdown="Theorem 2. Cross project spectral result.",
         )
         await session.commit()
 
@@ -1538,6 +1620,7 @@ async def test_statement_search_returns_blank_and_malformed_queries_as_none(
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -1585,6 +1668,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -1624,6 +1708,7 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -1644,6 +1729,7 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(app_resolved_statements.as_dict()),
+            ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
 
@@ -1666,6 +1752,7 @@ async def test_statement_index_rows_are_deleted_with_document(session_factory) -
         await StatementIndexRepository(session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
         )
         document = await session.get(Document, document_id)
         assert document is not None

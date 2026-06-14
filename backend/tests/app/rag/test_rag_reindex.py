@@ -119,6 +119,7 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                     ]
                 }
             ),
+            ocr_markdown="markdown",
         )
         await session.commit()
 

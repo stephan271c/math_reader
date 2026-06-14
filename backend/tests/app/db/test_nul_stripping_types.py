@@ -92,6 +92,7 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
                     ]
                 }
             ),
+            ocr_markdown="OCR markdown",
         )
         await session.commit()
 

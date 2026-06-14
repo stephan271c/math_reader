@@ -48,6 +48,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
                     ]
                 }
             ),
+            ocr_markdown="line 1\nline 2\nline 3\nline 4\n",
         )
         await session.commit()
 
@@ -124,6 +125,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
                     ]
                 }
             ),
+            ocr_markdown="OCR text for Post-baseline document",
         )
         await session.commit()
 

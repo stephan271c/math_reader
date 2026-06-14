@@ -202,13 +202,15 @@ class StatementIndexRepository:
         *,
         document_id: UUID,
         app_resolved_statements: AppResolvedStatements,
-        ocr_markdown: str | None = None,
+        ocr_markdown: str,
     ) -> list[DocumentStatement]:
         if not isinstance(app_resolved_statements, AppResolvedStatements):
             raise TypeError(
                 "replace_for_document requires AppResolvedStatements; "
                 "sanitize raw pipeline output at the ingestion boundary."
             )
+        if not isinstance(ocr_markdown, str):
+            raise TypeError("replace_for_document requires OCR markdown.")
         app_resolved_statements_json = app_resolved_statements.as_dict()
 
         await self.session.execute(
@@ -221,13 +223,6 @@ class StatementIndexRepository:
                 DocumentStatement.document_id == document_id
             )
         )
-
-        if ocr_markdown is None:
-            from app.documents.models import DocumentArtifact
-
-            artifact = await self.session.get(DocumentArtifact, document_id)
-            if artifact is not None and isinstance(artifact.ocr_markdown, str):
-                ocr_markdown = artifact.ocr_markdown
 
         source_hash = _canonical_json_sha256(app_resolved_statements_json)
         drafts = build_statement_row_drafts(

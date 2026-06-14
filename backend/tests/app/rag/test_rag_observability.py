@@ -444,6 +444,7 @@ async def _seed_document(
                         ],
                     }
                 ),
+                ocr_markdown=markdown or "Theorem 1.",
             )
         await session.commit()
 

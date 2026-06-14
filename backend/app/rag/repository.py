@@ -85,9 +85,13 @@ class RAGRepository:
             )
 
         payload = result.to_persistence_payload()
-        artifact = await DocumentArtifactRepository(
-            self.session
-        ).get_or_create_artifact(document_id)
+        artifact = await DocumentArtifactRepository(self.session).get_artifact(
+            document_id
+        )
+        if artifact is None:
+            raise ValueError(
+                f"Document {document_id} does not have an OCR artifact available."
+            )
         artifact.rag_manifest_json = payload.rag_manifest
         await self.replace_document_chunks(
             document_id=document_id,

@@ -104,6 +104,7 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
                         ]
                     }
                 ),
+                ocr_markdown="line 1\nline 2\nline 3\nline 4\n",
             )
         await session.commit()
 
@@ -196,6 +197,7 @@ async def test_prepare_rerun_preserves_absent_mentioned_statement_context(
                     ]
                 }
             ),
+            ocr_markdown="OCR text for Later current document",
         )
         await session.commit()
 

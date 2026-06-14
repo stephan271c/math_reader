@@ -137,6 +137,7 @@ class StatementExtractionService:
             operation=lambda: self._store_resolved_statements(
                 document_id=document_id,
                 result=result,
+                ocr_markdown=source_ocr.ocr_markdown,
             ),
             completed_payload=lambda value: {"statement_count": value.statement_count},
             failed_message="Statement extraction resolved statement storage failed.",
@@ -172,6 +173,7 @@ class StatementExtractionService:
         *,
         document_id: UUID,
         result: dict[str, Any],
+        ocr_markdown: str,
     ) -> _ResolvedStatementStoreResult:
         async with self.session_factory() as session:
             updated_result = dict(result)
@@ -181,6 +183,7 @@ class StatementExtractionService:
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
                 app_resolved_statements=app_resolved_statements,
+                ocr_markdown=ocr_markdown,
             )
             updated_result["resolved_statements"] = app_resolved_statements.as_dict()
             await session.commit()

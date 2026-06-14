@@ -257,6 +257,7 @@ async def test_document_ocr_service_clears_stale_statement_index(
             app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                 payload
             ),
+            ocr_markdown=artifact.ocr_markdown or "",
         )
         await session.commit()
 

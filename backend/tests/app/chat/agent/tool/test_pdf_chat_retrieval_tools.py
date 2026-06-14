@@ -496,6 +496,15 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                     ]
                 }
             ),
+            ocr_markdown=(
+                "1234\n"
+                "123456789\n"
+                "123456789\n"
+                "1234567890\n"
+                "1234567890123\n"
+                "12345678901234\n"
+                "12345678"
+            ),
         )
         await repository.replace_for_document(
             document_id=UUID(other_document["id"]),
@@ -511,6 +520,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                     ]
                 }
             ),
+            ocr_markdown="Theorem 4.5. Other project document result.",
         )
         await repository.replace_for_document(
             document_id=UUID(external_document["id"]),
@@ -526,6 +536,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
                     ]
                 }
             ),
+            ocr_markdown="Theorem 4.5. External result.",
         )
         await session.commit()
 

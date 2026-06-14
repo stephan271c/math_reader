@@ -158,6 +158,7 @@ class DocumentPipelineStateService:
         *,
         document_id: UUID,
         app_resolved_statements: AppResolvedStatements,
+        ocr_markdown: str,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
         if not isinstance(app_resolved_statements, AppResolvedStatements):
@@ -165,20 +166,26 @@ class DocumentPipelineStateService:
                 "store_statement_success requires AppResolvedStatements; "
                 "sanitize raw pipeline output at the ingestion boundary."
             )
+        if not isinstance(ocr_markdown, str):
+            raise TypeError("store_statement_success requires OCR markdown.")
         document = await self.session.get(Document, document_id)
         if document is None:
             raise DocumentPipelineDocumentMissing(
                 f"Document {document_id} was not found."
             )
 
-        artifact = await DocumentArtifactRepository(
-            self.session
-        ).get_or_create_artifact(document_id)
+        artifact = await DocumentArtifactRepository(self.session).get_artifact(
+            document_id
+        )
+        if artifact is None:
+            raise ValueError(
+                f"Document {document_id} does not have an OCR artifact available."
+            )
         artifact.rag_manifest_json = None
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
-            ocr_markdown=artifact.ocr_markdown,
+            ocr_markdown=ocr_markdown,
         )
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)

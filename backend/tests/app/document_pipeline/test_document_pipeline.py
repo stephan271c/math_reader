@@ -73,6 +73,7 @@ async def _seed_document(
                 app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                     resolved_statements
                 ),
+                ocr_markdown=markdown,
             )
         await session.commit()
 
@@ -81,15 +82,31 @@ async def test_document_pipeline_service_stores_statement_outputs(
     session_factory, monkeypatch
 ) -> None:
     document_id = uuid4()
+    source_markdown = "# Doc\n\nStatement text."
     await _seed_document(
         session_factory,
         document_id=document_id,
-        markdown="# Doc\n\nStatement text.",
+        markdown=source_markdown,
         blocks=canonical_ocr_payload("Statement text.", index=1),
     )
+    stored_statement_markdown: list[str] = []
+    indexed_statement_markdown: list[str] = []
+    original_store_statement_success = (
+        DocumentPipelineStateService.store_statement_success
+    )
+    original_replace_for_document = StatementIndexRepository.replace_for_document
+
+    async def spy_store_statement_success(self, *args, **kwargs):
+        stored_statement_markdown.append(kwargs["ocr_markdown"])
+        return await original_store_statement_success(self, *args, **kwargs)
+
+    async def spy_replace_for_document(self, *args, **kwargs):
+        indexed_statement_markdown.append(kwargs["ocr_markdown"])
+        return await original_replace_for_document(self, *args, **kwargs)
 
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
+        assert kwargs["markdown_text"] == source_markdown
         assert kwargs["source_pdf"] == b"%PDF-1.4 fake"
         return {
             "chunking": {"chunk_count": 1},
@@ -115,6 +132,16 @@ async def test_document_pipeline_service_stores_statement_outputs(
         }
 
     monkeypatch.setattr(
+        DocumentPipelineStateService,
+        "store_statement_success",
+        spy_store_statement_success,
+    )
+    monkeypatch.setattr(
+        StatementIndexRepository,
+        "replace_for_document",
+        spy_replace_for_document,
+    )
+    monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
     )
@@ -135,6 +162,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
     assert "proof_source_offsets" not in result["resolved_statements"]["statements"][0]
     assert "debug_note" not in result["resolved_statements"]["statements"][0]
     assert "summary" not in result["resolved_statements"]
+    assert stored_statement_markdown == [source_markdown]
+    assert indexed_statement_markdown == [source_markdown]
 
     async with session_factory() as session:
         artifact = await session.scalar(
