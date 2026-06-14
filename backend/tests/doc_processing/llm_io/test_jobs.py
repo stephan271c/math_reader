@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from time import monotonic
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -69,7 +70,11 @@ async def test_run_llm_jobs_applies_start_and_success_delays() -> None:
         return item
 
     sleep = AsyncMock()
-    with patch("doc_processing.llm_io.jobs.asyncio.sleep", sleep):
+    start_delay = AsyncMock(return_value=False)
+    with (
+        patch("doc_processing.llm_io.jobs.asyncio.sleep", sleep),
+        patch("doc_processing.llm_io.jobs._wait_for_abort_or_delay", start_delay),
+    ):
         results = await run_llm_jobs(
             [1, 2, 3],
             worker,
@@ -79,9 +84,13 @@ async def test_run_llm_jobs_applies_start_and_success_delays() -> None:
         )
 
     assert [result.value for result in results] == [1, 2, 3]
-    sleep_args = [call.args for call in sleep.await_args_list]
-    assert sleep_args.count((1.5,)) == 2
-    assert sleep_args.count((0.25,)) == 3
+    assert start_delay.await_count == 2
+    assert all(call.args[1] == 1.5 for call in start_delay.await_args_list)
+    assert [call.args for call in sleep.await_args_list] == [
+        (0.25,),
+        (0.25,),
+        (0.25,),
+    ]
 
 
 async def test_run_llm_jobs_returns_structured_exception_results() -> None:
@@ -119,7 +128,7 @@ async def test_run_llm_jobs_notifies_when_each_job_finishes() -> None:
     assert sorted(notifications) == [(1, True), (2, True), (3, True)]
 
 
-async def test_run_llm_jobs_ignores_result_callback_failures() -> None:
+async def test_run_llm_jobs_propagates_result_callback_failures() -> None:
     calls: list[int] = []
 
     async def worker(item: int, _idx: int, _total: int) -> int:
@@ -130,16 +139,79 @@ async def test_run_llm_jobs_ignores_result_callback_failures() -> None:
     async def on_result(_result) -> None:
         raise RuntimeError("progress backend unavailable")
 
-    results = await run_llm_jobs(
-        [1, 2, 3],
-        worker,
-        concurrency=2,
-        on_result=on_result,
-    )
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await run_llm_jobs(
+            [1],
+            worker,
+            concurrency=1,
+            on_result=on_result,
+        )
 
-    assert sorted(calls) == [1, 2, 3]
-    assert [result.value for result in results] == [10, 20, 30]
-    assert all(result.succeeded for result in results)
+    assert calls == [1]
+
+
+async def test_run_llm_jobs_cancels_remaining_jobs_after_result_callback_failure() -> (
+    None
+):
+    started: list[int] = []
+    cancelled: list[int] = []
+    notifications: list[int] = []
+    second_worker_started = asyncio.Event()
+    never_release = asyncio.Event()
+
+    async def worker(item: int, _idx: int, _total: int) -> int:
+        started.append(item)
+        if item == 1:
+            await second_worker_started.wait()
+            return item * 10
+        if item == 2:
+            second_worker_started.set()
+            try:
+                await never_release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(item)
+                raise
+        return item * 10
+
+    async def on_result(result) -> None:
+        notifications.append(result.item)
+        if result.item == 1:
+            raise RuntimeError("progress backend unavailable")
+
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await run_llm_jobs(
+            [1, 2, 3, 4],
+            worker,
+            concurrency=2,
+            on_result=on_result,
+        )
+
+    assert started == [1, 2]
+    assert cancelled == [2]
+    assert notifications == [1]
+
+
+async def test_run_llm_jobs_result_callback_failure_interrupts_start_delay() -> None:
+    async def worker(item: int, _idx: int, _total: int) -> int:
+        return item
+
+    async def on_result(_result) -> None:
+        raise RuntimeError("progress backend unavailable")
+
+    started_at = monotonic()
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await asyncio.wait_for(
+            run_llm_jobs(
+                [1, 2],
+                worker,
+                concurrency=1,
+                delay_between_starts=5,
+                on_result=on_result,
+            ),
+            timeout=0.5,
+        )
+
+    assert monotonic() - started_at < 0.5
 
 
 async def test_run_llm_jobs_stops_scheduling_when_requested() -> None:

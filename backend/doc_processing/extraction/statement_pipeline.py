@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import logging
 from time import perf_counter
 from typing import Any
 
@@ -25,8 +24,6 @@ from .observability import (
     observe_statement_stage,
 )
 from .region_enrichment import run_enrichment
-
-logger = logging.getLogger(__name__)
 
 
 async def run_statement_pipeline_async(
@@ -89,17 +86,15 @@ async def run_statement_pipeline_async(
     )
     if progress_callback is not None:
         try:
-            maybe_awaitable = progress_callback(0, len(chunks))
-            if inspect.isawaitable(maybe_awaitable):
-                await maybe_awaitable
+            await _invoke_progress_callback(progress_callback, 0, len(chunks))
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Statement extraction progress callback failed.")
             await _record_progress_failure(
                 observer,
                 exc=exc,
                 completed=0,
                 total=len(chunks),
             )
+            raise
 
     async def extract_and_enrich() -> tuple[dict[str, Any], dict[str, Any], Any]:
         extraction, parts = await _run_extraction_async(
@@ -171,6 +166,16 @@ def run_statement_pipeline(
     )
 
 
+async def _invoke_progress_callback(
+    progress_callback: ProgressCallback,
+    completed: int,
+    total: int,
+) -> None:
+    maybe_awaitable = progress_callback(completed, total)
+    if inspect.isawaitable(maybe_awaitable):
+        await maybe_awaitable
+
+
 async def _record_progress_failure(
     observer: StatementPipelineObserver | None,
     *,
@@ -182,7 +187,7 @@ async def _record_progress_failure(
         observer,
         stage=StatementTelemetryStage.PROGRESS,
         status=StatementTelemetryStatus.FAILED,
-        level="warning",
+        level="error",
         error=exc,
         payload_json={"completed": completed, "total": total},
     )

@@ -278,7 +278,7 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     )
 
 
-async def test_llm_extraction_per_chunk_progress_failure_is_observed(
+async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
@@ -307,32 +307,32 @@ async def test_llm_extraction_per_chunk_progress_failure_is_observed(
         lambda path, completion: {"response": []},
     )
 
-    parts = await _run_llm_extraction(
-        [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
-        ExtractionConfig(
-            api_key="key",
-            base_url="https://example.test",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        markdown_text="First chunk.",
-        chunk_limit=30_000,
-        progress_callback=progress_callback,
-        observer=observer,
-    )
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="First chunk.",
+            chunk_limit=30_000,
+            progress_callback=progress_callback,
+            observer=observer,
+        )
 
-    assert len(parts) == 1
     progress_failures = [
         event for event in observer.events if event["stage"] == "progress"
     ]
     assert [(event["status"], event["level"]) for event in progress_failures] == [
-        ("failed", "warning")
+        ("failed", "error")
     ]
     assert progress_failures[0]["payload_json"] == {"completed": 1, "total": 1}
 
 
-async def test_llm_extraction_cached_progress_failure_is_observed(
+async def test_llm_extraction_cached_progress_failure_aborts_extraction(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
@@ -369,31 +369,32 @@ async def test_llm_extraction_cached_progress_failure_is_observed(
         lambda *args, **kwargs: pytest.fail("cached chunks should not call LLM"),
     )
 
-    parts = await _run_llm_extraction(
-        [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
-        ExtractionConfig(
-            api_key="key",
-            base_url="https://example.test",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        markdown_text="First chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
-        progress_callback=progress_callback,
-        observer=observer,
-    )
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="First chunk.",
+            chunk_limit=30_000,
+            extraction_cache=_FakeCache(),
+            progress_callback=progress_callback,
+            observer=observer,
+        )
 
-    assert len(parts) == 1
     progress_failure = next(
         event for event in observer.events if event["stage"] == "progress"
     )
     assert progress_failure["status"] == "failed"
+    assert progress_failure["level"] == "error"
     assert progress_failure["payload_json"] == {"completed": 1, "total": 1}
 
 
-async def test_statement_pipeline_ignores_initial_progress_callback_failure() -> None:
+async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     markdown = "\n\n".join(["# Section", statement_text])
     observer = _RecordingObserver()
@@ -401,30 +402,29 @@ async def test_statement_pipeline_ignores_initial_progress_callback_failure() ->
     async def progress_callback(_completed: int, _total: int) -> None:
         raise RuntimeError("progress backend unavailable")
 
-    result = await run_statement_pipeline_async(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, statement_text)]],
-        config=StatementPipelineConfig(),
-        extraction_payloads=[
-            {
-                "response": [
-                    _statement_payload(statement=statement_text),
-                ]
-            }
-        ],
-        progress_callback=progress_callback,
-        observer=observer,
-    )
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(1, statement_text)]],
+            config=StatementPipelineConfig(),
+            extraction_payloads=[
+                {
+                    "response": [
+                        _statement_payload(statement=statement_text),
+                    ]
+                }
+            ],
+            progress_callback=progress_callback,
+            observer=observer,
+        )
 
-    assert result["extraction"]["processed"] == 1
-    assert result["resolved_statements"]["statements"][0]["statement"] == statement_text
     progress_failures = [
         event for event in observer.events if event["stage"] == "progress"
     ]
     assert progress_failures
     assert progress_failures[0]["status"] == "failed"
-    assert progress_failures[0]["level"] == "warning"
+    assert progress_failures[0]["level"] == "error"
     assert progress_failures[0]["payload_json"] == {"completed": 0, "total": 1}
 
 
@@ -453,7 +453,7 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
     assert all(event["status"] != "skipped" for event in observer.events)
 
 
-async def test_statement_pipeline_fixture_progress_failure_is_observed() -> None:
+async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     markdown = "\n\n".join(["# Section", statement_text])
     observer = _RecordingObserver()
@@ -462,28 +462,29 @@ async def test_statement_pipeline_fixture_progress_failure_is_observed() -> None
         if completed == total:
             raise RuntimeError("progress backend unavailable")
 
-    result = await run_statement_pipeline_async(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, statement_text)]],
-        config=StatementPipelineConfig(),
-        extraction_payloads=[
-            {
-                "response": [
-                    _statement_payload(statement=statement_text),
-                ]
-            }
-        ],
-        progress_callback=progress_callback,
-        observer=observer,
-    )
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(1, statement_text)]],
+            config=StatementPipelineConfig(),
+            extraction_payloads=[
+                {
+                    "response": [
+                        _statement_payload(statement=statement_text),
+                    ]
+                }
+            ],
+            progress_callback=progress_callback,
+            observer=observer,
+        )
 
-    assert result["extraction"]["processed"] == 1
     progress_failures = [
         event for event in observer.events if event["stage"] == "progress"
     ]
     assert progress_failures
     assert progress_failures[-1]["status"] == "failed"
+    assert progress_failures[-1]["level"] == "error"
     assert progress_failures[-1]["payload_json"] == {"completed": 1, "total": 1}
 
 

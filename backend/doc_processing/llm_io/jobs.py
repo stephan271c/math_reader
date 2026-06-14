@@ -4,14 +4,11 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 import inspect
-import logging
 from pathlib import Path
 from typing import Generic, TypeVar
 
 InputT = TypeVar("InputT")
 ResultT = TypeVar("ResultT")
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,24 +43,22 @@ async def _run_llm_job(
     *,
     item: InputT,
     worker: Callable[[], Awaitable[ResultT]],
-    semaphore: asyncio.Semaphore,
     delay_after_success: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
 ) -> LLMJobResult[InputT, ResultT]:
-    async with semaphore:
-        if stop_requested is not None and stop_requested():
-            return LLMJobResult(item=item, value=None, error=stop_error)
+    if stop_requested is not None and stop_requested():
+        return LLMJobResult(item=item, value=None, error=stop_error)
 
-        try:
-            value = await worker()
-        except Exception as exc:  # noqa: BLE001
-            return LLMJobResult(item=item, value=None, error=str(exc), exception=exc)
+    try:
+        value = await worker()
+    except Exception as exc:  # noqa: BLE001
+        return LLMJobResult(item=item, value=None, error=str(exc), exception=exc)
 
-        if delay_after_success > 0:
-            await asyncio.sleep(delay_after_success)
+    if delay_after_success > 0:
+        await asyncio.sleep(delay_after_success)
 
-        return LLMJobResult(item=item, value=value, error=None)
+    return LLMJobResult(item=item, value=value, error=None)
 
 
 async def _run_llm_job_and_notify(
@@ -76,23 +71,54 @@ async def _run_llm_job_and_notify(
     stop_error: str = "Shutdown requested",
     on_result: Callable[[LLMJobResult[InputT, ResultT]], Awaitable[None] | None]
     | None = None,
+    abort_requested: asyncio.Event | None = None,
 ) -> LLMJobResult[InputT, ResultT]:
-    result = await _run_llm_job(
-        item=item,
-        worker=worker,
-        semaphore=semaphore,
-        delay_after_success=delay_after_success,
-        stop_requested=stop_requested,
-        stop_error=stop_error,
-    )
-    if on_result is not None:
-        try:
-            maybe_awaitable = on_result(result)
-            if inspect.isawaitable(maybe_awaitable):
-                await maybe_awaitable
-        except Exception:  # noqa: BLE001
-            logger.exception("LLM job result callback failed.")
-    return result
+    async with semaphore:
+        if abort_requested is not None and abort_requested.is_set():
+            return LLMJobResult(item=item, value=None, error=stop_error)
+
+        result = await _run_llm_job(
+            item=item,
+            worker=worker,
+            delay_after_success=delay_after_success,
+            stop_requested=stop_requested,
+            stop_error=stop_error,
+        )
+        if abort_requested is not None and abort_requested.is_set():
+            return result
+
+        if on_result is not None:
+            try:
+                maybe_awaitable = on_result(result)
+                if inspect.isawaitable(maybe_awaitable):
+                    await maybe_awaitable
+            except Exception:
+                if abort_requested is not None:
+                    abort_requested.set()
+                raise
+        return result
+
+
+async def _cancel_and_drain_tasks(
+    tasks: Sequence[asyncio.Task[LLMJobResult[InputT, ResultT]]],
+    abort_requested: asyncio.Event,
+) -> None:
+    abort_requested.set()
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _wait_for_abort_or_delay(
+    abort_requested: asyncio.Event,
+    delay: float,
+) -> bool:
+    try:
+        await asyncio.wait_for(abort_requested.wait(), timeout=delay)
+    except TimeoutError:
+        return False
+    return True
 
 
 async def run_llm_jobs(
@@ -108,10 +134,13 @@ async def run_llm_jobs(
     | None = None,
 ) -> list[LLMJobResult[InputT, ResultT]]:
     semaphore = asyncio.Semaphore(max(1, concurrency))
+    abort_requested = asyncio.Event()
     tasks: list[asyncio.Task[LLMJobResult[InputT, ResultT]]] = []
     total = len(items)
 
     for position, item in enumerate(items, start=1):
+        if abort_requested.is_set():
+            break
         if stop_requested is not None and stop_requested():
             break
 
@@ -127,16 +156,25 @@ async def run_llm_jobs(
                     stop_requested=stop_requested,
                     stop_error=stop_error,
                     on_result=on_result,
+                    abort_requested=abort_requested,
                 )
             )
         )
 
         if position < total and delay_between_starts > 0:
-            await asyncio.sleep(delay_between_starts)
+            if await _wait_for_abort_or_delay(abort_requested, delay_between_starts):
+                break
 
     if not tasks:
         return []
-    return await asyncio.gather(*tasks)
+    try:
+        return await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        await _cancel_and_drain_tasks(tasks, abort_requested)
+        raise
+    except Exception:
+        await _cancel_and_drain_tasks(tasks, abort_requested)
+        raise
 
 
 __all__ = [

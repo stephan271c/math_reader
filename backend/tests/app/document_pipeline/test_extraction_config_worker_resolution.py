@@ -694,6 +694,57 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         }
 
 
+async def test_process_document_statements_task_marks_failed_on_progress_persistence_failure(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+
+    class _FailingProgressPersistenceService:
+        def __init__(self, session_factory_arg) -> None:
+            self.session_factory = session_factory_arg
+
+        async def run_statement_extraction(
+            self,
+            *,
+            document_id: UUID,
+            config,
+            extraction_payloads=None,
+            force_refresh=False,
+            correlation=None,
+        ):
+            raise RuntimeError("progress persistence failed")
+
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
+    )
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.StatementExtractionService",
+        _FailingProgressPersistenceService,
+    )
+
+    extraction_config_id = await _create_extraction_config_record(
+        session_factory,
+        document_id=document_id,
+        api_key="frontend-key",
+        model="openrouter/owl-alpha",
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        chunk_limit=10000,
+    )
+    with pytest.raises(RuntimeError, match="progress persistence failed"):
+        await process_document_statements(
+            str(document_id), _database_reference(extraction_config_id)
+        )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.statement_failed
+        assert document.processing_progress_json is None
+
+
 async def test_process_document_statements_task_marks_failed_on_invalid_config(
     session_factory,
     monkeypatch,
