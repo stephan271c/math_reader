@@ -13,6 +13,7 @@ from doc_processing.extraction.contracts import (
 from doc_processing.extraction.extraction_runner import _run_llm_extraction
 from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.llm_io.jobs import LLMJobResult
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 
 
@@ -417,6 +418,101 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
         ("failed", "error")
     ]
     assert progress_failures[0]["payload_json"] == {"completed": 1, "total": 1}
+
+
+async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+    original_error = RuntimeError("progress backend unavailable")
+    progress_calls: list[tuple[int, int]] = []
+    first_progress_entered = asyncio.Event()
+    release_first_progress = asyncio.Event()
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def progress_callback(completed: int, total: int) -> None:
+        progress_calls.append((completed, total))
+        if len(progress_calls) == 1:
+            first_progress_entered.set()
+            await release_first_progress.wait()
+            raise original_error
+
+    async def fake_run_llm_jobs(
+        items,
+        worker,
+        *,
+        concurrency,
+        delay_between_starts=0,
+        delay_after_success=0,
+        stop_requested=None,
+        stop_error="Shutdown requested",
+        required_on_result=None,
+    ):
+        assert required_on_result is not None
+        first_result = LLMJobResult(
+            item=items[0],
+            value={"response": []},
+            error=None,
+        )
+        second_result = LLMJobResult(
+            item=items[1],
+            value={"response": []},
+            error=None,
+        )
+        first_callback = asyncio.create_task(required_on_result(first_result))
+        await asyncio.wait_for(first_progress_entered.wait(), timeout=1)
+        second_callback = asyncio.create_task(required_on_result(second_result))
+        await asyncio.sleep(0)
+        release_first_progress.set()
+        try:
+            await first_callback
+        except Exception:
+            await asyncio.gather(second_callback, return_exceptions=True)
+            raise
+        await second_callback
+        return [first_result, second_result]
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.run_llm_jobs",
+        fake_run_llm_jobs,
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+    with pytest.raises(RuntimeError) as exc_info:
+        await _run_llm_extraction(
+            chunks,
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=2,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="First chunk.\nSecond chunk.",
+            chunk_limit=30_000,
+            progress_callback=progress_callback,
+            observer=observer,
+        )
+
+    assert exc_info.value is original_error
+    assert progress_calls == [(1, 2)]
+    progress_failures = [
+        event for event in observer.events if event["stage"] == "progress"
+    ]
+    assert [(event["status"], event["level"]) for event in progress_failures] == [
+        ("failed", "error")
+    ]
+    assert progress_failures[0]["payload_json"] == {"completed": 1, "total": 2}
 
 
 async def test_llm_extraction_cached_progress_failure_aborts_extraction(

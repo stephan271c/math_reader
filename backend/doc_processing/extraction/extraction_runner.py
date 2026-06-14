@@ -288,20 +288,27 @@ async def _run_llm_extraction(
         reasoning_effort=config.reasoning_effort,
     )
     completed = cached_count
+    progress_failed = False
     progress_lock = asyncio.Lock()
 
     async def report_chunk_progress(result) -> None:
-        nonlocal completed
+        nonlocal completed, progress_failed
         if progress_callback is None or not result.succeeded:
             return
         async with progress_lock:
+            if progress_failed:
+                return
             completed += 1
-            await report_required_progress(
-                progress_callback=progress_callback,
-                observer=observer,
-                completed=completed,
-                total=len(chunks),
-            )
+            try:
+                await report_required_progress(
+                    progress_callback=progress_callback,
+                    observer=observer,
+                    completed=completed,
+                    total=len(chunks),
+                )
+            except Exception:
+                progress_failed = True
+                raise
 
     try:
         if cached_count and progress_callback is not None:
