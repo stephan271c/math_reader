@@ -8,6 +8,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment import AlignmentIndexService
+from app.documents.alignment_read_source import (
+    selection_alignment_read_source_from_document,
+)
 from app.documents.models import Document
 from app.documents.schemas import ResolvedSelectionResponse, SelectionPageRequest
 from app.region_geometry import AppLineRegion, line_regions_to_payload
@@ -366,18 +369,13 @@ class SelectionResolutionService:
         session: AsyncSession,
     ) -> ResolvedSelectionResponse:
         """Resolve selection geometry, then optionally expand to statements."""
-        artifact = document.artifact
-        if artifact is None or artifact.ocr_markdown is None:
-            raise ValueError(
-                "resolve_with_alignment requires a document loaded for selection "
-                "resolution"
-            )
         if session is None:
             raise ValueError("resolve_with_alignment requires an AsyncSession")
 
+        source = selection_alignment_read_source_from_document(document)
         page_indices = {page.page_index for page in pages}
         alignment_pages = await AlignmentIndexService().get_current_page_shards(
-            document=document,
+            source=source,
             page_indices=page_indices,
             session=session,
         )
@@ -386,7 +384,7 @@ class SelectionResolutionService:
             alignment=_alignment_index_from_page_shards(alignment_pages),
             pages=pages,
             raw_text=raw_text,
-            markdown_text=artifact.ocr_markdown,
+            markdown_text=source.ocr_markdown,
         )
         if result is not None:
             # Statement expansion is post-processing. It never changes the
@@ -396,7 +394,8 @@ class SelectionResolutionService:
                 result=result,
             )
             draft = await self._with_statement_context(
-                document=document,
+                document_id=source.document_id,
+                markdown_text=source.ocr_markdown,
                 result=draft,
                 session=session,
             )
@@ -407,25 +406,18 @@ class SelectionResolutionService:
     async def _with_statement_context(
         self,
         *,
-        document: Document,
+        document_id: UUID,
+        markdown_text: str,
         result: ResolvedSelectionDraft,
         session: AsyncSession,
     ) -> ResolvedSelectionDraft:
-        artifact = document.artifact
-        if artifact is None or artifact.ocr_markdown is None:
-            raise ValueError(
-                "_with_statement_context requires a document loaded for selection "
-                "resolution"
-            )
-        markdown_text = artifact.ocr_markdown
-
         service = StatementIndexService(session)
         start = result.source_offsets.start
         end = result.source_offsets.end
 
         if isinstance(start, int) and isinstance(end, int) and start < end:
             candidates = await service.find_overlapping_offsets(
-                document_id=document.id,
+                document_id=document_id,
                 start=start,
                 end=end,
             )
@@ -438,7 +430,7 @@ class SelectionResolutionService:
             if not line_regions:
                 return result.with_updated_debug_metrics()
             candidates = await service.list_statement_details_by_document(
-                document_id=document.id
+                document_id=document_id
             )
             scored = [
                 _score_statement_by_line_regions(
@@ -453,7 +445,7 @@ class SelectionResolutionService:
             return result.with_updated_debug_metrics()
 
         statement_names_by_index = _catalog_names_by_index(
-            await service.list_catalog_by_document(document_id=document.id)
+            await service.list_catalog_by_document(document_id=document_id)
         )
 
         expanded = [

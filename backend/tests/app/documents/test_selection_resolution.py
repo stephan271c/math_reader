@@ -11,7 +11,7 @@ Scenario map:
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
+from uuid import UUID
 from uuid import uuid4
 
 import pytest
@@ -53,6 +53,25 @@ def _selection_payload(result):
     if hasattr(result, "model_dump"):
         return result.model_dump(mode="python")
     return result
+
+
+def _selection_document(document_id: UUID, markdown: str) -> Document:
+    document = Document(
+        id=document_id,
+        title="Selection Document",
+        original_filename="selection.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="a" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    document.artifact = DocumentArtifact(
+        ocr_markdown=markdown,
+        ocr_markdown_sha256="b" * 64,
+        ocr_blocks_sha256="c" * 64,
+        source_pdf_sha256=None,
+    )
+    return document
 
 
 def _typed_selection_result(
@@ -273,7 +292,8 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
         },
     )
 
-    async def fake_shards(self, *, document, page_indices, session):
+    async def fake_shards(self, *, source, page_indices, session):
+        del self, source, page_indices, session
         return [
             {
                 "lines": [
@@ -307,10 +327,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
 
     async with session_factory() as session:
         result = await SelectionResolutionService().resolve_with_alignment(
-            document=SimpleNamespace(
-                id=document_id,
-                artifact=SimpleNamespace(ocr_markdown=markdown),
-            ),
+            document=_selection_document(document_id, markdown),
             pages=[
                 SelectionPageRequest(
                     page_index=0,
@@ -393,7 +410,8 @@ async def test_selection_resolution_expands_statement_and_proof(
         },
     )
 
-    async def fake_shards(self, *, document, page_indices, session):
+    async def fake_shards(self, *, source, page_indices, session):
+        del self, source, page_indices, session
         return [
             {
                 "lines": [
@@ -427,10 +445,7 @@ async def test_selection_resolution_expands_statement_and_proof(
 
     async with session_factory() as session:
         result = await SelectionResolutionService().resolve_with_alignment(
-            document=SimpleNamespace(
-                id=document_id,
-                artifact=SimpleNamespace(ocr_markdown=markdown),
-            ),
+            document=_selection_document(document_id, markdown),
             pages=[
                 SelectionPageRequest(
                     page_index=0,
@@ -515,10 +530,8 @@ async def test_selection_resolution_expands_statement_without_proof(
 
     async with session_factory() as session:
         result = await SelectionResolutionService()._with_statement_context(
-            document=SimpleNamespace(
-                id=document_id,
-                artifact=SimpleNamespace(ocr_markdown=statement),
-            ),
+            document_id=document_id,
+            markdown_text=statement,
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=_typed_selection_result(
@@ -591,10 +604,8 @@ async def test_selection_resolution_partial_statement_without_expansion_keeps_fu
 
     async with session_factory() as session:
         result = await SelectionResolutionService()._with_statement_context(
-            document=SimpleNamespace(
-                id=document_id,
-                artifact=SimpleNamespace(ocr_markdown=markdown),
-            ),
+            document_id=document_id,
+            markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=_typed_selection_result(
@@ -1650,10 +1661,25 @@ async def test_resolve_with_alignment_requires_loaded_ocr_markdown(
     async with session_factory() as session:
         with pytest.raises(
             ValueError,
-            match="requires a document loaded for selection resolution",
+            match="requires loaded OCR markdown",
         ):
+            document = Document(
+                id=uuid4(),
+                title="Missing OCR",
+                original_filename="missing-ocr.pdf",
+                content_type="application/pdf",
+                file_size=3,
+                checksum_sha256="d" * 64,
+                status=DocumentStatus.ocr_ready,
+            )
+            document.artifact = DocumentArtifact(
+                ocr_markdown=None,
+                ocr_markdown_sha256=None,
+                ocr_blocks_sha256="e" * 64,
+                source_pdf_sha256=None,
+            )
             await SelectionResolutionService().resolve_with_alignment(
-                document=SimpleNamespace(id=uuid4(), artifact=None),
+                document=document,
                 pages=[
                     SelectionPageRequest(
                         page_index=0,
@@ -1669,10 +1695,7 @@ async def test_resolve_with_alignment_requires_loaded_ocr_markdown(
 async def test_resolve_with_alignment_requires_session() -> None:
     with pytest.raises(ValueError, match="requires an AsyncSession"):
         await SelectionResolutionService().resolve_with_alignment(
-            document=SimpleNamespace(
-                id=uuid4(),
-                artifact=SimpleNamespace(ocr_markdown="Markdown."),
-            ),
+            document=_selection_document(uuid4(), "Markdown."),
             pages=[
                 SelectionPageRequest(
                     page_index=0,
@@ -1691,15 +1714,10 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 ) -> None:
     markdown = "Markdown."
     document_id = uuid4()
-    document = SimpleNamespace(
-        id=document_id,
-        artifact=SimpleNamespace(
-            ocr_markdown=markdown,
-        ),
-    )
+    document = _selection_document(document_id, markdown)
 
-    async def fake_shards(self, *, document, page_indices, session):
-        del self, document, page_indices, session
+    async def fake_shards(self, *, source, page_indices, session):
+        del self, source, page_indices, session
         return [
             {
                 "lines": [

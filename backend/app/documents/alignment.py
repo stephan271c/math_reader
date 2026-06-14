@@ -6,14 +6,16 @@ import logging
 import queue
 import threading
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
-from app.documents.artifact_repository import (
-    artifact_source_hashes,
-    set_artifact_source_hashes,
+from app.documents.alignment_read_source import (
+    PageAlignmentSummaryReadSource,
+    SelectionAlignmentReadSource,
 )
+from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.models import Document
 from app.documents.repository import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
@@ -120,7 +122,7 @@ class AlignmentIndexService:
     async def get_current_page_shards(
         self,
         *,
-        document: Document,
+        source: SelectionAlignmentReadSource,
         page_indices: set[int],
         session: AsyncSession,
     ) -> list[dict[str, Any]]:
@@ -128,21 +130,13 @@ class AlignmentIndexService:
             return []
 
         alignment_pages = DocumentAlignmentRepository(session)
-        artifact = document.artifact
-        if artifact is None or artifact.ocr_markdown is None:
-            raise ValueError(
-                "get_current_page_shards requires a document loaded for selection "
-                "resolution"
-            )
-
-        current_hashes = artifact_source_hashes(artifact)
         stored_pages = await alignment_pages.list_alignment_pages(
-            document_id=document.id,
+            document_id=source.document_id,
             page_indices=sorted(page_indices),
         )
         if len(stored_pages) == len(page_indices) and self._pages_are_current(
             stored_pages,
-            current_hashes,
+            source.source_hashes,
         ):
             return [page.alignment_json for page in stored_pages]
         return []
@@ -150,34 +144,28 @@ class AlignmentIndexService:
     async def get_current_page_summary(
         self,
         *,
-        document: Document,
+        source: PageAlignmentSummaryReadSource,
         page_index: int,
         session: AsyncSession,
     ) -> dict[str, Any] | None:
-        artifact = document.artifact
-        if artifact is None:
-            raise ValueError(
-                "get_current_page_summary requires a document loaded for page summary"
-            )
-
         summary = await self._fresh_page_summary(
-            document=document,
+            document_id=source.document_id,
             page_index=page_index,
             session=session,
-            source_hashes=artifact_source_hashes(artifact),
+            source_hashes=source.source_hashes,
         )
         return summary
 
     async def _fresh_page_summary(
         self,
         *,
-        document: Document,
+        document_id: UUID,
         page_index: int,
         session: AsyncSession,
         source_hashes: dict[str, str | None],
     ) -> dict[str, Any] | None:
         page = await DocumentAlignmentRepository(session).get_alignment_page(
-            document_id=document.id,
+            document_id=document_id,
             page_index=page_index,
         )
         if page is None:

@@ -9,32 +9,41 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.documents.alignment as document_alignment_module
 from app.documents.alignment import AlignmentIndexService
+from app.documents.alignment_read_source import (
+    SelectionAlignmentReadSource,
+    page_alignment_summary_read_source_from_document,
+    selection_alignment_read_source_from_document,
+)
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.documents.repository import DocumentsRepository
 
 
 async def test_get_current_page_shards_allows_empty_page_indices_without_artifact(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    document = Document(
-        title="No Artifact",
-        original_filename="no-artifact.pdf",
-        content_type="application/pdf",
-        file_size=3,
-        checksum_sha256="a" * 64,
-        status=DocumentStatus.uploaded,
+    source = SelectionAlignmentReadSource(
+        document_id=uuid4(),
+        ocr_markdown="",
+        source_hashes={
+            "ocr_markdown_sha256": None,
+            "ocr_blocks_sha256": None,
+            "source_pdf_sha256": None,
+        },
     )
 
     async with session_factory() as session:
         result = await AlignmentIndexService().get_current_page_shards(
-            document=document,
+            source=source,
             page_indices=set(),
             session=session,
         )
@@ -42,10 +51,9 @@ async def test_get_current_page_shards_allows_empty_page_indices_without_artifac
     assert result == []
 
 
-async def test_get_current_page_shards_requires_loaded_artifact(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
+def test_selection_read_source_requires_loaded_artifact() -> None:
     document = Document(
+        id=uuid4(),
         title="Missing Artifact",
         original_filename="missing-artifact.pdf",
         content_type="application/pdf",
@@ -53,23 +61,15 @@ async def test_get_current_page_shards_requires_loaded_artifact(
         checksum_sha256="b" * 64,
         status=DocumentStatus.ocr_ready,
     )
+    document.artifact = None
 
-    async with session_factory() as session:
-        with pytest.raises(
-            ValueError,
-            match="requires a document loaded for selection resolution",
-        ):
-            await AlignmentIndexService().get_current_page_shards(
-                document=document,
-                page_indices={0},
-                session=session,
-            )
+    with pytest.raises(ValueError, match="requires a loaded document artifact"):
+        selection_alignment_read_source_from_document(document)
 
 
-async def test_get_current_page_shards_requires_ocr_markdown(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
+def test_selection_read_source_requires_ocr_markdown() -> None:
     document = Document(
+        id=uuid4(),
         title="Missing OCR Markdown",
         original_filename="missing-ocr-markdown.pdf",
         content_type="application/pdf",
@@ -81,24 +81,18 @@ async def test_get_current_page_shards_requires_ocr_markdown(
         source_pdf=b"pdf",
         ocr_markdown=None,
         ocr_blocks_json=[],
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256="0" * 64,
+        source_pdf_sha256="1" * 64,
     )
 
-    async with session_factory() as session:
-        with pytest.raises(
-            ValueError,
-            match="requires a document loaded for selection resolution",
-        ):
-            await AlignmentIndexService().get_current_page_shards(
-                document=document,
-                page_indices={0},
-                session=session,
-            )
+    with pytest.raises(ValueError, match="requires loaded OCR markdown"):
+        selection_alignment_read_source_from_document(document)
 
 
-async def test_get_current_page_summary_requires_loaded_artifact(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
+def test_page_summary_read_source_requires_loaded_artifact() -> None:
     document = Document(
+        id=uuid4(),
         title="Missing Artifact",
         original_filename="missing-artifact.pdf",
         content_type="application/pdf",
@@ -106,17 +100,115 @@ async def test_get_current_page_summary_requires_loaded_artifact(
         checksum_sha256="e" * 64,
         status=DocumentStatus.ocr_ready,
     )
+    document.artifact = None
+
+    with pytest.raises(ValueError, match="requires a loaded document artifact"):
+        page_alignment_summary_read_source_from_document(document)
+
+
+async def test_read_source_requires_artifact_relationship_loaded_without_lazy_load(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Unloaded Artifact",
+            original_filename="unloaded-artifact.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                ocr_markdown="Mapped markdown.",
+                ocr_markdown_sha256="3" * 64,
+                ocr_blocks_sha256="4" * 64,
+                source_pdf_sha256=None,
+            )
+        )
+        await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(
-            ValueError,
-            match="requires a document loaded for page summary",
-        ):
-            await AlignmentIndexService().get_current_page_summary(
-                document=document,
-                page_index=0,
-                session=session,
-            )
+        document = await DocumentsRepository(session).get_basic(document_id)
+        assert document is not None
+        assert "artifact" in inspect(document).unloaded
+
+        with pytest.raises(ValueError, match="artifact relationship to be loaded"):
+            selection_alignment_read_source_from_document(document)
+
+        assert "artifact" in inspect(document).unloaded
+
+
+async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Unloaded Hashes",
+            original_filename="unloaded-hashes.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="5" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"pdf",
+            ocr_markdown="Mapped markdown.",
+            ocr_blocks_json=[],
+        )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        document = await DocumentsRepository(session).get_with_artifact_fields(
+            document_id,
+            DocumentArtifact.ocr_markdown,
+        )
+        assert document is not None
+        assert document.artifact is not None
+        assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
+
+        with pytest.raises(ValueError, match="requires loaded fields"):
+            selection_alignment_read_source_from_document(document)
+
+        assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
+
+
+def test_selection_read_source_copies_explicit_source_hashes() -> None:
+    document = Document(
+        id=uuid4(),
+        title="Loaded Artifact",
+        original_filename="loaded-artifact.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="6" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    document.artifact = DocumentArtifact(
+        ocr_markdown="Mapped markdown.",
+        ocr_markdown_sha256="7" * 64,
+        ocr_blocks_sha256="8" * 64,
+        source_pdf_sha256=None,
+    )
+
+    source = selection_alignment_read_source_from_document(document)
+
+    assert source.document_id == document.id
+    assert source.ocr_markdown == "Mapped markdown."
+    assert source.source_hashes == {
+        "ocr_markdown_sha256": "7" * 64,
+        "ocr_blocks_sha256": "8" * 64,
+        "source_pdf_sha256": None,
+    }
 
 
 async def test_get_current_page_shards_returns_empty_without_rebuild(
@@ -133,6 +225,7 @@ async def test_get_current_page_shards_returns_empty_without_rebuild(
         fail_rebuild,
     )
     document = Document(
+        id=uuid4(),
         title="Missing Shards",
         original_filename="missing-shards.pdf",
         content_type="application/pdf",
@@ -146,10 +239,11 @@ async def test_get_current_page_shards_returns_empty_without_rebuild(
         ocr_blocks_json=[],
     )
     set_artifact_source_hashes(document.artifact)
+    source = selection_alignment_read_source_from_document(document)
 
     async with session_factory() as session:
         result = await AlignmentIndexService().get_current_page_shards(
-            document=document,
+            source=source,
             page_indices={0},
             session=session,
         )
@@ -171,6 +265,7 @@ async def test_get_current_page_summary_returns_none_without_rebuild(
         fail_rebuild,
     )
     document = Document(
+        id=uuid4(),
         title="Missing Summary",
         original_filename="missing-summary.pdf",
         content_type="application/pdf",
@@ -184,10 +279,11 @@ async def test_get_current_page_summary_returns_none_without_rebuild(
         ocr_blocks_json=[],
     )
     set_artifact_source_hashes(document.artifact)
+    source = page_alignment_summary_read_source_from_document(document)
 
     async with session_factory() as session:
         result = await AlignmentIndexService().get_current_page_summary(
-            document=document,
+            source=source,
             page_index=0,
             session=session,
         )

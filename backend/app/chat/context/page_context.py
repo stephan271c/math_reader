@@ -9,6 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.context.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
+from app.documents.alignment_read_source import (
+    page_alignment_summary_read_source_from_document,
+)
 from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
@@ -65,8 +68,9 @@ async def resolve_current_page_context(
     if full_document is None:
         return base
 
+    source = page_alignment_summary_read_source_from_document(full_document)
     summary = await AlignmentIndexService().get_current_page_summary(
-        document=full_document,
+        source=source,
         page_index=page.page_index,
         session=session,
     )
