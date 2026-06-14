@@ -14,7 +14,7 @@ from app.chat.agent.runtime_config import (
 class PdfChatCheckpointHistory:
     """Typed adapter for checkpoint replay lookup."""
 
-    def __init__(self, *, checkpointer: BaseCheckpointSaver | None) -> None:
+    def __init__(self, *, checkpointer: BaseCheckpointSaver) -> None:
         self.checkpointer = checkpointer
 
     async def checkpoint_after_human_turn(
@@ -57,9 +57,6 @@ class PdfChatCheckpointHistory:
         return None
 
     async def _checkpoints_oldest_first(self, thread_id: UUID) -> list[CheckpointTuple]:
-        if self.checkpointer is None:
-            return []
-
         config = pdf_chat_agent_config(str(thread_id))
         checkpoints = [item async for item in self.checkpointer.alist(config)]
         checkpoints.reverse()

@@ -127,8 +127,46 @@ async def test_get_pdf_chat_agent_returns_started_agent(monkeypatch) -> None:
     await runtime.close_pdf_chat_agent(app)
 
 
+async def test_get_pdf_chat_checkpoint_history_returns_started_history(
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    tracker = _RuntimeTracker()
+    _patch_runtime(monkeypatch, tracker)
+
+    await runtime.start_pdf_chat_agent(app)
+    checkpoint_history = app.state.pdf_chat_checkpoint_history
+    request = SimpleNamespace(app=app)
+
+    assert await runtime.get_pdf_chat_checkpoint_history(request) is checkpoint_history
+
+    await runtime.close_pdf_chat_agent(app)
+
+
 async def test_get_pdf_chat_agent_requires_lifespan() -> None:
     request = SimpleNamespace(app=FastAPI())
 
     with pytest.raises(RuntimeError, match="lifespan"):
         await runtime.get_pdf_chat_agent(request)
+
+
+async def test_get_pdf_chat_checkpoint_history_requires_lifespan() -> None:
+    request = SimpleNamespace(app=FastAPI())
+
+    with pytest.raises(RuntimeError, match="lifespan"):
+        await runtime.get_pdf_chat_checkpoint_history(request)
+
+
+async def test_get_pdf_chat_checkpoint_history_requires_started_state_after_close(
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    tracker = _RuntimeTracker()
+    _patch_runtime(monkeypatch, tracker)
+
+    await runtime.start_pdf_chat_agent(app)
+    await runtime.close_pdf_chat_agent(app)
+    request = SimpleNamespace(app=app)
+
+    with pytest.raises(RuntimeError, match="lifespan"):
+        await runtime.get_pdf_chat_checkpoint_history(request)

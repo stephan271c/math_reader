@@ -51,8 +51,9 @@ async def get_pdf_chat_agent(request: Request) -> PdfChatAgent:
 async def get_pdf_chat_checkpoint_history(request: Request) -> PdfChatCheckpointHistory:
     checkpoint_history = getattr(request.app.state, "pdf_chat_checkpoint_history", None)
     if checkpoint_history is None:
-        checkpoint_history = PdfChatCheckpointHistory(checkpointer=None)
-        request.app.state.pdf_chat_checkpoint_history = checkpoint_history
+        raise RuntimeError(
+            "PDF chat checkpoint history is not initialized. Did FastAPI lifespan run?"
+        )
     return cast(PdfChatCheckpointHistory, checkpoint_history)
 
 
