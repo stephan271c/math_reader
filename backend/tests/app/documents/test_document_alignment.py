@@ -172,12 +172,12 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         await session.commit()
 
     async with session_factory() as session:
-        document = await DocumentsRepository(session).get_with_artifact_fields(
-            document_id,
-            DocumentArtifact.ocr_markdown,
+        document = await DocumentsRepository(session).get_for_alignment_rebuild(
+            document_id
         )
         assert document is not None
         assert document.artifact is not None
+        session.expire(document.artifact, ["ocr_markdown_sha256"])
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
         with pytest.raises(AlignmentReadSourceInvariantError):

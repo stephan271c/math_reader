@@ -74,7 +74,7 @@ class DocumentsRepository:
             .where(Document.id == document_id)
         )
 
-    async def get_with_artifact_fields(
+    async def _get_with_artifact_fields(
         self,
         document_id: UUID,
         *artifact_fields: Any,
@@ -92,7 +92,7 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> SelectionAlignmentReadSource | None:
-        document = await self.get_with_artifact_fields(
+        document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_markdown_sha256,
@@ -104,7 +104,7 @@ class DocumentsRepository:
         return selection_alignment_read_source_from_document(document)
 
     async def get_for_alignment_rebuild(self, document_id: UUID) -> Document | None:
-        return await self.get_with_artifact_fields(
+        return await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_blocks_json,
@@ -135,7 +135,7 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> PageAlignmentSummaryReadSource | None:
-        document = await self.get_with_artifact_fields(
+        document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown_sha256,
             DocumentArtifact.ocr_blocks_sha256,
@@ -146,13 +146,13 @@ class DocumentsRepository:
         return page_alignment_summary_read_source_from_document(document)
 
     async def get_for_markdown_read(self, document_id: UUID) -> Document | None:
-        return await self.get_with_artifact_fields(
+        return await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
         )
 
     async def get_for_pdf_read(self, document_id: UUID) -> Document | None:
-        return await self.get_with_artifact_fields(
+        return await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.source_pdf,
             DocumentArtifact.annotated_pdf,
