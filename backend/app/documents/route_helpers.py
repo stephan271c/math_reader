@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
 from app.documents.exceptions import (
     ChatAnchorNotFoundError,
     DocumentNotFoundError,
@@ -71,14 +72,8 @@ async def require_selection_alignment_read_source(
 ):
     try:
         source = await repository.get_selection_alignment_read_source(document_id)
-    except ValueError as exc:
-        reason = str(exc)
-        if (
-            "requires a loaded document artifact" in reason
-            or "requires loaded OCR markdown" in reason
-        ):
-            raise DocumentOcrNotReadyError() from exc
-        raise
+    except AlignmentReadSourceOcrNotReadyError as exc:
+        raise DocumentOcrNotReadyError() from exc
     if source is None:
         raise DocumentNotFoundError()
     return source

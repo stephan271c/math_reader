@@ -12,6 +12,7 @@ import hashlib
 import threading
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import inspect, select
 
 from app.chat.enums import ChatMessageRole
@@ -1765,6 +1766,54 @@ async def test_selection_resolve_returns_ocr_not_ready_when_artifact_is_missing(
         )
         session.add(document)
         await session.flush()
+        document_id = document.id
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/selection/resolve",
+        json={
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                }
+            ],
+            "text": "Mapped raw.",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_ocr_not_ready"
+
+
+@pytest.mark.parametrize("ocr_markdown", [None, "", " \n\t"])
+async def test_selection_resolve_returns_ocr_not_ready_when_ocr_markdown_is_invalid(
+    client,
+    session_factory,
+    ocr_markdown: str | None,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Invalid OCR Markdown",
+            original_filename="invalid-ocr-markdown.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="5" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentArtifact(
+                document_id=document.id,
+                source_pdf=b"pdf",
+                ocr_markdown=ocr_markdown,
+                ocr_blocks_json=[],
+                ocr_markdown_sha256=None,
+                ocr_blocks_sha256="6" * 64,
+                source_pdf_sha256="7" * 64,
+            )
+        )
         document_id = document.id
         await session.commit()
 

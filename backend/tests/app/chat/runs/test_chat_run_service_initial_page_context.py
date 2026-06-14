@@ -13,6 +13,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest, CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
+from app.documents.alignment_read_source import AlignmentReadSourceInvariantError
 from app.documents.enums import DocumentStatus
 from app.documents.models import DocumentAlignmentPage
 from app.documents.repository import DocumentsRepository
@@ -184,7 +185,7 @@ async def test_current_page_context_fails_fast_when_ocr_snapshot_has_no_artifact
     )
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="requires a loaded document artifact"):
+        with pytest.raises(AlignmentReadSourceInvariantError):
             await resolve_current_page_context(
                 session=session,
                 project_id=project_id,

@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.documents.alignment as document_alignment_module
 from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import (
+    AlignmentReadSourceInvariantError,
+    AlignmentReadSourceOcrNotReadyError,
     SelectionAlignmentReadSource,
     page_alignment_summary_read_source_from_document,
     selection_alignment_read_source_from_document,
@@ -63,11 +65,12 @@ def test_selection_read_source_requires_loaded_artifact() -> None:
     )
     document.artifact = None
 
-    with pytest.raises(ValueError, match="requires a loaded document artifact"):
+    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
         selection_alignment_read_source_from_document(document)
 
 
-def test_selection_read_source_requires_ocr_markdown() -> None:
+@pytest.mark.parametrize("ocr_markdown", [None, 123, "", " \n\t"])
+def test_selection_read_source_requires_ocr_markdown(ocr_markdown: object) -> None:
     document = Document(
         id=uuid4(),
         title="Missing OCR Markdown",
@@ -79,14 +82,14 @@ def test_selection_read_source_requires_ocr_markdown() -> None:
     )
     document.artifact = DocumentArtifact(
         source_pdf=b"pdf",
-        ocr_markdown=None,
+        ocr_markdown=ocr_markdown,  # type: ignore[arg-type]
         ocr_blocks_json=[],
         ocr_markdown_sha256=None,
         ocr_blocks_sha256="0" * 64,
         source_pdf_sha256="1" * 64,
     )
 
-    with pytest.raises(ValueError, match="requires loaded OCR markdown"):
+    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
         selection_alignment_read_source_from_document(document)
 
 
@@ -102,7 +105,7 @@ def test_page_summary_read_source_requires_loaded_artifact() -> None:
     )
     document.artifact = None
 
-    with pytest.raises(ValueError, match="requires a loaded document artifact"):
+    with pytest.raises(AlignmentReadSourceInvariantError):
         page_alignment_summary_read_source_from_document(document)
 
 
@@ -137,7 +140,7 @@ async def test_read_source_requires_artifact_relationship_loaded_without_lazy_lo
         assert document is not None
         assert "artifact" in inspect(document).unloaded
 
-        with pytest.raises(ValueError, match="artifact relationship to be loaded"):
+        with pytest.raises(AlignmentReadSourceInvariantError):
             selection_alignment_read_source_from_document(document)
 
         assert "artifact" in inspect(document).unloaded
@@ -177,7 +180,7 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         assert document.artifact is not None
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
-        with pytest.raises(ValueError, match="requires loaded fields"):
+        with pytest.raises(AlignmentReadSourceInvariantError):
             selection_alignment_read_source_from_document(document)
 
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
@@ -281,7 +284,7 @@ async def test_repository_selection_read_source_raises_for_missing_artifact(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="requires a loaded document artifact"):
+        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
             await DocumentsRepository(session).get_selection_alignment_read_source(
                 document_id
             )
@@ -316,7 +319,7 @@ async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="requires loaded OCR markdown"):
+        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
             await DocumentsRepository(session).get_selection_alignment_read_source(
                 document_id
             )

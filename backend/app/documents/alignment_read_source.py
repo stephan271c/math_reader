@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import inspect
 
+from app.documents.artifact_repository import require_ocr_markdown_artifact
 from app.documents.models import Document, DocumentArtifact
 
 _SOURCE_HASH_FIELDS = (
@@ -12,6 +13,14 @@ _SOURCE_HASH_FIELDS = (
     "ocr_blocks_sha256",
     "source_pdf_sha256",
 )
+
+
+class AlignmentReadSourceOcrNotReadyError(ValueError):
+    """Required OCR read-source artifact data is not available yet."""
+
+
+class AlignmentReadSourceInvariantError(ValueError):
+    """Alignment read-source construction received a broken loaded shape."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,19 +39,26 @@ class PageAlignmentSummaryReadSource:
 def selection_alignment_read_source_from_document(
     document: Document,
 ) -> SelectionAlignmentReadSource:
+    context = "selection alignment read source"
     artifact = _loaded_artifact(
         document,
-        context="selection alignment read source",
+        context=context,
+        missing_error=AlignmentReadSourceOcrNotReadyError,
     )
     _require_loaded_fields(
         artifact,
         ("ocr_markdown", *_SOURCE_HASH_FIELDS),
-        context="selection alignment read source",
+        context=context,
     )
-    if not isinstance(artifact.ocr_markdown, str):
-        raise ValueError("selection alignment read source requires loaded OCR markdown")
+    document_id = _document_id(document, context=context)
+    try:
+        require_ocr_markdown_artifact(artifact, document_id=document_id)
+    except ValueError as exc:
+        raise AlignmentReadSourceOcrNotReadyError(
+            f"{context} requires available OCR markdown"
+        ) from exc
     return SelectionAlignmentReadSource(
-        document_id=_document_id(document, context="selection alignment read source"),
+        document_id=document_id,
         ocr_markdown=artifact.ocr_markdown,
         source_hashes=_source_hashes_from_loaded_artifact(artifact),
     )
@@ -51,19 +67,19 @@ def selection_alignment_read_source_from_document(
 def page_alignment_summary_read_source_from_document(
     document: Document,
 ) -> PageAlignmentSummaryReadSource:
+    context = "page alignment summary read source"
     artifact = _loaded_artifact(
         document,
-        context="page alignment summary read source",
+        context=context,
+        missing_error=AlignmentReadSourceInvariantError,
     )
     _require_loaded_fields(
         artifact,
         _SOURCE_HASH_FIELDS,
-        context="page alignment summary read source",
+        context=context,
     )
     return PageAlignmentSummaryReadSource(
-        document_id=_document_id(
-            document, context="page alignment summary read source"
-        ),
+        document_id=_document_id(document, context=context),
         source_hashes=_source_hashes_from_loaded_artifact(artifact),
     )
 
@@ -72,13 +88,16 @@ def _loaded_artifact(
     document: Document,
     *,
     context: str,
+    missing_error: type[ValueError],
 ) -> DocumentArtifact:
     state = inspect(document)
     if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
-        raise ValueError(f"{context} requires the artifact relationship to be loaded")
+        raise AlignmentReadSourceInvariantError(
+            f"{context} requires the artifact relationship to be loaded"
+        )
     artifact = state.attrs.artifact.value
     if artifact is None:
-        raise ValueError(f"{context} requires a loaded document artifact")
+        raise missing_error(f"{context} requires a loaded document artifact")
     return artifact
 
 
@@ -93,7 +112,9 @@ def _require_loaded_fields(
     missing = [field for field in fields if field in unloaded]
     if missing:
         joined = ", ".join(f"artifact.{field}" for field in missing)
-        raise ValueError(f"{context} requires loaded fields: {joined}")
+        raise AlignmentReadSourceInvariantError(
+            f"{context} requires loaded fields: {joined}"
+        )
 
 
 def _source_hashes_from_loaded_artifact(
@@ -108,5 +129,5 @@ def _source_hashes_from_loaded_artifact(
 
 def _document_id(document: Document, *, context: str) -> UUID:
     if document.id is None:
-        raise ValueError(f"{context} requires a document id")
+        raise AlignmentReadSourceInvariantError(f"{context} requires a document id")
     return UUID(str(document.id))
