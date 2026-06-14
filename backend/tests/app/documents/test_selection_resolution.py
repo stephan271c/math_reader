@@ -1644,30 +1644,105 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
 
 
 @pytest.mark.asyncio
-async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_matches():
+async def test_resolve_with_alignment_requires_loaded_ocr_markdown(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        with pytest.raises(
+            ValueError,
+            match="requires a document loaded for selection resolution",
+        ):
+            await SelectionResolutionService().resolve_with_alignment(
+                document=SimpleNamespace(id=uuid4(), artifact=None),
+                pages=[
+                    SelectionPageRequest(
+                        page_index=0,
+                        rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                    )
+                ],
+                raw_text="Raw EmbedPDF text",
+                session=session,
+            )
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_alignment_requires_session() -> None:
+    with pytest.raises(ValueError, match="requires an AsyncSession"):
+        await SelectionResolutionService().resolve_with_alignment(
+            document=SimpleNamespace(
+                id=uuid4(),
+                artifact=SimpleNamespace(ocr_markdown="Markdown."),
+            ),
+            pages=[
+                SelectionPageRequest(
+                    page_index=0,
+                    rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                )
+            ],
+            raw_text="Raw EmbedPDF text",
+            session=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_matches(
+    session_factory,
+    monkeypatch,
+) -> None:
     markdown = "Markdown."
-    blocks: list = []
     document_id = uuid4()
     document = SimpleNamespace(
         id=document_id,
         artifact=SimpleNamespace(
             ocr_markdown=markdown,
-            ocr_blocks_json=blocks,
-            source_pdf=None,
         ),
     )
 
-    result = await SelectionResolutionService().resolve_with_alignment(
-        document=document,
-        pages=[
-            SelectionPageRequest(
-                page_index=0,
-                rects=[Rect(x0=200, y0=200, x1=300, y1=300)],
-            )
-        ],
-        raw_text="Raw EmbedPDF text",
-        session=None,
+    async def fake_shards(self, *, document, page_indices, session):
+        del self, document, page_indices, session
+        return [
+            {
+                "lines": [
+                    {
+                        "global_line_index": 0,
+                        "page_index": 0,
+                        "block_index": 0,
+                        "line_index": 0,
+                        "bbox_2d": [0, 0, 100, 20],
+                        "text": "Markdown.",
+                        "markdown_fragments": [
+                            {
+                                "text": "Markdown.",
+                                "markdown_offsets": {
+                                    "start": 0,
+                                    "end": len(markdown),
+                                },
+                                "sentence_indices": [0],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "get_current_page_shards",
+        fake_shards,
     )
+
+    async with session_factory() as session:
+        result = await SelectionResolutionService().resolve_with_alignment(
+            document=document,
+            pages=[
+                SelectionPageRequest(
+                    page_index=0,
+                    rects=[Rect(x0=200, y0=200, x1=300, y1=300)],
+                )
+            ],
+            raw_text="Raw EmbedPDF text",
+            session=session,
+        )
     result = _selection_payload(result)
 
     assert result["text"] == "Raw EmbedPDF text"

@@ -69,7 +69,6 @@ async def resolve_current_page_context(
         document=full_document,
         page_index=page.page_index,
         session=session,
-        commit_on_rebuild=False,
     )
     if summary is not None:
         return {

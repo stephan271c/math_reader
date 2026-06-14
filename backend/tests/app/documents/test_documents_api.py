@@ -29,7 +29,6 @@ from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
-    _build_source_hashes,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -1584,9 +1583,10 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     assert response.json()["error"]["code"] == "document_pdf_not_found"
 
 
-async def test_selection_resolve_rebuilds_stale_alignment_cache_once(
+async def test_selection_resolve_treats_stale_alignment_cache_as_read_miss(
     client,
     session_factory,
+    monkeypatch,
 ) -> None:
     async with session_factory() as session:
         document = Document(
@@ -1607,28 +1607,43 @@ async def test_selection_resolve_rebuilds_stale_alignment_cache_once(
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
-        await session.commit()
-        document_id = document.id
-
-    calls: list[str] = []
-    original_rebuild = AlignmentIndexService.rebuild_all_alignment_pages
-
-    async def fake_rebuild(self, *, document, session, commit_on_rebuild=True):
-        del self
-        calls.append(str(document.id))
-        source_hashes = _build_source_hashes(
-            "Mapped markdown.",
-            [],
-            b"pdf",
-        )
+        stale_source_hashes = {
+            "ocr_markdown_sha256": "0" * 64,
+            "ocr_blocks_sha256": "2" * 64,
+            "source_pdf_sha256": "3" * 64,
+        }
+        stale_alignment_json = {
+            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
+            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+            "document_id": str(document.id),
+            "page_index": 0,
+            "source_hashes": stale_source_hashes,
+            "lines": [
+                {
+                    "global_line_index": 0,
+                    "page_index": 0,
+                    "block_index": 2,
+                    "line_index": 0,
+                    "bbox_2d": [0, 0, 100, 20],
+                    "text": "Stale mapped raw.",
+                    "markdown_fragments": [
+                        {"markdown_offsets": {"start": 0, "end": 16}}
+                    ],
+                }
+            ],
+            "build_summary": {
+                "line_count": 1,
+                "mapped_line_count": 1,
+            },
+        }
         session.add(
             DocumentAlignmentPage(
                 document_id=document.id,
                 page_index=0,
                 alignment_version=SELECTION_ALIGNMENT_VERSION,
-                source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
-                source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
-                source_pdf_sha256=source_hashes["source_pdf_sha256"],
+                source_ocr_markdown_sha256=stale_source_hashes["ocr_markdown_sha256"],
+                source_ocr_blocks_sha256=stale_source_hashes["ocr_blocks_sha256"],
+                source_pdf_sha256=stale_source_hashes["source_pdf_sha256"],
                 pdf_line_count=1,
                 mapped_line_count=1,
                 markdown_start_offset=0,
@@ -1636,59 +1651,38 @@ async def test_selection_resolve_rebuilds_stale_alignment_cache_once(
                 markdown_start_line=1,
                 markdown_end_line=1,
                 confidence="high",
-                alignment_json={
-                    "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-                    "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
-                    "document_id": str(document.id),
-                    "page_index": 0,
-                    "source_hashes": source_hashes,
-                    "lines": [
-                        {
-                            "global_line_index": 0,
-                            "page_index": 0,
-                            "block_index": 2,
-                            "line_index": 0,
-                            "bbox_2d": [0, 0, 100, 20],
-                            "text": "Mapped raw.",
-                            "markdown_fragments": [
-                                {"markdown_offsets": {"start": 0, "end": 16}}
-                            ],
-                        }
-                    ],
-                    "build_summary": {
-                        "line_count": 1,
-                        "mapped_line_count": 1,
-                    },
-                },
+                alignment_json=stale_alignment_json,
             )
         )
-        await session.flush()
-        if commit_on_rebuild:
-            await session.commit()
-        return True
+        await session.commit()
+        document_id = document.id
 
-    AlignmentIndexService.rebuild_all_alignment_pages = fake_rebuild
-    try:
-        response = await client.post(
-            f"/api/v1/documents/{document_id}/selection/resolve",
-            json={
-                "pages": [
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
-                    }
-                ],
-                "text": "Mapped raw.",
-            },
-        )
-    finally:
-        AlignmentIndexService.rebuild_all_alignment_pages = original_rebuild
+    async def fail_rebuild(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("selection resolve should not rebuild alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages",
+        fail_rebuild,
+    )
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/selection/resolve",
+        json={
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                }
+            ],
+            "text": "Mapped raw.",
+        },
+    )
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["text"] == "Mapped markdown."
-    assert payload["resolution_method"] == "selection_alignment"
-    assert calls == [str(document_id)]
+    assert payload["text"] == "Mapped raw."
+    assert payload["resolution_method"] == "raw_pdf_text"
 
     async with session_factory() as session:
         alignment_page = await session.get(
@@ -1697,8 +1691,17 @@ async def test_selection_resolve_rebuilds_stale_alignment_cache_once(
         )
         assert alignment_page is not None
         assert alignment_page.alignment_version == SELECTION_ALIGNMENT_VERSION
-        fragment = alignment_page.alignment_json["lines"][0]["markdown_fragments"][0]
-        assert set(fragment) == {"markdown_offsets"}
+        assert alignment_page.source_ocr_markdown_sha256 == "0" * 64
+        assert alignment_page.source_ocr_blocks_sha256 == "2" * 64
+        assert alignment_page.source_pdf_sha256 == "3" * 64
+        assert alignment_page.pdf_line_count == 1
+        assert alignment_page.mapped_line_count == 1
+        assert alignment_page.markdown_start_offset == 0
+        assert alignment_page.markdown_end_offset == 16
+        assert alignment_page.markdown_start_line == 1
+        assert alignment_page.markdown_end_line == 1
+        assert alignment_page.confidence == "high"
+        assert alignment_page.alignment_json == stale_alignment_json
 
 
 async def _assert_extraction_config_record(

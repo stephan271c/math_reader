@@ -7,7 +7,6 @@ import pytest
 from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.chat.runs.turn_context as chat_turn_context_module
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
@@ -22,7 +21,6 @@ from doc_processing.selection.alignment import (
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
-    _fake_rebuild_all_alignment_pages,
     _page_alignment_json,
     _service_request,
 )
@@ -135,15 +133,19 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     }
 
 
-async def test_prepare_new_run_uses_rebuilt_alignment_cache_for_initial_page(
+async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missing(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
+        del args, kwargs
+        raise AssertionError("page summary reads should not rebuild alignment")
+
     monkeypatch.setattr(
         AlignmentIndexService,
         "rebuild_all_alignment_pages",
-        _fake_rebuild_all_alignment_pages,
+        fail_rebuild,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -170,19 +172,17 @@ async def test_prepare_new_run_uses_rebuilt_alignment_cache_for_initial_page(
         "document_id": str(document_id),
         "page_index": 2,
         "page_number": 3,
-        "markdown_start_line": 2,
-        "markdown_end_line": 3,
-        "mapping_method": "selection_alignment",
-        "confidence": "high",
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
     }
     async with session_factory() as session:
         alignment_page = await session.get(
             DocumentAlignmentPage,
             {"document_id": document_id, "page_index": 2},
         )
-    assert alignment_page is not None
-    assert alignment_page.markdown_start_line == 2
-    assert alignment_page.markdown_end_line == 3
+    assert alignment_page is None
 
 
 async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
@@ -265,10 +265,14 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
+        del args, kwargs
+        raise AssertionError("page summary reads should not rebuild alignment")
+
     monkeypatch.setattr(
         AlignmentIndexService,
         "rebuild_all_alignment_pages",
-        _fake_rebuild_all_alignment_pages,
+        fail_rebuild,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -323,62 +327,8 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
         "document_id": str(document_id),
         "page_index": 2,
         "page_number": 3,
-        "markdown_start_line": 2,
-        "markdown_end_line": 3,
-        "mapping_method": "selection_alignment",
-        "confidence": "high",
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
     }
-
-
-async def test_prepare_new_run_rolls_back_alignment_cache_rebuild_with_chat_run(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail_build_turn_generated_context(**kwargs: Any) -> tuple[Any, ...]:
-        del kwargs
-        raise RuntimeError("forced failure after page context")
-
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "rebuild_all_alignment_pages",
-        _fake_rebuild_all_alignment_pages,
-    )
-    monkeypatch.setattr(
-        chat_turn_context_module,
-        "build_turn_generated_context",
-        fail_build_turn_generated_context,
-    )
-    project_id, document_id = await app_factory.create_project_with_ocr_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-
-    async with session_factory() as session:
-        with pytest.raises(RuntimeError, match="forced failure"):
-            await ChatRunService(
-                session, _service_request()
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=ChatRunRequest(
-                    message="This title must roll back",
-                    currentPdfName="paper.pdf",
-                    currentPdfDocumentId=str(document_id),
-                    currentPdfPage={
-                        "document_id": document_id,
-                        "page_index": 2,
-                        "page_number": 3,
-                    },
-                ),
-            )
-        await session.rollback()
-
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread(thread_id)
-        alignment_page = await session.get(
-            DocumentAlignmentPage,
-            {"document_id": document_id, "page_index": 2},
-        )
-
-    assert thread is not None
-    assert thread.title == "New chat"
-    assert thread.metadata_json is None
-    assert alignment_page is None

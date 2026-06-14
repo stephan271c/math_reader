@@ -368,9 +368,12 @@ class SelectionResolutionService:
         """Resolve selection geometry, then optionally expand to statements."""
         artifact = document.artifact
         if artifact is None or artifact.ocr_markdown is None:
-            return self._raw_fallback(document.id, raw_text).to_response()
+            raise ValueError(
+                "resolve_with_alignment requires a document loaded for selection "
+                "resolution"
+            )
         if session is None:
-            return self._raw_fallback(document.id, raw_text).to_response()
+            raise ValueError("resolve_with_alignment requires an AsyncSession")
 
         page_indices = {page.page_index for page in pages}
         alignment_pages = await AlignmentIndexService().get_current_page_shards(
@@ -409,9 +412,12 @@ class SelectionResolutionService:
         session: AsyncSession,
     ) -> ResolvedSelectionDraft:
         artifact = document.artifact
-        markdown_text = artifact.ocr_markdown if artifact else None
-        if not markdown_text:
-            return result.with_updated_debug_metrics()
+        if artifact is None or artifact.ocr_markdown is None:
+            raise ValueError(
+                "_with_statement_context requires a document loaded for selection "
+                "resolution"
+            )
+        markdown_text = artifact.ocr_markdown
 
         service = StatementIndexService(session)
         start = result.source_offsets.start

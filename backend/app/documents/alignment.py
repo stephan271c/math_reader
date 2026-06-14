@@ -40,10 +40,9 @@ class AlignmentRebuildResult:
 class AlignmentIndexService:
     """Build and serve current page-sharded selection alignment indexes.
 
-    Currentness is owned here rather than by runtime selection resolution:
-    stored shards are trusted only when their alignment version and source
-    hashes match the document artifact, otherwise this service attempts a
-    rebuild and returns no stale shards if that rebuild cannot be verified.
+    Read methods only return stored shards whose alignment version and source
+    hashes match the document artifact. Rebuilds are explicit mutations owned
+    by rebuild_all_alignment_pages or deliberate repair callers.
     """
 
     async def rebuild_all_alignment_pages(
@@ -124,12 +123,10 @@ class AlignmentIndexService:
         document: Document,
         page_indices: set[int],
         session: AsyncSession,
-        commit_on_rebuild: bool = True,
     ) -> list[dict[str, Any]]:
         if not page_indices:
             return []
 
-        documents = DocumentsRepository(session)
         alignment_pages = DocumentAlignmentRepository(session)
         artifact = document.artifact
         if artifact is None or artifact.ocr_markdown is None:
@@ -148,30 +145,6 @@ class AlignmentIndexService:
             current_hashes,
         ):
             return [page.alignment_json for page in stored_pages]
-
-        # If any requested shard is missing or stale, rebuild the document-wide
-        # alignment-page cache, then reload and validate only the requested pages.
-        rebuilt = await self.rebuild_all_alignment_pages(
-            document=document,
-            session=session,
-            commit_on_rebuild=commit_on_rebuild,
-        )
-        if not rebuilt:
-            return []
-
-        refreshed_document = await documents.get_for_selection_resolution(document.id)
-        refreshed_hashes = artifact_source_hashes(
-            refreshed_document.artifact if refreshed_document else None
-        )
-        stored_pages = await alignment_pages.list_alignment_pages(
-            document_id=document.id,
-            page_indices=sorted(page_indices),
-        )
-        if len(stored_pages) == len(page_indices) and self._pages_are_current(
-            stored_pages,
-            refreshed_hashes,
-        ):
-            return [page.alignment_json for page in stored_pages]
         return []
 
     async def get_current_page_summary(
@@ -180,9 +153,7 @@ class AlignmentIndexService:
         document: Document,
         page_index: int,
         session: AsyncSession,
-        commit_on_rebuild: bool = True,
     ) -> dict[str, Any] | None:
-        documents = DocumentsRepository(session)
         artifact = document.artifact
         if artifact is None:
             raise ValueError(
@@ -195,29 +166,7 @@ class AlignmentIndexService:
             session=session,
             source_hashes=artifact_source_hashes(artifact),
         )
-        if summary is not None:
-            return summary
-
-        # A missing or stale page summary triggers a document-wide cache rebuild;
-        # only the requested page summary is returned after revalidation.
-        rebuilt = await self.rebuild_all_alignment_pages(
-            document=document,
-            session=session,
-            commit_on_rebuild=commit_on_rebuild,
-        )
-        if not rebuilt:
-            return None
-
-        refreshed_document = await documents.get_for_page_summary(document.id)
-        refreshed_hashes = artifact_source_hashes(
-            refreshed_document.artifact if refreshed_document else None
-        )
-        return await self._fresh_page_summary(
-            document=document,
-            page_index=page_index,
-            session=session,
-            source_hashes=refreshed_hashes,
-        )
+        return summary
 
     async def _fresh_page_summary(
         self,

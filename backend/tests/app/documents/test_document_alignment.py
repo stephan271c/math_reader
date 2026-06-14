@@ -37,7 +37,6 @@ async def test_get_current_page_shards_allows_empty_page_indices_without_artifac
             document=document,
             page_indices=set(),
             session=session,
-            commit_on_rebuild=False,
         )
 
     assert result == []
@@ -64,7 +63,6 @@ async def test_get_current_page_shards_requires_loaded_artifact(
                 document=document,
                 page_indices={0},
                 session=session,
-                commit_on_rebuild=False,
             )
 
 
@@ -94,7 +92,6 @@ async def test_get_current_page_shards_requires_ocr_markdown(
                 document=document,
                 page_indices={0},
                 session=session,
-                commit_on_rebuild=False,
             )
 
 
@@ -119,8 +116,83 @@ async def test_get_current_page_summary_requires_loaded_artifact(
                 document=document,
                 page_index=0,
                 session=session,
-                commit_on_rebuild=False,
             )
+
+
+async def test_get_current_page_shards_returns_empty_without_rebuild(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise AssertionError("page shard reads should not rebuild alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages",
+        fail_rebuild,
+    )
+    document = Document(
+        title="Missing Shards",
+        original_filename="missing-shards.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="f" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    document.artifact = DocumentArtifact(
+        source_pdf=b"pdf",
+        ocr_markdown="Mapped markdown.",
+        ocr_blocks_json=[],
+    )
+    set_artifact_source_hashes(document.artifact)
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().get_current_page_shards(
+            document=document,
+            page_indices={0},
+            session=session,
+        )
+
+    assert result == []
+
+
+async def test_get_current_page_summary_returns_none_without_rebuild(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise AssertionError("page summary reads should not rebuild alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages",
+        fail_rebuild,
+    )
+    document = Document(
+        title="Missing Summary",
+        original_filename="missing-summary.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="0" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    document.artifact = DocumentArtifact(
+        source_pdf=b"pdf",
+        ocr_markdown="Mapped markdown.",
+        ocr_blocks_json=[],
+    )
+    set_artifact_source_hashes(document.artifact)
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().get_current_page_summary(
+            document=document,
+            page_index=0,
+            session=session,
+        )
+
+    assert result is None
 
 
 async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(
