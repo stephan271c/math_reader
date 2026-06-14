@@ -7,9 +7,55 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.ingestion.statement_observability import StatementLlmUsageRecorder
+from app.ingestion.statement_observability import (
+    StatementLlmUsageRecorder,
+    StatementPipelineTelemetryAdapter,
+    statement_stage_recorder,
+)
 from app.observability.contracts import CorrelationSnapshot, LlmUsageTelemetry
 from app.observability.models import LlmUsageEvent
+from doc_processing.extraction.observability import (
+    StatementPipelineTelemetryRecord,
+    StatementTelemetryStage,
+    StatementTelemetryStatus,
+)
+
+
+async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
+    session_factory,
+    monkeypatch,
+    caplog,
+) -> None:
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, _record) -> None:
+            raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    recorder = statement_stage_recorder(
+        session_factory,
+        Settings(_env_file=None),
+        document_id=uuid4(),
+        logger=logging.getLogger("tests.statement_observability"),
+        logger_name="tests.statement_observability",
+    )
+    adapter = StatementPipelineTelemetryAdapter(recorder)
+
+    with caplog.at_level(logging.WARNING, logger="tests.statement_observability"):
+        await adapter.record(
+            StatementPipelineTelemetryRecord(
+                stage=StatementTelemetryStage.CHUNKS_PLANNED,
+                status=StatementTelemetryStatus.COMPLETED,
+                payload_json={"chunk_count": 1},
+            )
+        )
+
+    assert "Failed to record statement extraction observability event." in caplog.text
 
 
 async def test_statement_recorder_persists_llm_usage_with_statement_context(

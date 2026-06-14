@@ -4,12 +4,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 import inspect
-import logging
 from time import perf_counter
 from typing import Any, Protocol, TypeVar
 
 
-logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
@@ -74,12 +72,7 @@ async def notify_statement_observer(
 ) -> None:
     if observer is None:
         return
-    try:
-        await observer.record(record)
-    except Exception:  # noqa: BLE001
-        logger.warning(
-            "Statement extraction observability callback failed.", exc_info=True
-        )
+    await observer.record(record)
 
 
 async def notify_statement_event(

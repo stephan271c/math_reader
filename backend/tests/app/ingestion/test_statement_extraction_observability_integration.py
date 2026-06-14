@@ -7,12 +7,15 @@ from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from app.statement_index.models import DocumentStatement
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
+from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -85,6 +88,20 @@ async def _llm_usage_events(session_factory, document_id) -> list[LlmUsageEvent]
         return (
             await session.scalars(
                 select(LlmUsageEvent).where(LlmUsageEvent.document_id == document_id)
+            )
+        ).all()
+
+
+async def _statement_index_rows(
+    session_factory,
+    document_id,
+) -> list[DocumentStatement]:
+    async with session_factory() as session:
+        return (
+            await session.scalars(
+                select(DocumentStatement).where(
+                    DocumentStatement.document_id == document_id
+                )
             )
         ).all()
 
@@ -321,6 +338,55 @@ async def test_statement_extraction_service_records_joinable_chunk_usage(
     assert source_text not in persisted_json
     assert "api-key-should-not-persist" not in persisted_json
     assert '{"response": []}' not in persisted_json
+
+
+async def test_statement_extraction_service_aborts_when_pipeline_adapter_fails(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    statement_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=f"# Doc\n\n{statement_text}",
+        blocks=canonical_ocr_payload(statement_text, index=1),
+    )
+
+    async def fail_adapter_record(
+        _self: StatementPipelineTelemetryAdapter,
+        _record: StatementPipelineTelemetryRecord,
+    ) -> None:
+        raise TypeError("bad telemetry contract")
+
+    monkeypatch.setattr(
+        "app.ingestion.statement_observability.StatementPipelineTelemetryAdapter.record",
+        fail_adapter_record,
+    )
+
+    with pytest.raises(TypeError, match="bad telemetry contract"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(extraction_chunk_limit=1000),
+            extraction_payloads=[
+                {
+                    "response": [
+                        {
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "system_number": "1",
+                            "inferred": False,
+                            "statement": statement_text,
+                            "proof": None,
+                            "references": [],
+                            "equations": [],
+                        }
+                    ]
+                }
+            ],
+        )
+
+    assert await _statement_index_rows(session_factory, document_id) == []
 
 
 async def test_statement_extraction_service_joins_successful_usage_when_normalization_fails(
