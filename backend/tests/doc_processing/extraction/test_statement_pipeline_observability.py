@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict
 
 import pytest
@@ -276,6 +277,92 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     assert "api-key-should-not-persist" not in str(
         request_kwargs[0]["observability_metadata"]
     )
+
+
+async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
+    monkeypatch,
+) -> None:
+    observer = _RecordingObserver()
+    request_count = 0
+    both_requests_started = asyncio.Event()
+    progress_calls: list[tuple[int, int]] = []
+    active_progress_callbacks = 0
+    max_active_progress_callbacks = 0
+    first_progress_entered = asyncio.Event()
+    release_first_progress = asyncio.Event()
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        nonlocal request_count
+        request_count += 1
+        if request_count == 2:
+            both_requests_started.set()
+        await both_requests_started.wait()
+        return {"raw": content}
+
+    async def progress_callback(completed: int, total: int) -> None:
+        nonlocal active_progress_callbacks, max_active_progress_callbacks
+        active_progress_callbacks += 1
+        max_active_progress_callbacks = max(
+            max_active_progress_callbacks,
+            active_progress_callbacks,
+        )
+        progress_calls.append((completed, total))
+        try:
+            if len(progress_calls) == 1:
+                first_progress_entered.set()
+                await release_first_progress.wait()
+        finally:
+            active_progress_callbacks -= 1
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: {"response": []},
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+    extraction_task = asyncio.create_task(
+        _run_llm_extraction(
+            chunks,
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=2,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="First chunk.\nSecond chunk.",
+            chunk_limit=30_000,
+            progress_callback=progress_callback,
+            observer=observer,
+        )
+    )
+    try:
+        await asyncio.wait_for(first_progress_entered.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert progress_calls == [(1, 2)]
+    finally:
+        release_first_progress.set()
+
+    await extraction_task
+
+    assert progress_calls == [(1, 2), (2, 2)]
+    assert len(set(progress_calls)) == 2
+    assert max_active_progress_callbacks == 1
 
 
 async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
@@ -287,18 +288,20 @@ async def _run_llm_extraction(
         reasoning_effort=config.reasoning_effort,
     )
     completed = cached_count
+    progress_lock = asyncio.Lock()
 
     async def report_chunk_progress(result) -> None:
         nonlocal completed
         if progress_callback is None or not result.succeeded:
             return
-        completed += 1
-        await report_required_progress(
-            progress_callback=progress_callback,
-            observer=observer,
-            completed=completed,
-            total=len(chunks),
-        )
+        async with progress_lock:
+            completed += 1
+            await report_required_progress(
+                progress_callback=progress_callback,
+                observer=observer,
+                completed=completed,
+                total=len(chunks),
+            )
 
     try:
         if cached_count and progress_callback is not None:

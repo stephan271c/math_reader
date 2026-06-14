@@ -74,7 +74,7 @@ async def test_run_llm_jobs_applies_start_and_success_delays() -> None:
     with (
         patch("doc_processing.llm_io.jobs.asyncio.sleep", sleep),
         patch(
-            "doc_processing.llm_io.jobs._wait_for_result_callback_failure_or_delay",
+            "doc_processing.llm_io.jobs._wait_for_abort_or_delay",
             start_delay,
         ),
     ):
@@ -194,30 +194,25 @@ async def test_run_llm_jobs_cancels_remaining_jobs_after_result_callback_failure
     assert notifications == [1]
 
 
-async def test_run_llm_jobs_skips_queued_result_callbacks_after_callback_failure() -> (
-    None
-):
+async def test_run_llm_jobs_result_callbacks_can_run_concurrently() -> None:
     started: list[int] = []
-    completed: list[int] = []
     notifications: list[int] = []
     both_workers_started = asyncio.Event()
-    both_workers_completed = asyncio.Event()
-    release_first_callback = asyncio.Event()
+    both_callbacks_started = asyncio.Event()
+    release_callbacks = asyncio.Event()
 
     async def worker(item: int, _idx: int, _total: int) -> int:
         started.append(item)
         if len(started) == 2:
             both_workers_started.set()
         await both_workers_started.wait()
-        completed.append(item)
-        if len(completed) == 2:
-            both_workers_completed.set()
         return item * 10
 
     async def required_on_result(result) -> None:
         notifications.append(result.item)
-        await release_first_callback.wait()
-        raise RuntimeError("progress backend unavailable")
+        if len(notifications) == 2:
+            both_callbacks_started.set()
+        await release_callbacks.wait()
 
     run_task = asyncio.create_task(
         run_llm_jobs(
@@ -227,15 +222,53 @@ async def test_run_llm_jobs_skips_queued_result_callbacks_after_callback_failure
             required_on_result=required_on_result,
         )
     )
-    await both_workers_completed.wait()
-    release_first_callback.set()
+    try:
+        await asyncio.wait_for(both_callbacks_started.wait(), timeout=1)
+    finally:
+        release_callbacks.set()
 
-    with pytest.raises(RuntimeError, match="progress backend unavailable"):
-        await run_task
+    results = await run_task
 
     assert sorted(started) == [1, 2]
-    assert sorted(completed) == [1, 2]
-    assert len(notifications) == 1
+    assert sorted(notifications) == [1, 2]
+    assert [result.value for result in results] == [10, 20]
+
+
+async def test_run_llm_jobs_result_callbacks_do_not_hold_worker_semaphore() -> None:
+    started: list[int] = []
+    first_callback_started = asyncio.Event()
+    second_worker_finished = asyncio.Event()
+    release_first_callback = asyncio.Event()
+
+    async def worker(item: int, _idx: int, _total: int) -> int:
+        started.append(item)
+        if item == 2:
+            second_worker_finished.set()
+        return item * 10
+
+    async def required_on_result(result) -> None:
+        if result.item == 1:
+            first_callback_started.set()
+            await release_first_callback.wait()
+
+    run_task = asyncio.create_task(
+        run_llm_jobs(
+            [1, 2],
+            worker,
+            concurrency=1,
+            required_on_result=required_on_result,
+        )
+    )
+    try:
+        await asyncio.wait_for(first_callback_started.wait(), timeout=1)
+        await asyncio.wait_for(second_worker_finished.wait(), timeout=1)
+    finally:
+        release_first_callback.set()
+
+    results = await run_task
+
+    assert started == [1, 2]
+    assert [result.value for result in results] == [10, 20]
 
 
 async def test_run_llm_jobs_result_callback_failure_interrupts_start_delay() -> None:

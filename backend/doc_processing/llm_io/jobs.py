@@ -69,15 +69,14 @@ async def _run_llm_job_and_notify(
     delay_after_success: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
-    result_callback_failed: asyncio.Event,
-    result_callback_lock: asyncio.Lock,
+    abort_event: asyncio.Event,
     required_on_result: Callable[
         [LLMJobResult[InputT, ResultT]], Awaitable[None] | None
     ]
     | None = None,
 ) -> LLMJobResult[InputT, ResultT]:
     async with semaphore:
-        if result_callback_failed.is_set():
+        if abort_event.is_set():
             return LLMJobResult(item=item, value=None, error=stop_error)
 
         result = await _run_llm_job(
@@ -87,21 +86,16 @@ async def _run_llm_job_and_notify(
             stop_requested=stop_requested,
             stop_error=stop_error,
         )
-        if result_callback_failed.is_set():
-            return result
 
-        if required_on_result is not None:
-            async with result_callback_lock:
-                if result_callback_failed.is_set():
-                    return result
-                try:
-                    maybe_awaitable = required_on_result(result)
-                    if inspect.isawaitable(maybe_awaitable):
-                        await maybe_awaitable
-                except Exception:
-                    result_callback_failed.set()
-                    raise
-        return result
+    if required_on_result is not None and not abort_event.is_set():
+        try:
+            maybe_awaitable = required_on_result(result)
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+        except Exception:
+            abort_event.set()
+            raise
+    return result
 
 
 async def _cancel_and_drain_tasks(
@@ -113,12 +107,12 @@ async def _cancel_and_drain_tasks(
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _wait_for_result_callback_failure_or_delay(
-    result_callback_failed: asyncio.Event,
+async def _wait_for_abort_or_delay(
+    abort_event: asyncio.Event,
     delay: float,
 ) -> bool:
     try:
-        await asyncio.wait_for(result_callback_failed.wait(), timeout=delay)
+        await asyncio.wait_for(abort_event.wait(), timeout=delay)
     except TimeoutError:
         return False
     return True
@@ -142,17 +136,22 @@ async def run_llm_jobs(
 
     Worker exceptions are returned as structured ``LLMJobResult`` failures.
     ``required_on_result`` is part of orchestration: if it raises, the original
-    exception propagates and any unfinished jobs are cancelled.
+    exception propagates after unfinished jobs are cancelled and drained. Once
+    such a failure is observed, new scheduling stops and any pending start delay
+    is interrupted.
+
+    Result callbacks run after the worker semaphore is released and may run
+    concurrently. Callers that need ordered or mutually exclusive callbacks must
+    provide that ordering in their callback adapter.
     """
 
     semaphore = asyncio.Semaphore(max(1, concurrency))
-    result_callback_failed = asyncio.Event()
-    result_callback_lock = asyncio.Lock()
+    abort_event = asyncio.Event()
     tasks: list[asyncio.Task[LLMJobResult[InputT, ResultT]]] = []
     total = len(items)
 
     for position, item in enumerate(items, start=1):
-        if result_callback_failed.is_set():
+        if abort_event.is_set():
             break
         if stop_requested is not None and stop_requested():
             break
@@ -169,16 +168,13 @@ async def run_llm_jobs(
                     stop_requested=stop_requested,
                     stop_error=stop_error,
                     required_on_result=required_on_result,
-                    result_callback_failed=result_callback_failed,
-                    result_callback_lock=result_callback_lock,
+                    abort_event=abort_event,
                 )
             )
         )
 
         if position < total and delay_between_starts > 0:
-            if await _wait_for_result_callback_failure_or_delay(
-                result_callback_failed, delay_between_starts
-            ):
+            if await _wait_for_abort_or_delay(abort_event, delay_between_starts):
                 break
 
     if not tasks:
