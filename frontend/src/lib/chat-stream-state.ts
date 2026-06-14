@@ -20,7 +20,12 @@ export function removeMessageAndFollowing(
   id: string,
 ): PdfChatMessage[] {
   const index = messages.findIndex((message) => message.id === id);
-  if (index < 0) return messages;
+  const message = index >= 0 ? messages[index] : undefined;
+  if (!message || message.role !== "assistant") {
+    throw new Error(
+      `Cannot rerun chat message: assistant message "${id}" is not in current state.`,
+    );
+  }
   return messages.slice(0, index);
 }
 
@@ -29,12 +34,13 @@ export function replaceHumanMessageAndRemoveFollowing(
   id: string,
   content: string,
 ): PdfChatMessage[] {
-  const index = messages.findIndex(
-    (message) => message.id === id && message.role === "user",
-  );
-  if (index < 0) return messages;
-  const message = messages[index];
-  if (!message || message.role !== "user") return messages;
+  const index = messages.findIndex((message) => message.id === id);
+  const message = index >= 0 ? messages[index] : undefined;
+  if (!message || message.role !== "user") {
+    throw new Error(
+      `Cannot edit chat message: user message "${id}" is not in current state.`,
+    );
+  }
   return [
     ...messages.slice(0, index),
     {

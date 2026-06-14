@@ -7,20 +7,18 @@ import { toast } from "sonner";
 
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatHeader } from "@/components/chat/chat-header";
+import { showStreamErrorToastOnce } from "@/components/chat/chat-panel-error-toast";
+import { submitChatPanelDraft } from "@/components/chat/chat-panel-submit";
 import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
 import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
-import {
-  buildHumanMessage,
-  buildSubmitPayload,
-  selectionDocumentTitle,
-} from "@/lib/chat-scope";
+import { selectionDocumentTitle } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject, useSelection } from "@/providers/Project";
-import { useStreamContext, type StateType } from "@/providers/Stream";
+import { useStreamContext } from "@/providers/Stream";
 
 const STREAM_STALL_MS = 500;
 
@@ -58,30 +56,7 @@ export function ChatPanel() {
     : null;
 
   useEffect(() => {
-    if (!stream.error) {
-      lastError.current = undefined;
-      return;
-    }
-
-    try {
-      const message = (stream.error as { message?: string }).message;
-      if (!message || lastError.current === message) {
-        return;
-      }
-
-      lastError.current = message;
-      toast.error("An error occurred. Please try again.", {
-        description: (
-          <p>
-            <strong>Error:</strong> <code>{message}</code>
-          </p>
-        ),
-        richColors: true,
-        closeButton: true,
-      });
-    } catch {
-      // no-op
-    }
+    showStreamErrorToastOnce(stream.error, lastError);
   }, [stream.error]);
 
   useEffect(() => {
@@ -121,29 +96,25 @@ export function ChatPanel() {
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (!input.trim() || isLoading) return;
-
-    setAssistantTextReceived(false);
-
-    const newHumanMessage = buildHumanMessage(
-      uuidv4(),
+    submitChatPanelDraft({
+      buildRunContextForSelection,
+      clearDocumentHighlights,
+      createMessageId: uuidv4,
       input,
+      isLoading,
       pendingSelection,
-    );
-    activeRunHumanMessageId.current = newHumanMessage.id ?? null;
-
-    stream.submit(buildSubmitPayload([newHumanMessage]), {
-      context: buildRunContextForSelection(pendingSelection),
-      optimisticValues: (prev: StateType) => ({
-        messages: [...(prev.messages ?? []), newHumanMessage],
-      }),
+      projectId,
+      setActiveRunHumanMessageId: (messageId) => {
+        activeRunHumanMessageId.current = messageId;
+      },
+      setAssistantTextReceived,
+      setInput,
+      setPendingSelection,
+      showNoActiveProjectError: () => {
+        toast.error("Select a project before starting a chat.");
+      },
+      submit: stream.submit,
     });
-
-    setInput("");
-    if (pendingSelection) {
-      clearDocumentHighlights(pendingSelection.document_id);
-    }
-    setPendingSelection(null);
   };
 
   const handleRegenerate = () => {

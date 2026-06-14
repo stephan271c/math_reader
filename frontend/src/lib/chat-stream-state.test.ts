@@ -103,6 +103,20 @@ test("chat stream state removes stale assistant output for rerun", () => {
   assert.deepEqual(removeMessageAndFollowing(messages, "a1"), [human]);
 });
 
+test("chat stream state rejects missing rerun target", () => {
+  assert.throws(
+    () => removeMessageAndFollowing([human], "missing"),
+    /Cannot rerun chat message: assistant message "missing" is not in current state\./,
+  );
+});
+
+test("chat stream state rejects non-assistant rerun target", () => {
+  assert.throws(
+    () => removeMessageAndFollowing([human], "h1"),
+    /Cannot rerun chat message: assistant message "h1" is not in current state\./,
+  );
+});
+
 test("chat stream state replaces edited human message and removes following output", () => {
   const messages: Message[] = [
     { id: "h1", role: "user", parts: [{ type: "text", text: "Original" }] },
@@ -116,5 +130,26 @@ test("chat stream state replaces edited human message and removes following outp
   assert.deepEqual(
     replaceHumanMessageAndRemoveFollowing(messages, "h1", "Edited"),
     [{ id: "h1", role: "user", parts: [{ type: "text", text: "Edited" }] }],
+  );
+});
+
+test("chat stream state rejects missing edit target", () => {
+  assert.throws(
+    () => replaceHumanMessageAndRemoveFollowing([human], "missing", "Edited"),
+    /Cannot edit chat message: user message "missing" is not in current state\./,
+  );
+});
+
+test("chat stream state rejects non-human edit target", () => {
+  const assistant: Message = {
+    id: "a1",
+    role: "assistant",
+    parts: [{ type: "text", text: "Old answer" }],
+  };
+
+  assert.throws(
+    () =>
+      replaceHumanMessageAndRemoveFollowing([human, assistant], "a1", "Edited"),
+    /Cannot edit chat message: user message "a1" is not in current state\./,
   );
 });

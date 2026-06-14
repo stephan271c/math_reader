@@ -30,26 +30,27 @@ import type { ChatThread, Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import {
   contentToString,
-  removeMessageAndFollowing,
-  replaceHumanMessageAndRemoveFollowing,
   upsertStreamingAssistantMessage,
 } from "@/lib/chat-stream-state";
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
 import { usePdfViewer } from "./PdfViewer";
+import { requireSubmitHumanMessage } from "./stream-contracts";
+import {
+  startStreamProviderChatEdit,
+  startStreamProviderChatRerun,
+} from "./stream-provider-actions";
 
 export type StateType = {
   messages: Message[];
 };
 
-type SubmitPayload =
-  | { messages?: Message[] }
-  | Record<string, unknown>
-  | undefined;
-type SubmitOptions = {
-  context?: ChatRunContext;
+export type SubmitPayload = {
+  messages: Message[];
+};
+export type SubmitOptions = {
+  context: ChatRunContext;
   optimisticValues?: (prev: StateType) => StateType;
-  [key: string]: unknown;
 };
 type RunStreamingOptions = {
   onError?: () => void;
@@ -61,7 +62,7 @@ interface StreamContextType {
   isLoading: boolean;
   error: Error | null;
   interrupt: undefined;
-  submit: (payload: SubmitPayload, options?: SubmitOptions) => void;
+  submit: (payload: SubmitPayload, options: SubmitOptions) => void;
   rerun: (assistantMessageId: string, context: ChatRunContext) => void;
   edit: (
     humanMessageId: string,
@@ -195,21 +196,18 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   );
 
   const submit = useCallback(
-    (payload: SubmitPayload, options?: SubmitOptions) => {
-      const payloadMessages = Array.isArray(payload?.messages)
-        ? payload.messages
-        : [];
-      const humanMessage = [...payloadMessages]
-        .reverse()
-        .find((message) => message.role === "user");
-      const context = options?.context;
-      if (!humanMessage || !context || !projectId) return;
+    (payload: SubmitPayload, options: SubmitOptions) => {
+      const humanMessage = requireSubmitHumanMessage(payload);
+      const context = options.context;
+      if (!projectId) {
+        throw new Error("Cannot submit chat run: active project is required.");
+      }
 
       const userText = contentToString(humanMessage);
       if (!userText.trim()) return;
 
       setError(null);
-      if (options?.optimisticValues) {
+      if (options.optimisticValues) {
         setMessages(
           (current) =>
             options.optimisticValues?.({ messages: current }).messages ??
@@ -293,31 +291,17 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const rerun = useCallback(
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
-      const previousMessages = messages;
-      setMessages((current) =>
-        removeMessageAndFollowing(current, assistantMessageId),
-      );
-      runStreamingRequest(
-        async (signal) => {
-          const pdfDelta = buildChatRunContextWithPdfDelta(
-            context,
-            lastSentPdfContextByThread.current.get(threadId),
-          );
-          const source = await rerunChatMessage(
-            apiUrl,
-            threadId,
-            assistantMessageId,
-            pdfDelta.context,
-            signal,
-          );
-          lastSentPdfContextByThread.current.set(
-            threadId,
-            pdfDelta.nextSnapshot,
-          );
-          return { source, threadId };
-        },
-        { onError: () => setMessages(previousMessages) },
-      );
+      startStreamProviderChatRerun({
+        apiUrl,
+        assistantMessageId,
+        context,
+        lastSentPdfContextByThread: lastSentPdfContextByThread.current,
+        messages,
+        rerunChatMessageRequest: rerunChatMessage,
+        runStreamingRequest,
+        setMessages,
+        threadId,
+      });
     },
     [apiUrl, isLoading, messages, runStreamingRequest, threadId],
   );
@@ -327,36 +311,18 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       if (!threadId || isLoading) return;
       const trimmedMessage = message.trim();
       if (!trimmedMessage) return;
-      const previousMessages = messages;
-      setMessages((current) =>
-        replaceHumanMessageAndRemoveFollowing(
-          current,
-          humanMessageId,
-          trimmedMessage,
-        ),
-      );
-      runStreamingRequest(
-        async (signal) => {
-          const pdfDelta = buildChatRunContextWithPdfDelta(
-            context,
-            lastSentPdfContextByThread.current.get(threadId),
-          );
-          const source = await editChatMessage(
-            apiUrl,
-            threadId,
-            humanMessageId,
-            trimmedMessage,
-            pdfDelta.context,
-            signal,
-          );
-          lastSentPdfContextByThread.current.set(
-            threadId,
-            pdfDelta.nextSnapshot,
-          );
-          return { source, threadId };
-        },
-        { onError: () => setMessages(previousMessages) },
-      );
+      startStreamProviderChatEdit({
+        apiUrl,
+        content: trimmedMessage,
+        context,
+        editChatMessageRequest: editChatMessage,
+        humanMessageId,
+        lastSentPdfContextByThread: lastSentPdfContextByThread.current,
+        messages,
+        runStreamingRequest,
+        setMessages,
+        threadId,
+      });
     },
     [apiUrl, isLoading, messages, runStreamingRequest, threadId],
   );
