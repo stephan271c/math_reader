@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.documents.alignment import AlignmentIndexService
-from app.documents.models import Document, DocumentAlignmentPage
+from app.documents.alignment_read_source import AlignmentRebuildSource
+from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
@@ -80,14 +81,15 @@ def _page_alignment_json(
     }
 
 
-async def _fake_rebuild_all_alignment_pages(
+async def _fake_rebuild_all_alignment_pages_from_source(
     self: AlignmentIndexService,
     *,
-    document: Document,
+    source: AlignmentRebuildSource,
     session: AsyncSession,
     commit_on_rebuild: bool = True,
 ) -> bool:
     del self, commit_on_rebuild
+    document_id = source.document_id
     source_hashes = _build_source_hashes(
         "line 1\nline 2\nline 3\nline 4\n",
         [],
@@ -95,12 +97,12 @@ async def _fake_rebuild_all_alignment_pages(
     )
     await session.execute(
         DocumentAlignmentPage.__table__.delete().where(
-            DocumentAlignmentPage.document_id == document.id
+            DocumentAlignmentPage.document_id == document_id
         )
     )
     session.add(
         DocumentAlignmentPage(
-            document_id=document.id,
+            document_id=document_id,
             page_index=2,
             alignment_version=SELECTION_ALIGNMENT_VERSION,
             source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
@@ -114,7 +116,7 @@ async def _fake_rebuild_all_alignment_pages(
             markdown_end_line=3,
             confidence="high",
             alignment_json=_page_alignment_json(
-                document_id=document.id,
+                document_id=document_id,
                 page_index=2,
                 source_hashes=source_hashes,
                 lines=[

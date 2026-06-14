@@ -63,12 +63,22 @@ class _FailingParser(_SuccessfulParser):
 
 
 class _SuccessfulAlignmentIndexService:
-    async def rebuild_all_alignment_pages(self, **kwargs) -> bool:
+    async def rebuild_all_alignment_pages_from_source(self, **kwargs) -> bool:
+        source = kwargs["source"]
+        assert source.markdown_text == "# Parsed OCR"
+        assert source.ocr_blocks == canonical_ocr_payload("Parsed OCR", index=1)
+        assert source.source_pdf == b"%PDF-1.4 fake"
+        assert kwargs["commit_on_rebuild"] is False
         return True
 
 
 class _WarningAlignmentIndexService:
-    async def rebuild_all_alignment_pages(self, **kwargs) -> bool:
+    async def rebuild_all_alignment_pages_from_source(self, **kwargs) -> bool:
+        source = kwargs["source"]
+        assert source.markdown_text == "# Parsed OCR"
+        assert source.ocr_blocks == canonical_ocr_payload("Parsed OCR", index=1)
+        assert source.source_pdf == b"%PDF-1.4 fake"
+        assert kwargs["commit_on_rebuild"] is False
         return False
 
 

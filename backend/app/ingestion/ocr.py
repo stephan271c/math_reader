@@ -18,6 +18,7 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
 )
 from app.documents.alignment import AlignmentIndexService, AlignmentRebuildResult
+from app.documents.alignment_read_source import AlignmentRebuildSource
 from app.documents.repository import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
@@ -188,7 +189,7 @@ class DocumentOcrService:
         recorder: PipelineStageRecorder,
     ) -> bool:
         async with self.session_factory() as session:
-            document = await DocumentPipelineStateService(session).store_ocr_success(
+            await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
@@ -202,12 +203,15 @@ class DocumentOcrService:
                 session=session,
             )
             try:
-                alignment_result = (
-                    await AlignmentIndexService().rebuild_all_alignment_pages(
-                        document=document,
-                        session=session,
-                        commit_on_rebuild=False,
-                    )
+                alignment_result = await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
+                    source=AlignmentRebuildSource(
+                        document_id=document_id,
+                        markdown_text=markdown,
+                        ocr_blocks=blocks,
+                        source_pdf=source_pdf,
+                    ),
+                    session=session,
+                    commit_on_rebuild=False,
                 )
                 alignment_rebuilt = bool(alignment_result)
             except Exception as exc:

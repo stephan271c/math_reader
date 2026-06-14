@@ -1710,7 +1710,12 @@ async def test_selection_resolve_treats_stale_alignment_cache_as_read_miss(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages",
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
         fail_rebuild,
     )
     response = await client.post(

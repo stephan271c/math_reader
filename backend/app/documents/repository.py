@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from app.documents.alignment_read_source import (
+    AlignmentRebuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
+    alignment_rebuild_source_from_document,
     page_alignment_summary_read_source_from_document,
     selection_alignment_read_source_from_document,
 )
@@ -103,16 +105,19 @@ class DocumentsRepository:
             return None
         return selection_alignment_read_source_from_document(document)
 
-    async def get_for_alignment_rebuild(self, document_id: UUID) -> Document | None:
-        return await self._get_with_artifact_fields(
+    async def get_alignment_rebuild_source(
+        self,
+        document_id: UUID,
+    ) -> AlignmentRebuildSource | None:
+        document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_blocks_json,
             DocumentArtifact.source_pdf,
-            DocumentArtifact.ocr_markdown_sha256,
-            DocumentArtifact.ocr_blocks_sha256,
-            DocumentArtifact.source_pdf_sha256,
         )
+        if document is None:
+            return None
+        return alignment_rebuild_source_from_document(document)
 
     async def get_for_rag_indexing(self, document_id: UUID) -> Document | None:
         return await self.session.scalar(

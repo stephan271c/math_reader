@@ -12,11 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
 from app.documents.alignment_read_source import (
+    AlignmentRebuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
 )
-from app.documents.artifact_repository import set_artifact_source_hashes
-from app.documents.models import Document
+from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.repository import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -43,41 +43,32 @@ class AlignmentIndexService:
     """Build and serve current page-sharded selection alignment indexes.
 
     Read methods only return stored shards whose alignment version and source
-    hashes match the document artifact. Rebuilds are explicit mutations owned
-    by rebuild_all_alignment_pages or deliberate repair callers.
+    hashes match the document artifact. Source-based rebuilds are explicit
+    mutations; document-id rebuilds are reserved for repair callers.
     """
 
-    async def rebuild_all_alignment_pages(
+    async def rebuild_all_alignment_pages_from_source(
         self,
         *,
-        document: Document,
+        source: AlignmentRebuildSource,
         session: AsyncSession,
         commit_on_rebuild: bool = True,
     ) -> AlignmentRebuildResult:
-        documents = DocumentsRepository(session)
         alignment_pages = DocumentAlignmentRepository(session)
-        full_document = await documents.get_for_alignment_rebuild(document.id)
-        artifact = full_document.artifact if full_document else None
-        if (
-            artifact is None
-            or artifact.ocr_markdown is None
-            or artifact.ocr_blocks_json is None
-        ):
-            return AlignmentRebuildResult(rebuilt=False)
-
-        set_artifact_source_hashes(artifact)
         produced_any = False
         producer: _PageShardProducer | None = None
 
         try:
             producer = _PageShardProducer(
-                document_id=str(document.id),
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
-                source_pdf=artifact.source_pdf,
+                document_id=str(source.document_id),
+                markdown_text=source.markdown_text,
+                ocr_blocks=source.ocr_blocks,
+                source_pdf=source.source_pdf,
             )
             async with session.begin_nested():
-                await alignment_pages.delete_alignment_pages(document_id=document.id)
+                await alignment_pages.delete_alignment_pages(
+                    document_id=source.document_id
+                )
                 producer.start()
                 pending_pages = 0
                 while True:
@@ -85,7 +76,7 @@ class AlignmentIndexService:
                     if item is None:
                         break
                     await alignment_pages.add_alignment_page(
-                        document_id=document.id,
+                        document_id=source.document_id,
                         shard=item,
                     )
                     produced_any = True
@@ -104,7 +95,7 @@ class AlignmentIndexService:
                 producer.stop()
             logger.warning(
                 "Failed to rebuild selection alignment pages for document %s",
-                document.id,
+                source.document_id,
                 exc_info=True,
             )
             if commit_on_rebuild:
@@ -118,6 +109,28 @@ class AlignmentIndexService:
             if producer is not None:
                 producer.stop()
                 await producer.join()
+
+    async def rebuild_all_alignment_pages_for_document(
+        self,
+        *,
+        document_id: UUID,
+        session: AsyncSession,
+        commit_on_rebuild: bool = True,
+    ) -> AlignmentRebuildResult:
+        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+            document_id
+        )
+        if source is None:
+            return AlignmentRebuildResult(rebuilt=False)
+
+        await DocumentArtifactRepository(session).refresh_artifact_source_hashes(
+            document_id=document_id
+        )
+        return await self.rebuild_all_alignment_pages_from_source(
+            source=source,
+            session=session,
+            commit_on_rebuild=commit_on_rebuild,
+        )
 
     async def get_current_page_shards(
         self,

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.documents.alignment as document_alignment_module
 from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import (
+    AlignmentRebuildSource,
     AlignmentReadSourceInvariantError,
     AlignmentReadSourceOcrNotReadyError,
     SelectionAlignmentReadSource,
@@ -172,9 +173,7 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         await session.commit()
 
     async with session_factory() as session:
-        document = await DocumentsRepository(session).get_for_alignment_rebuild(
-            document_id
-        )
+        document = await DocumentsRepository(session).get(document_id)
         assert document is not None
         assert document.artifact is not None
         # Public repository loaders intentionally return complete read shapes.
@@ -328,6 +327,124 @@ async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
             )
 
 
+async def test_repository_alignment_rebuild_source_returns_none_for_missing_document(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+            uuid4()
+        )
+
+    assert source is None
+
+
+async def test_repository_alignment_rebuild_source_returns_loaded_dto(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    blocks = []
+    async with session_factory() as session:
+        document = Document(
+            title="Rebuild Source",
+            original_filename="rebuild-source.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="d" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentArtifact(
+                document_id=document.id,
+                source_pdf=b"pdf",
+                ocr_markdown="Mapped markdown.",
+                ocr_blocks_json=blocks,
+            )
+        )
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+            document_id
+        )
+
+    assert source == AlignmentRebuildSource(
+        document_id=document_id,
+        markdown_text="Mapped markdown.",
+        ocr_blocks=blocks,
+        source_pdf=b"pdf",
+    )
+
+
+@pytest.mark.parametrize(
+    ("ocr_markdown", "ocr_blocks_json"),
+    [
+        (None, []),
+        ("", []),
+        ("Mapped markdown.", None),
+    ],
+)
+async def test_repository_alignment_rebuild_source_returns_none_without_ocr_source(
+    session_factory: async_sessionmaker[AsyncSession],
+    ocr_markdown: str | None,
+    ocr_blocks_json: object | None,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Incomplete Rebuild Source",
+            original_filename="incomplete-rebuild-source.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="1" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentArtifact(
+                document_id=document.id,
+                source_pdf=b"pdf",
+                ocr_markdown=ocr_markdown,
+                ocr_blocks_json=ocr_blocks_json,  # type: ignore[arg-type]
+            )
+        )
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+            document_id
+        )
+
+    assert source is None
+
+
+async def test_repository_alignment_rebuild_source_returns_none_for_missing_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="No Rebuild Artifact",
+            original_filename="no-rebuild-artifact.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+            document_id
+        )
+
+    assert source is None
+
+
 async def test_repository_page_summary_read_source_returns_none_for_missing_document(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -389,7 +506,12 @@ async def test_get_current_page_shards_returns_empty_without_rebuild(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages",
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
         fail_rebuild,
     )
     document = Document(
@@ -429,7 +551,12 @@ async def test_get_current_page_summary_returns_none_without_rebuild(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages",
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
         fail_rebuild,
     )
     document = Document(
@@ -513,8 +640,13 @@ async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(
         )
 
         task = asyncio.create_task(
-            AlignmentIndexService().rebuild_all_alignment_pages(
-                document=document,
+            AlignmentIndexService().rebuild_all_alignment_pages_from_source(
+                source=AlignmentRebuildSource(
+                    document_id=document.id,
+                    markdown_text="Mapped markdown.",
+                    ocr_blocks=[],
+                    source_pdf=b"pdf",
+                ),
                 session=session,
                 commit_on_rebuild=False,
             )

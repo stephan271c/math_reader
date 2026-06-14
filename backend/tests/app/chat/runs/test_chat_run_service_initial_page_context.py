@@ -208,7 +208,12 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages",
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
         fail_rebuild,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
@@ -260,7 +265,12 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages",
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
         fail_rebuild,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
@@ -335,7 +345,12 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages",
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
         fail_rebuild,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
