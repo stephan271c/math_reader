@@ -352,8 +352,12 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
         async def store_part(self, *, run_key, chunk, payload):
             return None
 
+    client_closed = False
+
     class _FakeClient:
         async def close(self) -> None:
+            nonlocal client_closed
+            client_closed = True
             return None
 
     async def progress_callback(completed: int, total: int) -> None:
@@ -392,6 +396,7 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
     assert progress_failure["status"] == "failed"
     assert progress_failure["level"] == "error"
     assert progress_failure["payload_json"] == {"completed": 1, "total": 1}
+    assert client_closed is True
 
 
 async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> None:

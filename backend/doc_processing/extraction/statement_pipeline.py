@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from time import perf_counter
 from typing import Any
 
@@ -11,7 +10,6 @@ from app.observability.contracts import LlmUsageObserver
 from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
 from .extraction_runner import (
-    ProgressCallback,
     StatementExtractionCache,
     _run_extraction_async,
 )
@@ -23,6 +21,7 @@ from .observability import (
     notify_statement_event,
     observe_statement_stage,
 )
+from .progress import ProgressCallback, report_required_progress
 from .region_enrichment import run_enrichment
 
 
@@ -85,16 +84,12 @@ async def run_statement_pipeline_async(
         },
     )
     if progress_callback is not None:
-        try:
-            await _invoke_progress_callback(progress_callback, 0, len(chunks))
-        except Exception as exc:  # noqa: BLE001
-            await _record_progress_failure(
-                observer,
-                exc=exc,
-                completed=0,
-                total=len(chunks),
-            )
-            raise
+        await report_required_progress(
+            progress_callback=progress_callback,
+            observer=observer,
+            completed=0,
+            total=len(chunks),
+        )
 
     async def extract_and_enrich() -> tuple[dict[str, Any], dict[str, Any], Any]:
         extraction, parts = await _run_extraction_async(
@@ -163,31 +158,4 @@ def run_statement_pipeline(
             observer=observer,
             usage_observer=usage_observer,
         )
-    )
-
-
-async def _invoke_progress_callback(
-    progress_callback: ProgressCallback,
-    completed: int,
-    total: int,
-) -> None:
-    maybe_awaitable = progress_callback(completed, total)
-    if inspect.isawaitable(maybe_awaitable):
-        await maybe_awaitable
-
-
-async def _record_progress_failure(
-    observer: StatementPipelineObserver | None,
-    *,
-    exc: BaseException,
-    completed: int,
-    total: int,
-) -> None:
-    await notify_statement_event(
-        observer,
-        stage=StatementTelemetryStage.PROGRESS,
-        status=StatementTelemetryStatus.FAILED,
-        level="error",
-        error=exc,
-        payload_json={"completed": completed, "total": total},
     )

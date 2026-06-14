@@ -69,12 +69,15 @@ async def _run_llm_job_and_notify(
     delay_after_success: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
-    on_result: Callable[[LLMJobResult[InputT, ResultT]], Awaitable[None] | None]
+    result_callback_failed: asyncio.Event,
+    result_callback_lock: asyncio.Lock,
+    required_on_result: Callable[
+        [LLMJobResult[InputT, ResultT]], Awaitable[None] | None
+    ]
     | None = None,
-    abort_requested: asyncio.Event | None = None,
 ) -> LLMJobResult[InputT, ResultT]:
     async with semaphore:
-        if abort_requested is not None and abort_requested.is_set():
+        if result_callback_failed.is_set():
             return LLMJobResult(item=item, value=None, error=stop_error)
 
         result = await _run_llm_job(
@@ -84,38 +87,38 @@ async def _run_llm_job_and_notify(
             stop_requested=stop_requested,
             stop_error=stop_error,
         )
-        if abort_requested is not None and abort_requested.is_set():
+        if result_callback_failed.is_set():
             return result
 
-        if on_result is not None:
-            try:
-                maybe_awaitable = on_result(result)
-                if inspect.isawaitable(maybe_awaitable):
-                    await maybe_awaitable
-            except Exception:
-                if abort_requested is not None:
-                    abort_requested.set()
-                raise
+        if required_on_result is not None:
+            async with result_callback_lock:
+                if result_callback_failed.is_set():
+                    return result
+                try:
+                    maybe_awaitable = required_on_result(result)
+                    if inspect.isawaitable(maybe_awaitable):
+                        await maybe_awaitable
+                except Exception:
+                    result_callback_failed.set()
+                    raise
         return result
 
 
 async def _cancel_and_drain_tasks(
     tasks: Sequence[asyncio.Task[LLMJobResult[InputT, ResultT]]],
-    abort_requested: asyncio.Event,
 ) -> None:
-    abort_requested.set()
     for task in tasks:
         if not task.done():
             task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _wait_for_abort_or_delay(
-    abort_requested: asyncio.Event,
+async def _wait_for_result_callback_failure_or_delay(
+    result_callback_failed: asyncio.Event,
     delay: float,
 ) -> bool:
     try:
-        await asyncio.wait_for(abort_requested.wait(), timeout=delay)
+        await asyncio.wait_for(result_callback_failed.wait(), timeout=delay)
     except TimeoutError:
         return False
     return True
@@ -130,16 +133,26 @@ async def run_llm_jobs(
     delay_after_success: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
-    on_result: Callable[[LLMJobResult[InputT, ResultT]], Awaitable[None] | None]
+    required_on_result: Callable[
+        [LLMJobResult[InputT, ResultT]], Awaitable[None] | None
+    ]
     | None = None,
 ) -> list[LLMJobResult[InputT, ResultT]]:
+    """Run LLM jobs with bounded concurrency.
+
+    Worker exceptions are returned as structured ``LLMJobResult`` failures.
+    ``required_on_result`` is part of orchestration: if it raises, the original
+    exception propagates and any unfinished jobs are cancelled.
+    """
+
     semaphore = asyncio.Semaphore(max(1, concurrency))
-    abort_requested = asyncio.Event()
+    result_callback_failed = asyncio.Event()
+    result_callback_lock = asyncio.Lock()
     tasks: list[asyncio.Task[LLMJobResult[InputT, ResultT]]] = []
     total = len(items)
 
     for position, item in enumerate(items, start=1):
-        if abort_requested.is_set():
+        if result_callback_failed.is_set():
             break
         if stop_requested is not None and stop_requested():
             break
@@ -155,14 +168,17 @@ async def run_llm_jobs(
                     delay_after_success=delay_after_success,
                     stop_requested=stop_requested,
                     stop_error=stop_error,
-                    on_result=on_result,
-                    abort_requested=abort_requested,
+                    required_on_result=required_on_result,
+                    result_callback_failed=result_callback_failed,
+                    result_callback_lock=result_callback_lock,
                 )
             )
         )
 
         if position < total and delay_between_starts > 0:
-            if await _wait_for_abort_or_delay(abort_requested, delay_between_starts):
+            if await _wait_for_result_callback_failure_or_delay(
+                result_callback_failed, delay_between_starts
+            ):
                 break
 
     if not tasks:
@@ -170,10 +186,10 @@ async def run_llm_jobs(
     try:
         return await asyncio.gather(*tasks)
     except asyncio.CancelledError:
-        await _cancel_and_drain_tasks(tasks, abort_requested)
+        await _cancel_and_drain_tasks(tasks)
         raise
     except Exception:
-        await _cancel_and_drain_tasks(tasks, abort_requested)
+        await _cancel_and_drain_tasks(tasks)
         raise
 
 

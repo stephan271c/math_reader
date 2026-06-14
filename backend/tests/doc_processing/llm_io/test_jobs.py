@@ -73,7 +73,10 @@ async def test_run_llm_jobs_applies_start_and_success_delays() -> None:
     start_delay = AsyncMock(return_value=False)
     with (
         patch("doc_processing.llm_io.jobs.asyncio.sleep", sleep),
-        patch("doc_processing.llm_io.jobs._wait_for_abort_or_delay", start_delay),
+        patch(
+            "doc_processing.llm_io.jobs._wait_for_result_callback_failure_or_delay",
+            start_delay,
+        ),
     ):
         results = await run_llm_jobs(
             [1, 2, 3],
@@ -114,14 +117,14 @@ async def test_run_llm_jobs_notifies_when_each_job_finishes() -> None:
         await asyncio.sleep(0)
         return item * 10
 
-    async def on_result(result) -> None:
+    async def required_on_result(result) -> None:
         notifications.append((result.item, result.succeeded))
 
     results = await run_llm_jobs(
         [1, 2, 3],
         worker,
         concurrency=2,
-        on_result=on_result,
+        required_on_result=required_on_result,
     )
 
     assert [result.value for result in results] == [10, 20, 30]
@@ -136,7 +139,7 @@ async def test_run_llm_jobs_propagates_result_callback_failures() -> None:
         await asyncio.sleep(0)
         return item * 10
 
-    async def on_result(_result) -> None:
+    async def required_on_result(_result) -> None:
         raise RuntimeError("progress backend unavailable")
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
@@ -144,7 +147,7 @@ async def test_run_llm_jobs_propagates_result_callback_failures() -> None:
             [1],
             worker,
             concurrency=1,
-            on_result=on_result,
+            required_on_result=required_on_result,
         )
 
     assert calls == [1]
@@ -173,7 +176,7 @@ async def test_run_llm_jobs_cancels_remaining_jobs_after_result_callback_failure
                 raise
         return item * 10
 
-    async def on_result(result) -> None:
+    async def required_on_result(result) -> None:
         notifications.append(result.item)
         if result.item == 1:
             raise RuntimeError("progress backend unavailable")
@@ -183,7 +186,7 @@ async def test_run_llm_jobs_cancels_remaining_jobs_after_result_callback_failure
             [1, 2, 3, 4],
             worker,
             concurrency=2,
-            on_result=on_result,
+            required_on_result=required_on_result,
         )
 
     assert started == [1, 2]
@@ -191,11 +194,55 @@ async def test_run_llm_jobs_cancels_remaining_jobs_after_result_callback_failure
     assert notifications == [1]
 
 
+async def test_run_llm_jobs_skips_queued_result_callbacks_after_callback_failure() -> (
+    None
+):
+    started: list[int] = []
+    completed: list[int] = []
+    notifications: list[int] = []
+    both_workers_started = asyncio.Event()
+    both_workers_completed = asyncio.Event()
+    release_first_callback = asyncio.Event()
+
+    async def worker(item: int, _idx: int, _total: int) -> int:
+        started.append(item)
+        if len(started) == 2:
+            both_workers_started.set()
+        await both_workers_started.wait()
+        completed.append(item)
+        if len(completed) == 2:
+            both_workers_completed.set()
+        return item * 10
+
+    async def required_on_result(result) -> None:
+        notifications.append(result.item)
+        await release_first_callback.wait()
+        raise RuntimeError("progress backend unavailable")
+
+    run_task = asyncio.create_task(
+        run_llm_jobs(
+            [1, 2],
+            worker,
+            concurrency=2,
+            required_on_result=required_on_result,
+        )
+    )
+    await both_workers_completed.wait()
+    release_first_callback.set()
+
+    with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        await run_task
+
+    assert sorted(started) == [1, 2]
+    assert sorted(completed) == [1, 2]
+    assert len(notifications) == 1
+
+
 async def test_run_llm_jobs_result_callback_failure_interrupts_start_delay() -> None:
     async def worker(item: int, _idx: int, _total: int) -> int:
         return item
 
-    async def on_result(_result) -> None:
+    async def required_on_result(_result) -> None:
         raise RuntimeError("progress backend unavailable")
 
     started_at = monotonic()
@@ -206,7 +253,7 @@ async def test_run_llm_jobs_result_callback_failure_interrupts_start_delay() -> 
                 worker,
                 concurrency=1,
                 delay_between_starts=5,
-                on_result=on_result,
+                required_on_result=required_on_result,
             ),
             timeout=0.5,
         )

@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
-import inspect
 import json
 import logging
 from pathlib import Path
@@ -27,10 +25,10 @@ from .observability import (
     notify_statement_event,
     observe_statement_stage,
 )
+from .progress import ProgressCallback, report_required_progress
 
 logger = logging.getLogger(__name__)
 
-ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 EXTRACTION_CACHE_SCHEMA_VERSION = 1
 
 
@@ -155,33 +153,6 @@ def _llm_post_provider_payload(
     if run_key is not None:
         payload["run_key_sha256"] = hashlib.sha256(run_key.encode("utf-8")).hexdigest()
     return payload
-
-
-async def _record_progress_failure(
-    observer: StatementPipelineObserver | None,
-    *,
-    exc: BaseException,
-    completed: int,
-    total: int,
-) -> None:
-    await notify_statement_event(
-        observer,
-        stage=StatementTelemetryStage.PROGRESS,
-        status=StatementTelemetryStatus.FAILED,
-        level="error",
-        error=exc,
-        payload_json={"completed": completed, "total": total},
-    )
-
-
-async def _invoke_progress_callback(
-    progress_callback: ProgressCallback,
-    completed: int,
-    total: int,
-) -> None:
-    maybe_awaitable = progress_callback(completed, total)
-    if inspect.isawaitable(maybe_awaitable):
-        await maybe_awaitable
 
 
 async def _extract_markdown_chunk(
@@ -316,53 +287,34 @@ async def _run_llm_extraction(
         reasoning_effort=config.reasoning_effort,
     )
     completed = cached_count
-    progress_lock = asyncio.Lock()
 
-    async def on_result(result) -> None:
+    async def report_chunk_progress(result) -> None:
         nonlocal completed
         if progress_callback is None or not result.succeeded:
             return
-        async with progress_lock:
-            completed += 1
-            try:
-                await _invoke_progress_callback(
-                    progress_callback,
-                    completed,
-                    len(chunks),
-                )
-            except Exception as exc:  # noqa: BLE001
-                await _record_progress_failure(
-                    observer,
-                    exc=exc,
-                    completed=completed,
-                    total=len(chunks),
-                )
-                raise
+        completed += 1
+        await report_required_progress(
+            progress_callback=progress_callback,
+            observer=observer,
+            completed=completed,
+            total=len(chunks),
+        )
 
-    if cached_count and progress_callback is not None:
-        try:
-            await _invoke_progress_callback(
-                progress_callback,
-                cached_count,
-                len(chunks),
-            )
-        except Exception as exc:  # noqa: BLE001
-            await _record_progress_failure(
-                observer,
-                exc=exc,
+    try:
+        if cached_count and progress_callback is not None:
+            await report_required_progress(
+                progress_callback=progress_callback,
+                observer=observer,
                 completed=cached_count,
                 total=len(chunks),
             )
-            raise
 
-    chunks_to_extract = [
-        chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
-    ]
-    planned_chunk_indices = {
-        chunk.chunk_id: position for position, chunk in enumerate(chunks, start=1)
-    }
-
-    try:
+        chunks_to_extract = [
+            chunk for chunk in chunks if chunk.chunk_id not in cached_payloads
+        ]
+        planned_chunk_indices = {
+            chunk.chunk_id: position for position, chunk in enumerate(chunks, start=1)
+        }
         results = await run_llm_jobs(
             chunks_to_extract,
             lambda chunk, _idx, _total: _extract_markdown_chunk(
@@ -381,7 +333,9 @@ async def _run_llm_extraction(
             concurrency=config.concurrency,
             delay_between_starts=config.delay_seconds,
             delay_after_success=config.delay_after_request,
-            on_result=on_result if progress_callback is not None else None,
+            required_on_result=(
+                report_chunk_progress if progress_callback is not None else None
+            ),
         )
     finally:
         await client.close()
@@ -434,20 +388,12 @@ async def _run_extraction_async(
                 "Fixture extraction payload count must match markdown chunk count."
             )
         if progress_callback is not None:
-            try:
-                await _invoke_progress_callback(
-                    progress_callback,
-                    len(chunks),
-                    len(chunks),
-                )
-            except Exception as exc:  # noqa: BLE001
-                await _record_progress_failure(
-                    observer,
-                    exc=exc,
-                    completed=len(chunks),
-                    total=len(chunks),
-                )
-                raise
+            await report_required_progress(
+                progress_callback=progress_callback,
+                observer=observer,
+                completed=len(chunks),
+                total=len(chunks),
+            )
         return (
             {
                 "provider": "fixture",

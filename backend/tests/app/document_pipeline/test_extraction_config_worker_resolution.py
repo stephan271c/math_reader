@@ -877,7 +877,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
                     app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
                         payload
                     ),
-                    ocr_markdown="OCR markdown",
+                    ocr_markdown="# Parsed OCR",
                 )
                 await session.commit()
             return {"resolved_statements": payload}
