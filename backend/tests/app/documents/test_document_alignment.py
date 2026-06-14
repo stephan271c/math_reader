@@ -211,6 +211,168 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
     }
 
 
+async def test_repository_selection_read_source_returns_none_for_missing_document(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        source = await DocumentsRepository(session).get_selection_alignment_read_source(
+            uuid4()
+        )
+
+    assert source is None
+
+
+async def test_repository_selection_read_source_returns_loaded_dto(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Selection Source",
+            original_filename="selection-source.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"pdf",
+            ocr_markdown="Mapped markdown.",
+            ocr_blocks_json=[],
+        )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
+        document_id = document.id
+        expected_hashes = {
+            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+            "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+            "source_pdf_sha256": artifact.source_pdf_sha256,
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        source = await DocumentsRepository(session).get_selection_alignment_read_source(
+            document_id
+        )
+
+    assert source is not None
+    assert source.document_id == document_id
+    assert source.ocr_markdown == "Mapped markdown."
+    assert source.source_hashes == expected_hashes
+
+
+async def test_repository_selection_read_source_raises_for_missing_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="No Artifact",
+            original_filename="no-artifact.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="b" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="requires a loaded document artifact"):
+            await DocumentsRepository(session).get_selection_alignment_read_source(
+                document_id
+            )
+
+
+async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Missing OCR Markdown",
+            original_filename="missing-ocr-markdown.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="c" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentArtifact(
+                document_id=document.id,
+                source_pdf=b"pdf",
+                ocr_markdown=None,
+                ocr_blocks_json=[],
+                ocr_markdown_sha256=None,
+                ocr_blocks_sha256="d" * 64,
+                source_pdf_sha256=None,
+            )
+        )
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="requires loaded OCR markdown"):
+            await DocumentsRepository(session).get_selection_alignment_read_source(
+                document_id
+            )
+
+
+async def test_repository_page_summary_read_source_returns_none_for_missing_document(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        source = await DocumentsRepository(
+            session
+        ).get_page_alignment_summary_read_source(uuid4())
+
+    assert source is None
+
+
+async def test_repository_page_summary_read_source_returns_loaded_hashes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Page Summary Source",
+            original_filename="page-summary-source.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="e" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"pdf",
+            ocr_markdown="Mapped markdown.",
+            ocr_blocks_json=[],
+        )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
+        document_id = document.id
+        expected_hashes = {
+            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+            "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+            "source_pdf_sha256": artifact.source_pdf_sha256,
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        source = await DocumentsRepository(
+            session
+        ).get_page_alignment_summary_read_source(document_id)
+
+    assert source is not None
+    assert source.document_id == document_id
+    assert source.source_hashes == expected_hashes
+
+
 async def test_get_current_page_shards_returns_empty_without_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,

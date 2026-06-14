@@ -87,7 +87,7 @@ class RAGRepository:
         payload = result.to_persistence_payload()
         artifact = await DocumentArtifactRepository(
             self.session
-        ).get_required_ocr_artifact(document_id, require_blocks=True)
+        ).get_required_ocr_source_artifact(document_id)
         artifact.rag_manifest_json = payload.rag_manifest
         await self.replace_document_chunks(
             document_id=document_id,

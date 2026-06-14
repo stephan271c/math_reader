@@ -8,11 +8,14 @@ from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
+from app.chat.context.page_context import resolve_current_page_context
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest
+from app.chat.schemas import ChatRunRequest, CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
+from app.documents.enums import DocumentStatus
 from app.documents.models import DocumentAlignmentPage
+from app.documents.repository import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 from doc_processing.selection.alignment import (
@@ -131,6 +134,66 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
         "mapping_method": None,
         "confidence": "unavailable",
     }
+
+
+async def test_current_page_context_skips_alignment_source_loading_without_ocr(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+
+    async def fail_load(*args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise AssertionError("page read sources should not load without OCR")
+
+    monkeypatch.setattr(
+        DocumentsRepository,
+        "get_page_alignment_summary_read_source",
+        fail_load,
+    )
+
+    async with session_factory() as session:
+        context = await resolve_current_page_context(
+            session=session,
+            project_id=project_id,
+            page=CurrentPdfPageInput(
+                document_id=document_id,
+                page_index=2,
+                page_number=3,
+            ),
+        )
+
+    assert context == {
+        "document_id": str(document_id),
+        "page_index": 2,
+        "page_number": 3,
+        "markdown_start_line": None,
+        "markdown_end_line": None,
+        "mapping_method": None,
+        "confidence": "unavailable",
+    }
+
+
+async def test_current_page_context_fails_fast_when_ocr_snapshot_has_no_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        status=DocumentStatus.ocr_ready
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="requires a loaded document artifact"):
+            await resolve_current_page_context(
+                session=session,
+                project_id=project_id,
+                page=CurrentPdfPageInput(
+                    document_id=document_id,
+                    page_index=2,
+                    page_number=3,
+                ),
+            )
 
 
 async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missing(

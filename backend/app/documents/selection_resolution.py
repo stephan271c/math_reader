@@ -8,10 +8,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_read_source import (
-    selection_alignment_read_source_from_document,
-)
-from app.documents.models import Document
+from app.documents.alignment_read_source import SelectionAlignmentReadSource
 from app.documents.schemas import ResolvedSelectionResponse, SelectionPageRequest
 from app.region_geometry import AppLineRegion, line_regions_to_payload
 from app.statement_index.context import statement_display_name
@@ -363,7 +360,7 @@ class SelectionResolutionService:
     async def resolve_with_alignment(
         self,
         *,
-        document: Document,
+        source: SelectionAlignmentReadSource,
         pages: list[SelectionPageRequest],
         raw_text: str,
         session: AsyncSession,
@@ -372,7 +369,6 @@ class SelectionResolutionService:
         if session is None:
             raise ValueError("resolve_with_alignment requires an AsyncSession")
 
-        source = selection_alignment_read_source_from_document(document)
         page_indices = {page.page_index for page in pages}
         alignment_pages = await AlignmentIndexService().get_current_page_shards(
             source=source,
@@ -390,7 +386,7 @@ class SelectionResolutionService:
             # Statement expansion is post-processing. It never changes the
             # alignment index or the source-offset resolution policy itself.
             draft = ResolvedSelectionDraft.from_resolution_result(
-                document_id=document.id,
+                document_id=source.document_id,
                 result=result,
             )
             draft = await self._with_statement_context(
@@ -401,7 +397,7 @@ class SelectionResolutionService:
             )
             return draft.to_response()
 
-        return self._raw_fallback(document.id, raw_text).to_response()
+        return self._raw_fallback(source.document_id, raw_text).to_response()
 
     async def _with_statement_context(
         self,

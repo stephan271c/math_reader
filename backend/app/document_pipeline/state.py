@@ -176,7 +176,7 @@ class DocumentPipelineStateService:
 
         artifact = await DocumentArtifactRepository(
             self.session
-        ).get_required_ocr_artifact(document_id)
+        ).get_required_ocr_markdown_artifact(document_id)
         if artifact.ocr_markdown != ocr_markdown:
             raise ValueError(
                 f"Document {document_id} statement storage OCR markdown does not "

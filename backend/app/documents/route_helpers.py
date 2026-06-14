@@ -65,16 +65,23 @@ async def require_source_pdf_document(
     return document, content
 
 
-async def require_selection_document(
+async def require_selection_alignment_read_source(
     repository: DocumentsRepository,
     document_id: UUID,
 ):
-    document = await repository.get_for_selection_resolution(document_id)
-    if document is None:
+    try:
+        source = await repository.get_selection_alignment_read_source(document_id)
+    except ValueError as exc:
+        reason = str(exc)
+        if (
+            "requires a loaded document artifact" in reason
+            or "requires loaded OCR markdown" in reason
+        ):
+            raise DocumentOcrNotReadyError() from exc
+        raise
+    if source is None:
         raise DocumentNotFoundError()
-    if document.artifact is None or document.artifact.ocr_markdown is None:
-        raise DocumentOcrNotReadyError()
-    return document
+    return source
 
 
 async def require_chat_anchor_for_document(

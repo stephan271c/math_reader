@@ -1750,6 +1750,41 @@ async def test_selection_resolve_treats_stale_alignment_cache_as_read_miss(
         assert alignment_page.alignment_json == stale_alignment_json
 
 
+async def test_selection_resolve_returns_ocr_not_ready_when_artifact_is_missing(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Missing OCR Artifact",
+            original_filename="missing-ocr-artifact.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="4" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/selection/resolve",
+        json={
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                }
+            ],
+            "text": "Mapped raw.",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_ocr_not_ready"
+
+
 async def _assert_extraction_config_record(
     session_factory,
     config_id: str | None,

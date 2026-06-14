@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 
 from app.documents.alignment import AlignmentIndexService
+from app.documents.alignment_read_source import SelectionAlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import Rect, SelectionPageRequest, SelectionStatementContext
@@ -55,23 +56,16 @@ def _selection_payload(result):
     return result
 
 
-def _selection_document(document_id: UUID, markdown: str) -> Document:
-    document = Document(
-        id=document_id,
-        title="Selection Document",
-        original_filename="selection.pdf",
-        content_type="application/pdf",
-        file_size=3,
-        checksum_sha256="a" * 64,
-        status=DocumentStatus.ocr_ready,
-    )
-    document.artifact = DocumentArtifact(
+def _selection_source(document_id: UUID, markdown: str) -> SelectionAlignmentReadSource:
+    return SelectionAlignmentReadSource(
+        document_id=document_id,
         ocr_markdown=markdown,
-        ocr_markdown_sha256="b" * 64,
-        ocr_blocks_sha256="c" * 64,
-        source_pdf_sha256=None,
+        source_hashes={
+            "ocr_markdown_sha256": "b" * 64,
+            "ocr_blocks_sha256": "c" * 64,
+            "source_pdf_sha256": None,
+        },
     )
-    return document
 
 
 def _typed_selection_result(
@@ -327,7 +321,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
 
     async with session_factory() as session:
         result = await SelectionResolutionService().resolve_with_alignment(
-            document=_selection_document(document_id, markdown),
+            source=_selection_source(document_id, markdown),
             pages=[
                 SelectionPageRequest(
                     page_index=0,
@@ -445,7 +439,7 @@ async def test_selection_resolution_expands_statement_and_proof(
 
     async with session_factory() as session:
         result = await SelectionResolutionService().resolve_with_alignment(
-            document=_selection_document(document_id, markdown),
+            source=_selection_source(document_id, markdown),
             pages=[
                 SelectionPageRequest(
                     page_index=0,
@@ -1655,47 +1649,10 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
 
 
 @pytest.mark.asyncio
-async def test_resolve_with_alignment_requires_loaded_ocr_markdown(
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(
-            ValueError,
-            match="requires loaded OCR markdown",
-        ):
-            document = Document(
-                id=uuid4(),
-                title="Missing OCR",
-                original_filename="missing-ocr.pdf",
-                content_type="application/pdf",
-                file_size=3,
-                checksum_sha256="d" * 64,
-                status=DocumentStatus.ocr_ready,
-            )
-            document.artifact = DocumentArtifact(
-                ocr_markdown=None,
-                ocr_markdown_sha256=None,
-                ocr_blocks_sha256="e" * 64,
-                source_pdf_sha256=None,
-            )
-            await SelectionResolutionService().resolve_with_alignment(
-                document=document,
-                pages=[
-                    SelectionPageRequest(
-                        page_index=0,
-                        rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
-                    )
-                ],
-                raw_text="Raw EmbedPDF text",
-                session=session,
-            )
-
-
-@pytest.mark.asyncio
 async def test_resolve_with_alignment_requires_session() -> None:
     with pytest.raises(ValueError, match="requires an AsyncSession"):
         await SelectionResolutionService().resolve_with_alignment(
-            document=_selection_document(uuid4(), "Markdown."),
+            source=_selection_source(uuid4(), "Markdown."),
             pages=[
                 SelectionPageRequest(
                     page_index=0,
@@ -1714,7 +1671,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 ) -> None:
     markdown = "Markdown."
     document_id = uuid4()
-    document = _selection_document(document_id, markdown)
+    source = _selection_source(document_id, markdown)
 
     async def fake_shards(self, *, source, page_indices, session):
         del self, source, page_indices, session
@@ -1751,7 +1708,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 
     async with session_factory() as session:
         result = await SelectionResolutionService().resolve_with_alignment(
-            document=document,
+            source=source,
             pages=[
                 SelectionPageRequest(
                     page_index=0,

@@ -25,22 +25,6 @@ def _canonical_json_sha256(payload: Any) -> str | None:
     return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
 
-def artifact_source_hashes(
-    artifact: DocumentArtifact | None,
-) -> dict[str, str | None]:
-    if artifact is None:
-        return {
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-            "source_pdf_sha256": None,
-        }
-    return {
-        "ocr_markdown_sha256": getattr(artifact, "ocr_markdown_sha256", None),
-        "ocr_blocks_sha256": getattr(artifact, "ocr_blocks_sha256", None),
-        "source_pdf_sha256": getattr(artifact, "source_pdf_sha256", None),
-    }
-
-
 def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
     artifact.ocr_markdown_sha256 = _sha256(artifact.ocr_markdown)
     artifact.ocr_blocks_sha256 = _canonical_json_sha256(artifact.ocr_blocks_json)
@@ -117,16 +101,6 @@ class DocumentArtifactRepository:
     ) -> DocumentArtifact:
         artifact = await self.get_artifact(document_id)
         return require_ocr_source_artifact(artifact, document_id=document_id)
-
-    async def get_required_ocr_artifact(
-        self,
-        document_id: UUID,
-        *,
-        require_blocks: bool = False,
-    ) -> DocumentArtifact:
-        if require_blocks:
-            return await self.get_required_ocr_source_artifact(document_id)
-        return await self.get_required_ocr_markdown_artifact(document_id)
 
     async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
         artifact = await self.get_artifact(document_id)

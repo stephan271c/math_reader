@@ -8,6 +8,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
+from app.documents.alignment_read_source import (
+    PageAlignmentSummaryReadSource,
+    SelectionAlignmentReadSource,
+    page_alignment_summary_read_source_from_document,
+    selection_alignment_read_source_from_document,
+)
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -91,6 +97,15 @@ class DocumentsRepository:
             DocumentArtifact.source_pdf_sha256,
         )
 
+    async def get_selection_alignment_read_source(
+        self,
+        document_id: UUID,
+    ) -> SelectionAlignmentReadSource | None:
+        document = await self.get_for_selection_resolution(document_id)
+        if document is None:
+            return None
+        return selection_alignment_read_source_from_document(document)
+
     async def get_for_alignment_rebuild(self, document_id: UUID) -> Document | None:
         return await self.get_with_artifact_fields(
             document_id,
@@ -126,6 +141,15 @@ class DocumentsRepository:
             DocumentArtifact.ocr_blocks_sha256,
             DocumentArtifact.source_pdf_sha256,
         )
+
+    async def get_page_alignment_summary_read_source(
+        self,
+        document_id: UUID,
+    ) -> PageAlignmentSummaryReadSource | None:
+        document = await self.get_for_page_summary(document_id)
+        if document is None:
+            return None
+        return page_alignment_summary_read_source_from_document(document)
 
     async def get_for_markdown_read(self, document_id: UUID) -> Document | None:
         return await self.get_with_artifact_fields(
