@@ -174,12 +174,13 @@ class DocumentPipelineStateService:
                 f"Document {document_id} was not found."
             )
 
-        artifact = await DocumentArtifactRepository(self.session).get_artifact(
-            document_id
-        )
-        if artifact is None:
+        artifact = await DocumentArtifactRepository(
+            self.session
+        ).get_required_ocr_artifact(document_id)
+        if artifact.ocr_markdown != ocr_markdown:
             raise ValueError(
-                f"Document {document_id} does not have an OCR artifact available."
+                f"Document {document_id} statement storage OCR markdown does not "
+                "match the stored artifact."
             )
         artifact.rag_manifest_json = None
         await StatementIndexRepository(self.session).replace_for_document(

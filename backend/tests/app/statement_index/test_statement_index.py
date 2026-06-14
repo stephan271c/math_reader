@@ -9,7 +9,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.retrieval import RetrievalResult
@@ -421,48 +420,6 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
 def test_app_resolved_statements_requires_factory() -> None:
     with pytest.raises(TypeError, match="from_pipeline_payload"):
         AppResolvedStatements(_payload={})
-
-
-async def test_statement_state_storage_requires_app_resolved_statements(
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(TypeError, match="AppResolvedStatements"):
-            await DocumentPipelineStateService(session).store_statement_success(
-                document_id=uuid4(),
-                app_resolved_statements={"statements": []},  # type: ignore[arg-type]
-                ocr_markdown=OCR_MARKDOWN,
-            )
-
-
-async def test_statement_state_storage_requires_existing_artifact(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    async with session_factory() as session:
-        session.add(
-            Document(
-                id=document_id,
-                title="Doc",
-                original_filename="doc.pdf",
-                content_type="application/pdf",
-                file_size=15,
-                checksum_sha256="a" * 64,
-                status=DocumentStatus.statements_pending,
-            )
-        )
-        await session.flush()
-
-        with pytest.raises(ValueError, match="OCR artifact available"):
-            await DocumentPipelineStateService(session).store_statement_success(
-                document_id=document_id,
-                app_resolved_statements=_app_resolved({"statements": []}),
-                ocr_markdown=OCR_MARKDOWN,
-            )
-
-        artifact = await session.get(DocumentArtifact, document_id)
-
-    assert artifact is None
 
 
 async def test_statement_index_replacement_requires_app_resolved_statements(

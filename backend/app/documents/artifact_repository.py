@@ -76,6 +76,27 @@ class DocumentArtifactRepository:
     async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:
         return await self.session.get(DocumentArtifact, document_id)
 
+    async def get_required_ocr_artifact(
+        self,
+        document_id: UUID,
+        *,
+        require_blocks: bool = False,
+    ) -> DocumentArtifact:
+        artifact = await self.get_artifact(document_id)
+        if (
+            artifact is None
+            or not isinstance(artifact.ocr_markdown, str)
+            or not artifact.ocr_markdown.strip()
+        ):
+            raise ValueError(
+                f"Document {document_id} does not have an OCR artifact available."
+            )
+        if require_blocks and artifact.ocr_blocks_json is None:
+            raise ValueError(
+                f"Document {document_id} does not have OCR blocks available."
+            )
+        return artifact
+
     async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
         artifact = await self.get_artifact(document_id)
         if artifact is None:

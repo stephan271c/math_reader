@@ -234,6 +234,120 @@ async def test_store_rag_result_requires_existing_artifact(
     assert chunks == []
 
 
+@pytest.mark.parametrize(
+    "artifact_kwargs",
+    [
+        {},
+        {"annotated_pdf": b"%PDF-1.4 annotated"},
+        {"ocr_markdown": ""},
+        {"ocr_markdown": " \n\t"},
+    ],
+)
+async def test_store_rag_result_requires_ocr_artifact_before_writes(
+    session_factory,
+    artifact_kwargs: dict,
+) -> None:
+    document_id = uuid4()
+    result = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexing_pending,
+            )
+        )
+        session.add(DocumentArtifact(document_id=document_id, **artifact_kwargs))
+        await session.flush()
+
+        with pytest.raises(ValueError, match="OCR artifact available"):
+            await RAGRepository(session).store_rag_result(
+                document_id=document_id,
+                result=result,
+                embeddings=[[0.1, 0.0]],
+            )
+
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+
+    assert artifact is not None
+    assert artifact.rag_manifest_json is None
+    assert chunks == []
+
+
+async def test_store_rag_result_requires_ocr_blocks_before_writes(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    result = RagIndexingDraft(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
+        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+    )
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexing_pending,
+            )
+        )
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                ocr_markdown="OCR markdown",
+                rag_manifest_json={"chunk_count": 99},
+            )
+        )
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="stale_chunk",
+                text="Stale chunk.",
+                search_text="stale chunk",
+            )
+        )
+        await session.flush()
+
+        with pytest.raises(ValueError, match="OCR blocks available"):
+            await RAGRepository(session).store_rag_result(
+                document_id=document_id,
+                result=result,
+                embeddings=[[0.1, 0.0]],
+            )
+
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+
+    assert artifact is not None
+    assert artifact.rag_manifest_json == {"chunk_count": 99}
+    assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
+
+
 async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
     session_factory,
 ) -> None:
