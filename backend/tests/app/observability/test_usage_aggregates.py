@@ -6,12 +6,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.observability import usage_metrics
+from app.observability import usage_groups, usage_metrics
+from app.observability.queries import ObservabilityQueryService
+from app.observability.read_models import ObservabilityUsageFilters
 from tests.app.observability.usage_factories import usage_event
 
 
 async def test_usage_summary_group_metrics_match_totals_for_same_bucket(
-    client,
     session_factory,
 ) -> None:
     async with session_factory() as session:
@@ -57,13 +58,11 @@ async def test_usage_summary_group_metrics_match_totals_for_same_bucket(
         )
         await session.commit()
 
-    response = await client.get(
-        "/api/v1/observability/usage-summary",
-        params={"group_by": "day"},
-    )
+        payload = await ObservabilityQueryService(session).usage_summary(
+            ObservabilityUsageFilters(),
+            group_by=usage_groups.UsageGroupBy.DAY,
+        )
 
-    assert response.status_code == 200
-    payload = response.json()
     assert len(payload["groups"]) == 1
     assert {
         label: payload["groups"][0][label]
@@ -75,7 +74,6 @@ async def test_usage_summary_group_metrics_match_totals_for_same_bucket(
 
 
 async def test_usage_summary_totals_and_groups_use_shared_aggregate_definitions(
-    client,
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,10 +114,253 @@ async def test_usage_summary_totals_and_groups_use_shared_aggregate_definitions(
         spy_usage_aggregate_columns,
     )
 
-    response = await client.get(
-        "/api/v1/observability/usage-summary",
-        params={"group_by": "provider"},
-    )
+    async with session_factory() as session:
+        await ObservabilityQueryService(session).usage_summary(
+            ObservabilityUsageFilters(),
+            group_by=usage_groups.UsageGroupBy.PROVIDER,
+        )
 
-    assert response.status_code == 200
     assert calls == 2
+
+
+async def test_usage_summary_query_applies_filters_and_parent_request_id(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    thread_id = uuid4()
+    chat_turn_id = uuid4()
+    other_document_id = uuid4()
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    chat_turn_id=chat_turn_id,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=10,
+                    cached_input_tokens=1,
+                    output_tokens=5,
+                    reasoning_tokens=2,
+                    total_tokens=18,
+                    cost_usd=Decimal("0.01000001"),
+                    duration_ms=100,
+                    request_id="req_usage",
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 11, 0, tzinfo=UTC),
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    chat_turn_id=chat_turn_id,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=False,
+                    input_tokens=20,
+                    cached_input_tokens=2,
+                    output_tokens=0,
+                    reasoning_tokens=0,
+                    total_tokens=22,
+                    cost_usd=Decimal("0.02000002"),
+                    duration_ms=200,
+                    parent_request_id="req_usage",
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    chat_turn_id=chat_turn_id,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=100,
+                    cached_input_tokens=0,
+                    output_tokens=100,
+                    reasoning_tokens=0,
+                    total_tokens=200,
+                    cost_usd=Decimal("1.00000000"),
+                    duration_ms=1000,
+                    request_id="req_other",
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 13, 0, tzinfo=UTC),
+                    document_id=other_document_id,
+                    thread_id=thread_id,
+                    chat_turn_id=chat_turn_id,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=100,
+                    cached_input_tokens=0,
+                    output_tokens=100,
+                    reasoning_tokens=0,
+                    total_tokens=200,
+                    cost_usd=Decimal("1.00000000"),
+                    duration_ms=1000,
+                    request_id="req_usage",
+                ),
+            ]
+        )
+        await session.commit()
+
+        summary = await ObservabilityQueryService(session).usage_summary(
+            ObservabilityUsageFilters(
+                request_id="req_usage",
+                since=datetime(2026, 6, 1, 0, 0, tzinfo=UTC),
+                until=datetime(2026, 6, 2, 0, 0, tzinfo=UTC),
+                document_id=document_id,
+                thread_id=thread_id,
+                chat_turn_id=chat_turn_id,
+                provider="openrouter",
+                model="glm-4.5",
+                operation="statement_extraction",
+                pipeline_phase="statement_extraction",
+            ),
+            group_by=usage_groups.UsageGroupBy.DAY,
+        )
+
+    assert summary["totals"]["llm_call_count"] == 2
+    assert summary["totals"]["failed_call_count"] == 1
+    assert summary["totals"]["total_tokens"] == 40
+    assert {row["date"]: row["total_tokens"] for row in summary["groups"]} == {
+        "2026-06-01": 40
+    }
+
+
+async def test_usage_summary_query_model_group_key_disambiguates_provider(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        session.add_all(
+            [
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="shared",
+                    operation="chat",
+                    pipeline_phase=None,
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=10,
+                    cost_usd=Decimal("0.00000010"),
+                    duration_ms=10,
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 1, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="zai",
+                    model="shared",
+                    operation="chat",
+                    pipeline_phase=None,
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=20,
+                    cost_usd=Decimal("0.00000020"),
+                    duration_ms=20,
+                ),
+            ]
+        )
+        await session.commit()
+
+        summary = await ObservabilityQueryService(session).usage_summary(
+            ObservabilityUsageFilters(),
+            group_by=usage_groups.UsageGroupBy.MODEL,
+        )
+
+    assert {row["key"] for row in summary["groups"]} == {
+        "openrouter:shared",
+        "zai:shared",
+    }
+
+
+@pytest.mark.parametrize(
+    ("group_by", "field_name"),
+    (
+        (usage_groups.UsageGroupBy.DOCUMENT, "document_id"),
+        (usage_groups.UsageGroupBy.THREAD, "thread_id"),
+        (usage_groups.UsageGroupBy.CHAT_TURN, "chat_turn_id"),
+    ),
+)
+async def test_usage_summary_query_context_groups_exclude_null_identity_values(
+    session_factory,
+    group_by: usage_groups.UsageGroupBy,
+    field_name: str,
+) -> None:
+    document_id = uuid4()
+    thread_id = uuid4()
+    chat_turn_id = uuid4()
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    chat_turn_id=chat_turn_id,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=10,
+                    cost_usd=Decimal("0.00000001"),
+                    duration_ms=10,
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 11, 0, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="openrouter",
+                    model="glm-4.5",
+                    operation="pdf_chat",
+                    pipeline_phase=None,
+                    success=True,
+                    input_tokens=100,
+                    cached_input_tokens=0,
+                    output_tokens=100,
+                    reasoning_tokens=0,
+                    total_tokens=1000,
+                    cost_usd=Decimal("0.00000010"),
+                    duration_ms=10,
+                ),
+            ]
+        )
+        await session.commit()
+
+        summary = await ObservabilityQueryService(session).usage_summary(
+            ObservabilityUsageFilters(),
+            group_by=group_by,
+        )
+
+    assert len(summary["groups"]) == 1
+    assert summary["groups"][0]["group_by"] == group_by.value
+    assert summary["groups"][0]["kind"] == group_by.value
+    assert summary["groups"][0][field_name] is not None
