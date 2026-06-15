@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.service import ChatRunService
+from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import AlignmentRebuildSource
 from app.documents.models import DocumentAlignmentPage
@@ -140,3 +143,69 @@ async def _fail_list_messages(
 ) -> list[ChatMessage]:
     del self, thread_id
     raise AssertionError("list_messages should not be used")
+
+
+_UNSET = object()
+
+
+@dataclass(frozen=True)
+class _ReplayOperation:
+    name: str
+
+    async def prepare(
+        self,
+        session: AsyncSession,
+        *,
+        checkpoint_history: _FakeCheckpointHistory,
+        thread_id: UUID,
+        human_message_id: UUID,
+        assistant_message_id: UUID,
+        message: str = "new question",
+        selection: object = _UNSET,
+    ) -> Any:
+        service = ChatRunService(session, _service_request(checkpoint_history))
+        if self.name == "edit":
+            payload_kwargs: dict[str, Any] = {"message": message}
+            if selection is not _UNSET:
+                payload_kwargs["selection"] = selection
+            return await service.prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+                payload=ChatEditRequest(**payload_kwargs),
+            )
+
+        payload_kwargs = {}
+        if selection is not _UNSET:
+            payload_kwargs["selection"] = selection
+        return await service.prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_message_id,
+            payload=ChatRerunRequest(**payload_kwargs),
+        )
+
+
+_REPLAY_OPERATIONS = (
+    _ReplayOperation("edit"),
+    _ReplayOperation("rerun"),
+)
+
+
+def _selection() -> dict:
+    return {
+        "document_id": str(uuid4()),
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+    }
+
+
+def _expected_selection(selection: dict) -> dict:
+    return {
+        "document_id": selection["document_id"],
+        "text": "selected text",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+    }

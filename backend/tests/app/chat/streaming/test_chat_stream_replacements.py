@@ -9,7 +9,8 @@ from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 
 from tests.app.chat_streaming_helpers import (
-    _chunk_types,
+    assert_empty_success_chunks,
+    assert_stream_error_chunks,
     _CountingStreamingChatModel,
     _create_chat_thread,
     _EmptyAgent,
@@ -46,7 +47,7 @@ async def test_rerun_stream_error_keeps_existing_turn(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == ["start", "error", "finish", "[DONE]"]
+    assert_stream_error_chunks(response.text, error_text="bad llm configuration")
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -82,7 +83,7 @@ async def test_edit_stream_error_keeps_existing_turn(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == ["start", "error", "finish", "[DONE]"]
+    assert_stream_error_chunks(response.text, error_text="bad llm configuration")
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -207,12 +208,7 @@ async def test_rerun_empty_success_replaces_latest_assistant_with_marker(
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_empty_success_chunks(response.text)
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -330,12 +326,7 @@ async def test_edit_empty_success_rewrites_turn_with_empty_assistant_marker(
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_empty_success_chunks(response.text)
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()

@@ -8,7 +8,8 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 from tests.app.chat_streaming_helpers import (
-    _chunk_types,
+    assert_chunk_types,
+    assert_stream_error_chunks,
     _create_chat_thread,
     _message_stream_part,
     _ui_chunks,
@@ -61,16 +62,19 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "start-step",
-        "tool-input-available",
-        "finish-step",
-        "error",
-        "finish",
-        "[DONE]",
-    ]
-    assert "tool step failed" in response.text
+    assert_stream_error_chunks(
+        response.text,
+        error_text="tool step failed",
+        expected_types=[
+            "start",
+            "start-step",
+            "tool-input-available",
+            "finish-step",
+            "error",
+            "finish",
+            "[DONE]",
+        ],
+    )
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -156,25 +160,28 @@ async def test_chat_restarts_reasoning_after_tool_step_finish(client, app) -> No
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "reasoning-start",
-        "reasoning-delta",
-        "start-step",
-        "tool-input-available",
-        "tool-output-available",
-        "reasoning-end",
-        "finish-step",
-        "reasoning-start",
-        "reasoning-delta",
-        "text-start",
-        "text-delta",
-        "reasoning-end",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "reasoning-start",
+            "reasoning-delta",
+            "start-step",
+            "tool-input-available",
+            "tool-output-available",
+            "reasoning-end",
+            "finish-step",
+            "reasoning-start",
+            "reasoning-delta",
+            "text-start",
+            "text-delta",
+            "reasoning-end",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
 
     chunks = _ui_chunks(response.text)
     reasoning_starts = [
@@ -250,19 +257,22 @@ async def test_chat_streams_tool_steps_before_final_answer(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "start-step",
-        "tool-input-available",
-        "tool-output-available",
-        "finish-step",
-        "text-start",
-        "text-delta",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "start-step",
+            "tool-input-available",
+            "tool-output-available",
+            "finish-step",
+            "text-start",
+            "text-delta",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     chunks = _ui_chunks(response.text)
     tool_input = next(
         chunk
@@ -337,19 +347,22 @@ async def test_chat_streams_tool_error_and_persists_error_state(client, app) -> 
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "start-step",
-        "tool-input-available",
-        "tool-output-error",
-        "finish-step",
-        "text-start",
-        "text-delta",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "start-step",
+            "tool-input-available",
+            "tool-output-error",
+            "finish-step",
+            "text-start",
+            "text-delta",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     chunks = _ui_chunks(response.text)
     tool_output = next(
         chunk

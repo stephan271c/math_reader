@@ -10,7 +10,9 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 from tests.app.chat_streaming_helpers import (
-    _chunk_types,
+    assert_chunk_types,
+    assert_empty_success_chunks,
+    assert_stream_error_chunks,
     _create_chat_thread,
     _EmptyAgent,
     _FailingAgent,
@@ -31,15 +33,18 @@ async def test_fastapi_chat_streams_and_persists_messages(client, app) -> None:
     )
     assert first.status_code == 200
     assert first.headers["x-vercel-ai-ui-message-stream"] == "v1"
-    assert _chunk_types(first.text) == [
-        "start",
-        "text-start",
-        "text-delta",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        first.text,
+        [
+            "start",
+            "text-start",
+            "text-delta",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     assert "Echo: Hello agent" in first.text
 
     messages = (
@@ -140,13 +145,7 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "error",
-        "finish",
-        "[DONE]",
-    ]
-    assert "bad llm configuration" in response.text
+    assert_stream_error_chunks(response.text, error_text="bad llm configuration")
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -190,8 +189,10 @@ async def test_system_message_stream_chunk_is_rejected_without_leaking_content(
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == ["start", "error", "finish", "[DONE]"]
-    assert "Internal system messages cannot be streamed to the UI." in response.text
+    assert_stream_error_chunks(
+        response.text,
+        error_text="Internal system messages cannot be streamed to the UI.",
+    )
     assert "private generated context" not in response.text
 
     messages = (
@@ -215,12 +216,7 @@ async def test_empty_successful_stream_persists_empty_assistant_marker(
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_empty_success_chunks(response.text)
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -256,16 +252,19 @@ async def test_chat_streams_multiple_text_deltas(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "text-start",
-        "text-delta",
-        "text-delta",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "text-start",
+            "text-delta",
+            "text-delta",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     chunks = _ui_chunks(response.text)
     start_chunk = next(
         chunk
@@ -379,18 +378,21 @@ async def test_chat_streams_reasoning_without_persisting_reasoning_text(
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "reasoning-start",
-        "reasoning-delta",
-        "text-start",
-        "text-delta",
-        "reasoning-end",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "reasoning-start",
+            "reasoning-delta",
+            "text-start",
+            "text-delta",
+            "reasoning-end",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -428,15 +430,18 @@ async def test_chat_streams_unknown_content_blocks_as_text(client, app) -> None:
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "text-start",
-        "text-delta",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "text-start",
+            "text-delta",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     chunks = _ui_chunks(response.text)
     text_delta = next(
         chunk
@@ -464,16 +469,19 @@ async def test_langchain_chat_agent_streams_model_token_deltas(client, app) -> N
     )
 
     assert response.status_code == 200
-    assert _chunk_types(response.text) == [
-        "start",
-        "text-start",
-        "text-delta",
-        "text-delta",
-        "text-end",
-        "message-metadata",
-        "finish",
-        "[DONE]",
-    ]
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "text-start",
+            "text-delta",
+            "text-delta",
+            "text-end",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()

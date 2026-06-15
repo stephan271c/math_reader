@@ -29,7 +29,6 @@ from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
-    _fail_list_messages,
     _service_request,
 )
 
@@ -416,113 +415,6 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
         (human_id, ChatMessageRole.human, "question"),
         (assistant_id, ChatMessageRole.ai, "answer"),
     ]
-
-
-async def test_prepare_rerun_later_turn_does_not_rebuild_initial_prompt(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    (
-        _first_human_id,
-        _first_assistant_id,
-        second_human_id,
-        second_assistant_id,
-    ) = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "first question"),
-            (ChatMessageRole.ai, "first answer"),
-            (ChatMessageRole.human, "follow-up question"),
-            (ChatMessageRole.ai, "follow-up answer"),
-        ],
-    )
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            _service_request(_FakeCheckpointHistory()),
-        ).prepare_rerun_for_streaming(
-            thread_id=thread_id,
-            assistant_message_id=second_assistant_id,
-            payload=ChatRerunRequest(),
-        )
-
-    assert prepared.human_message_id == second_human_id
-    assert len(prepared.agent_input["messages"]) == 1
-    replay_message = prepared.agent_input["messages"][0]
-    assert isinstance(replay_message, HumanMessage)
-    assert replay_message.content == "follow-up question"
-
-
-async def test_prepare_rerun_uses_targeted_queries_and_rebuilds_context(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "question with page context"),
-            (ChatMessageRole.ai, "answer"),
-        ],
-    )
-    page_context = {
-        "document_id": str(uuid4()),
-        "page_index": 4,
-        "page_number": 5,
-    }
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread_basic(thread_id)
-        assert thread is not None
-        thread.metadata_json = {
-            "context_baseline": {
-                "projectDocumentIds": [],
-                "initialCurrentPdfName": None,
-                "initialCurrentPdfPage": None,
-            }
-        }
-        session.add(
-            ChatMessage(
-                thread_id=thread_id,
-                role=ChatMessageRole.context,
-                content="<reading_position>Current visible page: 5</reading_position>",
-                metadata_json={
-                    "reading_position": {
-                        "current_pdf_name": "paper.pdf",
-                        "document_id": page_context["document_id"],
-                    },
-                    "current_pdf_page": page_context,
-                },
-                is_generated_context=True,
-                context_event="reading_position",
-                context_human_message_id=human_id,
-            )
-        )
-        await session.commit()
-    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            _service_request(_FakeCheckpointHistory()),
-        ).prepare_rerun_for_streaming(
-            thread_id=thread_id,
-            assistant_message_id=assistant_id,
-            payload=ChatRerunRequest(),
-        )
-
-    assert prepared.context["currentPdfName"] == "paper.pdf"
-    assert prepared.context["currentPdfPage"] == page_context
-    assert prepared.replacement_plan is not None
-    assert len(prepared.replacement_plan.generated_context_drafts) == 1
-    assert (
-        prepared.replacement_plan.generated_context_drafts[0].event
-        == "reading_position"
-    )
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "Current visible page: 5" in prepared.agent_input["messages"][0].content
 
 
 async def test_prepare_rerun_replays_projected_project_document_context(

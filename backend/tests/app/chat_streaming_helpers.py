@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import UUID
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -13,6 +14,10 @@ from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+
+
+_STREAM_ERROR_CHUNK_TYPES = ("start", "error", "finish", "[DONE]")
+_EMPTY_SUCCESS_CHUNK_TYPES = ("start", "message-metadata", "finish", "[DONE]")
 
 
 def _ui_chunks(body: str) -> list[dict | str]:
@@ -33,6 +38,66 @@ def _chunk_types(body: str) -> list[str]:
     return [
         chunk if isinstance(chunk, str) else chunk["type"] for chunk in _ui_chunks(body)
     ]
+
+
+def assert_chunk_types(body: str, expected: list[str] | tuple[str, ...]) -> None:
+    assert _chunk_types(body) == list(expected)
+
+
+def assert_stream_error_chunks(
+    body: str,
+    *,
+    error_text: str,
+    expected_types: list[str] | tuple[str, ...] = _STREAM_ERROR_CHUNK_TYPES,
+) -> None:
+    chunks = _ui_chunks(body)
+    assert [
+        chunk if isinstance(chunk, str) else chunk["type"] for chunk in chunks
+    ] == list(expected_types)
+    assert chunks[0] == _expected_start_chunk(chunks[0])
+    assert chunks[-1] == "[DONE]"
+    assert chunks[-2] == {"type": "finish", "finishReason": "error"}
+
+    error_chunks = [
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk.get("type") == "error"
+    ]
+    assert error_chunks == [{"type": "error", "errorText": error_text}]
+
+    for chunk in chunks[1:-2]:
+        if isinstance(chunk, dict) and chunk["type"] in {"start-step", "finish-step"}:
+            assert chunk == {"type": chunk["type"]}
+
+
+def assert_empty_success_chunks(body: str) -> None:
+    chunks = _ui_chunks(body)
+    assert [
+        chunk if isinstance(chunk, str) else chunk["type"] for chunk in chunks
+    ] == list(_EMPTY_SUCCESS_CHUNK_TYPES)
+    start_chunk = _expected_start_chunk(chunks[0])
+    assert chunks[0] == start_chunk
+    assert chunks[1] == {
+        "type": "message-metadata",
+        "messageMetadata": start_chunk["messageMetadata"],
+    }
+    assert chunks[2] == {"type": "finish", "finishReason": "stop"}
+    assert chunks[3] == "[DONE]"
+
+
+def _expected_start_chunk(chunk: dict | str) -> dict[str, Any]:
+    assert isinstance(chunk, dict)
+    assert set(chunk) == {"type", "messageId", "messageMetadata"}
+    assert chunk["type"] == "start"
+    message_id = chunk["messageId"]
+    assert isinstance(message_id, str)
+    UUID(message_id)
+    assert chunk["messageMetadata"] == {"backend_message_id": message_id}
+    return {
+        "type": "start",
+        "messageId": message_id,
+        "messageMetadata": {"backend_message_id": message_id},
+    }
 
 
 def _message_stream_part(text: str) -> dict:
