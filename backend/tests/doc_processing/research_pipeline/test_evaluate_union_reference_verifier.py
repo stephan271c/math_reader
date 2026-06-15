@@ -17,6 +17,8 @@ from doc_processing.research_pipeline.s06_analysis.evaluate_union_reference_veri
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
+    ParseIssue,
+    ReferenceAnalysisReport,
 )
 
 
@@ -267,3 +269,144 @@ def test_evaluate_reports_skips_malformed_report_json_with_narrow_reason(
 
     assert summary["reports_included"] == 0
     assert summary["skipped_reasons"] == {"malformed_report_json": 1}
+
+
+def test_evaluate_reports_skips_malformed_resolved_json_with_narrow_reason(
+    tmp_path: Path,
+) -> None:
+    data_root, processed_root, report_path = _write_minimal_union_verifier_fixture(
+        tmp_path
+    )
+    (report_path.parent / "resolved_statements.json").write_text("{", encoding="utf-8")
+
+    summary = evaluate_reports(
+        [report_path],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="test-run",
+    )
+
+    assert summary["reports_included"] == 0
+    assert summary["skipped_reasons"] == {"malformed_resolved_json": 1}
+
+
+def test_evaluate_reports_skips_malformed_gold_json_with_narrow_reason(
+    tmp_path: Path,
+) -> None:
+    data_root, processed_root, report_path = _write_minimal_union_verifier_fixture(
+        tmp_path
+    )
+    bucket = "1-100"
+    paper_id = "1234.56789"
+    (data_root / bucket / paper_id / "statements.json").write_text(
+        "{",
+        encoding="utf-8",
+    )
+
+    summary = evaluate_reports(
+        [report_path],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="test-run",
+    )
+
+    assert summary["reports_included"] == 0
+    assert summary["skipped_reasons"] == {"malformed_gold_statements_json": 1}
+
+
+def test_evaluate_reports_skips_invalid_gold_schema_with_narrow_reason(
+    tmp_path: Path,
+) -> None:
+    data_root, processed_root, report_path = _write_minimal_union_verifier_fixture(
+        tmp_path
+    )
+    bucket = "1-100"
+    paper_id = "1234.56789"
+    (data_root / bucket / paper_id / "statements.json").write_text(
+        json.dumps({"statements": [{"type": "Lemma", "references": []}]}),
+        encoding="utf-8",
+    )
+
+    summary = evaluate_reports(
+        [report_path],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="test-run",
+    )
+
+    assert summary["reports_included"] == 0
+    assert summary["skipped_reasons"] == {"invalid_gold_statement_schema": 1}
+
+
+def test_evaluate_reports_skips_candidate_parse_errors_with_narrow_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_root, processed_root, report_path = _write_minimal_union_verifier_fixture(
+        tmp_path
+    )
+
+    def load_candidates_with_parse_error(llm_output_dirs):
+        return (
+            [],
+            [ParseIssue(file=str(report_path.parent / "bad_part.json"), error="bad")],
+            1,
+            [],
+        )
+
+    monkeypatch.setattr(
+        evaluate_union_reference_verifier,
+        "load_candidates",
+        load_candidates_with_parse_error,
+    )
+
+    summary = evaluate_reports(
+        [report_path],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="test-run",
+    )
+
+    assert summary["reports_included"] == 0
+    assert summary["skipped_reasons"] == {"candidate_parse_errors": 1}
+
+
+def test_evaluate_reports_skips_missing_reference_summary_with_narrow_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_root, processed_root, report_path = _write_minimal_union_verifier_fixture(
+        tmp_path
+    )
+
+    def analyze_references_without_summary(**kwargs):
+        return (
+            ReferenceAnalysisReport(
+                enabled=True,
+                status="unavailable",
+                reason="missing_summary",
+                summary=None,
+            ),
+            [],
+        )
+
+    monkeypatch.setattr(
+        evaluate_union_reference_verifier,
+        "analyze_references",
+        analyze_references_without_summary,
+    )
+
+    summary = evaluate_reports(
+        [report_path],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="test-run",
+    )
+
+    assert summary["reports_included"] == 0
+    assert summary["skipped_reasons"] == {"reference_report_missing_summary": 1}
