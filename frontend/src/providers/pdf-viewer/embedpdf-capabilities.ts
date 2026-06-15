@@ -1,4 +1,3 @@
-import type { ViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
 import type { PdfViewportRect } from "./types";
 
 export interface TaskLike<T> {
@@ -124,14 +123,7 @@ export function requireAnnotationAutosaveCapabilities(
 export function resolveAnnotationAutosaveCapabilities(options: {
   exportApi: ExportCapability | null;
   annotation: AnnotationCapability | null;
-  uploadStatus: ViewerDocumentSnapshot["uploadStatus"];
-}): { exportApi: ExportCapability; annotation: AnnotationCapability } | null {
-  if (
-    options.uploadStatus === "uploading" ||
-    options.uploadStatus === "error"
-  ) {
-    return null;
-  }
+}): { exportApi: ExportCapability; annotation: AnnotationCapability } {
   return requireAnnotationAutosaveCapabilities(
     options.exportApi,
     options.annotation,
@@ -191,15 +183,4 @@ export interface ScopedScrollCapability {
     pageIndex: number,
     rect: PdfViewportRect,
   ) => PdfViewportRect | null;
-}
-
-export function toViewerDocument(
-  document: EmbedPdfDocumentState,
-): ViewerDocumentSnapshot {
-  return {
-    id: document.id,
-    name: document.name,
-    status: document.status,
-    error: document.error,
-  };
 }

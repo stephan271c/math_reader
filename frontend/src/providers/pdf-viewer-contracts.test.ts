@@ -15,6 +15,7 @@ import {
   hasPendingAnnotationSaveRequest,
   reportAnnotationSaveFailure,
   resolveAnnotationAutosaveCapabilitiesForSave,
+  saveDocumentAnnotationsForAutosave,
 } from "./pdf-viewer/use-annotation-autosave";
 
 const exportCapability: ExportCapability = {
@@ -70,7 +71,6 @@ test("annotation autosave capability contract requires export capability", () =>
       resolveAnnotationAutosaveCapabilities({
         annotation: annotationCapability,
         exportApi: null,
-        uploadStatus: undefined,
       }),
     new RegExp(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR),
   );
@@ -82,28 +82,8 @@ test("annotation autosave capability contract requires annotation capability", (
       resolveAnnotationAutosaveCapabilities({
         annotation: null,
         exportApi: exportCapability,
-        uploadStatus: undefined,
       }),
     new RegExp(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR),
-  );
-});
-
-test("annotation autosave defers while local upload is pending or failed", () => {
-  assert.equal(
-    resolveAnnotationAutosaveCapabilities({
-      annotation: null,
-      exportApi: null,
-      uploadStatus: "uploading",
-    }),
-    null,
-  );
-  assert.equal(
-    resolveAnnotationAutosaveCapabilities({
-      annotation: null,
-      exportApi: null,
-      uploadStatus: "error",
-    }),
-    null,
   );
 });
 
@@ -112,7 +92,6 @@ test("annotation autosave capability contract returns registered capabilities", 
     resolveAnnotationAutosaveCapabilities({
       annotation: annotationCapability,
       exportApi: exportCapability,
-      uploadStatus: "synced",
     }),
     {
       annotation: annotationCapability,
@@ -130,7 +109,7 @@ test("annotation autosave save boundary reports missing export capability", (t) 
     setViewerState,
   } = createAutosaveState();
 
-  const capabilities = resolveAnnotationAutosaveCapabilitiesForSave({
+  const capabilitiesResult = resolveAnnotationAutosaveCapabilitiesForSave({
     annotation: annotationCapability,
     dirtyAnnotations,
     exportApi: null,
@@ -140,7 +119,7 @@ test("annotation autosave save boundary reports missing export capability", (t) 
     viewerDocumentId: "doc-1",
   });
 
-  assert.equal(capabilities, null);
+  assert.deepEqual(capabilitiesResult, { status: "invariant-failed" });
   assert.equal(dirtyAnnotations.has("doc-1"), false);
   assert.equal(saveRequestedDuringInFlight.has("doc-1"), false);
   assert.equal(
@@ -150,9 +129,9 @@ test("annotation autosave save boundary reports missing export capability", (t) 
   assert.equal(consoleError.mock.callCount(), 1);
   assert.equal(
     consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
+    ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
   );
-  assert.equal(lastToast()?.title, "Annotation save failed");
+  assert.equal(lastToast()?.title, "Annotation autosave unavailable");
   assert.equal(lastToast()?.description, ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
 });
 
@@ -165,7 +144,7 @@ test("annotation autosave save boundary reports missing annotation capability", 
     setViewerState,
   } = createAutosaveState();
 
-  const capabilities = resolveAnnotationAutosaveCapabilitiesForSave({
+  const capabilitiesResult = resolveAnnotationAutosaveCapabilitiesForSave({
     annotation: null,
     dirtyAnnotations,
     exportApi: exportCapability,
@@ -175,7 +154,7 @@ test("annotation autosave save boundary reports missing annotation capability", 
     viewerDocumentId: "doc-1",
   });
 
-  assert.equal(capabilities, null);
+  assert.deepEqual(capabilitiesResult, { status: "invariant-failed" });
   assert.equal(dirtyAnnotations.has("doc-1"), false);
   assert.equal(saveRequestedDuringInFlight.has("doc-1"), false);
   assert.equal(
@@ -185,9 +164,9 @@ test("annotation autosave save boundary reports missing annotation capability", 
   assert.equal(consoleError.mock.callCount(), 1);
   assert.equal(
     consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
+    ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
   );
-  assert.equal(lastToast()?.title, "Annotation save failed");
+  assert.equal(lastToast()?.title, "Annotation autosave unavailable");
   assert.equal(lastToast()?.description, ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
 });
 
@@ -203,7 +182,7 @@ test("annotation autosave save boundary defers upload states before requiring ca
     } = createAutosaveState();
     const toastCount = toast.getToasts().length;
 
-    const capabilities = resolveAnnotationAutosaveCapabilitiesForSave({
+    const capabilitiesResult = resolveAnnotationAutosaveCapabilitiesForSave({
       annotation: null,
       dirtyAnnotations,
       exportApi: null,
@@ -213,7 +192,7 @@ test("annotation autosave save boundary defers upload states before requiring ca
       viewerDocumentId: "doc-1",
     });
 
-    assert.equal(capabilities, null);
+    assert.deepEqual(capabilitiesResult, { status: "deferred" });
     assert.equal(dirtyAnnotations.has("doc-1"), true);
     assert.equal(saveRequestedDuringInFlight.has("doc-1"), true);
     assert.equal(
@@ -224,6 +203,62 @@ test("annotation autosave save boundary defers upload states before requiring ca
   }
 
   assert.equal(consoleError.mock.callCount(), 0);
+});
+
+test("annotation autosave successful save updates saved status and revision", async () => {
+  const { getViewerState, setViewerState } = createAutosaveState();
+  let committedDocumentId: string | null = null;
+  let exportedDocumentId: string | null = null;
+  let savedDocumentId: string | null = null;
+  const savedFile: { file: File | null } = { file: null };
+
+  await saveDocumentAnnotationsForAutosave({
+    annotation: {
+      forDocument: (documentId) => {
+        committedDocumentId = documentId;
+        return {
+          commit: () => ({ toPromise: async () => undefined }),
+          createAnnotation: () => ({}),
+        };
+      },
+    },
+    apiUrl: "http://api.test",
+    backendDocumentId: "backend-doc-1",
+    exportApi: {
+      forDocument: (documentId) => {
+        exportedDocumentId = documentId;
+        return {
+          saveAsCopy: () => ({
+            toPromise: async () => new ArrayBuffer(4),
+          }),
+        };
+      },
+      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
+    },
+    saveAnnotatedDocumentPdfFn: async (_apiUrl, documentId, file) => {
+      savedDocumentId = documentId;
+      savedFile.file = file;
+      return {
+        annotation_revision: 42,
+        document_id: documentId,
+        has_annotated_pdf: true,
+      };
+    },
+    setViewerState,
+    viewerDocumentId: "doc-1",
+  });
+
+  assert.equal(committedDocumentId, "doc-1");
+  assert.equal(exportedDocumentId, "doc-1");
+  assert.equal(savedDocumentId, "backend-doc-1");
+  assert.ok(savedFile.file);
+  assert.equal(savedFile.file.name, "backend-doc-1-annotated.pdf");
+  assert.equal(savedFile.file.type, "application/pdf");
+  assert.equal(
+    getViewerState().documents["doc-1"]?.annotationSaveStatus,
+    "saved",
+  );
+  assert.equal(getViewerState().documents["doc-1"]?.annotationRevision, 42);
 });
 
 test("annotation autosave preserves queued in-flight work after ordinary save failure", (t) => {
@@ -237,9 +272,7 @@ test("annotation autosave preserves queued in-flight work after ordinary save fa
   const error = new Error("Backend save failed");
 
   reportAnnotationSaveFailure({
-    dirtyAnnotations,
     error,
-    saveRequestedDuringInFlight,
     setViewerState,
     viewerDocumentId: "doc-1",
   });

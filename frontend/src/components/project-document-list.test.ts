@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createElement, type ComponentProps } from "react";
+import { renderToString } from "react-dom/server";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
+import { ProjectDocumentList } from "./navigation/project-document-list";
 import { getLocalViewerDocuments } from "./navigation/project-document-list-contracts";
+
+type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
 
 function documentFixture(id: string): DocumentRead {
   return {
@@ -17,6 +22,28 @@ function documentFixture(id: string): DocumentRead {
     status: "indexed",
     title: `${id}.pdf`,
     updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function projectDocumentListProps(
+  overrides: Partial<ProjectDocumentListProps> = {},
+): ProjectDocumentListProps {
+  return {
+    activateDocument: () => {},
+    closeDocument: async () => {},
+    isReady: true,
+    onRetryProcessing: async () => {},
+    openDocument: async () => {},
+    projectDocuments: [],
+    resolveDocumentId: (id) => id,
+    retryingDocumentIds: new Set(),
+    retryUpload: () => {},
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+    ...overrides,
   };
 }
 
@@ -105,4 +132,50 @@ test("getLocalViewerDocuments excludes project documents from local cards", () =
     }),
     [viewerState.documents["temp-1"]],
   );
+});
+
+test("ProjectDocumentList surfaces missing open document snapshots", () => {
+  assert.throws(
+    () =>
+      renderToString(
+        createElement(
+          ProjectDocumentList,
+          projectDocumentListProps({
+            viewerState: {
+              openDocumentIds: ["temp-1"],
+              activeDocumentId: "temp-1",
+              documents: {},
+            },
+          }),
+        ),
+      ),
+    /Viewer state invariant violated: open document "temp-1" has no document snapshot\./,
+  );
+});
+
+test("ProjectDocumentList renders valid local document cards", () => {
+  const html = renderToString(
+    createElement(
+      ProjectDocumentList,
+      projectDocumentListProps({
+        viewerState: {
+          openDocumentIds: ["temp-1"],
+          activeDocumentId: "temp-1",
+          documents: {
+            "temp-1": {
+              id: "temp-1",
+              name: "Local.pdf",
+              status: "loaded",
+              error: null,
+              uploadStatus: "uploading",
+            },
+          },
+        },
+      }),
+    ),
+  );
+
+  assert.match(html, /Local\.pdf/);
+  assert.match(html, /uploading/);
+  assert.match(html, /Active/);
 });

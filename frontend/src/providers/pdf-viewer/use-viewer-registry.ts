@@ -15,13 +15,14 @@ import {
   applyViewerDocumentOrder,
   createViewerState,
   upsertViewerDocument,
+  type ViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import {
-  toViewerDocument,
   type AnnotationCapability,
   type DocumentManagerCapability,
   type EmbedPdfDocumentErrorEvent,
+  type EmbedPdfDocumentState,
   type EmbedPdfSelectionCapability,
   type ExportCapability,
   type PluginRegistry,
@@ -54,6 +55,17 @@ interface UseViewerRegistryOptions {
     hasSelection: boolean,
   ) => Promise<void>;
   viewportRef: RefObject<ViewportCapability | null>;
+}
+
+function toViewerDocument(
+  document: EmbedPdfDocumentState,
+): ViewerDocumentSnapshot {
+  return {
+    id: document.id,
+    name: document.name,
+    status: document.status,
+    error: document.error,
+  };
 }
 
 export function useViewerRegistry({
