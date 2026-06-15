@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+import app.chat.observability as chat_observability
 from app.chat.runs.service import PreparedChatRun
 from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.chat.streaming import response as streaming_response
@@ -102,6 +103,54 @@ async def test_stream_finalization_releases_thread_turn_lock_when_timing_cancell
             )
         ]
 
+    await _assert_thread_lock_released(manager, thread_id)
+
+
+async def test_stream_finalization_duration_contract_failure_propagates(
+    monkeypatch,
+) -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request("req_negative_duration")
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+    timing_called = False
+
+    async def fake_stream_agent_chunks(**kwargs):
+        del kwargs
+        yield FinishChunk(finish_reason="stop")
+
+    async def capture_record_chat_stream_timing(**kwargs):
+        nonlocal timing_called
+        timing_called = True
+        del kwargs
+
+    def reject_duration(_started_at: float) -> int:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+
+    monkeypatch.setattr(
+        streaming_response,
+        "_stream_agent_chunks",
+        fake_stream_agent_chunks,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        capture_record_chat_stream_timing,
+    )
+    monkeypatch.setattr(chat_observability, "duration_ms_since", reject_duration)
+
+    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
+        [
+            chunk
+            async for chunk in streaming_response.stream_chat_response(
+                request=request,
+                prepared=prepared,
+                turn_lock=turn_lock,
+            )
+        ]
+
+    assert timing_called is False
     await _assert_thread_lock_released(manager, thread_id)
 
 

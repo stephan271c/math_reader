@@ -624,6 +624,38 @@ async def test_lifecycle_treats_none_outcome_as_completed(session_factory) -> No
     assert statuses == {"started", "completed"}
 
 
+async def test_lifecycle_completed_duration_contract_failure_propagates(
+    monkeypatch,
+) -> None:
+    recorded_statuses: list[str] = []
+
+    async def capture_lifecycle_event(**kwargs) -> None:
+        recorded_statuses.append(kwargs["status"])
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        return PipelineTaskOutcome.COMPLETED
+
+    def reject_duration(_started_at: float) -> int:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+
+    monkeypatch.setattr(
+        pipeline,
+        "record_pipeline_lifecycle_event",
+        capture_lifecycle_event,
+    )
+    monkeypatch.setattr(pipeline, "duration_ms_since", reject_duration)
+
+    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
+        await run_pipeline_task_lifecycle(
+            document_id=uuid4(),
+            pipeline_phase="ocr",
+            celery_request=_request(),
+            operation=operation,
+        )
+
+    assert recorded_statuses == ["started"]
+
+
 async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
     session_factory,
 ) -> None:
