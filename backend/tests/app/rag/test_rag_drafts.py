@@ -61,6 +61,18 @@ def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
     }
 
 
+def test_rag_indexing_draft_adapter_rejects_non_list_chunks() -> None:
+    with pytest.raises(ValueError, match="chunks must be a list"):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+                "chunks": ({"chunk_id": "chunk_001", "text": "A chunk."},),
+            }
+        )
+
+
 @pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
 def test_rag_indexing_draft_adapter_rejects_null_regions(
     field_name: str,
@@ -126,6 +138,32 @@ def test_rag_indexing_draft_adapter_accepts_empty_region_lists() -> None:
 
     assert draft.chunks[0].pdf_regions == []
     assert draft.chunks[0].line_regions == []
+
+
+@pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
+def test_rag_chunk_draft_rejects_missing_region_fields(field_name: str) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "A chunk.",
+        "pdf_regions": [],
+        "line_regions": [],
+    }
+    del chunk[field_name]
+
+    with pytest.raises(ValidationError):
+        RagChunkDraft.model_validate(chunk)
+
+
+def test_rag_chunk_draft_accepts_explicit_empty_region_lists() -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    assert chunk.pdf_regions == []
+    assert chunk.line_regions == []
 
 
 def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
@@ -313,7 +351,14 @@ def test_rag_indexing_persistence_payload_returns_fresh_manifest() -> None:
             "oversized_chunk_count": 0,
             "chunker_version": "test",
         },
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
 
     payload = draft.to_persistence_payload()
@@ -333,7 +378,14 @@ def test_rag_indexing_persistence_payload_rejects_mutated_manifest_count() -> No
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
     draft.rag_manifest["chunk_count"] = 2
 
@@ -346,9 +398,23 @@ def test_rag_indexing_persistence_payload_rejects_mutated_chunks() -> None:
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
-    draft.chunks.append(RagChunkDraft(chunk_id="chunk_002", text="two"))
+    draft.chunks.append(
+        RagChunkDraft(
+            chunk_id="chunk_002",
+            text="two",
+            pdf_regions=[],
+            line_regions=[],
+        )
+    )
 
     with pytest.raises(ValidationError, match="chunk_count must match"):
         draft.to_persistence_payload()

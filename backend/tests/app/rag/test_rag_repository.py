@@ -94,6 +94,8 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
                 RagChunkDraft(
                     chunk_id="chunk_001",
                     text="A persisted chunk.",
+                    pdf_regions=[],
+                    line_regions=[],
                 )
             ],
         )
@@ -136,10 +138,17 @@ async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
             "chunker_version": "test",
         },
         chunks=[
-            RagChunkDraft(chunk_id="chunk_001", text="A persisted chunk."),
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="A persisted chunk.",
+                pdf_regions=[],
+                line_regions=[],
+            ),
             RagChunkDraft(
                 chunk_id="chunk_002",
                 text="A persisted oversized chunk.",
+                pdf_regions=[],
+                line_regions=[],
                 oversized=True,
             ),
         ],
@@ -199,7 +208,14 @@ async def test_store_rag_result_requires_existing_artifact(
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
 
     async with session_factory() as session:
@@ -252,7 +268,14 @@ async def test_store_rag_result_requires_ocr_artifact_before_writes(
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
 
     async with session_factory() as session:
@@ -297,7 +320,14 @@ async def test_store_rag_result_requires_ocr_blocks_before_writes(
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
 
     async with session_factory() as session:
@@ -356,7 +386,14 @@ async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
     result.rag_manifest["chunk_count"] = 2
 
@@ -399,7 +436,14 @@ async def test_store_rag_result_rejects_mutated_manifest_oversized_count(
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
     result.rag_manifest["oversized_chunk_count"] = 1
 
@@ -442,9 +486,23 @@ async def test_store_rag_result_rejects_mutated_chunks(
         chunk_count=1,
         oversized_chunk_count=0,
         rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+        chunks=[
+            RagChunkDraft(
+                chunk_id="chunk_001",
+                text="one",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        ],
     )
-    result.chunks.append(RagChunkDraft(chunk_id="chunk_002", text="two"))
+    result.chunks.append(
+        RagChunkDraft(
+            chunk_id="chunk_002",
+            text="two",
+            pdf_regions=[],
+            line_regions=[],
+        )
+    )
 
     async with session_factory() as session:
         session.add(
@@ -487,7 +545,14 @@ async def test_store_rag_result_rejects_old_independent_manifest_and_chunks_api(
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
                 rag_manifest_json={"chunk_count": 2},
-                chunks=[RagChunkDraft(chunk_id="chunk_001", text="one")],
+                chunks=[
+                    RagChunkDraft(
+                        chunk_id="chunk_001",
+                        text="one",
+                        pdf_regions=[],
+                        line_regions=[],
+                    )
+                ],
                 embeddings=[[0.1, 0.0]],
             )
 

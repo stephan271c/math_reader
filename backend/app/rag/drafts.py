@@ -92,8 +92,8 @@ class RagChunkDraft(BaseModel):
     page_start_index: int | None = None
     page_end_index: int | None = None
     page_indices: list[int] | None = None
-    pdf_regions: list[RagPdfRegionDraft] = Field(default_factory=list)
-    line_regions: list[RagLineRegionDraft] = Field(default_factory=list)
+    pdf_regions: list[RagPdfRegionDraft]
+    line_regions: list[RagLineRegionDraft]
     statement_indices: list[int] | None = None
     math_spans: list[str] | None = None
     oversized: bool = False
@@ -197,11 +197,10 @@ def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
         return RagIndexingDraft.model_validate(value)
 
     raw_chunks = value.get("chunks")
-    chunks = (
-        [_canonical_chunk_payload(chunk) for chunk in raw_chunks]
-        if isinstance(raw_chunks, list)
-        else raw_chunks
-    )
+    if not isinstance(raw_chunks, list):
+        raise ValueError("chunks must be a list.")
+
+    chunks = [_canonical_chunk_payload(chunk) for chunk in raw_chunks]
     return RagIndexingDraft.model_validate(
         {
             "chunk_count": value.get("chunk_count"),
