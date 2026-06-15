@@ -10,6 +10,11 @@ type _AssistantMessageUsesAssistantMessage = Assert<
     ? true
     : false
 >;
+type _AssistantMessageAcceptsAssistantMessage = Assert<
+  (Message & { role: "assistant" }) extends AssistantMessageProps["message"]
+    ? true
+    : false
+>;
 type _AssistantMessageRejectsUndefined = Assert<
   undefined extends AssistantMessageProps["message"] ? false : true
 >;

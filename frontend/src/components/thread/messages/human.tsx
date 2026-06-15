@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";
 
+type HumanChatMessage = Message & { role: "user" };
+
 export function HumanMessage({
   message,
   isLoading,
@@ -19,7 +21,7 @@ export function HumanMessage({
   onSubmitEdit,
   projectDocuments = [],
 }: {
-  message: Message;
+  message: HumanChatMessage;
   isLoading: boolean;
   canEdit?: boolean;
   onSubmitEdit?: (content: string) => void;
