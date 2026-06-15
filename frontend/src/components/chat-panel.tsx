@@ -14,7 +14,7 @@ import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
 import { selectionDocumentTitle } from "@/lib/chat-scope";
-import type { Message } from "@/lib/chat-types";
+import type { AssistantChatMessage } from "@/lib/chat-types";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject, useSelection } from "@/providers/Project";
@@ -120,7 +120,7 @@ export function ChatPanel() {
     const latestAssistant = [...messages]
       .reverse()
       .find(
-        (message): message is Message & { role: "assistant"; id: string } =>
+        (message): message is AssistantChatMessage & { id: string } =>
           message.role === "assistant" && !!message.id,
       );
     if (!latestAssistant || isLoading) return;
