@@ -123,6 +123,38 @@ def split_markdown_structure_to_chunks(
     return _split_sections_to_chunks(structure, limit=limit)
 
 
+def _validate_section_source_offsets(
+    section: Section,
+    *,
+    source_text: str,
+    structure_text: str,
+) -> None:
+    if not source_text:
+        return
+
+    source_start = section.source_start
+    source_end = section.source_end
+    if (
+        source_start < 0
+        or source_end > len(structure_text)
+        or source_end <= source_start
+    ):
+        raise ValueError(
+            "Markdown section source offsets are invalid for "
+            f"{section.heading!r}: source_start={source_start}, "
+            f"source_end={source_end}, source_text_len={len(source_text)}, "
+            f"document_len={len(structure_text)}"
+        )
+
+    if structure_text[source_start:source_end] != source_text:
+        raise ValueError(
+            "Markdown section source offsets do not match source text for "
+            f"{section.heading!r}: source_start={source_start}, "
+            f"source_end={source_end}, source_text_len={len(source_text)}, "
+            f"document_len={len(structure_text)}"
+        )
+
+
 def _split_sections_to_chunks(
     structure: MarkdownStructure,
     *,
@@ -163,14 +195,11 @@ def _split_sections_to_chunks(
         source_text = _section_source_text(section)
         source_start = section.source_start
         source_end = section.source_end
-        if source_end <= source_start:
-            logger.warning(
-                "Section %r has invalid or missing source offsets (%d, %d); synthesizing offsets from source text.",
-                section.heading,
-                source_start,
-                source_end,
-            )
-            source_end = source_start + len(source_text)
+        _validate_section_source_offsets(
+            section,
+            source_text=source_text,
+            structure_text=structure.text,
+        )
 
         # Section fits in limit - try to combine with current chunk
         if len(source_text) <= limit:

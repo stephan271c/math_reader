@@ -15,7 +15,7 @@ from doc_processing.references.summary import build_reference_resolution_summary
 
 from .contracts import EnrichmentConfig, FlattenedStatementPayload
 from .extraction_runner import ExtractionPart
-from .parts import flatten_statement_payloads
+from .parts import flatten_statement_payloads_strict
 from .statement_spans import (
     LocatedSpan,
     locate_proof_span,
@@ -30,7 +30,7 @@ RegionEnrichmentStatement = MutableMapping[str, Any]
 def _flatten_extraction_parts(
     parts: list[ExtractionPart],
 ) -> tuple[list[FlattenedStatementPayload], dict[int, ExtractionPart], int]:
-    flattened = flatten_statement_payloads(
+    flattened = flatten_statement_payloads_strict(
         (part.part_name, part.payload) for part in parts
     )
     parts_by_name = {part.part_name: part for part in parts}
@@ -117,8 +117,11 @@ def _text_regions(
     span: tuple[int, int] | None,
     text: str,
     config: EnrichmentConfig,
+    suppress_fallback: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if not text.strip():
+        return [], []
+    if suppress_fallback and span is None:
         return [], []
     return _span_regions(
         layout_context=layout_context,
@@ -200,6 +203,7 @@ def _attach_statement_regions(
             span=statement_span.document_span,
             text=statement_text,
             config=config,
+            suppress_fallback=statement_span.suppress_region_fallback,
         )
 
         attach_statement_location(
@@ -215,6 +219,7 @@ def _attach_statement_regions(
                 span=proof_span.document_span,
                 text=proof_text,
                 config=config,
+                suppress_fallback=proof_span.suppress_region_fallback,
             )
         else:
             proof_pdf_regions = []

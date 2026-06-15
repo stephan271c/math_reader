@@ -287,6 +287,66 @@ class SplitMarkdownTests(unittest.TestCase):
         )
         self.assertTrue(sections[0].source_text.startswith("---\ntitle: Test\n---"))
 
+    def test_split_rejects_non_empty_section_with_invalid_source_offsets(
+        self,
+    ) -> None:
+        markdown = "# Bad\n\nBody\n"
+        structure = split_md.MarkdownStructure(
+            text=markdown,
+            lines=[],
+            blocks=[],
+            sections=[
+                split_md.Section(
+                    heading="Bad",
+                    level=1,
+                    text="Body",
+                    source_start=2,
+                    source_end=2,
+                    body_start=2,
+                    body_end=2,
+                    source_text="Body",
+                )
+            ],
+            boundary_positions={},
+            protected_spans=[],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Bad.*source_start=2.*source_end=2.*source_text_len=4",
+        ):
+            split_md.split_markdown_structure_to_chunks(structure, limit=100)
+
+    def test_split_rejects_non_empty_section_with_mismatched_source_slice(
+        self,
+    ) -> None:
+        markdown = "# Mismatch\n\nActual body\n"
+        structure = split_md.MarkdownStructure(
+            text=markdown,
+            lines=[],
+            blocks=[],
+            sections=[
+                split_md.Section(
+                    heading="Mismatch",
+                    level=1,
+                    text="Actual body",
+                    source_start=0,
+                    source_end=len("Actual body"),
+                    body_start=0,
+                    body_end=len("Actual body"),
+                    source_text="Actual body",
+                )
+            ],
+            boundary_positions={},
+            protected_spans=[],
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Mismatch.*source_start=0.*source_end=11.*source_text_len=11",
+        ):
+            split_md.split_markdown_structure_to_chunks(structure, limit=100)
+
     def test_write_markdown_chunks_preserves_final_line_trailing_spaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             output_dir = Path(tmpdir) / "out"

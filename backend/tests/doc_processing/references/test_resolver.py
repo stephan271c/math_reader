@@ -61,6 +61,54 @@ def test_resolver_loading_rejects_invalid_normalized_extraction_artifact(
         load_flattened_statements([part_file])
 
 
+def test_resolver_loading_preserves_file_boundary_tolerance(tmp_path) -> None:
+    invalid_json = tmp_path / "paper_part_000.json"
+    invalid_json.write_text("{", encoding="utf-8")
+    non_object = tmp_path / "paper_part_001.json"
+    non_object.write_text(json.dumps([]), encoding="utf-8")
+    missing_response = tmp_path / "paper_part_002.json"
+    missing_response.write_text(
+        json.dumps({"source_file": "missing.md"}),
+        encoding="utf-8",
+    )
+    object_response = tmp_path / "paper_part_003.json"
+    object_response.write_text(
+        json.dumps({"source_file": "object.md", "response": {}}),
+        encoding="utf-8",
+    )
+    valid_part = tmp_path / "paper_part_004.json"
+    valid_part.write_text(
+        json.dumps(
+            {
+                "source_file": "valid.md",
+                "response": [
+                    {
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "inferred": False,
+                        "statement": "Theorem 1. Valid.",
+                        "proof": None,
+                        "equations": [],
+                        "references": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    statements, processed, skipped, source_files = load_flattened_statements(
+        [invalid_json, non_object, missing_response, object_response, valid_part]
+    )
+
+    assert len(statements) == 1
+    assert statements[0]["statement"] == "Theorem 1. Valid."
+    assert processed == 1
+    assert skipped == 4
+    assert source_files == ["valid.md"]
+
+
 def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None:
     debug_payload = {"kept": True}
     references: list[dict[str, Any]] = []

@@ -30,6 +30,11 @@ class LocatedSpan:
     source_span: tuple[int, int] | None
     document_span: tuple[int, int] | None
     is_prefix_fallback: bool = False
+    suppress_region_fallback: bool = False
+
+
+class ExtractionSpanMismatchError(ValueError):
+    """Raised when part-scoped extracted text resolves outside its source chunk."""
 
 
 def _offset_dict(span: tuple[int, int] | None) -> dict[str, int | None]:
@@ -49,6 +54,7 @@ def _locate_text_span(
     extraction_part: ExtractionPart | None,
     document_markdown: str,
     text: str,
+    text_kind: str,
     source_start_at: int = 0,
     document_start_at: int = 0,
 ) -> LocatedSpan:
@@ -73,6 +79,26 @@ def _locate_text_span(
                 extraction_part.source_start + source_span[1],
             ),
             is_prefix_fallback=source_match.is_prefix_fallback,
+        )
+
+    if extraction_part is not None:
+        document_match = (
+            find_text_span_match(document_markdown, text, start_at=0)
+            if document_markdown
+            else None
+        )
+        if document_match is not None:
+            preview = " ".join(text.strip().split())[:120]
+            raise ExtractionSpanMismatchError(
+                f"Extraction part {extraction_part.part_name} "
+                f"({extraction_part.source_chunk_id}) {text_kind} text was not "
+                "found in its source chunk but appears in the document at "
+                f"{document_match.span}; preview={preview!r}"
+            )
+        return LocatedSpan(
+            source_span=None,
+            document_span=None,
+            suppress_region_fallback=True,
         )
 
     document_match = (
@@ -221,6 +247,7 @@ def locate_statement_span(
         extraction_part=extraction_part,
         document_markdown=document_markdown,
         text=statement_text,
+        text_kind="statement",
     )
 
 
@@ -286,6 +313,8 @@ def recover_partial_statement_span(
         return statement_span
 
     search_boundaries: list[int] = []
+    if extraction_part is not None:
+        search_boundaries.append(extraction_part.source_end)
     if proof_start is not None:
         search_boundaries.append(proof_start)
     if next_statement_boundary.start is not None:
@@ -321,6 +350,12 @@ def recover_partial_statement_span(
         return statement_span
 
     candidate_span = (start, anchor_end)
+    if (
+        extraction_part is not None
+        and _source_span_from_document_span(extraction_part, candidate_span) is None
+    ):
+        return statement_span
+
     candidate_line_regions = layout_context.region_resolver.line_regions_for_span(
         start,
         anchor_end,
@@ -347,6 +382,7 @@ def locate_proof_span(
         extraction_part=extraction_part,
         document_markdown=document_markdown,
         text=proof_text,
+        text_kind="proof",
         source_start_at=(
             statement_span.source_span[1]
             if statement_span.source_span is not None

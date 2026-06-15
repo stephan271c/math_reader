@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pymupdf
+import pytest
 
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
@@ -15,12 +16,17 @@ from doc_processing.extraction.extraction_runner import (
     _run_llm_extraction,
     build_extraction_run_key,
 )
+from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.extraction.region_enrichment import (
     attach_proof_location,
     attach_statement_location,
 )
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
-from doc_processing.extraction.statement_spans import LocatedSpan, _suffix_anchor_span
+from doc_processing.extraction.statement_spans import (
+    ExtractionSpanMismatchError,
+    LocatedSpan,
+    _suffix_anchor_span,
+)
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     OcrBlocksPayload,
@@ -202,6 +208,43 @@ def test_build_markdown_chunks_does_not_repeat_section_heading_in_source_text() 
     assert chunks[1].start < chunks[1].end
     assert markdown[chunks[1].start : chunks[1].end] == chunks[1].source_text
     assert chunks[1].metadata["section_heading"] == "REFERENCES"
+
+
+async def test_statement_pipeline_rejects_fixture_payload_missing_response() -> None:
+    with pytest.raises(
+        ExtractionPartPayloadError,
+        match=r"chunk_001\.json.*payload\['response'\].*got missing",
+    ):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text="Theorem 1. Test.",
+            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            config=StatementPipelineConfig(),
+            extraction_payloads=[{"source_file": "chunk_001.md"}],
+        )
+
+
+async def test_statement_pipeline_rejects_non_object_response_item_with_part_context() -> (
+    None
+):
+    statement_text = "Theorem 1. Test."
+
+    with pytest.raises(
+        ExtractionPartPayloadError,
+        match=r"chunk_001\.json response\[1\].*got str",
+    ):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=statement_text,
+            ocr_blocks=[[_ocr_block(1, statement_text)]],
+            config=StatementPipelineConfig(),
+            extraction_payloads=[
+                {
+                    "source_file": "chunk_001.md",
+                    "response": [_statement_payload(statement=statement_text), "bad"],
+                }
+            ],
+        )
 
 
 async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
@@ -800,6 +843,115 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     assert "proof_source_offsets" not in statement
 
 
+async def test_statement_pipeline_rejects_statement_text_from_another_chunk() -> None:
+    first_statement = "Lemma 1. The first chunk stays here."
+    second_statement = "Theorem 2. This text belongs only to the second chunk."
+    markdown = "\n\n".join(["# First", first_statement, "# Second", second_statement])
+    chunk_limit = 70
+    chunks = build_markdown_chunks(markdown, limit=chunk_limit)
+    assert len(chunks) == 2
+    assert second_statement not in chunks[0].source_text
+    assert second_statement in chunks[1].source_text
+
+    with pytest.raises(
+        ExtractionSpanMismatchError,
+        match=r"chunk_001\.json.*chunk_001.*statement.*appears in the document",
+    ):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(1, markdown)]],
+            config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
+            extraction_payloads=[
+                {"response": [_statement_payload(statement=second_statement)]},
+                {"response": []},
+            ],
+        )
+
+
+async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> None:
+    statement_text = "Lemma 1. The first chunk stays here."
+    proof_text = "Proof. This proof belongs only to the second chunk."
+    markdown = "\n\n".join(["# First", statement_text, "# Second", proof_text])
+    chunk_limit = 70
+    chunks = build_markdown_chunks(markdown, limit=chunk_limit)
+    assert len(chunks) == 2
+    assert proof_text not in chunks[0].source_text
+    assert proof_text in chunks[1].source_text
+
+    with pytest.raises(
+        ExtractionSpanMismatchError,
+        match=r"chunk_001\.json.*chunk_001.*proof.*appears in the document",
+    ):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(1, markdown)]],
+            config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
+            extraction_payloads=[
+                {
+                    "response": [
+                        _statement_payload(
+                            statement=statement_text,
+                            proof=proof_text,
+                        )
+                    ]
+                },
+                {"response": []},
+            ],
+        )
+
+
+async def test_statement_pipeline_does_not_recover_partial_statement_across_chunks() -> (
+    None
+):
+    prefix_text = "Lemma 1. " + " ".join(f"alpha{idx}" for idx in range(1, 31))
+    suffix_text = " ".join(f"omega{idx}" for idx in range(1, 21)) + "."
+    statement_text = "\n".join([prefix_text, suffix_text])
+    markdown_lines = ["# First", prefix_text, "# Second", suffix_text]
+    markdown = "\n".join(markdown_lines)
+    chunk_limit = 250
+    chunks = build_markdown_chunks(markdown, limit=chunk_limit)
+    assert len(chunks) == 2
+    assert prefix_text in chunks[0].source_text
+    assert suffix_text not in chunks[0].source_text
+    assert suffix_text in chunks[1].source_text
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=None,
+                        statement_type="Lemma",
+                    )
+                ]
+            },
+            {"response": []},
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+    suffix_start = markdown.index(suffix_text)
+
+    assert statement["markdown_start_offset"] == markdown.index(prefix_text)
+    assert statement["markdown_end_offset"] <= chunks[0].end
+    assert statement["markdown_end_offset"] < suffix_start
+    assert {
+        region["global_line_index"] for region in statement["line_regions"]
+    }.isdisjoint({3})
+
+
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
     statement_text = "Lemma 1. Every finite group has an identity."
     markdown = "\n\n".join(["# Section", statement_text])
@@ -860,7 +1012,7 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
     assert "proof_source_offsets" not in statement
 
 
-async def test_statement_pipeline_falls_back_to_ocr_regions_for_unaligned_proof() -> (
+async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof_miss() -> (
     None
 ):
     statement_text = "Proposition 2. Every projection is idempotent."
@@ -896,8 +1048,8 @@ async def test_statement_pipeline_falls_back_to_ocr_regions_for_unaligned_proof(
 
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
-    assert statement["proof_pdf_regions"]
-    assert statement["proof_pdf_regions"][0]["global_block_index"] == 1
+    assert statement["proof_pdf_regions"] == []
+    assert statement["proof_line_regions"] == []
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement

@@ -5,8 +5,10 @@ from typing import Any
 import pytest
 
 from doc_processing.extraction.parts import (
+    ExtractionPartPayloadError,
     attach_part_metadata,
     flatten_statement_payloads,
+    flatten_statement_payloads_strict,
 )
 
 
@@ -141,6 +143,67 @@ def test_flatten_statement_payloads_skips_payloads_with_missing_or_non_list_resp
             "part_statement_index": 0,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("part_name", "payload", "message"),
+    [
+        (
+            "missing_response.json",
+            {"source_file": "missing.md"},
+            r"missing_response\.json.*payload\['response'\].*got missing",
+        ),
+        (
+            "object_response.json",
+            {"source_file": "object.md", "response": {}},
+            r"object_response\.json.*payload\['response'\].*got dict",
+        ),
+    ],
+)
+def test_strict_flattening_rejects_missing_or_non_list_response(
+    part_name: str,
+    payload: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(ExtractionPartPayloadError, match=message):
+        flatten_statement_payloads_strict([(part_name, payload)])
+
+
+def test_strict_flattening_rejects_non_object_response_items() -> None:
+    with pytest.raises(
+        ExtractionPartPayloadError,
+        match=r"chunk_001\.json response\[1\].*got str",
+    ):
+        flatten_statement_payloads_strict(
+            [
+                (
+                    "chunk_001.json",
+                    {"source_file": "chunk_001.md", "response": [_statement(), "bad"]},
+                )
+            ]
+        )
+
+
+def test_strict_flattening_qualifies_malformed_statement_payload_errors() -> None:
+    malformed_statement = {"type": "Theorem", "statement": "Missing required keys."}
+
+    with pytest.raises(
+        ExtractionPartPayloadError,
+        match=r"chunk_001\.json response\[0\].*statement payload contract",
+    ) as exc_info:
+        flatten_statement_payloads_strict(
+            [
+                (
+                    "chunk_001.json",
+                    {
+                        "source_file": "chunk_001.md",
+                        "response": [malformed_statement],
+                    },
+                )
+            ]
+        )
+
+    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_attach_part_metadata_preserves_extracted_statement_payload() -> None:
