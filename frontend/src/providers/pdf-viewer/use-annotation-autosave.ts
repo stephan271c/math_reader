@@ -335,7 +335,6 @@ export function useAnnotationAutosave({
     clearAnnotationAutosaveState,
     clearAutosaveTimers,
     hasPendingAnnotationSave,
-    saveDocumentAnnotations,
     scheduleAnnotationAutosave,
   };
 }
