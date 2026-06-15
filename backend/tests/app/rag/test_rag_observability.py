@@ -471,10 +471,14 @@ def _rag_chunking_result(*, document_id: UUID) -> dict[str, object]:
             {
                 "chunk_id": "chunk_001",
                 "text": "First persisted chunk.",
+                "pdf_regions": [],
+                "line_regions": [],
             },
             {
                 "chunk_id": "chunk_002",
                 "text": "Second persisted chunk.",
+                "pdf_regions": [],
+                "line_regions": [],
                 "oversized": True,
             },
         ],
