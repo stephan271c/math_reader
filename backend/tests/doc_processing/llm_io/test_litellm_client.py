@@ -432,24 +432,33 @@ async def test_sync_usage_observer_is_rejected_without_retrying_provider(
 async def test_send_llm_request_records_final_failure_without_changing_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    class _FakeAPIConnectionError(Exception):
+        pass
+
+    class _FakeAPIError(Exception):
+        status_code = 500
+
+    class _FakeRateLimitError(Exception):
+        pass
+
     observer = _UsageObserver()
 
     async def fake_acompletion(**kwargs: Any):
-        raise RuntimeError("provider failed")
+        raise _FakeAPIConnectionError("provider failed")
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
         lambda: (
             fake_acompletion,
-            RuntimeError,
-            RuntimeError,
-            RuntimeError,
+            _FakeAPIConnectionError,
+            _FakeAPIError,
+            _FakeRateLimitError,
         ),
     )
     monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 1)
 
     client = get_client(api_key="key", base_url="https://example.test")
-    with pytest.raises(RuntimeError, match="provider failed"):
+    with pytest.raises(_FakeAPIConnectionError, match="provider failed"):
         await send_llm_request(
             client,
             "content",
@@ -463,9 +472,170 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     assert len(observer.records) == 1
     assert observer.records[0].llm_call_id == "llm_test_failure"
     assert observer.records[0].success is False
-    assert observer.records[0].error_type == "RuntimeError"
+    assert observer.records[0].error_type == "_FakeAPIConnectionError"
     assert observer.records[0].error_message == "provider failed"
     assert observer.records[0].cost_usd is None
     assert observer.records[0].observability_metadata_json == {
         "chunk": {"chunk_id": "chunk_001"}
     }
+
+
+async def test_send_llm_request_does_not_retry_local_completion_conversion_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeAPIConnectionError(Exception):
+        pass
+
+    class _FakeAPIError(Exception):
+        status_code = 500
+
+    class _FakeRateLimitError(Exception):
+        pass
+
+    calls = 0
+    sleeps: list[float] = []
+    observer = _UsageObserver()
+
+    async def fake_acompletion(**kwargs: Any):
+        nonlocal calls
+        calls += 1
+        return object()
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            _FakeAPIConnectionError,
+            _FakeAPIError,
+            _FakeRateLimitError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 3)
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
+    )
+
+    client = get_client(api_key="key", base_url="https://example.test")
+    with pytest.raises(TypeError, match="dictionary model dump"):
+        await send_llm_request(
+            client,
+            "content",
+            "system",
+            "model",
+            llm_call_id="llm_bad_completion",
+            usage_observer=observer,
+        )
+
+    assert calls == 1
+    assert sleeps == []
+    assert len(observer.records) == 1
+    assert observer.records[0].llm_call_id == "llm_bad_completion"
+    assert observer.records[0].success is False
+    assert observer.records[0].error_type == "TypeError"
+    assert "dictionary model dump" in (observer.records[0].error_message or "")
+
+
+async def test_send_llm_request_retries_retryable_api_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeAPIConnectionError(Exception):
+        pass
+
+    class _FakeAPIError(Exception):
+        def __init__(self, message: str, status_code: int | None) -> None:
+            super().__init__(message)
+            self.status_code = status_code
+
+    class _FakeRateLimitError(Exception):
+        pass
+
+    calls = 0
+    sleeps: list[float] = []
+
+    async def fake_acompletion(**kwargs: Any):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise _FakeAPIError("temporary provider failure", 500)
+        return {"choices": [], "usage": {"prompt_tokens": 1}}
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            _FakeAPIConnectionError,
+            _FakeAPIError,
+            _FakeRateLimitError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 3)
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.INITIAL_RETRY_DELAY", 0.5)
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
+    )
+
+    client = get_client(api_key="key", base_url="https://example.test")
+    completion = await send_llm_request(client, "content", "system", "model")
+
+    assert completion == {"choices": [], "usage": {"prompt_tokens": 1}}
+    assert calls == 3
+    assert sleeps == [0.5, 1.0]
+
+
+async def test_send_llm_request_does_not_retry_non_retryable_api_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeAPIConnectionError(Exception):
+        pass
+
+    class _FakeAPIError(Exception):
+        def __init__(self, message: str, status_code: int | None) -> None:
+            super().__init__(message)
+            self.status_code = status_code
+
+    class _FakeRateLimitError(Exception):
+        pass
+
+    observer = _UsageObserver()
+    calls = 0
+    sleeps: list[float] = []
+
+    async def fake_acompletion(**kwargs: Any):
+        nonlocal calls
+        calls += 1
+        raise _FakeAPIError("bad request", 400)
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            _FakeAPIConnectionError,
+            _FakeAPIError,
+            _FakeRateLimitError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 3)
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
+    )
+
+    client = get_client(api_key="key", base_url="https://example.test")
+    with pytest.raises(_FakeAPIError, match="bad request"):
+        await send_llm_request(
+            client, "content", "system", "model", usage_observer=observer
+        )
+
+    assert calls == 1
+    assert sleeps == []
+    assert len(observer.records) == 1
+    assert observer.records[0].success is False
+    assert observer.records[0].error_type == "_FakeAPIError"

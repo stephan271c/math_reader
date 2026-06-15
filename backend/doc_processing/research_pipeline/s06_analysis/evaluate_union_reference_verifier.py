@@ -34,6 +34,7 @@ from .statement_verifier.types import (
     CandidateReport,
     CoverageMetrics,
     MatchResult,
+    ParseabilityError,
 )
 
 METRIC_KEYS = (
@@ -71,6 +72,8 @@ SUMMARY_CSV_FIELDS = (
     "programmatic_refs_total",
     "programmatic_refs_added_total",
 )
+
+_JSON_LOAD_FAILED = object()
 
 
 def _empty_metrics() -> Counter[str]:
@@ -332,6 +335,41 @@ def _summary_rates(totals: dict[str, int]) -> dict[str, float]:
     }
 
 
+def _load_json_for_evaluation(
+    path: Path,
+    *,
+    skipped_reasons: Counter[str],
+    unreadable_reason: str,
+    malformed_reason: str,
+) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        skipped_reasons[unreadable_reason] += 1
+        return _JSON_LOAD_FAILED
+    except json.JSONDecodeError:
+        skipped_reasons[malformed_reason] += 1
+        return _JSON_LOAD_FAILED
+
+
+def _load_gold_paper_for_evaluation(
+    statements_path: Path,
+    *,
+    skipped_reasons: Counter[str],
+) -> Any | None:
+    try:
+        return load_gold_paper(statements_path)
+    except OSError:
+        skipped_reasons["unreadable_gold_statements"] += 1
+        return None
+    except json.JSONDecodeError:
+        skipped_reasons["malformed_gold_statements_json"] += 1
+        return None
+    except ParseabilityError:
+        skipped_reasons["invalid_gold_statement_schema"] += 1
+        return None
+
+
 def evaluate_reports(
     report_paths: list[Path],
     *,
@@ -339,6 +377,7 @@ def evaluate_reports(
     processed_root: Path,
     model: str,
     run_id: str,
+    skip_unexpected_errors: bool = False,
 ) -> dict[str, Any]:
     totals = _empty_metrics()
     by_kind: defaultdict[str, Counter[str]] = defaultdict(_empty_metrics)
@@ -357,7 +396,14 @@ def evaluate_reports(
                 skipped_reasons["missing_gold_statements"] += 1
                 continue
 
-            report_payload = json.loads(report_path.read_text(encoding="utf-8"))
+            report_payload = _load_json_for_evaluation(
+                report_path,
+                skipped_reasons=skipped_reasons,
+                unreadable_reason="unreadable_report_json",
+                malformed_reason="malformed_report_json",
+            )
+            if report_payload is _JSON_LOAD_FAILED:
+                continue
             matches = _matches_from_report(report_payload)
 
             model_dir = report_path.parent
@@ -365,7 +411,14 @@ def evaluate_reports(
             if not resolved_path.exists():
                 skipped_reasons["missing_resolved_statements"] += 1
                 continue
-            resolved_payload = json.loads(resolved_path.read_text(encoding="utf-8"))
+            resolved_payload = _load_json_for_evaluation(
+                resolved_path,
+                skipped_reasons=skipped_reasons,
+                unreadable_reason="unreadable_resolved_json",
+                malformed_reason="malformed_resolved_json",
+            )
+            if resolved_payload is _JSON_LOAD_FAILED:
+                continue
             statements, paper_union_stats = _build_union_statements(resolved_payload)
 
             candidates, parse_errors, _file_count, _parse_warnings = load_candidates(
@@ -393,8 +446,13 @@ def evaluate_reports(
                 candidates=candidates,
                 report_path=resolved_path,
             )
+            gold_paper = _load_gold_paper_for_evaluation(
+                statements_path, skipped_reasons=skipped_reasons
+            )
+            if gold_paper is None:
+                continue
             reference_report, _per_statement = analyze_references(
-                gold_paper=load_gold_paper(statements_path),
+                gold_paper=gold_paper,
                 matches=matches,
                 resolved_data=resolved_data,
                 unavailable_reason=None,
@@ -411,7 +469,12 @@ def evaluate_reports(
             union_stats.update(paper_union_stats)
             included.append(str(report_path))
         except Exception as exc:  # noqa: BLE001
-            skipped_reasons[f"error:{type(exc).__name__}"] += 1
+            if skip_unexpected_errors:
+                skipped_reasons[f"error:{type(exc).__name__}"] += 1
+                continue
+            raise RuntimeError(
+                f"Failed to evaluate union reference report: {report_path}"
+            ) from exc
 
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     totals_dict = dict(totals)
@@ -492,6 +555,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=REPORTS_ROOT / "reference_union_verifier",
     )
     parser.add_argument("--run-id", default=None)
+    parser.add_argument(
+        "--skip-unexpected-errors",
+        action="store_true",
+        help="Skip reports that fail with unexpected local errors instead of failing fast.",
+    )
     return parser
 
 
@@ -505,6 +573,7 @@ def main() -> int:
         processed_root=args.processed_root,
         model=args.model,
         run_id=run_id,
+        skip_unexpected_errors=args.skip_unexpected_errors,
     )
     output_dir = args.output_root / run_id
     write_outputs(summary, output_dir)

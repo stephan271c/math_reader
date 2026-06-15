@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from doc_processing.llm_io.jobs import LLMJobResult
 from doc_processing.research_pipeline.llm_artifacts.discovery import (
     iter_llm_part_json_files,
 )
@@ -35,6 +36,54 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         prompt_file = root / "prompt.md"
         prompt_file.write_text("system prompt", encoding="utf-8")
         return model_dir, part_file, prompt_file
+
+    def _write_single_statement_payload(self, part_file: Path) -> None:
+        part_file.write_text(
+            json.dumps(
+                {
+                    "source_file": "dummy.md",
+                    "response": [
+                        {
+                            "type": "Remark",
+                            "author_label": "1.1",
+                            "system_number": "1.1",
+                            "statement": "Only statement.",
+                            "proof": None,
+                            "references": [],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _write_two_statement_payload(self, part_file: Path) -> None:
+        part_file.write_text(
+            json.dumps(
+                {
+                    "source_file": "dummy.md",
+                    "response": [
+                        {
+                            "type": "Remark",
+                            "author_label": "1.1",
+                            "system_number": "1.1",
+                            "statement": "First statement.",
+                            "proof": None,
+                            "references": [],
+                        },
+                        {
+                            "type": "Lemma",
+                            "author_label": "1.2",
+                            "system_number": "1.2",
+                            "statement": "Second statement.",
+                            "proof": None,
+                            "references": [],
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
 
     def test_collect_source_part_files_discovers_supported_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -524,6 +573,349 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(
                 written["results"][2]["audited_references"][0]["target"], "0.8"
             )
+
+    def test_process_files_async_rejects_successful_batch_non_list_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [
+                    LLMJobResult(
+                        item=items[0],
+                        value={"not": "a list"},
+                        error=None,
+                    )
+                ]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    r"Statement batch job for .* returned dict, expected list\[dict\].*batch_size=1",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+    def test_process_files_async_rejects_successful_batch_non_dict_item(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [LLMJobResult(item=items[0], value=["bad item"], error=None)]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    r"returned str item, expected dict",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+    def test_process_files_async_rejects_unknown_result_source_part_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [
+                    LLMJobResult(
+                        item=items[0],
+                        value=[
+                            {
+                                "source_part_path": str(root / "unknown_part.json"),
+                                "statement_index": 0,
+                                "request": {},
+                                "error": None,
+                            }
+                        ],
+                        error=None,
+                    )
+                ]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"routed to unknown source part .* scheduled batch source was",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+    def test_process_files_async_rejects_missing_statement_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [
+                    LLMJobResult(
+                        item=items[0],
+                        value=[
+                            {
+                                "source_part_path": str(part_file),
+                                "request": {},
+                                "error": None,
+                            }
+                        ],
+                        error=None,
+                    )
+                ]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    KeyError,
+                    r"missing statement_index",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+    def test_process_files_async_rejects_out_of_batch_statement_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [
+                    LLMJobResult(
+                        item=items[0],
+                        value=[
+                            {
+                                "source_part_path": str(part_file),
+                                "statement_index": 99,
+                                "request": {},
+                                "error": None,
+                            }
+                        ],
+                        error=None,
+                    )
+                ]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"not scheduled for this batch: .*#99",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+    def test_process_files_async_rejects_duplicate_scheduled_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            duplicate_result = {
+                "source_part_path": str(part_file),
+                "statement_index": 0,
+                "request": {},
+                "error": None,
+            }
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [
+                    LLMJobResult(
+                        item=items[0],
+                        value=[dict(duplicate_result), dict(duplicate_result)],
+                        error=None,
+                    )
+                ]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"duplicated scheduled statement: .*#0",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+    def test_process_files_async_rejects_missing_scheduled_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_two_statement_payload(part_file)
+
+            async def fake_run_llm_jobs(items, worker, **kwargs):
+                return [
+                    LLMJobResult(
+                        item=items[0],
+                        value=[
+                            {
+                                "source_part_path": str(part_file),
+                                "statement_index": 0,
+                                "request": {},
+                                "error": None,
+                            }
+                        ],
+                        error=None,
+                    )
+                ]
+
+            with (
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    return_value=object(),
+                ),
+                patch(
+                    "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                    new=fake_run_llm_jobs,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"missing scheduled statements for .*#1",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=5000,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
 
 
 if __name__ == "__main__":

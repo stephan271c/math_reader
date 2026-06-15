@@ -82,7 +82,6 @@ async def send_llm_request(
                 extra_body=client.extra_body,
                 **(client.model_kwargs or {}),
             )
-            completion_dump = _completion_model_dump(completion)
         except RateLimitError as exc:
             retry_after = None
             if hasattr(exc, "response") and hasattr(exc.response, "headers"):
@@ -112,10 +111,15 @@ async def send_llm_request(
             )
             raise
         except APIError as exc:
-            if attempt < MAX_RETRIES - 1 and exc.status_code >= 500:
+            status_code = getattr(exc, "status_code", None)
+            if (
+                attempt < MAX_RETRIES - 1
+                and isinstance(status_code, int)
+                and status_code >= 500
+            ):
                 logger.warning(
-                    "API error %d (attempt %d/%d). Retrying in %.1fs...",
-                    exc.status_code,
+                    "API error %s (attempt %d/%d). Retrying in %.1fs...",
+                    status_code,
                     attempt + 1,
                     MAX_RETRIES,
                     retry_delay,
@@ -155,41 +159,35 @@ async def send_llm_request(
                 observability_metadata=observability_metadata,
             )
             raise
-        except Exception as exc:
-            if attempt < MAX_RETRIES - 1:
-                logger.warning(
-                    "Unexpected error: %s (attempt %d/%d). Retrying in %.1fs...",
-                    str(exc),
-                    attempt + 1,
-                    MAX_RETRIES,
-                    retry_delay,
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-                continue
-            await _record_litellm_failure(
-                llm_call_id=llm_call_id,
-                usage_observer=usage_observer,
-                duration_ms=_duration_ms(request_start),
-                provider=client.custom_llm_provider,
-                model=model,
-                exc=exc,
-                observability_metadata=observability_metadata,
-            )
-            raise
         else:
-            await _record_litellm_usage(
-                llm_call_id=llm_call_id,
-                usage_observer=usage_observer,
-                success=True,
-                duration_ms=_duration_ms(request_start),
-                provider=client.custom_llm_provider,
-                model=model,
-                completion=completion,
-                completion_dump=completion_dump,
-                observability_metadata=observability_metadata,
-            )
-            return completion_dump
+            break
+
+    try:
+        completion_dump = _completion_model_dump(completion)
+    except Exception as exc:
+        await _record_litellm_failure(
+            llm_call_id=llm_call_id,
+            usage_observer=usage_observer,
+            duration_ms=_duration_ms(request_start),
+            provider=client.custom_llm_provider,
+            model=model,
+            exc=exc,
+            observability_metadata=observability_metadata,
+        )
+        raise
+
+    await _record_litellm_usage(
+        llm_call_id=llm_call_id,
+        usage_observer=usage_observer,
+        success=True,
+        duration_ms=_duration_ms(request_start),
+        provider=client.custom_llm_provider,
+        model=model,
+        completion=completion,
+        completion_dump=completion_dump,
+        observability_metadata=observability_metadata,
+    )
+    return completion_dump
 
 
 async def _record_litellm_usage(
