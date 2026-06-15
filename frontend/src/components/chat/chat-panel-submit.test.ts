@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 
 import { buildRunContext, type PendingSelection } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
-import { prepareChatPanelDraftSubmit } from "./chat-panel-submit";
+import type {
+  SubmitOptions,
+  SubmitPayload,
+} from "@/providers/stream-contracts";
+import { submitChatPanelDraft } from "./chat-panel-submit";
 
 const selection: PendingSelection = {
   document_id: "doc-1",
@@ -15,76 +19,173 @@ const selection: PendingSelection = {
 const context = buildRunContext("project-1", selection, "Paper.pdf", "doc-1");
 
 test("chat panel submit without active project preserves draft inputs", () => {
+  const events: string[] = [];
+  const state = {
+    activeRunHumanMessageId: "existing-human" as string | null,
+    assistantTextReceived: true,
+    highlightClearedFor: null as string | null,
+    input: "Explain this selection",
+    pendingSelection: selection as PendingSelection | null,
+  };
   let createdMessageId = false;
   let builtContext = false;
 
-  const preparedSubmit = prepareChatPanelDraftSubmit({
+  submitChatPanelDraft({
     buildRunContextForSelection: () => {
       builtContext = true;
       assert.fail("missing-project submit should not build run context");
     },
+    clearDocumentHighlights: () => {
+      assert.fail("missing-project submit should not clear highlights");
+    },
     createMessageId: () => {
       createdMessageId = true;
-      return "h1";
+      assert.fail("missing-project submit should not create a message id");
     },
-    input: "Explain this selection",
+    input: state.input,
     isLoading: false,
-    pendingSelection: selection,
+    pendingSelection: state.pendingSelection,
     projectId: "",
+    setActiveRunHumanMessageId: () => {
+      assert.fail("missing-project submit should not set active run state");
+    },
+    setAssistantTextReceived: () => {
+      assert.fail("missing-project submit should not reset assistant state");
+    },
+    setInput: () => {
+      assert.fail("missing-project submit should not clear input");
+    },
+    setPendingSelection: () => {
+      assert.fail("missing-project submit should not clear selection");
+    },
+    showMissingProjectToast: (message) => {
+      events.push(`toast:${message}`);
+    },
+    submit: () => {
+      assert.fail("missing-project submit should not call stream.submit");
+    },
   });
 
-  assert.deepEqual(preparedSubmit, { kind: "missing-project" });
+  assert.deepEqual(events, [
+    "toast:Select a project before starting a chat.",
+  ]);
   assert.equal(createdMessageId, false);
   assert.equal(builtContext, false);
+  assert.deepEqual(state, {
+    activeRunHumanMessageId: "existing-human",
+    assistantTextReceived: true,
+    highlightClearedFor: null,
+    input: "Explain this selection",
+    pendingSelection: selection,
+  });
 });
 
 test("chat panel submit ignores blank and loading drafts", () => {
-  assert.deepEqual(
-    prepareChatPanelDraftSubmit({
+  const assertIgnoredSubmit = (input: string, isLoading: boolean) => {
+    submitChatPanelDraft({
       buildRunContextForSelection: () => {
-        assert.fail("blank submit should not build run context");
+        assert.fail("ignored submit should not build run context");
       },
-      createMessageId: () => "h1",
-      input: "   ",
-      isLoading: false,
+      clearDocumentHighlights: () => {
+        assert.fail("ignored submit should not clear highlights");
+      },
+      createMessageId: () => {
+        assert.fail("ignored submit should not create a message id");
+      },
+      input,
+      isLoading,
       pendingSelection: selection,
       projectId: "project-1",
-    }),
-    { kind: "ignored" },
-  );
+      setActiveRunHumanMessageId: () => {
+        assert.fail("ignored submit should not set active run state");
+      },
+      setAssistantTextReceived: () => {
+        assert.fail("ignored submit should not reset assistant state");
+      },
+      setInput: () => {
+        assert.fail("ignored submit should not clear input");
+      },
+      setPendingSelection: () => {
+        assert.fail("ignored submit should not clear selection");
+      },
+      showMissingProjectToast: () => {
+        assert.fail("ignored submit should not emit a toast");
+      },
+      submit: () => {
+        assert.fail("ignored submit should not call stream.submit");
+      },
+    });
+  };
 
-  assert.deepEqual(
-    prepareChatPanelDraftSubmit({
-      buildRunContextForSelection: () => {
-        assert.fail("loading submit should not build run context");
-      },
-      createMessageId: () => "h1",
-      input: "Explain this selection",
-      isLoading: true,
-      pendingSelection: selection,
-      projectId: "project-1",
-    }),
-    { kind: "ignored" },
-  );
+  assertIgnoredSubmit("   ", false);
+  assertIgnoredSubmit("Explain this selection", true);
 });
 
-test("chat panel submit with active project prepares a human message", () => {
-  const preparedSubmit = prepareChatPanelDraftSubmit({
+test("chat panel submit with active project executes submit side effects in order", () => {
+  const events: string[] = [];
+  const state = {
+    activeRunHumanMessageId: "existing-human" as string | null,
+    assistantTextReceived: true,
+    highlightClearedFor: null as string | null,
+    input: "Explain this selection",
+    pendingSelection: selection as PendingSelection | null,
+  };
+  let stateAtSubmit:
+    | {
+        activeRunHumanMessageId: string | null;
+        assistantTextReceived: boolean;
+        highlightClearedFor: string | null;
+        input: string;
+        pendingSelection: PendingSelection | null;
+      }
+    | undefined;
+  let submittedPayload: SubmitPayload | undefined;
+  let submittedOptions: SubmitOptions | undefined;
+
+  submitChatPanelDraft({
     buildRunContextForSelection: (runSelection) => {
+      events.push("context");
       assert.equal(runSelection, selection);
       return context;
     },
-    createMessageId: () => "h1",
-    input: "Explain this selection",
+    clearDocumentHighlights: (documentId) => {
+      events.push(`clear-highlights:${documentId}`);
+      state.highlightClearedFor = documentId;
+    },
+    createMessageId: () => {
+      events.push("message-id");
+      return "h1";
+    },
+    input: state.input,
     isLoading: false,
-    pendingSelection: selection,
+    pendingSelection: state.pendingSelection,
     projectId: "project-1",
+    setActiveRunHumanMessageId: (messageId) => {
+      events.push(`active:${messageId ?? "null"}`);
+      state.activeRunHumanMessageId = messageId;
+    },
+    setAssistantTextReceived: (received) => {
+      events.push("reset-assistant");
+      state.assistantTextReceived = received;
+    },
+    setInput: (value) => {
+      events.push("clear-draft");
+      state.input = value;
+    },
+    setPendingSelection: (nextSelection) => {
+      events.push("clear-selection");
+      state.pendingSelection = nextSelection;
+    },
+    showMissingProjectToast: () => {
+      assert.fail("successful submit should not emit missing-project toast");
+    },
+    submit: (payload, options) => {
+      events.push("submit");
+      submittedPayload = payload;
+      submittedOptions = options;
+      stateAtSubmit = { ...state };
+    },
   });
-
-  assert.equal(preparedSubmit.kind, "ready");
-  if (preparedSubmit.kind !== "ready") {
-    assert.fail("expected ready submit plan");
-  }
 
   const expectedMessage: Message = {
     id: "h1",
@@ -95,89 +196,6 @@ test("chat panel submit with active project prepares a human message", () => {
       selection,
     },
   };
-
-  assert.deepEqual(preparedSubmit.message, expectedMessage);
-  assert.deepEqual(preparedSubmit.beforeSubmit, {
-    activeRunHumanMessageId: "h1",
-    assistantTextReceived: false,
-  });
-  assert.deepEqual(preparedSubmit.submit.payload, {
-    messages: [expectedMessage],
-  });
-  assert.equal(preparedSubmit.submit.options.context, context);
-  assert.deepEqual(
-    preparedSubmit.submit.options.optimisticValues?.({ messages: [] }),
-    { messages: [expectedMessage] },
-  );
-  assert.deepEqual(preparedSubmit.afterSubmit, {
-    clearDraft: true,
-    clearHighlightsDocumentId: "doc-1",
-    clearPendingSelection: true,
-  });
-});
-
-test("chat panel submit plan keeps clear effects after submit data", () => {
-  const events: string[] = [];
-  const state = {
-    activeRunHumanMessageId: "existing-human" as string | null,
-    assistantTextReceived: true,
-    highlightClearedFor: null as string | null,
-    input: "Explain this selection",
-    pendingSelection: selection as PendingSelection | null,
-  };
-  const stateAtSubmit: typeof state = {
-    activeRunHumanMessageId: "existing-human",
-    assistantTextReceived: true,
-    highlightClearedFor: null,
-    input: "",
-    pendingSelection: null,
-  };
-
-  const preparedSubmit = prepareChatPanelDraftSubmit({
-    buildRunContextForSelection: (runSelection) => {
-      events.push("context");
-      assert.equal(runSelection, selection);
-      return context;
-    },
-    createMessageId: () => {
-      events.push("message-id");
-      return "h1";
-    },
-    input: state.input,
-    isLoading: false,
-    pendingSelection: state.pendingSelection,
-    projectId: "project-1",
-  });
-
-  if (preparedSubmit.kind !== "ready") {
-    assert.fail("expected ready submit plan");
-  }
-
-  state.activeRunHumanMessageId =
-    preparedSubmit.beforeSubmit.activeRunHumanMessageId;
-  events.push(`active:${state.activeRunHumanMessageId ?? "null"}`);
-  state.assistantTextReceived =
-    preparedSubmit.beforeSubmit.assistantTextReceived;
-  events.push("reset-assistant");
-
-  events.push("submit");
-  Object.assign(stateAtSubmit, state);
-
-  if (preparedSubmit.afterSubmit.clearDraft) {
-    events.push("clear-draft");
-    state.input = "";
-  }
-  if (preparedSubmit.afterSubmit.clearHighlightsDocumentId) {
-    events.push(
-      `clear-highlights:${preparedSubmit.afterSubmit.clearHighlightsDocumentId}`,
-    );
-    state.highlightClearedFor =
-      preparedSubmit.afterSubmit.clearHighlightsDocumentId;
-  }
-  if (preparedSubmit.afterSubmit.clearPendingSelection) {
-    events.push("clear-selection");
-    state.pendingSelection = null;
-  }
 
   assert.deepEqual(events, [
     "message-id",
@@ -196,9 +214,16 @@ test("chat panel submit plan keeps clear effects after submit data", () => {
     input: "Explain this selection",
     pendingSelection: selection,
   });
-  assert.equal(state.input, "");
-  assert.equal(state.pendingSelection, null);
-  assert.equal(state.highlightClearedFor, "doc-1");
-  assert.equal(state.activeRunHumanMessageId, "h1");
-  assert.equal(state.assistantTextReceived, false);
+  assert.deepEqual(submittedPayload, { messages: [expectedMessage] });
+  assert.equal(submittedOptions?.context, context);
+  assert.deepEqual(submittedOptions?.optimisticValues?.({ messages: [] }), {
+    messages: [expectedMessage],
+  });
+  assert.deepEqual(state, {
+    activeRunHumanMessageId: "h1",
+    assistantTextReceived: false,
+    highlightClearedFor: "doc-1",
+    input: "",
+    pendingSelection: null,
+  });
 });

@@ -4,49 +4,37 @@ import {
   type ChatRunContext,
   type PendingSelection,
 } from "@/lib/chat-scope";
-import type { Message } from "@/lib/chat-types";
 import type {
   SubmitOptions,
   SubmitPayload,
 } from "@/providers/stream-contracts";
 
-export type PreparedChatPanelDraftSubmit =
-  | { kind: "ignored" }
-  | { kind: "missing-project" }
-  | {
-      kind: "ready";
-      message: Message;
-      beforeSubmit: {
-        activeRunHumanMessageId: string | null;
-        assistantTextReceived: false;
-      };
-      submit: {
-        payload: SubmitPayload;
-        options: SubmitOptions;
-      };
-      afterSubmit: {
-        clearDraft: true;
-        clearHighlightsDocumentId: string | null;
-        clearPendingSelection: true;
-      };
-    };
+const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
-export function prepareChatPanelDraftSubmit(options: {
+export function submitChatPanelDraft(options: {
   buildRunContextForSelection: (
     selection: PendingSelection | null,
   ) => ChatRunContext;
+  clearDocumentHighlights: (documentId: string) => void;
   createMessageId: () => string;
   input: string;
   isLoading: boolean;
   pendingSelection: PendingSelection | null;
   projectId: string;
-}): PreparedChatPanelDraftSubmit {
+  setActiveRunHumanMessageId: (messageId: string | null) => void;
+  setAssistantTextReceived: (received: boolean) => void;
+  setInput: (value: string) => void;
+  setPendingSelection: (selection: PendingSelection | null) => void;
+  showMissingProjectToast: (message: string) => void;
+  submit: (payload: SubmitPayload, options: SubmitOptions) => void;
+}): void {
   if (!options.input.trim() || options.isLoading) {
-    return { kind: "ignored" };
+    return;
   }
 
   if (!options.projectId) {
-    return { kind: "missing-project" };
+    options.showMissingProjectToast(MISSING_PROJECT_MESSAGE);
+    return;
   }
 
   const newHumanMessage = buildHumanMessage(
@@ -56,26 +44,19 @@ export function prepareChatPanelDraftSubmit(options: {
   );
   const context = options.buildRunContextForSelection(options.pendingSelection);
 
-  return {
-    kind: "ready",
-    message: newHumanMessage,
-    beforeSubmit: {
-      activeRunHumanMessageId: newHumanMessage.id ?? null,
-      assistantTextReceived: false,
-    },
-    submit: {
-      payload: buildSubmitPayload([newHumanMessage]),
-      options: {
-        context,
-        optimisticValues: (prev) => ({
-          messages: [...prev.messages, newHumanMessage],
-        }),
-      },
-    },
-    afterSubmit: {
-      clearDraft: true,
-      clearHighlightsDocumentId: options.pendingSelection?.document_id ?? null,
-      clearPendingSelection: true,
-    },
-  };
+  options.setActiveRunHumanMessageId(newHumanMessage.id ?? null);
+  options.setAssistantTextReceived(false);
+
+  options.submit(buildSubmitPayload([newHumanMessage]), {
+    context,
+    optimisticValues: (prev) => ({
+      messages: [...prev.messages, newHumanMessage],
+    }),
+  });
+
+  options.setInput("");
+  if (options.pendingSelection) {
+    options.clearDocumentHighlights(options.pendingSelection.document_id);
+  }
+  options.setPendingSelection(null);
 }
