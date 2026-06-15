@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from time import perf_counter
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -24,6 +23,7 @@ from app.observability.contracts import (
     ObservabilityEventRecord,
 )
 from app.observability.service import ObservabilityService
+from app.observability.timing import duration_ms_since
 from doc_processing.llm_io.usage import (
     dict_or_none,
     normalize_llm_usage,
@@ -167,10 +167,7 @@ def new_llm_call_id() -> str:
 
 
 def duration_ms(started_at: float) -> int:
-    elapsed_ms = (perf_counter() - started_at) * 1000
-    if elapsed_ms < 0:
-        raise ValueError("Impossible negative duration_ms from perf_counter().")
-    return round(elapsed_ms)
+    return duration_ms_since(started_at)
 
 
 def _response_ai_message(response: Any) -> AIMessage | None:

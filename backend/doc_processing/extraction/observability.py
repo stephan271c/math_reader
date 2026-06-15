@@ -13,6 +13,8 @@ import inspect
 from time import perf_counter
 from typing import Any, Protocol, TypeVar
 
+from app.observability.timing import duration_ms_since
+
 
 T = TypeVar("T")
 
@@ -165,10 +167,7 @@ async def observe_statement_stage(
 
 
 def duration_ms(start: float) -> int:
-    elapsed_ms = (perf_counter() - start) * 1000
-    if elapsed_ms < 0:
-        raise ValueError("Impossible negative duration_ms from perf_counter().")
-    return round(elapsed_ms)
+    return duration_ms_since(start)
 
 
 __all__ = [

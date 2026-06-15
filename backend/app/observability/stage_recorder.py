@@ -22,6 +22,7 @@ from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.event_factories import StageEventFactory
 from app.observability.service import ObservabilityService
+from app.observability.timing import duration_ms_since
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,10 +204,7 @@ async def run_observed_stage(
 
 
 def duration_ms(started_at: float) -> int:
-    elapsed_ms = (perf_counter() - started_at) * 1000
-    if elapsed_ms < 0:
-        raise ValueError("Impossible negative duration_ms from perf_counter().")
-    return round(elapsed_ms)
+    return duration_ms_since(started_at)
 
 
 def _completed_payload(

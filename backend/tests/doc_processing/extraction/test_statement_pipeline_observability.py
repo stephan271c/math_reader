@@ -109,30 +109,15 @@ def _telemetry_record() -> StatementPipelineTelemetryRecord:
     )
 
 
-@pytest.mark.parametrize(("now", "expected"), ((4.0074, 7), (4.0, 0)))
-def test_statement_duration_ms_returns_rounded_elapsed_time(
-    monkeypatch,
-    now: float,
-    expected: int,
-) -> None:
-    monkeypatch.setattr(statement_observability, "perf_counter", lambda: now)
-
-    assert statement_observability.duration_ms(4.0) == expected
-
-
-def test_statement_duration_ms_rejects_negative_elapsed_time(monkeypatch) -> None:
-    monkeypatch.setattr(statement_observability, "perf_counter", lambda: 3.999)
-
-    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
-        statement_observability.duration_ms(4.0)
-
-
 async def test_observe_statement_stage_failed_duration_contract_failure_propagates(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
-    ticks = iter((10.0, 9.999))
-    monkeypatch.setattr(statement_observability, "perf_counter", lambda: next(ticks))
+
+    def reject_duration(_started_at: float) -> int:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+
+    monkeypatch.setattr(statement_observability, "duration_ms_since", reject_duration)
 
     with pytest.raises(ValueError, match="Impossible negative duration_ms"):
         await statement_observability.observe_statement_stage(

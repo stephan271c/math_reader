@@ -88,24 +88,6 @@ def test_log_correlation_requires_correlation_snapshot() -> None:
         pipeline._log_correlation({"document_id": uuid4()})
 
 
-@pytest.mark.parametrize(("now", "expected"), ((7.0196, 20), (7.0, 0)))
-def test_pipeline_duration_ms_returns_rounded_elapsed_time(
-    monkeypatch,
-    now: float,
-    expected: int,
-) -> None:
-    monkeypatch.setattr(pipeline, "perf_counter", lambda: now)
-
-    assert pipeline._duration_ms(7.0) == expected
-
-
-def test_pipeline_duration_ms_rejects_negative_elapsed_time(monkeypatch) -> None:
-    monkeypatch.setattr(pipeline, "perf_counter", lambda: 6.999)
-
-    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
-        pipeline._duration_ms(7.0)
-
-
 async def _events_for_document(session_factory, document_id: UUID):
     async with session_factory() as session:
         return (

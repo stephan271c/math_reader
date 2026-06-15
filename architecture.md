@@ -112,7 +112,7 @@ The REST surface is product-oriented. Public routes currently cover project/docu
 
 - Chat stream request ID: route-facing chat stream paths require `request.state.request_id` from request ID middleware. Exception-handler boundaries may still use `get_request_id()` fallback because they can run after early middleware or route failures.
 - Document pipeline task correlation: private Celery task runners are lifecycle-bound and require the `CorrelationSnapshot` supplied by `run_pipeline_task_lifecycle()`. Public service helpers may still accept direct non-Celery calls and synthesize or merge correlation for tests and app service callers.
-- Duration helpers: the four scoped observability helpers in chat stream observability, pipeline lifecycle observability, stage recording, and statement extraction observability treat negative elapsed time from `perf_counter()` as an internal contract violation and raise `ValueError`. OCR and LiteLLM duration helpers remain out of scope for this decision and may still clamp impossible negative durations to zero.
+- Duration helpers: `app.observability.timing.duration_ms_since()` owns the scoped observability policy for rounded elapsed milliseconds from `perf_counter()` starts. The chat stream observability, pipeline lifecycle observability, stage recording, and statement extraction observability helpers delegate to it, so negative elapsed time is treated as an internal contract violation and raises `ValueError`. OCR and LiteLLM duration helpers remain out of scope for this decision and may still clamp impossible negative durations to zero.
 
 ### 2.3 Domain Model and Persistence
 

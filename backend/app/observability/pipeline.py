@@ -21,6 +21,7 @@ from app.db.session import task_session_factory_context
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.event_factories import PipelineEventFactory
 from app.observability.service import ObservabilityService
+from app.observability.timing import duration_ms_since
 
 
 logger = logging.getLogger(__name__)
@@ -448,10 +449,7 @@ async def _record_enqueue_event(
 
 
 def _duration_ms(start: float) -> int:
-    elapsed_ms = (perf_counter() - start) * 1000
-    if elapsed_ms < 0:
-        raise ValueError("Impossible negative duration_ms from perf_counter().")
-    return round(elapsed_ms)
+    return duration_ms_since(start)
 
 
 def _log_message(
