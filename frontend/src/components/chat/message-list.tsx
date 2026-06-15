@@ -86,34 +86,52 @@ export function MessageList(props: MessageListProps) {
         contentClassName="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20"
         content={
           <>
-            {props.messages.map((message: Message, index: number) =>
-              message.role === "user" ? (
-                <HumanMessage
-                  key={message.id || `${message.role}-${index}`}
-                  message={message}
-                  isLoading={props.isLoading}
-                  canEdit={message.id === props.latestHumanMessageId}
-                  projectDocuments={props.projectDocuments}
-                  onSubmitEdit={(content) => {
-                    if (message.id) props.onSubmitEdit(message.id, content);
-                  }}
-                />
-              ) : (
-                <AssistantMessage
-                  key={message.id || `${message.role}-${index}`}
-                  message={message}
-                  isLoading={props.isLoading}
-                  canRegenerate={message.id === props.latestAssistantMessageId}
-                  handleRegenerate={props.onRegenerate}
-                  hideToolCalls={props.hideToolCalls}
-                  showReasoning={props.showReasoning}
-                  statementCitationTargetsByDocument={
-                    props.statementCitationTargetsByDocument
-                  }
-                  hydrateCitationTarget={props.hydrateCitationTarget}
-                />
-              ),
-            )}
+            {props.messages.map((message: Message, index: number) => {
+              switch (message.role) {
+                case "user":
+                  return (
+                    <HumanMessage
+                      key={message.id || `${message.role}-${index}`}
+                      message={message}
+                      isLoading={props.isLoading}
+                      canEdit={message.id === props.latestHumanMessageId}
+                      projectDocuments={props.projectDocuments}
+                      onSubmitEdit={(content) => {
+                        if (message.id) props.onSubmitEdit(message.id, content);
+                      }}
+                    />
+                  );
+
+                case "assistant": {
+                  const assistantMessage = { ...message, role: message.role };
+                  return (
+                    <AssistantMessage
+                      key={message.id || `${message.role}-${index}`}
+                      message={assistantMessage}
+                      isLoading={props.isLoading}
+                      canRegenerate={
+                        message.id === props.latestAssistantMessageId
+                      }
+                      handleRegenerate={props.onRegenerate}
+                      hideToolCalls={props.hideToolCalls}
+                      showReasoning={props.showReasoning}
+                      statementCitationTargetsByDocument={
+                        props.statementCitationTargetsByDocument
+                      }
+                      hydrateCitationTarget={props.hydrateCitationTarget}
+                    />
+                  );
+                }
+
+                case "system":
+                  return null;
+
+                default: {
+                  const exhaustiveRole: never = message.role;
+                  return exhaustiveRole;
+                }
+              }
+            })}
             {hasNoAIOrToolMessages && null}
             {props.isLoading &&
               (!props.assistantTextReceived ||

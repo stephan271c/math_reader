@@ -18,6 +18,8 @@ import {
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
+type AssistantChatMessage = Message & { role: "assistant" };
+
 export function AssistantMessage({
   message,
   isLoading,
@@ -28,7 +30,7 @@ export function AssistantMessage({
   statementCitationTargetsByDocument = {},
   hydrateCitationTarget,
 }: {
-  message: Message;
+  message: AssistantChatMessage;
   isLoading: boolean;
   canRegenerate?: boolean;
   handleRegenerate?: () => void;
