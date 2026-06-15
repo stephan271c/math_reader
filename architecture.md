@@ -108,6 +108,12 @@ This package is the product backend.
 
 The REST surface is product-oriented. Public routes currently cover project/document management, PDF bytes, annotation bytes, chat anchors, selection resolution, and chat. Statement extraction and RAG indexing are app-domain services/tasks rather than standalone public API routes.
 
+#### Observability Strictness Decisions
+
+- Chat stream request ID: route-facing chat stream paths require `request.state.request_id` from request ID middleware. Exception-handler boundaries may still use `get_request_id()` fallback because they can run after early middleware or route failures.
+- Document pipeline task correlation: private Celery task runners are lifecycle-bound and require the `CorrelationSnapshot` supplied by `run_pipeline_task_lifecycle()`. Public service helpers may still accept direct non-Celery calls and synthesize or merge correlation for tests and app service callers.
+- Duration helpers: the four scoped observability helpers in chat stream observability, pipeline lifecycle observability, stage recording, and statement extraction observability treat negative elapsed time from `perf_counter()` as an internal contract violation and raise `ValueError`. OCR and LiteLLM duration helpers remain out of scope for this decision and may still clamp impossible negative durations to zero.
+
 ### 2.3 Domain Model and Persistence
 
 The application model centers on projects, documents, artifacts, alignment pages, statements, chunks, anchors, and chat.

@@ -167,7 +167,10 @@ def new_llm_call_id() -> str:
 
 
 def duration_ms(started_at: float) -> int:
-    return max(0, round((perf_counter() - started_at) * 1000))
+    elapsed_ms = (perf_counter() - started_at) * 1000
+    if elapsed_ms < 0:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+    return round(elapsed_ms)
 
 
 def _response_ai_message(response: Any) -> AIMessage | None:

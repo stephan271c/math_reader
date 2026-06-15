@@ -448,7 +448,10 @@ async def _record_enqueue_event(
 
 
 def _duration_ms(start: float) -> int:
-    return max(0, round((perf_counter() - start) * 1000))
+    elapsed_ms = (perf_counter() - start) * 1000
+    if elapsed_ms < 0:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+    return round(elapsed_ms)
 
 
 def _log_message(

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.observability.stage_recorder as stage_recorder
 from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import (
@@ -22,6 +23,24 @@ class _StageCallRecorder:
 
     async def record(self, **kwargs) -> None:
         self.calls.append(kwargs)
+
+
+@pytest.mark.parametrize(("now", "expected"), ((3.0046, 5), (3.0, 0)))
+def test_stage_duration_ms_returns_rounded_elapsed_time(
+    monkeypatch,
+    now: float,
+    expected: int,
+) -> None:
+    monkeypatch.setattr(stage_recorder, "perf_counter", lambda: now)
+
+    assert stage_recorder.duration_ms(3.0) == expected
+
+
+def test_stage_duration_ms_rejects_negative_elapsed_time(monkeypatch) -> None:
+    monkeypatch.setattr(stage_recorder, "perf_counter", lambda: 2.999)
+
+    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
+        stage_recorder.duration_ms(3.0)
 
 
 async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
@@ -461,6 +480,35 @@ async def test_run_observed_stage_policy_record_failure_preserves_original_excep
 
     assert [call["status"] for call in recorder.calls] == ["started"]
     assert "Failed to record observed stage exception policy event." in caplog.text
+
+
+async def test_run_observed_stage_policy_duration_contract_failure_propagates(
+    monkeypatch,
+) -> None:
+    class _OriginalError(Exception):
+        pass
+
+    recorder = _StageCallRecorder()
+    ticks = iter((10.0, 9.999))
+    monkeypatch.setattr(stage_recorder, "perf_counter", lambda: next(ticks))
+
+    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="input_load",
+            started_message="Input load started.",
+            completed_message="Input load completed.",
+            operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=_OriginalError,
+                    status="skipped",
+                    message="Input load skipped.",
+                ),
+            ),
+        )
+
+    assert [call["status"] for call in recorder.calls] == ["started"]
 
 
 async def test_run_observed_stage_supports_configurable_initial_status() -> None:

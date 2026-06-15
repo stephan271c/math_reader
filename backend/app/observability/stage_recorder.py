@@ -162,13 +162,14 @@ async def run_observed_stage(
         if policy is not None:
             message = _policy_message(policy, exc)
             payload_json = _policy_payload(policy, exc)
+            elapsed_ms = duration_ms(started_at)
             try:
                 await recorder.record(
                     stage=stage,
                     status=policy.status,
                     message=message,
                     level=policy.level,
-                    duration_ms=duration_ms(started_at),
+                    duration_ms=elapsed_ms,
                     payload_json=payload_json,
                 )
             except Exception:
@@ -202,7 +203,10 @@ async def run_observed_stage(
 
 
 def duration_ms(started_at: float) -> int:
-    return max(0, round((perf_counter() - started_at) * 1000))
+    elapsed_ms = (perf_counter() - started_at) * 1000
+    if elapsed_ms < 0:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+    return round(elapsed_ms)
 
 
 def _completed_payload(

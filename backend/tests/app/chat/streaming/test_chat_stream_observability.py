@@ -12,6 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain.agents.middleware import ModelResponse
 from sqlalchemy import select
 
+import app.chat.observability as chat_observability
 from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.response import _agent_context_with_observability
@@ -38,6 +39,24 @@ RAW_PROVIDER_USAGE = {
     "prompt_tokens_details": {"cached_tokens": 3},
     "completion_tokens_details": {"reasoning_tokens": 2},
 }
+
+
+@pytest.mark.parametrize(("now", "expected"), ((10.0124, 12), (10.0, 0)))
+def test_chat_duration_ms_returns_rounded_elapsed_time(
+    monkeypatch,
+    now: float,
+    expected: int,
+) -> None:
+    monkeypatch.setattr(chat_observability, "perf_counter", lambda: now)
+
+    assert chat_observability.duration_ms(10.0) == expected
+
+
+def test_chat_duration_ms_rejects_negative_elapsed_time(monkeypatch) -> None:
+    monkeypatch.setattr(chat_observability, "perf_counter", lambda: 9.999)
+
+    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
+        chat_observability.duration_ms(10.0)
 
 
 def test_agent_context_with_observability_requires_routed_ids() -> None:

@@ -131,13 +131,14 @@ async def observe_statement_stage(
         else:
             result = maybe_result
     except Exception as exc:
+        elapsed_ms = duration_ms(start)
         try:
             await notify_statement_event(
                 observer,
                 stage=stage,
                 status=StatementTelemetryStatus.FAILED,
                 level=failed_level,
-                duration_ms=duration_ms(start),
+                duration_ms=elapsed_ms,
                 error=exc,
                 payload_json=payload_json,
             )
@@ -164,7 +165,10 @@ async def observe_statement_stage(
 
 
 def duration_ms(start: float) -> int:
-    return max(0, round((perf_counter() - start) * 1000))
+    elapsed_ms = (perf_counter() - start) * 1000
+    if elapsed_ms < 0:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+    return round(elapsed_ms)
 
 
 __all__ = [
