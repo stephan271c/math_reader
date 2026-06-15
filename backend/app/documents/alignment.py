@@ -125,11 +125,13 @@ class AlignmentIndexService:
         source: AlignmentRebuildSource,
         session: AsyncSession,
         commit_on_rebuild: bool,
+        artifact_source_hashes: AlignmentSourceHashes | None = None,
     ) -> AlignmentRebuildResult:
         try:
-            result = await self._replace_alignment_pages_from_valid_source(
+            result = await self._rebuild_all_alignment_pages_mutation(
                 source=source,
                 session=session,
+                artifact_source_hashes=artifact_source_hashes,
             )
             if commit_on_rebuild:
                 await session.commit()
@@ -139,11 +141,12 @@ class AlignmentIndexService:
                 await session.rollback()
             raise
 
-    async def _replace_alignment_pages_from_valid_source(
+    async def _rebuild_all_alignment_pages_mutation(
         self,
         *,
         source: AlignmentRebuildSource,
         session: AsyncSession,
+        artifact_source_hashes: AlignmentSourceHashes | None,
     ) -> AlignmentRebuildResult:
         alignment_pages = DocumentAlignmentRepository(session)
         produced_any = False
@@ -155,6 +158,19 @@ class AlignmentIndexService:
                 source=source.source,
             )
             async with session.begin_nested():
+                if artifact_source_hashes is not None:
+                    artifact = await DocumentArtifactRepository(
+                        session
+                    ).update_artifact_source_hashes(
+                        document_id=source.document_id,
+                        source_hashes=artifact_source_hashes,
+                    )
+                    if artifact is None:
+                        raise AlignmentReadSourceOcrNotReadyError(
+                            "alignment rebuild source requires a document artifact "
+                            f"for {source.document_id}"
+                        )
+
                 await alignment_pages.delete_alignment_pages(
                     document_id=source.document_id
                 )
@@ -196,30 +212,12 @@ class AlignmentIndexService:
             return AlignmentRebuildResult(rebuilt=False)
 
         source_snapshot = _validated_source_for_rebuild(source)
-        try:
-            artifact = await DocumentArtifactRepository(
-                session
-            ).update_artifact_source_hashes(
-                document_id=document_id,
-                source_hashes=source_snapshot.source_hashes,
-            )
-            if artifact is None:
-                raise AlignmentReadSourceOcrNotReadyError(
-                    "alignment rebuild source requires a document artifact for "
-                    f"{document_id}"
-                )
-
-            result = await self._replace_alignment_pages_from_valid_source(
-                source=source,
-                session=session,
-            )
-            if commit_on_rebuild:
-                await session.commit()
-            return result
-        except Exception:
-            if commit_on_rebuild:
-                await session.rollback()
-            raise
+        return await self._rebuild_all_alignment_pages_from_valid_source(
+            source=source,
+            session=session,
+            commit_on_rebuild=commit_on_rebuild,
+            artifact_source_hashes=source_snapshot.source_hashes,
+        )
 
     async def get_current_page_shards(
         self,

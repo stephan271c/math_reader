@@ -108,6 +108,35 @@ def _test_alignment_shard(
     )
 
 
+async def _artifact_hash_tuple(
+    session: AsyncSession,
+    document_id: Any,
+) -> tuple[str | None, str | None, str | None]:
+    artifact = await session.get(DocumentArtifact, document_id)
+    assert artifact is not None
+    return (
+        artifact.ocr_markdown_sha256,
+        artifact.ocr_blocks_sha256,
+        artifact.source_pdf_sha256,
+    )
+
+
+async def _alignment_page_payloads(
+    session: AsyncSession,
+    document_id: Any,
+) -> list[dict[str, Any]]:
+    pages = list(
+        (
+            await session.scalars(
+                select(DocumentAlignmentPage)
+                .where(DocumentAlignmentPage.document_id == document_id)
+                .order_by(DocumentAlignmentPage.page_index.asc())
+            )
+        ).all()
+    )
+    return [page.alignment_json for page in pages]
+
+
 async def test_rebuild_all_alignment_pages_from_source_replaces_stale_pages(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -248,6 +277,194 @@ async def test_rebuild_all_alignment_pages_for_document_uses_loaded_source(
             markdown_text=markdown_text,
             source_hashes=source_hashes,
         )
+
+
+async def test_rebuild_for_document_caller_owned_failure_rolls_back_hashes_and_pages(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    markdown_text = "Caller owned atomic markdown."
+    ocr_blocks: OcrBlocksPayload = [[]]
+    original_hashes = ("a" * 64, "b" * 64, "c" * 64)
+
+    async with session_factory() as session:
+        document = Document(
+            title="Caller Owned Atomic Failure",
+            original_filename="caller-owned-atomic-failure.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="5" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=None,
+                ocr_markdown=markdown_text,
+                ocr_blocks_json=ocr_blocks,
+                ocr_markdown_sha256=original_hashes[0],
+                ocr_blocks_sha256=original_hashes[1],
+                source_pdf_sha256=original_hashes[2],
+            )
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=99,
+                alignment_version=0,
+                source_ocr_markdown_sha256=original_hashes[0],
+                source_ocr_blocks_sha256=original_hashes[1],
+                source_pdf_sha256=original_hashes[2],
+                pdf_line_count=1,
+                mapped_line_count=0,
+                alignment_json={"stale": True},
+            )
+        )
+        await session.commit()
+
+    class FailingProducer:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+
+        def start(self) -> None:
+            return None
+
+        async def next(self) -> None:
+            raise RuntimeError("builder broke after hash update")
+
+        def stop(self) -> None:
+            return None
+
+        async def join(self) -> None:
+            return None
+
+    events: list[str] = []
+    original_rollback = AsyncSession.rollback
+
+    async def record_rollback(self) -> None:
+        events.append("rollback")
+        await original_rollback(self)
+
+    monkeypatch.setattr(
+        document_alignment_module,
+        "_PageShardProducer",
+        FailingProducer,
+    )
+    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError, match="builder broke after hash update"):
+            await AlignmentIndexService().rebuild_all_alignment_pages_for_document(
+                document_id=document_id,
+                session=session,
+                commit_on_rebuild=False,
+            )
+
+        assert events == []
+        assert session.in_transaction()
+        assert await _artifact_hash_tuple(session, document_id) == original_hashes
+        assert await _alignment_page_payloads(session, document_id) == [{"stale": True}]
+        await session.commit()
+
+    async with session_factory() as session:
+        assert await _artifact_hash_tuple(session, document_id) == original_hashes
+        assert await _alignment_page_payloads(session, document_id) == [{"stale": True}]
+
+
+async def test_rebuild_for_document_owned_failure_rolls_back_hashes_and_pages(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    markdown_text = "Owned atomic markdown."
+    ocr_blocks: OcrBlocksPayload = [[]]
+    original_hashes = ("d" * 64, "e" * 64, "f" * 64)
+
+    async with session_factory() as session:
+        document = Document(
+            title="Owned Atomic Failure",
+            original_filename="owned-atomic-failure.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="6" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=None,
+                ocr_markdown=markdown_text,
+                ocr_blocks_json=ocr_blocks,
+                ocr_markdown_sha256=original_hashes[0],
+                ocr_blocks_sha256=original_hashes[1],
+                source_pdf_sha256=original_hashes[2],
+            )
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=99,
+                alignment_version=0,
+                source_ocr_markdown_sha256=original_hashes[0],
+                source_ocr_blocks_sha256=original_hashes[1],
+                source_pdf_sha256=original_hashes[2],
+                pdf_line_count=1,
+                mapped_line_count=0,
+                alignment_json={"stale": True},
+            )
+        )
+        await session.commit()
+
+    class FailingProducer:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+
+        def start(self) -> None:
+            return None
+
+        async def next(self) -> None:
+            raise RuntimeError("owned builder broke after hash update")
+
+        def stop(self) -> None:
+            return None
+
+        async def join(self) -> None:
+            return None
+
+    events: list[str] = []
+    original_rollback = AsyncSession.rollback
+
+    async def record_rollback(self) -> None:
+        events.append("rollback")
+        await original_rollback(self)
+
+    monkeypatch.setattr(
+        document_alignment_module,
+        "_PageShardProducer",
+        FailingProducer,
+    )
+    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+
+    async with session_factory() as session:
+        with pytest.raises(
+            RuntimeError,
+            match="owned builder broke after hash update",
+        ):
+            await AlignmentIndexService().rebuild_all_alignment_pages_for_document(
+                document_id=document_id,
+                session=session,
+            )
+
+    assert events == ["rollback"]
+
+    async with session_factory() as session:
+        assert await _artifact_hash_tuple(session, document_id) == original_hashes
+        assert await _alignment_page_payloads(session, document_id) == [{"stale": True}]
 
 
 async def test_rebuild_all_alignment_pages_for_document_rolls_back_artifact_hash_update_failure(
