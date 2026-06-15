@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 import logging
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
@@ -16,28 +17,44 @@ from app.selection_debug_metrics import sanitize_selection_debug_metrics
 logger = logging.getLogger("app.chat.runs.service")
 
 
+class ReplaySelectionKind(Enum):
+    OMITTED = "omitted"
+    EXPLICIT_NULL = "explicit_null"
+    EXPLICIT_SELECTION = "explicit_selection"
+
+
 @dataclass(frozen=True, slots=True)
 class ReplaySelectionState:
-    kind: Literal["omitted", "explicit_null", "explicit_selection"]
+    kind: ReplaySelectionKind
     selection: SelectionInput | None = None
 
     def __post_init__(self) -> None:
-        if self.kind == "explicit_selection" and self.selection is None:
+        if not isinstance(self.kind, ReplaySelectionKind):
+            raise ValueError(f"unknown replay selection state: {self.kind!r}")
+        if (
+            self.kind is ReplaySelectionKind.EXPLICIT_SELECTION
+            and self.selection is None
+        ):
             raise ValueError("explicit selection state requires a selection")
-        if self.kind != "explicit_selection" and self.selection is not None:
-            raise ValueError(f"{self.kind} selection state cannot carry a selection")
+        if (
+            self.kind is not ReplaySelectionKind.EXPLICIT_SELECTION
+            and self.selection is not None
+        ):
+            raise ValueError(
+                f"{self.kind.value} selection state cannot carry a selection"
+            )
 
     @classmethod
     def omitted(cls) -> ReplaySelectionState:
-        return cls(kind="omitted")
+        return cls(kind=ReplaySelectionKind.OMITTED)
 
     @classmethod
     def explicit_null(cls) -> ReplaySelectionState:
-        return cls(kind="explicit_null")
+        return cls(kind=ReplaySelectionKind.EXPLICIT_NULL)
 
     @classmethod
     def explicit_selection(cls, selection: SelectionInput) -> ReplaySelectionState:
-        return cls(kind="explicit_selection", selection=selection)
+        return cls(kind=ReplaySelectionKind.EXPLICIT_SELECTION, selection=selection)
 
 
 def message_metadata_from_selection(
@@ -82,9 +99,15 @@ def edited_message_metadata(
     selection_state: ReplaySelectionState,
     human_message: ChatMessage,
 ) -> ChatMessageMetadata | None:
-    if selection_state.kind == "omitted":
+    if selection_state.kind is ReplaySelectionKind.OMITTED:
         return coerce_chat_message_metadata(human_message.metadata_json)
-    return message_metadata_from_selection(selection_state.selection)
+    if selection_state.kind is ReplaySelectionKind.EXPLICIT_NULL:
+        return message_metadata_from_selection(None)
+    if selection_state.kind is ReplaySelectionKind.EXPLICIT_SELECTION:
+        return message_metadata_from_selection(selection_state.selection)
+    raise AssertionError(
+        f"unreachable replay selection state: {selection_state.kind!r}"
+    )
 
 
 def payload_selection_or_message_selection(
@@ -92,9 +115,15 @@ def payload_selection_or_message_selection(
     selection_state: ReplaySelectionState,
     human_message: ChatMessage,
 ) -> SelectionInput | None:
-    if selection_state.kind != "omitted":
+    if selection_state.kind is ReplaySelectionKind.OMITTED:
+        return selection_without_debug_metrics(message_selection(human_message))
+    if selection_state.kind is ReplaySelectionKind.EXPLICIT_NULL:
+        return selection_without_debug_metrics(None)
+    if selection_state.kind is ReplaySelectionKind.EXPLICIT_SELECTION:
         return selection_without_debug_metrics(selection_state.selection)
-    return selection_without_debug_metrics(message_selection(human_message))
+    raise AssertionError(
+        f"unreachable replay selection state: {selection_state.kind!r}"
+    )
 
 
 def message_selection(message: ChatMessage) -> SelectionInput | None:

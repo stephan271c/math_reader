@@ -16,6 +16,7 @@ from app.chat.exceptions import (
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
+    ReplaySelectionKind,
     ReplaySelectionState,
     payload_selection_or_message_selection,
 )
@@ -92,11 +93,19 @@ def test_rerun_selection_state_contract_makes_selection_intent_explicit() -> Non
     )
 
     with pytest.raises(ValueError, match="omitted selection state cannot carry"):
-        ReplaySelectionState(kind="omitted", selection=selection)
+        ReplaySelectionState(
+            kind=ReplaySelectionKind.OMITTED,
+            selection=selection,
+        )
     with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
-        ReplaySelectionState(kind="explicit_null", selection=selection)
+        ReplaySelectionState(
+            kind=ReplaySelectionKind.EXPLICIT_NULL,
+            selection=selection,
+        )
     with pytest.raises(ValueError, match="requires a selection"):
-        ReplaySelectionState(kind="explicit_selection")
+        ReplaySelectionState(kind=ReplaySelectionKind.EXPLICIT_SELECTION)
+    with pytest.raises(ValueError, match="unknown replay selection state"):
+        ReplaySelectionState(kind="bogus")  # type: ignore[arg-type]
 
 
 async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(

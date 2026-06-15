@@ -15,7 +15,11 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.message_metadata import ReplaySelectionState, edited_message_metadata
+from app.chat.runs.message_metadata import (
+    ReplaySelectionKind,
+    ReplaySelectionState,
+    edited_message_metadata,
+)
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest
 
@@ -87,7 +91,10 @@ def test_edit_selection_state_contract_controls_next_metadata() -> None:
     ) == {"selection": explicit_selection}
 
     with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
-        ReplaySelectionState(kind="explicit_null", selection=selection)
+        ReplaySelectionState(
+            kind=ReplaySelectionKind.EXPLICIT_NULL,
+            selection=selection,
+        )
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
