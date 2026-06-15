@@ -125,13 +125,13 @@ class AlignmentIndexService:
         source: AlignmentRebuildSource,
         session: AsyncSession,
         commit_on_rebuild: bool,
-        artifact_source_hashes: AlignmentSourceHashes | None = None,
+        update_artifact_hashes: bool = False,
     ) -> AlignmentRebuildResult:
         try:
             result = await self._rebuild_all_alignment_pages_mutation(
                 source=source,
                 session=session,
-                artifact_source_hashes=artifact_source_hashes,
+                update_artifact_hashes=update_artifact_hashes,
             )
             if commit_on_rebuild:
                 await session.commit()
@@ -146,7 +146,7 @@ class AlignmentIndexService:
         *,
         source: AlignmentRebuildSource,
         session: AsyncSession,
-        artifact_source_hashes: AlignmentSourceHashes | None,
+        update_artifact_hashes: bool,
     ) -> AlignmentRebuildResult:
         alignment_pages = DocumentAlignmentRepository(session)
         produced_any = False
@@ -158,12 +158,12 @@ class AlignmentIndexService:
                 source=source.source,
             )
             async with session.begin_nested():
-                if artifact_source_hashes is not None:
+                if update_artifact_hashes:
                     artifact = await DocumentArtifactRepository(
                         session
                     ).update_artifact_source_hashes(
                         document_id=source.document_id,
-                        source_hashes=artifact_source_hashes,
+                        source_hashes=source.source_hashes,
                     )
                     if artifact is None:
                         raise AlignmentReadSourceOcrNotReadyError(
@@ -211,12 +211,12 @@ class AlignmentIndexService:
         if source is None:
             return AlignmentRebuildResult(rebuilt=False)
 
-        source_snapshot = _validated_source_for_rebuild(source)
+        _validated_source_for_rebuild(source)
         return await self._rebuild_all_alignment_pages_from_valid_source(
             source=source,
             session=session,
             commit_on_rebuild=commit_on_rebuild,
-            artifact_source_hashes=source_snapshot.source_hashes,
+            update_artifact_hashes=True,
         )
 
     async def get_current_page_shards(

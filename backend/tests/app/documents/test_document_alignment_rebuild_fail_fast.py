@@ -142,6 +142,7 @@ async def test_rebuild_all_alignment_pages_from_source_replaces_stale_pages(
 ) -> None:
     markdown_text = "Mapped markdown."
     ocr_blocks: OcrBlocksPayload = [[]]
+    stale_artifact_hashes = ("a" * 64, "b" * 64, "c" * 64)
     source_hashes = build_alignment_source_hashes(
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
@@ -159,6 +160,17 @@ async def test_rebuild_all_alignment_pages_from_source_replaces_stale_pages(
         session.add(document)
         await session.flush()
         document_id = document.id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=None,
+                ocr_markdown="Stale artifact markdown.",
+                ocr_blocks_json=[[{"text": "stale"}]],
+                ocr_markdown_sha256=stale_artifact_hashes[0],
+                ocr_blocks_sha256=stale_artifact_hashes[1],
+                source_pdf_sha256=stale_artifact_hashes[2],
+            )
+        )
         session.add(
             DocumentAlignmentPage(
                 document_id=document_id,
@@ -198,9 +210,11 @@ async def test_rebuild_all_alignment_pages_from_source_replaces_stale_pages(
         )
         assert page.alignment_json["document_id"] == str(document_id)
         assert page.alignment_json.get("stale") is None
+        assert await _artifact_hash_tuple(session, document_id) == stale_artifact_hashes
         await session.commit()
 
     async with session_factory() as session:
+        assert await _artifact_hash_tuple(session, document_id) == stale_artifact_hashes
         await _assert_single_current_alignment_page(
             session=session,
             document_id=document_id,
