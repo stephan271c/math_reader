@@ -141,6 +141,34 @@ def _line_key_from_region(region: dict[str, Any]) -> int | None:
     return global_line_index if _is_non_bool_int(global_line_index) else None
 
 
+_MISSING_GLOBAL_LINE_INDEX = object()
+
+
+def _pdf_backed_line_key_from_region(
+    *,
+    region: dict[str, Any],
+    line_records_by_index: dict[int, dict[str, Any]],
+    page_index: int,
+) -> int:
+    global_line_index = region.get("global_line_index", _MISSING_GLOBAL_LINE_INDEX)
+    if not _is_non_bool_int(global_line_index):
+        key_context = (
+            "<missing>"
+            if global_line_index is _MISSING_GLOBAL_LINE_INDEX
+            else repr(global_line_index)
+        )
+        raise SelectionAlignmentBuildInvariantError(
+            "PDF-backed selection alignment shard for page "
+            f"{page_index} has malformed global_line_index {key_context}."
+        )
+    if global_line_index not in line_records_by_index:
+        raise SelectionAlignmentBuildInvariantError(
+            "PDF-backed selection alignment shard for page "
+            f"{page_index} referenced missing PDF line {global_line_index}."
+        )
+    return global_line_index
+
+
 def _line_region_sort_key(region: dict[str, Any]) -> tuple[int, int, int, int]:
     return (
         region.get("page_index", -1),
@@ -502,11 +530,18 @@ def _attach_fragment_spans_to_pdf_line_records(
     }
 
     for frag in fragment_spans:
+        line_regions = [lr for lr in frag.line_regions if isinstance(lr, dict)]
+        if pdf_backed:
+            for lr in line_regions:
+                _pdf_backed_line_key_from_region(
+                    region=lr,
+                    line_records_by_index=line_records_by_index,
+                    page_index=page_index,
+                )
         trimmed = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
         if trimmed is None:
             continue
         fragment_start, _fragment_end, fragment_text = trimmed
-        line_regions = [lr for lr in frag.line_regions if isinstance(lr, dict)]
         split_fragments = _split_multiline_fragment_by_pdf_lines(
             fragment_start=fragment_start,
             fragment_text=fragment_text,
@@ -519,17 +554,18 @@ def _attach_fragment_spans_to_pdf_line_records(
             line_fragment_end,
             line_fragment_text,
         ) in split_fragments:
-            global_line_index = _line_key_from_region(lr)
-            if global_line_index is None:
-                continue
+            if pdf_backed:
+                global_line_index = _pdf_backed_line_key_from_region(
+                    region=lr,
+                    line_records_by_index=line_records_by_index,
+                    page_index=page_index,
+                )
+            else:
+                global_line_index = _line_key_from_region(lr)
+                if global_line_index is None:
+                    continue
             line_record = line_records_by_index.get(global_line_index)
             if line_record is None:
-                if pdf_backed:
-                    raise SelectionAlignmentBuildInvariantError(
-                        "PDF-backed selection alignment shard for page "
-                        f"{page_index} referenced missing PDF line "
-                        f"{global_line_index}."
-                    )
                 line_record = {
                     "global_line_index": global_line_index,
                     "page_index": lr.get("page_index"),
