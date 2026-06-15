@@ -15,6 +15,7 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.message_metadata import ReplaySelectionState, edited_message_metadata
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest
 
@@ -49,6 +50,44 @@ def test_chat_edit_request_rejects_explicit_invalid_active_selection(
                 "pages": pages,
             },
         )
+
+
+def test_edit_selection_state_contract_controls_next_metadata() -> None:
+    selection = {
+        "document_id": "doc-1",
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": []}],
+    }
+    explicit_selection = {
+        "document_id": "doc-2",
+        "text": "replacement selected text",
+        "pages": [{"page_index": 1, "rects": []}],
+    }
+    human_message = ChatMessage(
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="old question",
+        metadata_json={"selection": selection, "other": "metadata"},
+    )
+
+    assert edited_message_metadata(
+        selection_state=ReplaySelectionState.omitted(),
+        human_message=human_message,
+    ) == {"other": "metadata", "selection": selection}
+    assert (
+        edited_message_metadata(
+            selection_state=ReplaySelectionState.explicit_null(),
+            human_message=human_message,
+        )
+        is None
+    )
+    assert edited_message_metadata(
+        selection_state=ReplaySelectionState.explicit_selection(explicit_selection),
+        human_message=human_message,
+    ) == {"selection": explicit_selection}
+
+    with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
+        ReplaySelectionState(kind="explicit_null", selection=selection)
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(

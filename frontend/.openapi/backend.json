@@ -806,7 +806,7 @@
           },
           "pages": {
             "items": {
-              "$ref": "#/components/schemas/SelectionPageRequest"
+              "$ref": "#/components/schemas/DocumentChatAnchorPageCreate"
             },
             "minItems": 1,
             "title": "Pages",
@@ -862,6 +862,29 @@
         "title": "DocumentChatAnchorCreate",
         "type": "object"
       },
+      "DocumentChatAnchorPageCreate": {
+        "properties": {
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          },
+          "rects": {
+            "items": {
+              "$ref": "#/components/schemas/StrictSelectionRect"
+            },
+            "minItems": 1,
+            "title": "Rects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "page_index",
+          "rects"
+        ],
+        "title": "DocumentChatAnchorPageCreate",
+        "type": "object"
+      },
       "DocumentChatAnchorRead": {
         "properties": {
           "created_at": {
@@ -893,7 +916,7 @@
           },
           "pages": {
             "items": {
-              "$ref": "#/components/schemas/SelectionPageRequest"
+              "$ref": "#/components/schemas/SelectionPageRead"
             },
             "title": "Pages",
             "type": "array"
@@ -2193,34 +2216,6 @@
         "title": "ProjectUpdate",
         "type": "object"
       },
-      "Rect": {
-        "properties": {
-          "x0": {
-            "title": "X0",
-            "type": "number"
-          },
-          "x1": {
-            "title": "X1",
-            "type": "number"
-          },
-          "y0": {
-            "title": "Y0",
-            "type": "number"
-          },
-          "y1": {
-            "title": "Y1",
-            "type": "number"
-          }
-        },
-        "required": [
-          "x0",
-          "y0",
-          "x1",
-          "y1"
-        ],
-        "title": "Rect",
-        "type": "object"
-      },
       "ResolvedSelectionResponse": {
         "properties": {
           "debug_metrics": {
@@ -2271,7 +2266,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/SelectionPageRequest"
+                  "$ref": "#/components/schemas/SelectionPageRead"
                 },
                 "type": "array"
               },
@@ -2641,7 +2636,7 @@
         "title": "SelectionOffsetRange",
         "type": "object"
       },
-      "SelectionPageRequest": {
+      "SelectionPageRead": {
         "properties": {
           "page_index": {
             "minimum": 0.0,
@@ -2650,7 +2645,57 @@
           },
           "rects": {
             "items": {
-              "$ref": "#/components/schemas/Rect"
+              "$ref": "#/components/schemas/SelectionRectRead"
+            },
+            "title": "Rects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "page_index",
+          "rects"
+        ],
+        "title": "SelectionPageRead",
+        "type": "object"
+      },
+      "SelectionRectRead": {
+        "properties": {
+          "x0": {
+            "title": "X0",
+            "type": "number"
+          },
+          "x1": {
+            "title": "X1",
+            "type": "number"
+          },
+          "y0": {
+            "title": "Y0",
+            "type": "number"
+          },
+          "y1": {
+            "title": "Y1",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x0",
+          "y0",
+          "x1",
+          "y1"
+        ],
+        "title": "SelectionRectRead",
+        "type": "object"
+      },
+      "SelectionResolvePageRequest": {
+        "properties": {
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          },
+          "rects": {
+            "items": {
+              "$ref": "#/components/schemas/StrictSelectionRect"
             },
             "minItems": 1,
             "title": "Rects",
@@ -2661,7 +2706,7 @@
           "page_index",
           "rects"
         ],
-        "title": "SelectionPageRequest",
+        "title": "SelectionResolvePageRequest",
         "type": "object"
       },
       "SelectionResolveRequest": {
@@ -2669,7 +2714,7 @@
         "properties": {
           "pages": {
             "items": {
-              "$ref": "#/components/schemas/SelectionPageRequest"
+              "$ref": "#/components/schemas/SelectionResolvePageRequest"
             },
             "minItems": 1,
             "title": "Pages",
@@ -2908,6 +2953,34 @@
           "name"
         ],
         "title": "SelectionStatementInput",
+        "type": "object"
+      },
+      "StrictSelectionRect": {
+        "properties": {
+          "x0": {
+            "title": "X0",
+            "type": "number"
+          },
+          "x1": {
+            "title": "X1",
+            "type": "number"
+          },
+          "y0": {
+            "title": "Y0",
+            "type": "number"
+          },
+          "y1": {
+            "title": "Y1",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x0",
+          "y0",
+          "x1",
+          "y1"
+        ],
+        "title": "StrictSelectionRect",
         "type": "object"
       },
       "UsageChatTurnGroup": {

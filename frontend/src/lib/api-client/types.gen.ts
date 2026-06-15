@@ -383,7 +383,7 @@ export type DocumentChatAnchorCreate = {
     /**
      * Pages
      */
-    pages: Array<SelectionPageRequest>;
+    pages: Array<DocumentChatAnchorPageCreate>;
     /**
      * Selected Text
      */
@@ -402,6 +402,20 @@ export type DocumentChatAnchorCreate = {
      * Thread Id
      */
     thread_id: string;
+};
+
+/**
+ * DocumentChatAnchorPageCreate
+ */
+export type DocumentChatAnchorPageCreate = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Rects
+     */
+    rects: Array<StrictSelectionRect>;
 };
 
 /**
@@ -427,7 +441,7 @@ export type DocumentChatAnchorRead = {
     /**
      * Pages
      */
-    pages: Array<SelectionPageRequest>;
+    pages: Array<SelectionPageRead>;
     /**
      * Selected Text
      */
@@ -1064,28 +1078,6 @@ export type ProjectUpdate = {
 };
 
 /**
- * Rect
- */
-export type Rect = {
-    /**
-     * X0
-     */
-    x0: number;
-    /**
-     * X1
-     */
-    x1: number;
-    /**
-     * Y0
-     */
-    y0: number;
-    /**
-     * Y1
-     */
-    y1: number;
-};
-
-/**
  * ResolvedSelectionResponse
  */
 export type ResolvedSelectionResponse = {
@@ -1117,7 +1109,7 @@ export type ResolvedSelectionResponse = {
     /**
      * Resolved Pages
      */
-    resolved_pages?: Array<SelectionPageRequest> | null;
+    resolved_pages?: Array<SelectionPageRead> | null;
     selection_expansion?: SelectionExpansion | null;
     /**
      * Sentence Indices
@@ -1307,9 +1299,9 @@ export type SelectionOffsetRange = {
 };
 
 /**
- * SelectionPageRequest
+ * SelectionPageRead
  */
-export type SelectionPageRequest = {
+export type SelectionPageRead = {
     /**
      * Page Index
      */
@@ -1317,7 +1309,43 @@ export type SelectionPageRequest = {
     /**
      * Rects
      */
-    rects: Array<Rect>;
+    rects: Array<SelectionRectRead>;
+};
+
+/**
+ * SelectionRectRead
+ */
+export type SelectionRectRead = {
+    /**
+     * X0
+     */
+    x0: number;
+    /**
+     * X1
+     */
+    x1: number;
+    /**
+     * Y0
+     */
+    y0: number;
+    /**
+     * Y1
+     */
+    y1: number;
+};
+
+/**
+ * SelectionResolvePageRequest
+ */
+export type SelectionResolvePageRequest = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Rects
+     */
+    rects: Array<StrictSelectionRect>;
 };
 
 /**
@@ -1331,7 +1359,7 @@ export type SelectionResolveRequest = {
     /**
      * Pages
      */
-    pages: Array<SelectionPageRequest>;
+    pages: Array<SelectionResolvePageRequest>;
     /**
      * Text
      */
@@ -1452,6 +1480,28 @@ export type SelectionStatementInput = {
      * Used By Names
      */
     used_by_names?: Array<string>;
+};
+
+/**
+ * StrictSelectionRect
+ */
+export type StrictSelectionRect = {
+    /**
+     * X0
+     */
+    x0: number;
+    /**
+     * X1
+     */
+    x1: number;
+    /**
+     * Y0
+     */
+    y0: number;
+    /**
+     * Y1
+     */
+    y1: number;
 };
 
 /**

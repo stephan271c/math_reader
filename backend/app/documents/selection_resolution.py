@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import SelectionAlignmentReadSource
-from app.documents.schemas import ResolvedSelectionResponse, SelectionPageRequest
+from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
 from app.region_geometry import AppLineRegion, line_regions_to_payload
 from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
@@ -361,7 +361,7 @@ class SelectionResolutionService:
         self,
         *,
         source: SelectionAlignmentReadSource,
-        pages: list[SelectionPageRequest],
+        pages: list[SelectionResolvePageRequest],
         raw_text: str,
         session: AsyncSession,
     ) -> ResolvedSelectionResponse:

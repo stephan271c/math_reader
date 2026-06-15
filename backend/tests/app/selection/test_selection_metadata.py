@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 from app.chat.context.selection_types import (
     SelectionMarkdownLocationInput,
     selection_input_from_metadata,
@@ -7,6 +10,33 @@ from app.chat.context.selection_types import (
 from app.documents.schemas import SelectionMarkdownLocation
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
+
+
+def test_message_metadata_helpers_do_not_import_chat_request_schemas() -> None:
+    source = Path("app/chat/runs/message_metadata.py").read_text()
+
+    assert "app.chat.schemas" not in source
+    assert "ActiveSelectionRequest" not in source
+    assert "ChatEditRequest" not in source
+    assert "ChatRerunRequest" not in source
+
+
+def test_document_selection_schema_alias_imports_do_not_reappear() -> None:
+    forbidden = {"Rect", "SelectionPageRequest"}
+    offenders: list[str] = []
+    for root in (Path("app"), Path("tests")):
+        for path in root.rglob("*.py"):
+            tree = ast.parse(path.read_text(), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ImportFrom):
+                    continue
+                if node.module != "app.documents.schemas":
+                    continue
+                imported = {alias.name for alias in node.names}
+                if imported & forbidden:
+                    offenders.append(str(path))
+
+    assert offenders == []
 
 
 def test_selection_markdown_location_contract_matches_statement_location_keys() -> None:

@@ -15,6 +15,10 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.message_metadata import (
+    ReplaySelectionState,
+    payload_selection_or_message_selection,
+)
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRerunRequest, ChatRunRequest
 from app.statement_index.repository import StatementIndexRepository
@@ -50,6 +54,49 @@ def test_chat_rerun_request_rejects_explicit_invalid_active_selection(
                 "pages": pages,
             }
         )
+
+
+def test_rerun_selection_state_contract_makes_selection_intent_explicit() -> None:
+    selection = {
+        "document_id": "doc-1",
+        "text": "selected text",
+        "pages": [{"page_index": 0, "rects": []}],
+    }
+    human_message = ChatMessage(
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="question",
+        metadata_json={"selection": selection},
+    )
+
+    assert (
+        payload_selection_or_message_selection(
+            selection_state=ReplaySelectionState.omitted(),
+            human_message=human_message,
+        )
+        == selection
+    )
+    assert (
+        payload_selection_or_message_selection(
+            selection_state=ReplaySelectionState.explicit_null(),
+            human_message=human_message,
+        )
+        is None
+    )
+    assert (
+        payload_selection_or_message_selection(
+            selection_state=ReplaySelectionState.explicit_selection(selection),
+            human_message=human_message,
+        )
+        == selection
+    )
+
+    with pytest.raises(ValueError, match="omitted selection state cannot carry"):
+        ReplaySelectionState(kind="omitted", selection=selection)
+    with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
+        ReplaySelectionState(kind="explicit_null", selection=selection)
+    with pytest.raises(ValueError, match="requires a selection"):
+        ReplaySelectionState(kind="explicit_selection")
 
 
 async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(

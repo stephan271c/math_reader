@@ -23,8 +23,15 @@ from app.core.request_id import REQUEST_ID_HEADER
 from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.documents.schemas import Rect, SelectionResolveRequest
+from app.documents.models import (
+    Document,
+    DocumentAlignmentPage,
+    DocumentArtifact,
+    DocumentChatAnchor,
+)
+from app.documents.serialization import _anchor_pages_from_persisted_json
+from app.documents.schemas import SelectionResolveRequest
+from app.selection.geometry import StrictSelectionRect
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
@@ -95,9 +102,39 @@ def test_selection_resolve_schema_rejects_non_finite_rectangles(value: float) ->
 
 
 def test_selection_resolve_schema_accepts_and_normalizes_reversed_rectangles() -> None:
-    rect = Rect(x0=10, y0=5, x1=0, y1=1)
+    rect = StrictSelectionRect(x0=10, y0=5, x1=0, y1=1)
 
     assert rect.model_dump() == {"x0": 0.0, "y0": 1.0, "x1": 10.0, "y1": 5.0}
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_chat_anchor_persisted_read_drops_non_finite_rectangles(value: float) -> None:
+    pages = _anchor_pages_from_persisted_json(
+        [{"page_index": 0, "rects": [{"x0": value, "y0": 0, "x1": 10, "y1": 5}]}]
+    )
+
+    assert [page.model_dump() for page in pages] == [{"page_index": 0, "rects": []}]
+
+
+def test_chat_anchor_persisted_read_drops_overflowing_rectangles() -> None:
+    pages = _anchor_pages_from_persisted_json(
+        [
+            {
+                "page_index": 0,
+                "rects": [
+                    {"x0": 10**400, "y0": 0, "x1": 10, "y1": 5},
+                    {"x0": 2, "y0": 3, "x1": 4, "y1": 5},
+                ],
+            }
+        ]
+    )
+
+    assert [page.model_dump() for page in pages] == [
+        {
+            "page_index": 0,
+            "rects": [{"x0": 2.0, "y0": 3.0, "x1": 4.0, "y1": 5.0}],
+        }
+    ]
 
 
 async def test_upload_persists_document_and_artifact(
@@ -1505,6 +1542,211 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
         f"/api/v1/documents/{document['id']}/chat-anchors"
     )
     assert listed_after_delete.json() == []
+
+
+async def test_document_chat_anchor_create_rejects_empty_rects(
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "First project chat"},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={
+            "thread_id": thread["id"],
+            "selected_text": "selected integral",
+            "pages": [{"page_index": 0, "rects": []}],
+        },
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"page_index": "0", "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": 0.0, "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": True, "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": 0, "rects": [{"x0": "0", "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": 0, "rects": [{"x0": True, "y0": 0, "x1": 10, "y1": 5}]},
+    ],
+)
+async def test_document_chat_anchor_create_rejects_coerced_numeric_values(
+    client,
+    pdf_bytes: bytes,
+    page: dict[str, object],
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "First project chat"},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={
+            "thread_id": thread["id"],
+            "selected_text": "selected integral",
+            "pages": [page],
+        },
+    )
+
+    assert response.status_code == 422
+
+
+async def test_document_chat_anchor_list_serializes_legacy_empty_pages_and_rects(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "First project chat"},
+        )
+    ).json()
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChatAnchor(
+                    document_id=UUID(document["id"]),
+                    thread_id=UUID(thread["id"]),
+                    selected_text="legacy empty pages",
+                    pages_json=[],
+                ),
+                DocumentChatAnchor(
+                    document_id=UUID(document["id"]),
+                    thread_id=UUID(thread["id"]),
+                    selected_text="legacy empty rects",
+                    pages_json=[{"page_index": 0, "rects": []}],
+                ),
+            ]
+        )
+        await session.commit()
+
+    listed = await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
+
+    assert listed.status_code == 200
+    anchors = {anchor["selected_text"]: anchor for anchor in listed.json()}
+    assert anchors["legacy empty pages"]["pages"] == []
+    assert anchors["legacy empty rects"]["pages"] == [{"page_index": 0, "rects": []}]
+
+
+async def test_document_chat_anchor_list_drops_malformed_persisted_pages_and_rects(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "First project chat"},
+        )
+    ).json()
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChatAnchor(
+                    document_id=UUID(document["id"]),
+                    thread_id=UUID(thread["id"]),
+                    selected_text="non-list pages",
+                    pages_json={"page_index": 0, "rects": []},
+                ),
+                DocumentChatAnchor(
+                    document_id=UUID(document["id"]),
+                    thread_id=UUID(thread["id"]),
+                    selected_text="malformed pages",
+                    pages_json=[
+                        "not a page",
+                        {"rects": []},
+                        {"page_index": -1, "rects": []},
+                        {"page_index": True, "rects": []},
+                        {"page_index": "0", "rects": []},
+                        {"page_index": 0.0, "rects": []},
+                        {"page_index": 0},
+                        {"page_index": 1, "rects": "not rects"},
+                        {
+                            "page_index": 2,
+                            "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                        },
+                    ],
+                ),
+                DocumentChatAnchor(
+                    document_id=UUID(document["id"]),
+                    thread_id=UUID(thread["id"]),
+                    selected_text="malformed rects",
+                    pages_json=[
+                        {
+                            "page_index": 0,
+                            "rects": [
+                                "not a rect",
+                                {"x0": 0, "y0": 0, "x1": 10},
+                                {"x0": True, "y0": 0, "x1": 10, "y1": 5},
+                                {"x0": "0", "y0": 0, "x1": 10, "y1": 5},
+                                {"x0": 0, "y0": 0, "x1": 0, "y1": 5},
+                                {"x0": 10, "y0": 5, "x1": 0, "y1": 1},
+                                {"x0": 2, "y0": 3, "x1": 4, "y1": 5},
+                            ],
+                        }
+                    ],
+                ),
+            ]
+        )
+        await session.commit()
+
+    listed = await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
+
+    assert listed.status_code == 200
+    anchors = {anchor["selected_text"]: anchor for anchor in listed.json()}
+    assert anchors["non-list pages"]["pages"] == []
+    assert anchors["malformed pages"]["pages"] == [
+        {
+            "page_index": 2,
+            "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+        }
+    ]
+    assert anchors["malformed rects"]["pages"] == [
+        {
+            "page_index": 0,
+            "rects": [
+                {"x0": 0.0, "y0": 1.0, "x1": 10.0, "y1": 5.0},
+                {"x0": 2.0, "y0": 3.0, "x1": 4.0, "y1": 5.0},
+            ],
+        }
+    ]
 
 
 async def test_document_chat_anchor_delete_requires_matching_document(

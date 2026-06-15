@@ -1,39 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from math import isfinite
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
+from app.selection.geometry import StrictSelectionRect
 from app.selection_debug_metrics import SelectionDebugMetrics
-
-
-class Rect(BaseModel):
-    x0: float = Field(strict=True)
-    y0: float = Field(strict=True)
-    x1: float = Field(strict=True)
-    y1: float = Field(strict=True)
-
-    @model_validator(mode="after")
-    def normalize_and_validate_area(self) -> Rect:
-        if not all(isfinite(value) for value in (self.x0, self.y0, self.x1, self.y1)):
-            raise ValueError("rectangle coordinates must be finite")
-
-        x0, x1 = sorted((self.x0, self.x1))
-        y0, y1 = sorted((self.y0, self.y1))
-        if x1 <= x0 or y1 <= y0:
-            raise ValueError("rectangle must have positive area")
-
-        self.x0 = x0
-        self.y0 = y0
-        self.x1 = x1
-        self.y1 = y1
-        return self
 
 
 class PdfRegion(BaseModel):
@@ -53,9 +30,26 @@ class LineRegion(BaseModel):
     line_index: int | None = None
 
 
-class SelectionPageRequest(BaseModel):
+class SelectionResolvePageRequest(BaseModel):
     page_index: int = Field(strict=True, ge=0)
-    rects: list[Rect] = Field(min_length=1)
+    rects: list[StrictSelectionRect] = Field(min_length=1)
+
+
+class DocumentChatAnchorPageCreate(BaseModel):
+    page_index: int = Field(strict=True, ge=0)
+    rects: list[StrictSelectionRect] = Field(min_length=1)
+
+
+class SelectionRectRead(BaseModel):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class SelectionPageRead(BaseModel):
+    page_index: int = Field(ge=0)
+    rects: list[SelectionRectRead]
 
 
 class SelectionResolveRequest(BaseModel):
@@ -64,7 +58,7 @@ class SelectionResolveRequest(BaseModel):
     ``document_id`` comes from the URL path.
     """
 
-    pages: list[SelectionPageRequest] = Field(min_length=1)
+    pages: list[SelectionResolvePageRequest] = Field(min_length=1)
     text: str = Field(min_length=1)
 
 
@@ -136,7 +130,7 @@ class ResolvedSelectionResponse(BaseModel):
     resolution_method: str
     statements: list[SelectionStatementContext] = Field(default_factory=list)
     selection_expansion: SelectionExpansion | None = None
-    resolved_pages: list[SelectionPageRequest] | None = None
+    resolved_pages: list[SelectionPageRead] | None = None
     debug_metrics: SelectionDebugMetrics | None = None
 
 
@@ -201,7 +195,7 @@ class DocumentChatAnchorCreate(BaseModel):
     thread_id: UUID
     message_id: UUID | None = None
     selected_text: str | None = None
-    pages: list[SelectionPageRequest] = Field(min_length=1)
+    pages: list[DocumentChatAnchorPageCreate] = Field(min_length=1)
     source_offsets: dict[str, Any] | None = None
     sentence_indices: list[int] | None = None
 
@@ -212,7 +206,7 @@ class DocumentChatAnchorRead(ORMModel):
     thread_id: UUID
     message_id: UUID | None
     selected_text: str | None
-    pages: list[SelectionPageRequest]
+    pages: list[SelectionPageRead]
     source_offsets: dict[str, Any] | None = None
     sentence_indices: list[int] | None = None
     created_at: datetime

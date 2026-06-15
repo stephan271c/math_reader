@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
@@ -10,36 +11,45 @@ from app.chat.context.selection_types import (
     selection_input_from_metadata,
 )
 from app.chat.models import ChatMessage
-from app.chat.schemas import ActiveSelectionRequest, ChatEditRequest, ChatRerunRequest
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
 logger = logging.getLogger("app.chat.runs.service")
 
 
-SelectionRequestOrInput = ActiveSelectionRequest | SelectionInput
+@dataclass(frozen=True, slots=True)
+class ReplaySelectionState:
+    kind: Literal["omitted", "explicit_null", "explicit_selection"]
+    selection: SelectionInput | None = None
 
+    def __post_init__(self) -> None:
+        if self.kind == "explicit_selection" and self.selection is None:
+            raise ValueError("explicit selection state requires a selection")
+        if self.kind != "explicit_selection" and self.selection is not None:
+            raise ValueError(f"{self.kind} selection state cannot carry a selection")
 
-def selection_request_to_input(
-    selection: SelectionRequestOrInput | None,
-) -> SelectionInput | None:
-    if selection is None:
-        return None
-    if isinstance(selection, ActiveSelectionRequest):
-        return selection.to_selection_input()
-    return selection
+    @classmethod
+    def omitted(cls) -> ReplaySelectionState:
+        return cls(kind="omitted")
+
+    @classmethod
+    def explicit_null(cls) -> ReplaySelectionState:
+        return cls(kind="explicit_null")
+
+    @classmethod
+    def explicit_selection(cls, selection: SelectionInput) -> ReplaySelectionState:
+        return cls(kind="explicit_selection", selection=selection)
 
 
 def message_metadata_from_selection(
-    selection: SelectionRequestOrInput | None,
+    selection: SelectionInput | None,
 ) -> ChatMessageMetadata | None:
     selection = selection_without_debug_metrics(selection)
     return {"selection": selection} if selection is not None else None
 
 
 def selection_without_debug_metrics(
-    selection: SelectionRequestOrInput | None,
+    selection: SelectionInput | None,
 ) -> SelectionInput | None:
-    selection = selection_request_to_input(selection)
     if selection is None:
         return None
     clean = dict(selection)
@@ -49,11 +59,10 @@ def selection_without_debug_metrics(
 
 def log_selection_debug_metrics(
     *,
-    selection: SelectionRequestOrInput | None,
+    selection: SelectionInput | None,
     thread_id: UUID,
     human_message_id: UUID,
 ) -> None:
-    selection = selection_request_to_input(selection)
     if selection is None:
         return
     metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))
@@ -69,20 +78,22 @@ def log_selection_debug_metrics(
 
 
 def edited_message_metadata(
-    payload: ChatEditRequest,
+    *,
+    selection_state: ReplaySelectionState,
     human_message: ChatMessage,
 ) -> ChatMessageMetadata | None:
-    if "selection" not in payload.model_fields_set:
+    if selection_state.kind == "omitted":
         return coerce_chat_message_metadata(human_message.metadata_json)
-    return message_metadata_from_selection(payload.selection)
+    return message_metadata_from_selection(selection_state.selection)
 
 
 def payload_selection_or_message_selection(
-    payload: ChatRerunRequest,
+    *,
+    selection_state: ReplaySelectionState,
     human_message: ChatMessage,
 ) -> SelectionInput | None:
-    if "selection" in payload.model_fields_set:
-        return selection_without_debug_metrics(payload.selection)
+    if selection_state.kind != "omitted":
+        return selection_without_debug_metrics(selection_state.selection)
     return selection_without_debug_metrics(message_selection(human_message))
 
 

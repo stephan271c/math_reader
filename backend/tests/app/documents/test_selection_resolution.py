@@ -24,7 +24,8 @@ from app.documents.alignment import (
 from app.documents.alignment_read_source import SelectionAlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.documents.schemas import Rect, SelectionPageRequest, SelectionStatementContext
+from app.documents.schemas import SelectionResolvePageRequest, SelectionStatementContext
+from app.selection.geometry import StrictSelectionRect
 from app.documents.selection_resolution import (
     ResolvedSelectionDraft,
     SelectionResolutionService,
@@ -328,9 +329,9 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
         result = await SelectionResolutionService().resolve_with_alignment(
             source=_selection_source(document_id, markdown),
             pages=[
-                SelectionPageRequest(
+                SelectionResolvePageRequest(
                     page_index=0,
-                    rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                    rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
                 )
             ],
             raw_text=statement,
@@ -446,9 +447,9 @@ async def test_selection_resolution_expands_statement_and_proof(
         result = await SelectionResolutionService().resolve_with_alignment(
             source=_selection_source(document_id, markdown),
             pages=[
-                SelectionPageRequest(
+                SelectionResolvePageRequest(
                     page_index=0,
-                    rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                    rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
                 )
             ],
             raw_text=statement,
@@ -1659,9 +1660,9 @@ async def test_resolve_with_alignment_requires_session() -> None:
         await SelectionResolutionService().resolve_with_alignment(
             source=_selection_source(uuid4(), "Markdown."),
             pages=[
-                SelectionPageRequest(
+                SelectionResolvePageRequest(
                     page_index=0,
-                    rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                    rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
                 )
             ],
             raw_text="Raw EmbedPDF text",
@@ -1702,9 +1703,9 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
             await SelectionResolutionService().resolve_with_alignment(
                 source=_selection_source(uuid4(), "Markdown."),
                 pages=[
-                    SelectionPageRequest(
+                    SelectionResolvePageRequest(
                         page_index=0,
-                        rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                        rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
                     )
                 ],
                 raw_text="Raw EmbedPDF text",
@@ -1747,9 +1748,9 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
             await SelectionResolutionService().resolve_with_alignment(
                 source=_selection_source(uuid4(), "Markdown."),
                 pages=[
-                    SelectionPageRequest(
+                    SelectionResolvePageRequest(
                         page_index=0,
-                        rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                        rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
                     )
                 ],
                 raw_text="Raw EmbedPDF text",
@@ -1803,9 +1804,9 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
         result = await SelectionResolutionService().resolve_with_alignment(
             source=source,
             pages=[
-                SelectionPageRequest(
+                SelectionResolvePageRequest(
                     page_index=0,
-                    rects=[Rect(x0=200, y0=200, x1=300, y1=300)],
+                    rects=[StrictSelectionRect(x0=200, y0=200, x1=300, y1=300)],
                 )
             ],
             raw_text="Raw EmbedPDF text",

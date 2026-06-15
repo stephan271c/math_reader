@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from app.documents.schemas import Rect, SelectionPageRequest
+from app.documents.schemas import SelectionResolvePageRequest
+from app.selection.geometry import StrictSelectionRect
 from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
 
 
@@ -58,16 +59,16 @@ def rect(
     y0: float = 0,
     x1: float = 100,
     y1: float = 20,
-) -> Rect:
-    return Rect(x0=x0, y0=y0, x1=x1, y1=y1)
+) -> StrictSelectionRect:
+    return StrictSelectionRect(x0=x0, y0=y0, x1=x1, y1=y1)
 
 
 def selection_page(
     *,
     page_index: int = 0,
-    rects: Sequence[Rect] | None = None,
-) -> SelectionPageRequest:
-    return SelectionPageRequest(
+    rects: Sequence[StrictSelectionRect] | None = None,
+) -> SelectionResolvePageRequest:
+    return SelectionResolvePageRequest(
         page_index=page_index,
         rects=list(rects) if rects is not None else [rect()],
     )

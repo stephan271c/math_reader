@@ -19,18 +19,23 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
 from app.chat.runs.message_metadata import (
+    ReplaySelectionState,
     edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selection as _message_metadata_from_selection,
     message_turn_id as _message_turn_id,
-    metadata_selection as _metadata_selection,
     payload_selection_or_message_selection as _payload_selection_or_message_selection,
     selection_without_debug_metrics as _selection_without_debug_metrics,
 )
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import ChatMessageUpdatePlan, ChatReplacementPlan
 from app.chat.repository import ChatRepository
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.schemas import (
+    ActiveSelectionRequest,
+    ChatEditRequest,
+    ChatRerunRequest,
+    ChatRunRequest,
+)
 from app.chat.context.selection_types import SelectionInput
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.turn_context import (
@@ -89,9 +94,10 @@ class ChatRunService:
         loaded = await _load_thread(self.repository, thread_id)
         human_message_id = payload.message_id or uuid4()
         turn_id = uuid4()
-        selection = _selection_without_debug_metrics(payload.selection)
+        request_selection = _request_selection_to_input(payload.selection)
+        selection = _selection_without_debug_metrics(request_selection)
         _log_selection_debug_metrics(
-            selection=payload.selection,
+            selection=request_selection,
             thread_id=thread_id,
             human_message_id=human_message_id,
         )
@@ -163,12 +169,16 @@ class ChatRunService:
                 "Cannot rerun a response without a preceding user message."
             )
         assistant_id = UUID(str(assistant_message.id))
+        selection_state = _request_selection_state(payload)
         replay = await self._prepare_replay(
             loaded=loaded,
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
-            selection=_payload_selection_or_message_selection(payload, human_message),
+            selection=_payload_selection_or_message_selection(
+                selection_state=selection_state,
+                human_message=human_message,
+            ),
             missing_checkpoint_detail="Cannot rerun this response because its checkpoint history is unavailable.",
         )
         return PreparedChatRun(
@@ -214,7 +224,11 @@ class ChatRunService:
             human_message_id,
         )
 
-        next_metadata = _edited_message_metadata(payload, human_message)
+        selection_state = _request_selection_state(payload)
+        next_metadata = _edited_message_metadata(
+            selection_state=selection_state,
+            human_message=human_message,
+        )
         following_messages = await self.repository.list_visible_messages_after(
             thread_id=thread_id,
             message=human_message,
@@ -224,7 +238,10 @@ class ChatRunService:
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
-            selection=_metadata_selection(next_metadata),
+            selection=_payload_selection_or_message_selection(
+                selection_state=selection_state,
+                human_message=human_message,
+            ),
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
         )
         agent_input = build_pdf_turn_agent_input(
@@ -357,3 +374,23 @@ def _require_latest_human_message(
     if latest_human is None or UUID(str(latest_human.id)) != message_id:
         raise InvalidChatEditError("Only the latest user message can be edited.")
     return target
+
+
+def _request_selection_to_input(
+    payload_selection: ActiveSelectionRequest | None,
+) -> SelectionInput | None:
+    if payload_selection is None:
+        return None
+    return payload_selection.to_selection_input()
+
+
+def _request_selection_state(
+    payload: ChatRerunRequest | ChatEditRequest,
+) -> ReplaySelectionState:
+    if "selection" not in payload.model_fields_set:
+        return ReplaySelectionState.omitted()
+    if payload.selection is None:
+        return ReplaySelectionState.explicit_null()
+    return ReplaySelectionState.explicit_selection(
+        payload.selection.to_selection_input()
+    )
