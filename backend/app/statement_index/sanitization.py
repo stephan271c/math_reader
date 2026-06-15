@@ -99,19 +99,31 @@ def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
 def _project_region_payloads(statement: dict[str, Any]) -> None:
     if "pdf_regions" in statement:
         statement["pdf_regions"] = pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(statement["pdf_regions"])
+            normalize_pdf_regions_for_app(
+                statement["pdf_regions"],
+                field_name="pdf_regions",
+            )
         )
     if "line_regions" in statement:
         statement["line_regions"] = line_regions_to_payload(
-            normalize_line_regions_for_app(statement["line_regions"])
+            normalize_line_regions_for_app(
+                statement["line_regions"],
+                field_name="line_regions",
+            )
         )
     if "proof_pdf_regions" in statement:
         statement["proof_pdf_regions"] = pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(statement["proof_pdf_regions"])
+            normalize_pdf_regions_for_app(
+                statement["proof_pdf_regions"],
+                field_name="proof_pdf_regions",
+            )
         )
     if "proof_line_regions" in statement:
         statement["proof_line_regions"] = line_regions_to_payload(
-            normalize_line_regions_for_app(statement["proof_line_regions"])
+            normalize_line_regions_for_app(
+                statement["proof_line_regions"],
+                field_name="proof_line_regions",
+            )
         )
 
 

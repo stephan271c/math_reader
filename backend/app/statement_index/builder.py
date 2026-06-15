@@ -190,10 +190,12 @@ def _build_statement_row_draft(
         markdown_end_line = _int_or_none(raw_statement.get("markdown_end_line"))
 
     pdf_regions = normalize_pdf_regions_for_app(
-        _list_of_dicts(raw_statement.get("pdf_regions"))
+        _region_payloads(raw_statement, "pdf_regions"),
+        field_name="pdf_regions",
     )
     line_regions = normalize_line_regions_for_app(
-        _list_of_dicts(raw_statement.get("line_regions"))
+        _region_payloads(raw_statement, "line_regions"),
+        field_name="line_regions",
     )
     page_indices = page_indices_from_app_regions(pdf_regions, line_regions)
     page_start_index, page_end_index = _page_bounds(page_indices)
@@ -218,10 +220,12 @@ def _build_statement_row_draft(
             raw_statement.get("proof_markdown_end_line")
         )
     proof_pdf_regions = normalize_pdf_regions_for_app(
-        _list_of_dicts(raw_statement.get("proof_pdf_regions"))
+        _region_payloads(raw_statement, "proof_pdf_regions"),
+        field_name="proof_pdf_regions",
     )
     proof_line_regions = normalize_line_regions_for_app(
-        _list_of_dicts(raw_statement.get("proof_line_regions"))
+        _region_payloads(raw_statement, "proof_line_regions"),
+        field_name="proof_line_regions",
     )
     proof_page_indices = page_indices_from_app_regions(
         proof_pdf_regions, proof_line_regions
@@ -276,10 +280,16 @@ def _list_of_strings_or_none(value: Any) -> list[str] | None:
     return [item for item in value if isinstance(item, str)]
 
 
-def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
+def _region_payloads(raw_statement: dict[str, Any], field_name: str) -> list[Any]:
+    if field_name not in raw_statement:
         return []
-    return [item for item in value if isinstance(item, dict)]
+    value = raw_statement[field_name]
+    if not isinstance(value, list):
+        raise ValueError(
+            f"Statement region field {field_name} must be a list when present; "
+            f"got {type(value).__name__}."
+        )
+    return value
 
 
 def _line_starts(markdown_text: str) -> list[int]:

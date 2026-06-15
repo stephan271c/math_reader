@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import re
-from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -17,6 +16,7 @@ from app.rag.embeddings import embed_query
 from app.region_geometry import (
     AppLineRegion,
     AppPdfRegion,
+    RegionGeometryContractError,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
 )
@@ -325,12 +325,6 @@ def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:
     return score
 
 
-def _list_of_dicts(value: object) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, dict)]
-
-
 def _required_search_text(chunk: DocumentChunk) -> str:
     if not chunk.search_text:
         raise RAGChunkContractError(
@@ -392,6 +386,42 @@ def _list_of_strings(
     return result
 
 
+def _pdf_regions_for_chunk(
+    value: object,
+    *,
+    field_name: str,
+    chunk: DocumentChunk,
+) -> list[AppPdfRegion]:
+    try:
+        return normalize_pdf_regions_for_app(
+            value,  # type: ignore[arg-type]
+            field_name=field_name,
+        )
+    except RegionGeometryContractError as exc:
+        raise RAGChunkContractError(
+            f"DocumentChunk {field_name} violates the region geometry contract "
+            f"for chunk_id={chunk.chunk_id!r}: {exc}"
+        ) from exc
+
+
+def _line_regions_for_chunk(
+    value: object,
+    *,
+    field_name: str,
+    chunk: DocumentChunk,
+) -> list[AppLineRegion]:
+    try:
+        return normalize_line_regions_for_app(
+            value,  # type: ignore[arg-type]
+            field_name=field_name,
+        )
+    except RegionGeometryContractError as exc:
+        raise RAGChunkContractError(
+            f"DocumentChunk {field_name} violates the region geometry contract "
+            f"for chunk_id={chunk.chunk_id!r}: {exc}"
+        ) from exc
+
+
 def _retrieval_result_from_chunk(
     chunk: DocumentChunk,
     *,
@@ -411,8 +441,16 @@ def _retrieval_result_from_chunk(
             field_name="page_indices_json",
             chunk=chunk,
         ),
-        pdf_regions=normalize_pdf_regions_for_app(chunk.pdf_regions_json),
-        line_regions=normalize_line_regions_for_app(chunk.line_regions_json),
+        pdf_regions=_pdf_regions_for_chunk(
+            chunk.pdf_regions_json,
+            field_name="pdf_regions_json",
+            chunk=chunk,
+        ),
+        line_regions=_line_regions_for_chunk(
+            chunk.line_regions_json,
+            field_name="line_regions_json",
+            chunk=chunk,
+        ),
         statement_indices=_list_of_ints(
             chunk.statement_indices_json,
             field_name="statement_indices_json",

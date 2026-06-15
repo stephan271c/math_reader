@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, NotRequired, TypedDict
 
@@ -18,6 +18,10 @@ class AppLineRegionPayload(TypedDict):
     global_line_index: NotRequired[int]
     block_index: NotRequired[int]
     line_index: NotRequired[int]
+
+
+class RegionGeometryContractError(ValueError):
+    """Raised when region payloads violate the app geometry contract."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,63 +66,143 @@ class AppLineRegion:
         return payload
 
 
-def _strict_int_or_none(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+def _strict_non_negative_int(value: Any, *, field_path: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise RegionGeometryContractError(
+            f"{field_path} must be a strict non-negative integer; "
+            f"got {type(value).__name__}."
+        )
+    if value < 0:
+        raise RegionGeometryContractError(
+            f"{field_path} must be a strict non-negative integer; got {value}."
+        )
+    return value
 
 
-def _bbox_or_none(value: Any) -> BBox2D | None:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
+def _optional_strict_non_negative_int(
+    region: Mapping[str, Any],
+    key: str,
+    *,
+    field_path: str,
+) -> int | None:
+    if key not in region:
         return None
+    return _strict_non_negative_int(region[key], field_path=f"{field_path}.{key}")
+
+
+def _bbox_2d(value: Any, *, field_path: str) -> BBox2D:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise RegionGeometryContractError(
+            f"{field_path} must be a list or tuple with exactly four numeric values."
+        )
     bbox: list[float] = []
     for item in value:
         if not isinstance(item, (int, float)) or isinstance(item, bool):
-            return None
+            raise RegionGeometryContractError(
+                f"{field_path} must contain only numeric values; "
+                f"got {type(item).__name__}."
+            )
         bbox.append(float(item))
     return bbox[0], bbox[1], bbox[2], bbox[3]
 
 
-def _page_index_or_none(region: dict[str, Any]) -> int | None:
-    page_index = _strict_int_or_none(region.get("page_index"))
-    if page_index is not None and page_index >= 0:
-        return page_index
-    return None
+def _optional_bbox_2d(
+    region: Mapping[str, Any],
+    *,
+    field_path: str,
+) -> BBox2D | None:
+    if "bbox_2d" not in region or region["bbox_2d"] is None:
+        return None
+    return _bbox_2d(region["bbox_2d"], field_path=f"{field_path}.bbox_2d")
 
 
-def normalize_pdf_regions_for_app(value: object) -> list[AppPdfRegion]:
+def _required_bbox_2d(region: Mapping[str, Any], *, field_path: str) -> BBox2D:
+    if "bbox_2d" not in region:
+        raise RegionGeometryContractError(f"{field_path}.bbox_2d is required.")
+    return _bbox_2d(region["bbox_2d"], field_path=f"{field_path}.bbox_2d")
+
+
+def _region_payload_list(
+    value: list[Mapping[str, Any]],
+    *,
+    field_name: str,
+) -> list[Mapping[str, Any]]:
     if not isinstance(value, list):
-        return []
+        raise RegionGeometryContractError(
+            f"{field_name} must be a list; got {type(value).__name__}."
+        )
+    for index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise RegionGeometryContractError(
+                f"{field_name}[{index}] must be a mapping; got {type(item).__name__}."
+            )
+    return value
 
+
+def _page_index(region: Mapping[str, Any], *, field_path: str) -> int:
+    if "page_index" not in region:
+        raise RegionGeometryContractError(f"{field_path}.page_index is required.")
+    return _strict_non_negative_int(
+        region["page_index"],
+        field_path=f"{field_path}.page_index",
+    )
+
+
+def normalize_pdf_regions_for_app(
+    value: list[Mapping[str, Any]],
+    *,
+    field_name: str = "pdf_regions",
+) -> list[AppPdfRegion]:
+    regions = _region_payload_list(value, field_name=field_name)
     output: list[AppPdfRegion] = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        page_index = _page_index_or_none(item)
-        bbox = _bbox_or_none(item.get("bbox_2d"))
-        if page_index is None or bbox is None:
-            continue
-        output.append(AppPdfRegion(page_index=page_index, bbox_2d=bbox))
+    for index, item in enumerate(regions):
+        field_path = f"{field_name}[{index}]"
+        output.append(
+            AppPdfRegion(
+                page_index=_page_index(item, field_path=field_path),
+                bbox_2d=_required_bbox_2d(item, field_path=field_path),
+            )
+        )
     return output
 
 
-def normalize_line_regions_for_app(value: object) -> list[AppLineRegion]:
-    if not isinstance(value, list):
-        return []
-
+def normalize_line_regions_for_app(
+    value: list[Mapping[str, Any]],
+    *,
+    field_name: str = "line_regions",
+) -> list[AppLineRegion]:
+    regions = _region_payload_list(value, field_name=field_name)
     output: list[AppLineRegion] = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        page_index = _page_index_or_none(item)
-        if page_index is None:
-            continue
-
-        bbox = _bbox_or_none(item.get("bbox_2d"))
-        global_line_index = _strict_int_or_none(item.get("global_line_index"))
-        block_index = _strict_int_or_none(item.get("block_index"))
-        line_index = _strict_int_or_none(item.get("line_index"))
-        has_block_line_key = block_index is not None and line_index is not None
-        if bbox is None and global_line_index is None and not has_block_line_key:
-            continue
+    for index, item in enumerate(regions):
+        field_path = f"{field_name}[{index}]"
+        page_index = _page_index(item, field_path=field_path)
+        bbox = _optional_bbox_2d(item, field_path=field_path)
+        global_line_index = _optional_strict_non_negative_int(
+            item,
+            "global_line_index",
+            field_path=field_path,
+        )
+        block_index = _optional_strict_non_negative_int(
+            item,
+            "block_index",
+            field_path=field_path,
+        )
+        line_index = _optional_strict_non_negative_int(
+            item,
+            "line_index",
+            field_path=field_path,
+        )
+        has_block_index = block_index is not None
+        has_line_index = line_index is not None
+        if has_block_index != has_line_index:
+            raise RegionGeometryContractError(
+                f"{field_path} must include both block_index and line_index or neither."
+            )
+        if bbox is None and global_line_index is None and not has_block_index:
+            raise RegionGeometryContractError(
+                f"{field_path} must include bbox_2d, global_line_index, "
+                "or both block_index and line_index."
+            )
 
         output.append(
             AppLineRegion(

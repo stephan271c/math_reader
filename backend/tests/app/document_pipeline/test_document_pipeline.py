@@ -960,6 +960,8 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
                 {
                     "chunk_id": "chunk_001",
                     "text": "Persisted chunk text.",
+                    "pdf_regions": [],
+                    "line_regions": [],
                 }
             ],
         }

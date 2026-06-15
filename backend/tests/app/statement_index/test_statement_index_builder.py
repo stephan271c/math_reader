@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+import pytest
+
+from app.region_geometry import (
+    AppLineRegion,
+    AppPdfRegion,
+    RegionGeometryContractError,
+)
 from app.statement_index.builder import (
     StatementIndexInput,
     build_statement_label_drafts,
@@ -66,7 +72,6 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
                         "document_offsets": {"start": 99, "end": 111},
                         "pdf_regions": [
                             {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
-                            {"page_index": 9, "bbox_2d": "bad"},
                         ],
                         "highlight_regions": [
                             {"page_index": 99, "bbox_2d": [9, 9, 9, 9]}
@@ -152,12 +157,10 @@ def test_build_statement_row_drafts_ignores_legacy_alias_fields() -> None:
                         "highlight_regions": [
                             {"page_index": 0, "bbox_2d": [1, 2, 3, 4]}
                         ],
-                        "line_regions": [{"page": 0, "global_line_index": 3}],
                         "proof_document_offsets": {"start": 16, "end": 25},
                         "proof_highlight_regions": [
                             {"page_index": 1, "bbox_2d": [5, 6, 7, 8]}
                         ],
-                        "proof_line_regions": [{"page": 1, "global_line_index": 4}],
                     }
                 ]
             },
@@ -175,6 +178,126 @@ def test_build_statement_row_drafts_ignores_legacy_alias_fields() -> None:
     assert drafts[0].proof_markdown_end_offset is None
     assert drafts[0].proof_pdf_regions == []
     assert drafts[0].proof_line_regions == []
+
+
+def test_build_statement_row_drafts_uses_empty_region_lists_for_absent_keys() -> None:
+    drafts = build_statement_row_drafts(
+        _statement_input(
+            {
+                "statements": [
+                    {
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            }
+        )
+    )
+
+    assert len(drafts) == 1
+    assert drafts[0].pdf_regions == []
+    assert drafts[0].line_regions == []
+    assert drafts[0].proof_pdf_regions == []
+    assert drafts[0].proof_line_regions == []
+
+
+def test_build_statement_row_drafts_accepts_present_empty_region_lists() -> None:
+    drafts = build_statement_row_drafts(
+        _statement_input(
+            {
+                "statements": [
+                    {
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "pdf_regions": [],
+                        "line_regions": [],
+                        "proof_pdf_regions": [],
+                        "proof_line_regions": [],
+                    }
+                ]
+            }
+        )
+    )
+
+    assert len(drafts) == 1
+    assert drafts[0].pdf_regions == []
+    assert drafts[0].line_regions == []
+    assert drafts[0].proof_pdf_regions == []
+    assert drafts[0].proof_line_regions == []
+
+
+@pytest.mark.parametrize(
+    "field_name,value",
+    [
+        ("pdf_regions", None),
+        ("pdf_regions", {}),
+        ("pdf_regions", "bad"),
+        ("line_regions", None),
+        ("line_regions", {}),
+        ("line_regions", "bad"),
+        ("proof_pdf_regions", None),
+        ("proof_pdf_regions", {}),
+        ("proof_pdf_regions", "bad"),
+        ("proof_line_regions", None),
+        ("proof_line_regions", {}),
+        ("proof_line_regions", "bad"),
+    ],
+)
+def test_build_statement_row_drafts_rejects_present_non_list_region_fields(
+    field_name: str,
+    value: object,
+) -> None:
+    with pytest.raises(ValueError, match=field_name):
+        build_statement_row_drafts(
+            _statement_input(
+                {
+                    "statements": [
+                        {
+                            "type": "Lemma",
+                            "author_label": "1",
+                            "statement": "Lemma 1.",
+                            field_name: value,
+                        }
+                    ]
+                }
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "field_name,value",
+    [
+        ("pdf_regions", ["bad"]),
+        ("pdf_regions", [{"page_index": 0}]),
+        ("line_regions", ["bad"]),
+        ("line_regions", [{"page_index": 0, "line_index": 1}]),
+        ("proof_pdf_regions", ["bad"]),
+        ("proof_pdf_regions", [{"page_index": 0}]),
+        ("proof_line_regions", ["bad"]),
+        ("proof_line_regions", [{"page_index": 0, "line_index": 1}]),
+    ],
+)
+def test_build_statement_row_drafts_rejects_malformed_region_members(
+    field_name: str,
+    value: list[object],
+) -> None:
+    with pytest.raises(RegionGeometryContractError, match=field_name):
+        build_statement_row_drafts(
+            _statement_input(
+                {
+                    "statements": [
+                        {
+                            "type": "Lemma",
+                            "author_label": "1",
+                            "statement": "Lemma 1.",
+                            field_name: value,
+                        }
+                    ]
+                }
+            )
+        )
 
 
 def test_build_statement_row_drafts_preserves_current_line_fallbacks() -> None:

@@ -227,12 +227,14 @@ def _canonical_chunk_payload(value: object) -> object:
         "page_start_index": value.get("page_start_index"),
         "page_end_index": value.get("page_end_index"),
         "page_indices": value.get("page_indices"),
-        "pdf_regions": _region_payloads(
-            value["pdf_regions"] if "pdf_regions" in value else [],
+        "pdf_regions": _required_region_payloads(
+            value,
+            field_name="pdf_regions",
             keys=("page_index", "bbox_2d"),
         ),
-        "line_regions": _region_payloads(
-            value["line_regions"] if "line_regions" in value else [],
+        "line_regions": _required_region_payloads(
+            value,
+            field_name="line_regions",
             keys=(
                 "page_index",
                 "bbox_2d",
@@ -250,6 +252,17 @@ def _canonical_chunk_payload(value: object) -> object:
         "chunker_version": value.get("chunker_version"),
         "chunker_config": value.get("chunker_config"),
     }
+
+
+def _required_region_payloads(
+    value: Mapping[str, object],
+    *,
+    field_name: str,
+    keys: tuple[str, ...],
+) -> object:
+    if field_name not in value:
+        raise ValueError(f"{field_name} is required.")
+    return _region_payloads(value[field_name], keys=keys)
 
 
 def _source_offsets_payload(value: object) -> object:

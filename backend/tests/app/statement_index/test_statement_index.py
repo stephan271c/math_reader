@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.retrieval import RetrievalResult
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.region_geometry import AppLineRegion, AppPdfRegion, RegionGeometryContractError
 from app.statement_index.context import (
     statement_context,
     statement_contexts_for_retrieval_results,
@@ -183,8 +183,7 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
                         "page_index": 0,
                         "bbox_2d": [1, 2, 3, 4],
                         "text_excerpt": "drop me",
-                    },
-                    {"page_index": 0, "text_excerpt": "invalid region"},
+                    }
                 ],
                 "line_regions": [
                     {
@@ -269,6 +268,59 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
     assert "research_debug" not in statement
+
+
+def test_app_resolved_statements_preserves_empty_region_lists() -> None:
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "pdf_regions": [],
+                "line_regions": [],
+                "proof_pdf_regions": [],
+                "proof_line_regions": [],
+            }
+        ]
+    }
+
+    statement = _app_resolved(payload).as_dict()["statements"][0]
+
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
+    assert statement["proof_pdf_regions"] == []
+    assert statement["proof_line_regions"] == []
+
+
+@pytest.mark.parametrize(
+    "field_name,value",
+    [
+        ("pdf_regions", None),
+        ("line_regions", {}),
+        ("proof_pdf_regions", "bad"),
+        ("proof_line_regions", [{"page_index": 0, "line_index": 1}]),
+    ],
+)
+def test_app_resolved_statements_rejects_malformed_region_fields(
+    field_name: str,
+    value: object,
+) -> None:
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                field_name: value,
+            }
+        ]
+    }
+
+    with pytest.raises(RegionGeometryContractError, match=field_name):
+        _app_resolved(payload)
 
 
 async def test_statement_index_source_hash_uses_projected_app_payload(
@@ -497,6 +549,10 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                     statement_type="Theorem",
                     author_label="4.1",
                     statement_text="Theorem 4.1.",
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    proof_pdf_regions_json=[],
+                    proof_line_regions_json=[],
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -504,6 +560,10 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                     statement_type="Proposition",
                     author_label="4.3",
                     statement_text="Proposition 4.3.",
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    proof_pdf_regions_json=[],
+                    proof_line_regions_json=[],
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -513,6 +573,10 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                     statement_text="Lemma 4.5.",
                     references=[0, 1, 1, 99],
                     used_by=[3, 3, 99],
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    proof_pdf_regions_json=[],
+                    proof_line_regions_json=[],
                 ),
                 DocumentStatement(
                     document_id=document_id,
@@ -520,6 +584,10 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                     statement_type="Corollary",
                     author_label="4.6",
                     statement_text="Corollary 4.6.",
+                    pdf_regions_json=[],
+                    line_regions_json=[],
+                    proof_pdf_regions_json=[],
+                    proof_line_regions_json=[],
                 ),
             ]
         )
@@ -797,6 +865,74 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert payload_statement["references"] == []
         assert payload_statement["used_by"] == [1]
         assert resolved_payload["statements"][1]["references"] == [0]
+
+
+async def test_statement_index_serialization_raises_for_malformed_pdf_regions_json(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=_resolved_payload()["statements"],
+    )
+
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+        assert row is not None
+        row.pdf_regions_json = {"bad": 1}  # type: ignore[assignment]
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(RegionGeometryContractError) as exc_info:
+            await StatementIndexService(session).get_statement(
+                document_id=document_id,
+                statement_index=0,
+            )
+
+    message = str(exc_info.value)
+    assert "pdf_regions_json" in message
+    assert str(document_id) in message
+    assert "statement_index=0" in message
+
+
+async def test_statement_index_serialization_raises_for_malformed_line_regions_json(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=_resolved_payload()["statements"],
+    )
+
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+        assert row is not None
+        row.line_regions_json = [{"page_index": 0, "line_index": 1}]
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(RegionGeometryContractError) as exc_info:
+            await StatementIndexService(session).get_statement(
+                document_id=document_id,
+                statement_index=0,
+            )
+
+    message = str(exc_info.value)
+    assert "line_regions_json" in message
+    assert str(document_id) in message
+    assert "statement_index=0" in message
 
 
 async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
@@ -1326,7 +1462,9 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                             "markdown_start_offset": 0,
                             "markdown_end_offset": 21,
                             "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                            "line_regions": [{"page_index": 0, "line_index": 1}],
+                            "line_regions": [
+                                {"page_index": 0, "block_index": 0, "line_index": 1}
+                            ],
                             "references": [],
                         },
                         {

@@ -84,6 +84,29 @@ def test_rag_indexing_draft_adapter_rejects_null_regions(
         )
 
 
+@pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
+def test_rag_indexing_draft_adapter_rejects_missing_regions(
+    field_name: str,
+) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "A chunk.",
+        "pdf_regions": [],
+        "line_regions": [],
+    }
+    del chunk[field_name]
+
+    with pytest.raises(ValueError, match=f"{field_name} is required"):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+                "chunks": [chunk],
+            }
+        )
+
+
 def test_rag_indexing_draft_adapter_accepts_empty_region_lists() -> None:
     draft = rag_indexing_draft_from_chunking_result(
         {
@@ -111,7 +134,13 @@ def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
             {
                 "chunk_count": 1,
                 "rag_manifest": {"chunk_count": 1},
-                "chunks": [{"chunk_id": "chunk_001"}],
+                "chunks": [
+                    {
+                        "chunk_id": "chunk_001",
+                        "pdf_regions": [],
+                        "line_regions": [],
+                    }
+                ],
             }
         )
 
@@ -137,6 +166,7 @@ def test_rag_indexing_draft_adapter_rejects_incomplete_line_regions(
                     {
                         "chunk_id": "chunk_001",
                         "text": "A chunk.",
+                        "pdf_regions": [],
                         "line_regions": [line_region],
                     }
                 ],
@@ -174,6 +204,7 @@ def test_rag_indexing_draft_adapter_accepts_valid_line_region_identities(
                 {
                     "chunk_id": "chunk_001",
                     "text": "A chunk.",
+                    "pdf_regions": [],
                     "line_regions": [line_region],
                 }
             ],
@@ -203,7 +234,14 @@ def test_rag_indexing_draft_rejects_chunk_count_mismatch() -> None:
                 "chunk_count": 2,
                 "oversized_chunk_count": 0,
                 "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
-                "chunks": [{"chunk_id": "chunk_001", "text": "one"}],
+                "chunks": [
+                    {
+                        "chunk_id": "chunk_001",
+                        "text": "one",
+                        "pdf_regions": [],
+                        "line_regions": [],
+                    }
+                ],
             }
         )
 
@@ -215,7 +253,15 @@ def test_rag_indexing_draft_rejects_oversized_chunk_count_mismatch() -> None:
                 "chunk_count": 1,
                 "oversized_chunk_count": 0,
                 "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [{"chunk_id": "chunk_001", "text": "one", "oversized": True}],
+                "chunks": [
+                    {
+                        "chunk_id": "chunk_001",
+                        "text": "one",
+                        "pdf_regions": [],
+                        "line_regions": [],
+                        "oversized": True,
+                    }
+                ],
             }
         )
 
@@ -227,7 +273,14 @@ def test_rag_indexing_draft_rejects_manifest_chunk_count_mismatch() -> None:
                 "chunk_count": 1,
                 "oversized_chunk_count": 0,
                 "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
-                "chunks": [{"chunk_id": "chunk_001", "text": "one"}],
+                "chunks": [
+                    {
+                        "chunk_id": "chunk_001",
+                        "text": "one",
+                        "pdf_regions": [],
+                        "line_regions": [],
+                    }
+                ],
             }
         )
 
@@ -238,7 +291,15 @@ def test_rag_indexing_draft_rejects_manifest_oversized_chunk_count_mismatch() ->
             {
                 "chunk_count": 1,
                 "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [{"chunk_id": "chunk_001", "text": "one", "oversized": True}],
+                "chunks": [
+                    {
+                        "chunk_id": "chunk_001",
+                        "text": "one",
+                        "pdf_regions": [],
+                        "line_regions": [],
+                        "oversized": True,
+                    }
+                ],
             }
         )
 

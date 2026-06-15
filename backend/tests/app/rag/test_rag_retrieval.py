@@ -408,6 +408,74 @@ async def test_retrieval_raises_for_malformed_statement_indices_json(
     assert chunk_id in message
 
 
+async def test_retrieval_raises_for_malformed_pdf_regions_json(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-bad-pdf-regions"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="v",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            pdf_regions_json={"bad": 1},
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="contract",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "pdf_regions_json" in message
+    assert chunk_id in message
+
+
+async def test_retrieval_raises_for_malformed_line_regions_json(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-bad-line-regions"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="w",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            line_regions_json=[{"page_index": 0, "line_index": 1}],
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="contract",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "line_regions_json" in message
+    assert chunk_id in message
+
+
 async def test_retrieval_raises_for_non_list_page_indices_json(
     session_factory,
     monkeypatch,
@@ -686,6 +754,8 @@ def _chunk(
 ) -> DocumentChunk:
     chunk_text = text or f"Text for {chunk_id}."
     kwargs.setdefault("search_text", normalize_search_text(chunk_text))
+    kwargs.setdefault("pdf_regions_json", [])
+    kwargs.setdefault("line_regions_json", [])
     return DocumentChunk(
         document_id=document_id,
         chunk_id=chunk_id,
