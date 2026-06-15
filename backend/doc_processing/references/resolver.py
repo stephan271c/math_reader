@@ -219,9 +219,6 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
     """Attach reverse statement-use links derived from resolved references."""
     statement_by_index = _statement_by_index(statements)
 
-    for statement in statements:
-        statement["used_by"] = []
-
     pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
     for source_statement in statements:
         source_index = source_statement["index"]
@@ -260,6 +257,9 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
                 }
                 target_links[source_index] = source_entry
             source_entry["references"].append(_compact_used_by_reference(ref))
+
+    for statement in statements:
+        statement["used_by"] = []
 
     for target_index, source_entries in pending_by_target.items():
         statement_by_index[target_index]["used_by"] = sorted(

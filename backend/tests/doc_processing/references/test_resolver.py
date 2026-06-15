@@ -413,6 +413,53 @@ def test_attach_used_by_links_rejects_bool_resolved_target() -> None:
         attach_used_by_links(statements)
 
 
+def test_attach_used_by_links_keeps_existing_used_by_when_later_target_invalid() -> (
+    None
+):
+    existing_target_used_by = [
+        {
+            "statement_index": 99,
+            "references": [{"raw": "existing target reference"}],
+        }
+    ]
+    existing_source_used_by = [
+        {
+            "statement_index": 98,
+            "references": [{"raw": "existing source reference"}],
+        }
+    ]
+    statements = [
+        _resolver_statement(index=10, used_by=existing_target_used_by),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "Lemma 10",
+                    "kind": "absolute",
+                    "resolved_index": 10,
+                    "citation": None,
+                },
+                {
+                    "raw": "Lemma 99",
+                    "kind": "absolute",
+                    "resolved_index": 99,
+                    "citation": None,
+                },
+            ],
+            used_by=existing_source_used_by,
+        ),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match="resolved reference from statement 20 points to unknown statement index 99",
+    ):
+        attach_used_by_links(statements)
+
+    assert statements[0]["used_by"] == existing_target_used_by
+    assert statements[1]["used_by"] == existing_source_used_by
+
+
 def test_attach_used_by_links_uses_non_dense_statement_identity() -> None:
     statements = [
         _resolver_statement(index=10),
