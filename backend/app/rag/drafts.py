@@ -228,11 +228,11 @@ def _canonical_chunk_payload(value: object) -> object:
         "page_end_index": value.get("page_end_index"),
         "page_indices": value.get("page_indices"),
         "pdf_regions": _region_payloads(
-            value.get("pdf_regions"),
+            value["pdf_regions"] if "pdf_regions" in value else [],
             keys=("page_index", "bbox_2d"),
         ),
         "line_regions": _region_payloads(
-            value.get("line_regions"),
+            value["line_regions"] if "line_regions" in value else [],
             keys=(
                 "page_index",
                 "bbox_2d",
@@ -262,8 +262,6 @@ def _source_offsets_payload(value: object) -> object:
 
 
 def _region_payloads(value: object, *, keys: tuple[str, ...]) -> object:
-    if value is None:
-        return []
     if not isinstance(value, list):
         return value
     return [

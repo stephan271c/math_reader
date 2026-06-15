@@ -61,6 +61,50 @@ def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
     }
 
 
+@pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
+def test_rag_indexing_draft_adapter_rejects_null_regions(
+    field_name: str,
+) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "A chunk.",
+        "pdf_regions": [],
+        "line_regions": [],
+    }
+    chunk[field_name] = None
+
+    with pytest.raises(ValidationError):
+        rag_indexing_draft_from_chunking_result(
+            {
+                "chunk_count": 1,
+                "oversized_chunk_count": 0,
+                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+                "chunks": [chunk],
+            }
+        )
+
+
+def test_rag_indexing_draft_adapter_accepts_empty_region_lists() -> None:
+    draft = rag_indexing_draft_from_chunking_result(
+        {
+            "chunk_count": 1,
+            "oversized_chunk_count": 0,
+            "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+            "chunks": [
+                {
+                    "chunk_id": "chunk_001",
+                    "text": "A chunk.",
+                    "pdf_regions": [],
+                    "line_regions": [],
+                }
+            ],
+        }
+    )
+
+    assert draft.chunks[0].pdf_regions == []
+    assert draft.chunks[0].line_regions == []
+
+
 def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
     with pytest.raises(ValidationError):
         rag_indexing_draft_from_chunking_result(
