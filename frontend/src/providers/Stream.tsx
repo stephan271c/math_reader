@@ -206,11 +206,10 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       if (!userText.trim()) return;
 
       setError(null);
-      if (options.optimisticValues) {
+      const optimisticValues = options.optimisticValues;
+      if (optimisticValues) {
         setMessages(
-          (current) =>
-            options.optimisticValues?.({ messages: current }).messages ??
-            current,
+          (current) => optimisticValues({ messages: current }).messages,
         );
       } else {
         setMessages((current) => [...current, humanMessage]);

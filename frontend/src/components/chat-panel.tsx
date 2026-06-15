@@ -13,7 +13,7 @@ import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
 import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
-import { buildSubmitPayload, selectionDocumentTitle } from "@/lib/chat-scope";
+import { selectionDocumentTitle } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -98,6 +98,7 @@ export function ChatPanel() {
     event.preventDefault();
 
     const preparedSubmit = prepareChatPanelDraftSubmit({
+      buildRunContextForSelection,
       createMessageId: uuidv4,
       input,
       isLoading,
@@ -114,23 +115,23 @@ export function ChatPanel() {
       return;
     }
 
-    const newHumanMessage: Message = preparedSubmit.message;
-    const context = buildRunContextForSelection(pendingSelection);
-    activeRunHumanMessageId.current = newHumanMessage.id ?? null;
-    setAssistantTextReceived(false);
+    activeRunHumanMessageId.current =
+      preparedSubmit.beforeSubmit.activeRunHumanMessageId;
+    setAssistantTextReceived(preparedSubmit.beforeSubmit.assistantTextReceived);
 
-    stream.submit(buildSubmitPayload([newHumanMessage]), {
-      context,
-      optimisticValues: (prev) => ({
-        messages: [...prev.messages, newHumanMessage],
-      }),
-    });
+    stream.submit(preparedSubmit.submit.payload, preparedSubmit.submit.options);
 
-    setInput("");
-    if (pendingSelection) {
-      clearDocumentHighlights(pendingSelection.document_id);
+    if (preparedSubmit.afterSubmit.clearDraft) {
+      setInput("");
     }
-    setPendingSelection(null);
+    if (preparedSubmit.afterSubmit.clearHighlightsDocumentId) {
+      clearDocumentHighlights(
+        preparedSubmit.afterSubmit.clearHighlightsDocumentId,
+      );
+    }
+    if (preparedSubmit.afterSubmit.clearPendingSelection) {
+      setPendingSelection(null);
+    }
   };
 
   const handleRegenerate = () => {
