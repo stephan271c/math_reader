@@ -97,6 +97,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         ):
             captured["document_id"] = document_id
             captured["config_model"] = config.extraction.model
+            captured["service_correlation"] = correlation
             async with self.session_factory() as session:
                 document = await session.get(Document, document_id)
                 assert document is not None
@@ -119,7 +120,12 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     async def fake_enqueue_document_rag(
         queued_document_id, *, parent_request_id
     ) -> EnqueuedPipelineTask:
-        captured.update({"queued_document_id": queued_document_id})
+        captured.update(
+            {
+                "queued_document_id": queued_document_id,
+                "queued_parent_request_id": parent_request_id,
+            }
+        )
         return _rag_dispatch(queued_document_id)
 
     monkeypatch.setattr(
@@ -152,8 +158,14 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     assert captured["service_factory"] is session_factory
     assert captured["document_id"] == document_id
     assert captured["config_model"] == "openrouter/owl-alpha"
+    assert captured["service_correlation"] == CorrelationSnapshot(
+        document_id=document_id,
+        pipeline_phase="statement_extraction",
+        parent_request_id="req_parent",
+    )
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
     assert captured["queued_document_id"] == document_id
+    assert captured["queued_parent_request_id"] == "req_parent"
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)

@@ -658,7 +658,6 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
             "ocr",
             lambda document_id, correlation: pipeline_tasks._run_document_ocr_task(
                 str(document_id),
-                parent_request_id=correlation.parent_request_id,
                 correlation=correlation,
             ),
         ),
@@ -668,7 +667,6 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
                 pipeline_tasks._run_document_statements_task(
                     str(document_id),
                     None,
-                    parent_request_id=correlation.parent_request_id,
                     correlation=correlation,
                 )
             ),

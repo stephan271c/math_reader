@@ -307,19 +307,59 @@ def test_pipeline_tasks_use_dedicated_time_limits() -> None:
     assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
 
 
-@pytest.mark.parametrize(
-    "operation",
-    (
-        lambda document_id: pipeline_tasks._run_document_ocr_task(document_id),
-        lambda document_id: pipeline_tasks._run_document_statements_task(document_id),
-        lambda document_id: pipeline_tasks._run_document_rag_task(document_id),
-    ),
-)
-async def test_private_pipeline_task_runners_require_lifecycle_correlation(
-    operation,
+def test_process_document_ocr_task_delegates_lifecycle_correlation_to_runner(
+    monkeypatch,
 ) -> None:
-    with pytest.raises(RuntimeError, match="lifecycle correlation"):
-        await operation(str(uuid4()))
+    captured: dict[str, object] = {}
+
+    async def fake_record_pipeline_lifecycle_event(**kwargs) -> None:
+        return None
+
+    async def fake_run_document_ocr_task(
+        document_id: str,
+        extraction_config_reference: dict[str, str] | None = None,
+        *,
+        correlation: CorrelationSnapshot,
+    ) -> pipeline.PipelineTaskOutcome:
+        captured["document_id"] = document_id
+        captured["extraction_config_reference"] = extraction_config_reference
+        captured["correlation"] = correlation
+        return pipeline.PipelineTaskOutcome.COMPLETED
+
+    monkeypatch.setattr(
+        pipeline,
+        "record_pipeline_lifecycle_event",
+        fake_record_pipeline_lifecycle_event,
+    )
+    monkeypatch.setattr(
+        pipeline_tasks,
+        "_run_document_ocr_task",
+        fake_run_document_ocr_task,
+    )
+
+    document_id = str(uuid4())
+    extraction_config_reference = {
+        "kind": "database",
+        "config_id": str(uuid4()),
+    }
+    process_document_ocr_task.push_request(
+        id="ocr-celery-task-id",
+        retries=1,
+        headers={pipeline.PARENT_REQUEST_ID_HEADER: "req_parent"},
+    )
+    try:
+        process_document_ocr_task.run(document_id, extraction_config_reference)
+    finally:
+        process_document_ocr_task.pop_request()
+
+    assert captured["document_id"] == document_id
+    assert captured["extraction_config_reference"] == extraction_config_reference
+    assert captured["correlation"] == CorrelationSnapshot(
+        document_id=UUID(document_id),
+        pipeline_phase="ocr",
+        celery_task_id="ocr-celery-task-id",
+        parent_request_id="req_parent",
+    )
 
 
 def test_process_document_statements_task_delegates_to_scoped_runner(
@@ -327,17 +367,27 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
 ) -> None:
     captured: dict[str, object] = {}
 
+    async def fake_record_pipeline_lifecycle_event(**kwargs) -> None:
+        return None
+
     async def fake_run_document_statements_task(
         document_id: str,
         extraction_config_reference: dict[str, str] | None = None,
         force_refresh: bool = False,
-        parent_request_id: str | None = None,
-        correlation=None,
-    ) -> None:
+        *,
+        correlation: CorrelationSnapshot,
+    ) -> pipeline.PipelineTaskOutcome:
         captured["document_id"] = document_id
         captured["extraction_config_reference"] = extraction_config_reference
         captured["force_refresh"] = force_refresh
+        captured["correlation"] = correlation
+        return pipeline.PipelineTaskOutcome.COMPLETED
 
+    monkeypatch.setattr(
+        pipeline,
+        "record_pipeline_lifecycle_event",
+        fake_record_pipeline_lifecycle_event,
+    )
     monkeypatch.setattr(
         pipeline_tasks,
         "_run_document_statements_task",
@@ -351,11 +401,27 @@ def test_process_document_statements_task_delegates_to_scoped_runner(
         "config_id": extraction_config_id,
     }
 
-    process_document_statements_task.run(document_id, extraction_config_reference, True)
+    process_document_statements_task.push_request(
+        id="statement-celery-task-id",
+        retries=1,
+        headers={pipeline.PARENT_REQUEST_ID_HEADER: "req_parent"},
+    )
+    try:
+        process_document_statements_task.run(
+            document_id, extraction_config_reference, True
+        )
+    finally:
+        process_document_statements_task.pop_request()
 
     assert captured["document_id"] == document_id
     assert captured["extraction_config_reference"] == extraction_config_reference
     assert captured["force_refresh"] is True
+    assert captured["correlation"] == CorrelationSnapshot(
+        document_id=UUID(document_id),
+        pipeline_phase="statement_extraction",
+        celery_task_id="statement-celery-task-id",
+        parent_request_id="req_parent",
+    )
 
 
 def test_process_document_rag_task_delegates_to_scoped_runner(
@@ -363,9 +429,23 @@ def test_process_document_rag_task_delegates_to_scoped_runner(
 ) -> None:
     captured: dict[str, object] = {}
 
-    async def fake_run_document_rag_task(document_id: str, correlation=None) -> None:
-        captured["document_id"] = document_id
+    async def fake_record_pipeline_lifecycle_event(**kwargs) -> None:
+        return None
 
+    async def fake_run_document_rag_task(
+        document_id: str,
+        *,
+        correlation: CorrelationSnapshot,
+    ) -> pipeline.PipelineTaskOutcome:
+        captured["document_id"] = document_id
+        captured["correlation"] = correlation
+        return pipeline.PipelineTaskOutcome.COMPLETED
+
+    monkeypatch.setattr(
+        pipeline,
+        "record_pipeline_lifecycle_event",
+        fake_record_pipeline_lifecycle_event,
+    )
     monkeypatch.setattr(
         pipeline_tasks,
         "_run_document_rag_task",
@@ -373,9 +453,25 @@ def test_process_document_rag_task_delegates_to_scoped_runner(
     )
 
     document_id = str(uuid4())
-    process_document_rag_task.run(document_id)
+    process_document_rag_task.push_request(
+        id="rag-celery-task-id",
+        retries=1,
+        headers={pipeline.PARENT_REQUEST_ID_HEADER: "req_parent"},
+    )
+    try:
+        process_document_rag_task.run(document_id)
+    finally:
+        process_document_rag_task.pop_request()
 
-    assert captured == {"document_id": document_id}
+    assert captured == {
+        "document_id": document_id,
+        "correlation": CorrelationSnapshot(
+            document_id=UUID(document_id),
+            pipeline_phase="rag",
+            celery_task_id="rag-celery-task-id",
+            parent_request_id="req_parent",
+        ),
+    }
 
 
 async def test_run_document_rag_task_uses_task_scoped_session_factory(
