@@ -191,6 +191,8 @@ async def test_get_current_page_summary_returns_none_for_valid_unmapped_current_
         {"markdown_start_line": 2, "markdown_end_line": 1},
         {"confidence": None},
         {"confidence": ""},
+        {"confidence": "custom"},
+        {"confidence": "unavailable"},
     ],
 )
 async def test_get_current_page_summary_raises_for_corrupt_current_summary(
@@ -236,8 +238,10 @@ async def test_get_current_page_summary_raises_for_corrupt_current_summary(
             )
 
 
-async def test_get_current_page_summary_preserves_stored_confidence(
+@pytest.mark.parametrize("confidence", ["high", "medium"])
+async def test_get_current_page_summary_preserves_builder_confidence(
     session_factory: async_sessionmaker[AsyncSession],
+    confidence: str,
 ) -> None:
     async with session_factory() as session:
         document = Document(
@@ -260,7 +264,7 @@ async def test_get_current_page_summary_preserves_stored_confidence(
                 markdown_end_offset=16,
                 markdown_start_line=1,
                 markdown_end_line=1,
-                confidence="custom",
+                confidence=confidence,
             )
         )
         await session.commit()
@@ -278,5 +282,5 @@ async def test_get_current_page_summary_preserves_stored_confidence(
         "markdown_end_offset": 16,
         "markdown_start_line": 1,
         "markdown_end_line": 1,
-        "confidence": "custom",
+        "confidence": confidence,
     }

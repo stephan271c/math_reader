@@ -60,7 +60,13 @@ async def test_require_current_page_shards_requires_ocr_hashes_for_non_empty_rea
     )
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+        with pytest.raises(
+            AlignmentReadSourceOcrNotReadyError,
+            match=(
+                "required selection alignment page shard read source "
+                "requires OCR source hashes"
+            ),
+        ):
             await AlignmentIndexService().require_current_page_shards(
                 source=source,
                 page_indices={0},

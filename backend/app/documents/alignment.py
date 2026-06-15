@@ -83,6 +83,20 @@ class SelectionAlignmentInvariantError(ValueError):
     """Current app-owned alignment cache data is malformed."""
 
 
+@dataclass(frozen=True, slots=True)
+class _CurrentPageShardRead:
+    requested_page_indices: list[int]
+    stored_pages_by_index: dict[int, Any]
+    missing_page_indices: list[int]
+    stale_page_indices: list[int]
+    current_pages: list[Any]
+    current_shards: list[dict[str, Any]]
+
+    @property
+    def has_available_coverage(self) -> bool:
+        return not self.missing_page_indices and not self.stale_page_indices
+
+
 class AlignmentIndexService:
     """Build and serve current page-sharded selection alignment indexes.
 
@@ -217,24 +231,14 @@ class AlignmentIndexService:
         if not page_indices:
             return []
 
-        _require_ocr_currentness(
-            source.source_hashes,
-            context="selection alignment page shard read source",
+        read = await self._read_current_page_shards(
+            source=source,
+            page_indices=page_indices,
+            session=session,
+            currentness_context="selection alignment page shard read source",
         )
-        alignment_pages = DocumentAlignmentRepository(session)
-        stored_pages = await alignment_pages.list_alignment_pages(
-            document_id=source.document_id,
-            page_indices=sorted(page_indices),
-        )
-        current_pages = self._current_pages(
-            stored_pages,
-            source.source_hashes,
-        )
-        current_shards = _validated_current_page_shards(current_pages)
-        if len(stored_pages) == len(page_indices) and len(current_pages) == len(
-            page_indices
-        ):
-            return current_shards
+        if read.has_available_coverage:
+            return read.current_shards
         return []
 
     async def require_current_page_shards(
@@ -247,9 +251,31 @@ class AlignmentIndexService:
         if not page_indices:
             return []
 
+        read = await self._read_current_page_shards(
+            source=source,
+            page_indices=page_indices,
+            session=session,
+            currentness_context="required selection alignment page shard read source",
+        )
+        if not read.has_available_coverage:
+            raise SelectionAlignmentUnavailableError(
+                requested_page_indices=read.requested_page_indices,
+                missing_page_indices=read.missing_page_indices,
+                stale_page_indices=read.stale_page_indices,
+            )
+        return read.current_shards
+
+    async def _read_current_page_shards(
+        self,
+        *,
+        source: SelectionAlignmentReadSource,
+        page_indices: set[int],
+        session: AsyncSession,
+        currentness_context: str,
+    ) -> _CurrentPageShardRead:
         _require_ocr_currentness(
             source.source_hashes,
-            context="required selection alignment page shard read source",
+            context=currentness_context,
         )
         requested_page_indices = sorted(page_indices)
         alignment_pages = DocumentAlignmentRepository(session)
@@ -262,24 +288,25 @@ class AlignmentIndexService:
             source.source_hashes,
         )
         current_shards = _validated_current_page_shards(current_pages)
-        stored_page_indices = {page.page_index for page in stored_pages}
+        stored_pages_by_index = {page.page_index: page for page in stored_pages}
         missing_page_indices = [
             page_index
             for page_index in requested_page_indices
-            if page_index not in stored_page_indices
+            if page_index not in stored_pages_by_index
         ]
         stale_page_indices = [
             page.page_index
             for page in stored_pages
             if not self._pages_are_current([page], source.source_hashes)
         ]
-        if missing_page_indices or stale_page_indices:
-            raise SelectionAlignmentUnavailableError(
-                requested_page_indices=requested_page_indices,
-                missing_page_indices=missing_page_indices,
-                stale_page_indices=stale_page_indices,
-            )
-        return current_shards
+        return _CurrentPageShardRead(
+            requested_page_indices=requested_page_indices,
+            stored_pages_by_index=stored_pages_by_index,
+            missing_page_indices=missing_page_indices,
+            stale_page_indices=stale_page_indices,
+            current_pages=current_pages,
+            current_shards=current_shards,
+        )
 
     async def get_current_page_summary(
         self,
@@ -587,9 +614,9 @@ def _validate_mapped_page_summary(page: Any) -> None:
         raise SelectionAlignmentInvariantError(
             f"{context} requires markdown_start_line <= markdown_end_line"
         )
-    if not isinstance(page.confidence, str) or not page.confidence.strip():
+    if page.confidence not in {"high", "medium"}:
         raise SelectionAlignmentInvariantError(
-            f"{context} requires non-empty confidence"
+            f"{context}.confidence must be high or medium"
         )
 
 
