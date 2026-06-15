@@ -7,10 +7,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import {
-  saveAnnotatedDocumentPdf,
-  type DocumentAnnotationMetadata,
-} from "@/lib/backend-api";
+import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 import { upsertViewerDocument, type ViewerState } from "@/lib/pdf-viewer-state";
 import {
@@ -118,74 +115,11 @@ export function shouldDeferAnnotationAutosaveForUpload(
   return uploadStatus === "uploading" || uploadStatus === "error";
 }
 
-type AnnotationAutosaveCapabilitiesForSaveResult =
-  | {
-      status: "ready";
-      capabilities: {
-        annotation: AnnotationCapability;
-        exportApi: ExportCapability;
-      };
-    }
-  | { status: "deferred" }
-  | { status: "invariant-failed" };
-
-type ResolveAutosaveCapabilitiesForSaveOptions =
-  AnnotationAutosaveInvariantFailureOptions & {
-    annotation: AnnotationCapability | null;
-    exportApi: ExportCapability | null;
-    uploadStatus: ViewerState["documents"][string]["uploadStatus"];
-  };
-
-export function resolveAnnotationAutosaveCapabilitiesForSave({
-  annotation,
-  dirtyAnnotations,
-  exportApi,
-  saveRequestedDuringInFlight,
-  setViewerState,
-  uploadStatus,
-  viewerDocumentId,
-}: ResolveAutosaveCapabilitiesForSaveOptions): AnnotationAutosaveCapabilitiesForSaveResult {
-  if (shouldDeferAnnotationAutosaveForUpload(uploadStatus)) {
-    return { status: "deferred" };
-  }
-
-  try {
-    return {
-      status: "ready",
-      capabilities: resolveAnnotationAutosaveCapabilities({
-        annotation,
-        exportApi,
-      }),
-    };
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === ANNOTATION_AUTOSAVE_CAPABILITY_ERROR
-    ) {
-      reportAnnotationAutosaveInvariantFailure({
-        dirtyAnnotations,
-        saveRequestedDuringInFlight,
-        setViewerState,
-        viewerDocumentId,
-      });
-      return { status: "invariant-failed" };
-    }
-    throw error;
-  }
-}
-
-type SaveAnnotatedDocumentPdfFn = (
-  apiUrl: string,
-  documentId: string,
-  file: File,
-) => Promise<DocumentAnnotationMetadata>;
-
-export async function saveDocumentAnnotationsForAutosave({
+async function saveDocumentAnnotationsForAutosave({
   annotation,
   apiUrl,
   backendDocumentId,
   exportApi,
-  saveAnnotatedDocumentPdfFn = saveAnnotatedDocumentPdf,
   setViewerState,
   viewerDocumentId,
 }: {
@@ -193,7 +127,6 @@ export async function saveDocumentAnnotationsForAutosave({
   apiUrl: string;
   backendDocumentId: string;
   exportApi: ExportCapability;
-  saveAnnotatedDocumentPdfFn?: SaveAnnotatedDocumentPdfFn;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   viewerDocumentId: string;
 }): Promise<void> {
@@ -208,7 +141,7 @@ export async function saveDocumentAnnotationsForAutosave({
     `${backendDocumentId}-annotated.pdf`,
     { type: "application/pdf" },
   );
-  const metadata = await saveAnnotatedDocumentPdfFn(
+  const metadata = await saveAnnotatedDocumentPdf(
     apiUrl,
     backendDocumentId,
     file,
@@ -274,27 +207,46 @@ export function useAnnotationAutosave({
 
   const saveDocumentAnnotations = useCallback(
     async (viewerDocumentId: string) => {
-      const uploadStatus =
-        viewerDocumentsRef.current[viewerDocumentId]?.uploadStatus;
-      const capabilitiesResult = resolveAnnotationAutosaveCapabilitiesForSave({
-        annotation: annotationRef.current,
-        dirtyAnnotations: dirtyAnnotationsRef.current,
-        exportApi: exportRef.current,
-        saveRequestedDuringInFlight: saveRequestedDuringInFlightRef.current,
-        setViewerState,
-        uploadStatus,
-        viewerDocumentId,
-      });
-      if (capabilitiesResult.status !== "ready") {
-        return;
-      }
-      const { annotation, exportApi } = capabilitiesResult.capabilities;
-      const backendDocumentId =
-        idMapRef.current.get(viewerDocumentId) ?? viewerDocumentId;
       if (savingRef.current.has(viewerDocumentId)) {
         saveRequestedDuringInFlightRef.current.add(viewerDocumentId);
         return;
       }
+
+      const uploadStatus =
+        viewerDocumentsRef.current[viewerDocumentId]?.uploadStatus;
+      if (shouldDeferAnnotationAutosaveForUpload(uploadStatus)) {
+        return;
+      }
+
+      let capabilities: {
+        annotation: AnnotationCapability;
+        exportApi: ExportCapability;
+      };
+      try {
+        capabilities = resolveAnnotationAutosaveCapabilities({
+          annotation: annotationRef.current,
+          exportApi: exportRef.current,
+        });
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === ANNOTATION_AUTOSAVE_CAPABILITY_ERROR
+        ) {
+          reportAnnotationAutosaveInvariantFailure({
+            dirtyAnnotations: dirtyAnnotationsRef.current,
+            saveRequestedDuringInFlight: saveRequestedDuringInFlightRef.current,
+            setViewerState,
+            viewerDocumentId,
+          });
+        } else {
+          throw error;
+        }
+        return;
+      }
+
+      const { annotation, exportApi } = capabilities;
+      const backendDocumentId =
+        idMapRef.current.get(viewerDocumentId) ?? viewerDocumentId;
 
       savingRef.current.add(viewerDocumentId);
       setViewerState((current) =>
