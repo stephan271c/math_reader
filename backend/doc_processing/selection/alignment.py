@@ -79,6 +79,10 @@ class SelectionAlignmentPageShard:
             )
 
 
+class SelectionAlignmentBuildInvariantError(ValueError):
+    """Selection alignment build parts violated the serializer contract."""
+
+
 def _bbox_index_for_page(
     *,
     document_id: str,
@@ -128,9 +132,13 @@ def _trimmed_markdown_slice(
     return span.start, span.end, text
 
 
+def _is_non_bool_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _line_key_from_region(region: dict[str, Any]) -> int | None:
     global_line_index = region.get("global_line_index")
-    return global_line_index if isinstance(global_line_index, int) else None
+    return global_line_index if _is_non_bool_int(global_line_index) else None
 
 
 def _line_region_sort_key(region: dict[str, Any]) -> tuple[int, int, int, int]:
@@ -485,6 +493,8 @@ def _attach_fragment_spans_to_pdf_line_records(
     markdown_text: str,
     fragment_spans: list[DocumentFragmentSpan],
     line_records_by_index: dict[int, dict[str, Any]],
+    pdf_backed: bool,
+    page_index: int,
 ) -> None:
     """Attach markdown offsets to page line records without changing shard shape."""
     fragment_seen_by_line: dict[int, set[tuple[int, int, str]]] = {
@@ -514,6 +524,12 @@ def _attach_fragment_spans_to_pdf_line_records(
                 continue
             line_record = line_records_by_index.get(global_line_index)
             if line_record is None:
+                if pdf_backed:
+                    raise SelectionAlignmentBuildInvariantError(
+                        "PDF-backed selection alignment shard for page "
+                        f"{page_index} referenced missing PDF line "
+                        f"{global_line_index}."
+                    )
                 line_record = {
                     "global_line_index": global_line_index,
                     "page_index": lr.get("page_index"),
@@ -797,12 +813,13 @@ def _serialize_page_shard_from_alignment_parts(
 ) -> SelectionAlignmentPageShard:
     """Serialize line records and page summary into the stable shard payload."""
     line_records_by_index: dict[int, dict[str, Any]] = {}
-    if pdf_line_index:
+    pdf_backed = pdf_line_index is not None
+    if pdf_backed:
         for line in pdf_line_index.get("lines", []):
             if not isinstance(line, dict):
                 continue
             global_line_index = line.get("global_line_index")
-            if not isinstance(global_line_index, int):
+            if not _is_non_bool_int(global_line_index):
                 continue
             line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
 
@@ -810,6 +827,8 @@ def _serialize_page_shard_from_alignment_parts(
         markdown_text=markdown_text,
         fragment_spans=fragment_spans,
         line_records_by_index=line_records_by_index,
+        pdf_backed=pdf_backed,
+        page_index=page_index,
     )
     lines = _finalize_line_records(line_records_by_index)
     (

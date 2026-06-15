@@ -17,7 +17,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
-from app.documents.alignment import AlignmentIndexService, AlignmentRebuildResult
+from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import (
     AlignmentReadSourceInvariantError,
     AlignmentReadSourceOcrNotReadyError,
@@ -254,20 +254,14 @@ class DocumentOcrService:
                         session=session,
                     )
                 else:
-                    error_type = _alignment_error_type(alignment_result)
-                    error_message = _alignment_error_message(alignment_result)
                     await recorder.record(
                         stage="alignment_rebuild",
                         status="warning",
                         message=(
-                            "OCR alignment rebuild failed; storing OCR without alignment."
-                            if error_type
-                            else "OCR alignment rebuild did not produce alignment pages."
+                            "OCR alignment rebuild did not produce alignment pages."
                         ),
                         level="warning",
                         duration_ms=_duration_ms(alignment_start),
-                        error_type=error_type,
-                        error_message=error_message,
                         payload_json={"alignment_rebuilt": False},
                         session=session,
                     )
@@ -304,15 +298,3 @@ def _parse_summary_payload(
 
 def _duration_ms(start: float) -> int:
     return max(0, round((perf_counter() - start) * 1000))
-
-
-def _alignment_error_type(result: object) -> str | None:
-    if isinstance(result, AlignmentRebuildResult):
-        return result.error_type
-    return None
-
-
-def _alignment_error_message(result: object) -> str | None:
-    if isinstance(result, AlignmentRebuildResult):
-        return result.error_message
-    return None

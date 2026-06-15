@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.documents.exceptions import DocumentSelectionUnresolvableError
+from app.documents.alignment import SelectionAlignmentUnavailableError
+from app.documents.exceptions import DocumentSelectionAlignmentUnavailableError
 from app.documents.repository import DocumentsRepository
 from app.documents.route_helpers import require_selection_alignment_read_source
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolveRequest
@@ -38,5 +39,5 @@ async def resolve_document_selection(
             raw_text=body.text,
             session=session,
         )
-    except ValueError as exc:
-        raise DocumentSelectionUnresolvableError(details={"reason": str(exc)}) from exc
+    except SelectionAlignmentUnavailableError as exc:
+        raise DocumentSelectionAlignmentUnavailableError(details=exc.details) from exc

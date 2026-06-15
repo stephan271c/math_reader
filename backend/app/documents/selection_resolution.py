@@ -370,7 +370,7 @@ class SelectionResolutionService:
             raise ValueError("resolve_with_alignment requires an AsyncSession")
 
         page_indices = {page.page_index for page in pages}
-        alignment_pages = await AlignmentIndexService().get_current_page_shards(
+        alignment_pages = await AlignmentIndexService().require_current_page_shards(
             source=source,
             page_indices=page_indices,
             session=session,

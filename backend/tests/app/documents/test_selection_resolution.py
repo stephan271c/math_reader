@@ -1,7 +1,7 @@
 """Selection resolution service and runtime pipeline tests.
 
 Scenario map:
-- raw fallback for missing/unmatched alignment;
+- raw fallback for unmatched current alignment;
 - raw-edge preservation around mapped markdown;
 - partial-line selection expansion;
 - bounded markdown span inference with raw edges preserved outside it;
@@ -16,7 +16,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.documents.alignment import AlignmentIndexService
+from app.documents.alignment import (
+    AlignmentIndexService,
+    SelectionAlignmentInvariantError,
+    SelectionAlignmentUnavailableError,
+)
 from app.documents.alignment_read_source import SelectionAlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
@@ -316,7 +320,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "get_current_page_shards",
+        "require_current_page_shards",
         fake_shards,
     )
 
@@ -434,7 +438,7 @@ async def test_selection_resolution_expands_statement_and_proof(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "get_current_page_shards",
+        "require_current_page_shards",
         fake_shards,
     )
 
@@ -1666,6 +1670,94 @@ async def test_resolve_with_alignment_requires_session() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolve_with_alignment_propagates_unavailable_alignment_without_raw_fallback(
+    session_factory,
+    monkeypatch,
+) -> None:
+    async def unavailable_shards(self, *, source, page_indices, session):
+        del self, source, page_indices, session
+        raise SelectionAlignmentUnavailableError(
+            requested_page_indices=[0],
+            missing_page_indices=[0],
+            stale_page_indices=[],
+        )
+
+    def fail_raw_fallback(self, document_id, raw_text):
+        del self, document_id, raw_text
+        raise AssertionError("raw fallback should not handle unavailable alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "require_current_page_shards",
+        unavailable_shards,
+    )
+    monkeypatch.setattr(
+        SelectionResolutionService,
+        "_raw_fallback",
+        fail_raw_fallback,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(SelectionAlignmentUnavailableError) as exc_info:
+            await SelectionResolutionService().resolve_with_alignment(
+                source=_selection_source(uuid4(), "Markdown."),
+                pages=[
+                    SelectionPageRequest(
+                        page_index=0,
+                        rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                    )
+                ],
+                raw_text="Raw EmbedPDF text",
+                session=session,
+            )
+
+    assert exc_info.value.details == {
+        "requested_page_indices": [0],
+        "missing_page_indices": [0],
+        "stale_page_indices": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_fallback(
+    session_factory,
+    monkeypatch,
+) -> None:
+    async def corrupt_shards(self, *, source, page_indices, session):
+        del self, source, page_indices, session
+        raise SelectionAlignmentInvariantError("current alignment page is malformed")
+
+    def fail_raw_fallback(self, document_id, raw_text):
+        del self, document_id, raw_text
+        raise AssertionError("raw fallback should not handle corrupt alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "require_current_page_shards",
+        corrupt_shards,
+    )
+    monkeypatch.setattr(
+        SelectionResolutionService,
+        "_raw_fallback",
+        fail_raw_fallback,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(SelectionAlignmentInvariantError):
+            await SelectionResolutionService().resolve_with_alignment(
+                source=_selection_source(uuid4(), "Markdown."),
+                pages=[
+                    SelectionPageRequest(
+                        page_index=0,
+                        rects=[Rect(x0=0, y0=0, x1=100, y1=20)],
+                    )
+                ],
+                raw_text="Raw EmbedPDF text",
+                session=session,
+            )
+
+
+@pytest.mark.asyncio
 async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_matches(
     session_factory,
     monkeypatch,
@@ -1703,7 +1795,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "get_current_page_shards",
+        "require_current_page_shards",
         fake_shards,
     )
 

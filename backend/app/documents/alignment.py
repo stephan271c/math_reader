@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-import logging
+import math
 import queue
 import threading
 from typing import Any
@@ -31,8 +31,6 @@ from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
 )
 
-logger = logging.getLogger(__name__)
-
 
 def _validated_source_for_rebuild(
     rebuild_source: AlignmentRebuildSource,
@@ -60,11 +58,29 @@ def _validated_source_for_rebuild(
 @dataclass(frozen=True)
 class AlignmentRebuildResult:
     rebuilt: bool
-    error_type: str | None = None
-    error_message: str | None = None
 
     def __bool__(self) -> bool:
         return self.rebuilt
+
+
+class SelectionAlignmentUnavailableError(Exception):
+    def __init__(
+        self,
+        *,
+        requested_page_indices: list[int],
+        missing_page_indices: list[int],
+        stale_page_indices: list[int],
+    ) -> None:
+        self.details = {
+            "requested_page_indices": requested_page_indices,
+            "missing_page_indices": missing_page_indices,
+            "stale_page_indices": stale_page_indices,
+        }
+        super().__init__("Selection alignment is not available for requested pages.")
+
+
+class SelectionAlignmentInvariantError(ValueError):
+    """Current app-owned alignment cache data is malformed."""
 
 
 class AlignmentIndexService:
@@ -95,6 +111,25 @@ class AlignmentIndexService:
         source: AlignmentRebuildSource,
         session: AsyncSession,
         commit_on_rebuild: bool,
+    ) -> AlignmentRebuildResult:
+        try:
+            result = await self._replace_alignment_pages_from_valid_source(
+                source=source,
+                session=session,
+            )
+            if commit_on_rebuild:
+                await session.commit()
+            return result
+        except Exception:
+            if commit_on_rebuild:
+                await session.rollback()
+            raise
+
+    async def _replace_alignment_pages_from_valid_source(
+        self,
+        *,
+        source: AlignmentRebuildSource,
+        session: AsyncSession,
     ) -> AlignmentRebuildResult:
         alignment_pages = DocumentAlignmentRepository(session)
         produced_any = False
@@ -127,24 +162,7 @@ class AlignmentIndexService:
                 if pending_pages:
                     await session.flush()
 
-            if commit_on_rebuild:
-                await session.commit()
             return AlignmentRebuildResult(rebuilt=produced_any)
-        except Exception as exc:
-            if producer is not None:
-                producer.stop()
-            logger.warning(
-                "Failed to rebuild selection alignment pages for document %s",
-                source.document_id,
-                exc_info=True,
-            )
-            if commit_on_rebuild:
-                await session.rollback()
-            return AlignmentRebuildResult(
-                rebuilt=False,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
         finally:
             if producer is not None:
                 producer.stop()
@@ -164,22 +182,30 @@ class AlignmentIndexService:
             return AlignmentRebuildResult(rebuilt=False)
 
         source_snapshot = _validated_source_for_rebuild(source)
-        artifact = await DocumentArtifactRepository(
-            session
-        ).update_artifact_source_hashes(
-            document_id=document_id,
-            source_hashes=source_snapshot.source_hashes,
-        )
-        if artifact is None:
-            raise AlignmentReadSourceOcrNotReadyError(
-                f"alignment rebuild source requires a document artifact for {document_id}"
+        try:
+            artifact = await DocumentArtifactRepository(
+                session
+            ).update_artifact_source_hashes(
+                document_id=document_id,
+                source_hashes=source_snapshot.source_hashes,
             )
+            if artifact is None:
+                raise AlignmentReadSourceOcrNotReadyError(
+                    "alignment rebuild source requires a document artifact for "
+                    f"{document_id}"
+                )
 
-        return await self._rebuild_all_alignment_pages_from_valid_source(
-            source=source,
-            session=session,
-            commit_on_rebuild=commit_on_rebuild,
-        )
+            result = await self._replace_alignment_pages_from_valid_source(
+                source=source,
+                session=session,
+            )
+            if commit_on_rebuild:
+                await session.commit()
+            return result
+        except Exception:
+            if commit_on_rebuild:
+                await session.rollback()
+            raise
 
     async def get_current_page_shards(
         self,
@@ -191,17 +217,69 @@ class AlignmentIndexService:
         if not page_indices:
             return []
 
+        _require_ocr_currentness(
+            source.source_hashes,
+            context="selection alignment page shard read source",
+        )
         alignment_pages = DocumentAlignmentRepository(session)
         stored_pages = await alignment_pages.list_alignment_pages(
             document_id=source.document_id,
             page_indices=sorted(page_indices),
         )
-        if len(stored_pages) == len(page_indices) and self._pages_are_current(
+        current_pages = self._current_pages(
             stored_pages,
             source.source_hashes,
+        )
+        current_shards = _validated_current_page_shards(current_pages)
+        if len(stored_pages) == len(page_indices) and len(current_pages) == len(
+            page_indices
         ):
-            return [page.alignment_json for page in stored_pages]
+            return current_shards
         return []
+
+    async def require_current_page_shards(
+        self,
+        *,
+        source: SelectionAlignmentReadSource,
+        page_indices: set[int],
+        session: AsyncSession,
+    ) -> list[dict[str, Any]]:
+        if not page_indices:
+            return []
+
+        _require_ocr_currentness(
+            source.source_hashes,
+            context="required selection alignment page shard read source",
+        )
+        requested_page_indices = sorted(page_indices)
+        alignment_pages = DocumentAlignmentRepository(session)
+        stored_pages = await alignment_pages.list_alignment_pages(
+            document_id=source.document_id,
+            page_indices=requested_page_indices,
+        )
+        current_pages = self._current_pages(
+            stored_pages,
+            source.source_hashes,
+        )
+        current_shards = _validated_current_page_shards(current_pages)
+        stored_page_indices = {page.page_index for page in stored_pages}
+        missing_page_indices = [
+            page_index
+            for page_index in requested_page_indices
+            if page_index not in stored_page_indices
+        ]
+        stale_page_indices = [
+            page.page_index
+            for page in stored_pages
+            if not self._pages_are_current([page], source.source_hashes)
+        ]
+        if missing_page_indices or stale_page_indices:
+            raise SelectionAlignmentUnavailableError(
+                requested_page_indices=requested_page_indices,
+                missing_page_indices=missing_page_indices,
+                stale_page_indices=stale_page_indices,
+            )
+        return current_shards
 
     async def get_current_page_summary(
         self,
@@ -226,6 +304,10 @@ class AlignmentIndexService:
         session: AsyncSession,
         source_hashes: AlignmentSourceHashes,
     ) -> dict[str, Any] | None:
+        _require_ocr_currentness(
+            source_hashes,
+            context="page alignment summary read source",
+        )
         page = await DocumentAlignmentRepository(session).get_alignment_page(
             document_id=document_id,
             page_index=page_index,
@@ -234,15 +316,16 @@ class AlignmentIndexService:
             return None
         if not self._pages_are_current([page], source_hashes):
             return None
-        if page.markdown_start_line is None or page.markdown_end_line is None:
+        if _page_summary_is_unmapped(page):
             return None
+        _validate_mapped_page_summary(page)
         return {
             "page_index": page.page_index,
             "markdown_start_offset": page.markdown_start_offset,
             "markdown_end_offset": page.markdown_end_offset,
             "markdown_start_line": page.markdown_start_line,
             "markdown_end_line": page.markdown_end_line,
-            "confidence": page.confidence or "medium",
+            "confidence": page.confidence,
         }
 
     def _pages_are_current(
@@ -262,6 +345,251 @@ class AlignmentIndexService:
             and page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
             and page.source_pdf_sha256 == source_hashes.source_pdf_sha256
             for page in pages
+        )
+
+    def _current_pages(
+        self,
+        pages: list[Any],
+        source_hashes: AlignmentSourceHashes,
+    ) -> list[Any]:
+        return [
+            page for page in pages if self._pages_are_current([page], source_hashes)
+        ]
+
+
+def _require_ocr_currentness(
+    source_hashes: AlignmentSourceHashes,
+    *,
+    context: str,
+) -> None:
+    try:
+        source_hashes.require_ocr_currentness(context=context)
+    except ValueError as exc:
+        raise AlignmentReadSourceOcrNotReadyError(str(exc)) from exc
+
+
+def _validated_current_page_shards(pages: list[Any]) -> list[dict[str, Any]]:
+    shards = []
+    for page in pages:
+        shard = page.alignment_json
+        _validate_current_page_shard(shard, page_index=page.page_index)
+        shards.append(shard)
+    return shards
+
+
+def _validate_current_page_shard(
+    shard: object,
+    *,
+    page_index: int,
+) -> None:
+    if not isinstance(shard, dict):
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} alignment_json must be a mapping"
+        )
+    lines = shard.get("lines")
+    if not isinstance(lines, list):
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} alignment_json.lines must be a list"
+        )
+    shard_page_index = shard.get("page_index")
+    _require_non_bool_int(
+        shard_page_index,
+        f"current alignment page {page_index} alignment_json.page_index",
+    )
+    if shard_page_index != page_index:
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} alignment_json.page_index "
+            "must match row page_index"
+        )
+    for line_offset, line in enumerate(lines):
+        _validate_alignment_line(line, page_index=page_index, line_offset=line_offset)
+
+
+def _validate_alignment_line(
+    line: object,
+    *,
+    page_index: int,
+    line_offset: int,
+) -> None:
+    if not isinstance(line, dict):
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} line {line_offset} must be a mapping"
+        )
+    line_page_index = line.get("page_index")
+    _require_non_bool_int(
+        line_page_index,
+        f"current alignment page {page_index} line {line_offset}.page_index",
+    )
+    if line_page_index != page_index:
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} line {line_offset}.page_index "
+            "must match row page_index"
+        )
+    for field in ("global_line_index", "block_index", "line_index"):
+        if field in line:
+            _require_non_bool_int(
+                line.get(field),
+                f"current alignment page {page_index} line {line_offset}.{field}",
+            )
+    _require_bbox(
+        line.get("bbox_2d"),
+        f"current alignment page {page_index} line {line_offset}.bbox_2d",
+    )
+    if not isinstance(line.get("text"), str) and not isinstance(
+        line.get("text_excerpt"), str
+    ):
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} line {line_offset} "
+            "requires a string text or text_excerpt"
+        )
+    if "markdown_fragments" in line:
+        _validate_alignment_fragments(
+            line.get("markdown_fragments"),
+            page_index=page_index,
+            line_offset=line_offset,
+        )
+
+
+def _validate_alignment_fragments(
+    fragments: object,
+    *,
+    page_index: int,
+    line_offset: int,
+) -> None:
+    if not isinstance(fragments, list):
+        raise SelectionAlignmentInvariantError(
+            f"current alignment page {page_index} line {line_offset} "
+            "markdown_fragments must be a list"
+        )
+    for fragment_offset, fragment in enumerate(fragments):
+        if not isinstance(fragment, dict):
+            raise SelectionAlignmentInvariantError(
+                f"current alignment page {page_index} line {line_offset} "
+                f"fragment {fragment_offset} must be a mapping"
+            )
+        _validate_fragment_offsets(
+            fragment.get("markdown_offsets"),
+            page_index=page_index,
+            line_offset=line_offset,
+            fragment_offset=fragment_offset,
+        )
+        sentence_indices = fragment.get("sentence_indices")
+        if sentence_indices is not None:
+            _validate_sentence_indices(
+                sentence_indices,
+                page_index=page_index,
+                line_offset=line_offset,
+                fragment_offset=fragment_offset,
+            )
+
+
+def _validate_fragment_offsets(
+    offsets: object,
+    *,
+    page_index: int,
+    line_offset: int,
+    fragment_offset: int,
+) -> None:
+    if offsets is None:
+        return
+    context = (
+        f"current alignment page {page_index} line {line_offset} "
+        f"fragment {fragment_offset}.markdown_offsets"
+    )
+    if not isinstance(offsets, dict):
+        raise SelectionAlignmentInvariantError(f"{context} must be a mapping")
+    start = offsets.get("start")
+    end = offsets.get("end")
+    if not _is_non_bool_int(start) or not _is_non_bool_int(end):
+        raise SelectionAlignmentInvariantError(
+            f"{context} must contain integer start and end"
+        )
+    if start >= end:
+        raise SelectionAlignmentInvariantError(f"{context} must satisfy start < end")
+
+
+def _validate_sentence_indices(
+    sentence_indices: object,
+    *,
+    page_index: int,
+    line_offset: int,
+    fragment_offset: int,
+) -> None:
+    context = (
+        f"current alignment page {page_index} line {line_offset} "
+        f"fragment {fragment_offset}.sentence_indices"
+    )
+    if not isinstance(sentence_indices, list):
+        raise SelectionAlignmentInvariantError(f"{context} must be a list")
+    if not all(_is_non_bool_int(sentence_id) for sentence_id in sentence_indices):
+        raise SelectionAlignmentInvariantError(
+            f"{context} must contain only integer indices"
+        )
+
+
+def _require_bbox(value: object, context: str) -> None:
+    if not isinstance(value, list) or len(value) != 4:
+        raise SelectionAlignmentInvariantError(
+            f"{context} must be a list of four finite numbers"
+        )
+    if not all(_is_finite_non_bool_number(item) for item in value):
+        raise SelectionAlignmentInvariantError(
+            f"{context} must be a list of four finite numbers"
+        )
+
+
+def _require_non_bool_int(value: object, context: str) -> None:
+    if not _is_non_bool_int(value):
+        raise SelectionAlignmentInvariantError(f"{context} must be an integer")
+
+
+def _is_non_bool_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_non_bool_number(value: object) -> bool:
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _page_summary_is_unmapped(page: Any) -> bool:
+    return (
+        page.markdown_start_offset is None
+        and page.markdown_end_offset is None
+        and page.markdown_start_line is None
+        and page.markdown_end_line is None
+    )
+
+
+def _validate_mapped_page_summary(page: Any) -> None:
+    context = f"current alignment page {page.page_index} summary"
+    values = {
+        "markdown_start_offset": page.markdown_start_offset,
+        "markdown_end_offset": page.markdown_end_offset,
+        "markdown_start_line": page.markdown_start_line,
+        "markdown_end_line": page.markdown_end_line,
+    }
+    if not all(value is not None for value in values.values()):
+        raise SelectionAlignmentInvariantError(
+            f"{context} requires complete markdown offsets and line bounds"
+        )
+    for field, value in values.items():
+        if not _is_non_bool_int(value):
+            raise SelectionAlignmentInvariantError(f"{context}.{field} must be an int")
+    if page.markdown_start_offset >= page.markdown_end_offset:
+        raise SelectionAlignmentInvariantError(
+            f"{context} requires markdown_start_offset < markdown_end_offset"
+        )
+    if page.markdown_start_line > page.markdown_end_line:
+        raise SelectionAlignmentInvariantError(
+            f"{context} requires markdown_start_line <= markdown_end_line"
+        )
+    if not isinstance(page.confidence, str) or not page.confidence.strip():
+        raise SelectionAlignmentInvariantError(
+            f"{context} requires non-empty confidence"
         )
 
 

@@ -1630,7 +1630,7 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     assert response.json()["error"]["code"] == "document_pdf_not_found"
 
 
-async def test_selection_resolve_treats_stale_alignment_cache_as_read_miss(
+async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
     client,
     session_factory,
     monkeypatch,
@@ -1731,10 +1731,12 @@ async def test_selection_resolve_treats_stale_alignment_cache_as_read_miss(
         },
     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["text"] == "Mapped raw."
-    assert payload["resolution_method"] == "raw_pdf_text"
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "document_selection_alignment_unavailable"
+    assert error["details"]["requested_page_indices"] == [0]
+    assert error["details"]["missing_page_indices"] == []
+    assert error["details"]["stale_page_indices"] == [0]
 
     async with session_factory() as session:
         alignment_page = await session.get(
@@ -1754,6 +1756,165 @@ async def test_selection_resolve_treats_stale_alignment_cache_as_read_miss(
         assert alignment_page.markdown_end_line == 1
         assert alignment_page.confidence == "high"
         assert alignment_page.alignment_json == stale_alignment_json
+
+
+async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard(
+    client,
+    session_factory,
+    monkeypatch,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Ready Without Alignment",
+            original_filename="ready-without-alignment.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="4" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"pdf",
+            ocr_markdown="Mapped markdown.",
+            ocr_blocks_json=[],
+        )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
+        document_id = document.id
+        await session.commit()
+
+    async def fail_rebuild(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("selection resolve should not rebuild alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
+        fail_rebuild,
+    )
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/selection/resolve",
+        json={
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                }
+            ],
+            "text": "Mapped raw.",
+        },
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "document_selection_alignment_unavailable"
+    assert error["details"]["requested_page_indices"] == [0]
+    assert error["details"]["missing_page_indices"] == [0]
+    assert error["details"]["stale_page_indices"] == []
+
+
+async def test_selection_resolve_returns_alignment_unavailable_for_partial_shards(
+    client,
+    session_factory,
+    monkeypatch,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Partially Aligned Document",
+            original_filename="partially-aligned.pdf",
+            content_type="application/pdf",
+            file_size=8,
+            checksum_sha256="5" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        artifact = DocumentArtifact(
+            document_id=document.id,
+            source_pdf=b"pdf",
+            ocr_markdown="Mapped markdown.",
+            ocr_blocks_json=[],
+        )
+        set_artifact_source_hashes(artifact)
+        session.add(artifact)
+        current_alignment_json = {
+            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
+            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+            "document_id": str(document.id),
+            "page_index": 0,
+            "source_hashes": {
+                "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
+                "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
+                "source_pdf_sha256": artifact.source_pdf_sha256,
+            },
+            "lines": [],
+            "build_summary": {
+                "line_count": 0,
+                "mapped_line_count": 0,
+            },
+        }
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document.id,
+                page_index=0,
+                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                source_ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+                source_ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+                source_pdf_sha256=artifact.source_pdf_sha256,
+                pdf_line_count=0,
+                mapped_line_count=0,
+                alignment_json=current_alignment_json,
+            )
+        )
+        document_id = document.id
+        await session.commit()
+
+    async def fail_rebuild(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("selection resolve should not rebuild alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_from_source",
+        fail_rebuild,
+    )
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "rebuild_all_alignment_pages_for_document",
+        fail_rebuild,
+    )
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/selection/resolve",
+        json={
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                },
+                {
+                    "page_index": 1,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                },
+            ],
+            "text": "Mapped raw.",
+        },
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "document_selection_alignment_unavailable"
+    assert error["details"]["requested_page_indices"] == [0, 1]
+    assert error["details"]["missing_page_indices"] == [1]
+    assert error["details"]["stale_page_indices"] == []
 
 
 async def test_selection_resolve_returns_ocr_not_ready_when_artifact_is_missing(

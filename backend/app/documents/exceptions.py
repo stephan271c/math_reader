@@ -45,6 +45,11 @@ class DocumentSelectionUnresolvableError(UnprocessableEntityError):
     message = "Document selection could not be resolved."
 
 
+class DocumentSelectionAlignmentUnavailableError(ConflictError):
+    code = "document_selection_alignment_unavailable"
+    message = "Document selection alignment is not yet available."
+
+
 class InvalidPdfUploadError(AppError):
     status_code = int(HTTPStatus.UNPROCESSABLE_ENTITY)
     code = "invalid_pdf_upload"
