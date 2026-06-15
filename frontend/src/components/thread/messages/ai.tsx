@@ -28,40 +28,6 @@ export function AssistantMessage({
   statementCitationTargetsByDocument = {},
   hydrateCitationTarget,
 }: {
-  message: Message | undefined;
-  isLoading: boolean;
-  canRegenerate?: boolean;
-  handleRegenerate?: () => void;
-  showReasoning?: boolean;
-  hideToolCalls?: boolean;
-  statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
-  hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
-}) {
-  if (!message) return null;
-  return (
-    <AssistantMessageBody
-      message={message}
-      isLoading={isLoading}
-      canRegenerate={canRegenerate}
-      handleRegenerate={handleRegenerate}
-      showReasoning={showReasoning}
-      hideToolCalls={hideToolCalls}
-      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
-      hydrateCitationTarget={hydrateCitationTarget}
-    />
-  );
-}
-
-function AssistantMessageBody({
-  message,
-  isLoading,
-  canRegenerate,
-  handleRegenerate,
-  showReasoning = false,
-  hideToolCalls = false,
-  statementCitationTargetsByDocument = {},
-  hydrateCitationTarget,
-}: {
   message: Message;
   isLoading: boolean;
   canRegenerate?: boolean;
