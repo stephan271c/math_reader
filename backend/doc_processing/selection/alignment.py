@@ -532,6 +532,8 @@ def _attach_fragment_spans_to_pdf_line_records(
     for frag in fragment_spans:
         line_regions = [lr for lr in frag.line_regions if isinstance(lr, dict)]
         if pdf_backed:
+            # Validate before splitting because OCR-tolerant helpers below drop
+            # malformed keys that are invariant failures for PDF-backed shards.
             for lr in line_regions:
                 _pdf_backed_line_key_from_region(
                     region=lr,

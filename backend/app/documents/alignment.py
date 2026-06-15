@@ -86,10 +86,8 @@ class SelectionAlignmentInvariantError(ValueError):
 @dataclass(frozen=True, slots=True)
 class _CurrentPageShardRead:
     requested_page_indices: list[int]
-    stored_pages_by_index: dict[int, Any]
     missing_page_indices: list[int]
     stale_page_indices: list[int]
-    current_pages: list[Any]
     current_shards: list[dict[str, Any]]
 
     @property
@@ -299,10 +297,8 @@ class AlignmentIndexService:
         ]
         return _CurrentPageShardRead(
             requested_page_indices=requested_page_indices,
-            stored_pages_by_index=stored_pages_by_index,
             missing_page_indices=missing_page_indices,
             stale_page_indices=stale_page_indices,
-            current_pages=current_pages,
             current_shards=current_shards,
         )
 
