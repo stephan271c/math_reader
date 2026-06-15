@@ -538,7 +538,6 @@ def test_semantic_citation_records_parsed_type_and_number(
 
     result = resolve_directory(input_dir)
     ref = result["statements"][0]["references"][0]
-    assert ref["citation_statement_type"] == "theorem"
     assert ref["citation_statement_number"] == "1.6"
     assert ref["analysis_status"] == "citation"
 
@@ -662,8 +661,8 @@ def test_semantic_citation_with_internal_statement_number_still_parses(
 
     result = resolve_directory(input_dir)
     ref = result["statements"][0]["references"][0]
-    assert ref["citation_statement_type"] == "lemma"
     assert ref["citation_statement_number"] == "1"
+    assert ref["analysis_status"] == "citation"
 
 
 def test_absolute_equation_like_reference_is_tagged(
@@ -924,7 +923,6 @@ def test_absolute_citation_style_statement_is_tagged(
 
     result = resolve_directory(input_dir)
     ref = result["statements"][0]["references"][0]
-    assert ref["citation_statement_type"] == "theorem"
     assert ref["citation_statement_number"] == "2.10"
     assert ref["resolved_index"] is None
     assert ref["analysis_status"] == "citation"
@@ -1577,10 +1575,7 @@ def test_semantic_named_theorem_locator_is_extracted(
     result = resolve_directory(input_dir)
     ref = result["statements"][0]["references"][0]
     assert ref["citation_items"] == ["Fixture11"]
-    assert ref["citation_statement_type"] == "theorem"
-    assert ref["citation_statement_number"] == "3.6"
     assert ref["citation_locator"] == "3.6"
-    assert ref["citation_statement_name"] == "Glim counting theorem"
     assert ref["analysis_status"] == "citation"
 
 

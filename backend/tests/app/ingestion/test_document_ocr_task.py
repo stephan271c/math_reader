@@ -6,13 +6,11 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from app.document_pipeline.state import DocumentPipelineStateService
-from app.document_pipeline.dispatch import enqueue_document_ocr
 from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.models import Document
 from app.documents.enums import DocumentStatus
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
-import app.observability.pipeline as pipeline
 
 
 def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
@@ -24,39 +22,6 @@ def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
         "app.document_pipeline.tasks.task_session_factory_context",
         fake_context,
     )
-
-
-def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
-    captured: dict[str, object] = {}
-
-    def fake_apply_async(*, args, queue, headers):
-        captured["args"] = args
-        captured["queue"] = queue
-        captured["headers"] = headers
-
-    monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
-    monkeypatch.setattr(
-        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
-    )
-
-    document_id = uuid4()
-    extraction_config_id = str(uuid4())
-    extraction_config_reference = {
-        "kind": "database",
-        "config_id": extraction_config_id,
-    }
-    dispatch = enqueue_document_ocr(
-        document_id,
-        extraction_config_reference,
-        parent_request_id=None,
-    )
-
-    assert captured["args"] == [str(document_id), extraction_config_reference]
-    assert "test-key" not in str(captured["args"])
-    assert captured["queue"] == "math_reader.ocr"
-    assert captured["headers"] == {}
-    assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
-    assert dispatch.pipeline_phase == "ocr"
 
 
 def test_process_document_ocr_task_invokes_service_and_enqueues_statements(

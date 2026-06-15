@@ -45,18 +45,35 @@ def _comparison_signatures(refs: list[dict[str, Any]]) -> list[str]:
     )
 
 
+def _statement_identity(statement_type: str, locator: str) -> dict[str, Any]:
+    return {
+        "category": "statement",
+        "signature": f"statement:{statement_type}|{locator}",
+        "statement_type": statement_type,
+        "locator": locator,
+    }
+
+
+def _semantic_locator_identity(
+    statement_type: str,
+    locator: str,
+    citation_items: list[str],
+) -> dict[str, Any]:
+    citations = "|".join(citation_items)
+    return {
+        "category": "semantic_locator",
+        "signature": f"semantic_locator:{statement_type}|{locator}|{citations}",
+        "statement_type": statement_type,
+        "locator": locator,
+        "citation_items": citation_items,
+    }
+
+
 def test_public_comparable_helpers_emit_legacy_shapes() -> None:
     ref = {"raw": "Lemma 2.1", "kind": "absolute", "citation": None, "target": "2.1"}
 
     identities = to_programmatic_reference_identities(ref)
-    assert identities == [
-        {
-            "category": "statement",
-            "signature": "statement:lemma|2.1",
-            "statement_type": "lemma",
-            "locator": "2.1",
-        }
-    ]
+    assert identities == [_statement_identity("lemma", "2.1")]
 
     entries = to_structured_comparable_entries([ref])
     assert entries == [
@@ -112,14 +129,7 @@ def test_public_programmatic_reference_extraction_import_and_shape() -> None:
     assert refs
     assert refs[0]["raw"] == "Lemma 2.1"
     assert refs[0]["source_field"] == "statement"
-    assert refs[0]["comparison_identities"] == [
-        {
-            "category": "statement",
-            "signature": "statement:lemma|2.1",
-            "statement_type": "lemma",
-            "locator": "2.1",
-        }
-    ]
+    assert refs[0]["comparison_identities"] == [_statement_identity("lemma", "2.1")]
 
 
 def test_programmatic_reference_extraction_reads_absolute_refs_from_proof() -> None:
@@ -156,9 +166,12 @@ def test_programmatic_reference_extraction_reads_semantic_locators() -> None:
 
     assert len(refs) == 1
     ref = refs[0]
-    assert ref["citation_statement_type"] == "theorem"
-    assert ref["citation_statement_number"] == "3.6"
+    assert ref["raw"] == "Glim counting theorem [Fixture11, 3.6]"
+    assert ref["source_field"] == "proof"
     assert ref["citation_items"] == ["Fixture11"]
+    assert ref["comparison_identities"] == [
+        _semantic_locator_identity("theorem", "3.6", ["Fixture11"])
+    ]
 
 
 def test_programmatic_reference_extraction_reads_grouped_assumption_ranges() -> None:
@@ -189,9 +202,11 @@ def test_programmatic_reference_extraction_reads_citation_local_locator() -> Non
 
     assert len(refs) == 1
     ref = refs[0]
-    assert ref["citation_statement_type"] == "theorem"
-    assert ref["citation_statement_number"] == "6"
+    assert ref["raw"] == "[15, Theorem 6]"
     assert ref["citation_items"] == ["15"]
+    assert ref["comparison_identities"] == [
+        _semantic_locator_identity("theorem", "6", ["15"])
+    ]
 
 
 def test_programmatic_reference_extraction_rejects_prose_polluted_locator() -> None:
@@ -249,12 +264,7 @@ def test_reference_audit_for_statement_returns_contract_shape() -> None:
     assert programmatic_ref["parsed_statement_type"] == "lemma"
     assert programmatic_ref["parsed_statement_number"] == "2.1"
     assert programmatic_ref["comparison_identities"] == [
-        {
-            "category": "statement",
-            "signature": "statement:lemma|2.1",
-            "statement_type": "lemma",
-            "locator": "2.1",
-        }
+        _statement_identity("lemma", "2.1")
     ]
     assert isinstance(programmatic_ref["_textual_absolute"], bool)
     assert isinstance(programmatic_ref["_confidence_tier"], str)
@@ -314,14 +324,7 @@ def test_reference_audit_uses_explicit_comparable_entry_semantics() -> None:
             "_textual_absolute": True,
             "parsed_statement_type": "lemma",
             "parsed_statement_number": "2.1",
-            "comparison_identities": [
-                {
-                    "category": "statement",
-                    "signature": "statement:lemma|2.1",
-                    "statement_type": "lemma",
-                    "locator": "2.1",
-                }
-            ],
+            "comparison_identities": [_statement_identity("lemma", "2.1")],
         }
     ]
     assert to_structured_comparable_entries(structured_refs) == [
@@ -375,30 +378,30 @@ def test_reference_audit_preserves_programmatic_citation_metadata_shape() -> Non
     programmatic_refs, audit = audit_references_for_statement(statement, [])
 
     assert audit["programmatic_reference_total"] == 1
-    assert programmatic_refs == [
+    assert audit["programmatic_only_total"] == 1
+
+    assert len(programmatic_refs) == 1
+    ref = programmatic_refs[0]
+    assert ref["raw"] == "[Theorem 2.1, AB16]"
+    assert ref["kind"] == "semantic"
+    assert ref["citation_items"] == ["AB16"]
+    assert ref["citation_locator"] == "2.1"
+    assert ref["comparison_identities"] == [
+        _semantic_locator_identity("theorem", "2.1", ["AB16"])
+    ]
+
+    programmatic_entries = to_programmatic_comparable_entries(programmatic_refs)
+    assert programmatic_entries == [
         {
+            "origin": "programmatic",
             "raw": "[Theorem 2.1, AB16]",
-            "kind": "semantic",
-            "citation": "[Theorem 2.1, AB16]",
-            "target": None,
-            "source_field": "statement",
-            "parsed_statement_type": "theorem",
-            "parsed_statement_number": "2.1",
-            "_citation_item": "AB16",
+            "category": "semantic_locator",
+            "signature": "semantic_locator:theorem|2.1|AB16",
+            "normalized_identity": "theorem|2.1|AB16",
+            "statement_type": "theorem",
+            "locator": "2.1",
             "citation_items": ["AB16"],
-            "citation_locator": "2.1",
-            "citation_reference": True,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "comparison_identities": [
-                {
-                    "category": "semantic_locator",
-                    "signature": "semantic_locator:theorem|2.1|AB16",
-                    "statement_type": "theorem",
-                    "locator": "2.1",
-                    "citation_items": ["AB16"],
-                }
-            ],
+            "source_field": "statement",
         }
     ]
 
@@ -857,14 +860,7 @@ def test_programmatic_reference_payload_validator_projects_clean_typed_payload()
             "equation_labels": ["E1"],
             "_equation_labels": ["eq:main"],
             "equation_reference": False,
-            "comparison_identities": [
-                {
-                    "category": "statement",
-                    "signature": "statement:lemma|2.1",
-                    "statement_type": "lemma",
-                    "locator": "2.1",
-                }
-            ],
+            "comparison_identities": [_statement_identity("lemma", "2.1")],
             "unexpected_internal": object(),
         },
         context="programmatic reference 0",
@@ -889,14 +885,7 @@ def test_programmatic_reference_payload_validator_projects_clean_typed_payload()
         "equation_labels": ["E1"],
         "_equation_labels": ["eq:main"],
         "equation_reference": False,
-        "comparison_identities": [
-            {
-                "category": "statement",
-                "signature": "statement:lemma|2.1",
-                "statement_type": "lemma",
-                "locator": "2.1",
-            }
-        ],
+        "comparison_identities": [_statement_identity("lemma", "2.1")],
     }
 
 
