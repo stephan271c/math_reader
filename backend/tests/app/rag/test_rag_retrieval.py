@@ -10,7 +10,11 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
-from app.rag.retrieval import RetrievalService, _normalize_hnsw_iterative_scan
+from app.rag.retrieval import (
+    RAGChunkContractError,
+    RetrievalService,
+    _normalize_hnsw_iterative_scan,
+)
 from app.region_geometry import AppLineRegion, AppPdfRegion
 from doc_processing.retrieval.search_normalization import normalize_search_text
 
@@ -370,6 +374,178 @@ async def test_retrieval_fallback_returns_explicit_citation_fields(
     assert result.math_spans == ["inline_math"]
 
 
+async def test_retrieval_raises_for_malformed_statement_indices_json(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-bad-statement"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="r",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            statement_indices_json=["7"],
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="contract",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "statement_indices_json" in message
+    assert chunk_id in message
+
+
+async def test_retrieval_raises_for_non_list_page_indices_json(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-bad-pages"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="s",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            page_indices_json={"bad": 1},
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="contract",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "page_indices_json" in message
+    assert chunk_id in message
+
+
+async def test_retrieval_raises_for_bool_in_page_indices_json(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-bool-page"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="t",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            page_indices_json=[True],
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="contract",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "page_indices_json" in message
+    assert chunk_id in message
+    assert "strict integer" in message
+
+
+async def test_retrieval_raises_for_malformed_math_spans_json(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-bad-math-spans"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="u",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            math_spans_json=["ok", 123],
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="contract",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "math_spans_json" in message
+    assert chunk_id in message
+
+
+async def test_retrieval_fallback_raises_for_empty_persisted_search_text(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    chunk_id = "chunk-empty-search-text"
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    await _seed_retrievable_chunk(
+        session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        checksum_char="v",
+        chunk=_chunk(
+            document_id,
+            chunk_id,
+            [1.0, 0.0],
+            text="Fallback retrieval must not rebuild this rescue token.",
+            search_text="",
+        ),
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError) as exc_info:
+            await RetrievalService(session).retrieve(
+                query="rescue",
+                project_id=project_id,
+                limit=1,
+            )
+
+    message = str(exc_info.value)
+    assert "search_text" in message
+    assert chunk_id in message
+
+
 async def test_retrieval_returns_no_results_for_blank_query(
     session_factory,
 ) -> None:
@@ -482,6 +658,22 @@ def _document(document_id: UUID, *, checksum_char: str) -> Document:
         checksum_sha256=checksum_char * 64,
         status=DocumentStatus.indexed,
     )
+
+
+async def _seed_retrievable_chunk(
+    session_factory,
+    *,
+    project_id: UUID,
+    document_id: UUID,
+    checksum_char: str,
+    chunk: DocumentChunk,
+) -> None:
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name=f"Retrieval Project {checksum_char}"))
+        session.add(_document(document_id, checksum_char=checksum_char))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(chunk)
+        await session.commit()
 
 
 def _chunk(
