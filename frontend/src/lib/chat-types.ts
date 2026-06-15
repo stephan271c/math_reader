@@ -177,11 +177,22 @@ export interface PdfChatTools extends UITools {
   };
 }
 
-export type PdfChatMessage = UIMessage<
+type BasePdfChatMessage = UIMessage<
   PdfChatMetadata,
   PdfChatDataParts,
   PdfChatTools
 >;
+
+export type AssistantChatMessage = BasePdfChatMessage & {
+  role: "assistant";
+};
+export type HumanChatMessage = BasePdfChatMessage & { role: "user" };
+export type SystemChatMessage = BasePdfChatMessage & { role: "system" };
+
+export type PdfChatMessage =
+  | AssistantChatMessage
+  | HumanChatMessage
+  | SystemChatMessage;
 
 /** @deprecated Use PdfChatMessage directly. */
 export type Message = PdfChatMessage;

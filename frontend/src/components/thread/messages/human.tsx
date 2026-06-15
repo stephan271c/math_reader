@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Pencil, X } from "lucide-react";
 import { useState } from "react";
 
-import type { Message } from "@/lib/chat-types";
+import type { HumanChatMessage } from "@/lib/chat-types";
 import {
   formatSelectionPages,
   selectionDocumentTitle,
@@ -11,8 +11,6 @@ import { getContentString } from "../utils";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";
-
-type HumanChatMessage = Message & { role: "user" };
 
 export function HumanMessage({
   message,

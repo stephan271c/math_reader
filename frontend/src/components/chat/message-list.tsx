@@ -15,19 +15,6 @@ import type { CitationTarget } from "@/lib/chat-citations";
 import type { Message } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 
-type AssistantChatMessage = Message & { role: "assistant" };
-type HumanChatMessage = Message & { role: "user" };
-
-function isAssistantChatMessage(
-  message: Message,
-): message is AssistantChatMessage {
-  return message.role === "assistant";
-}
-
-function isHumanChatMessage(message: Message): message is HumanChatMessage {
-  return message.role === "user";
-}
-
 function StickyToBottomContent(props: {
   content: ReactNode;
   footer?: ReactNode;
@@ -102,10 +89,6 @@ export function MessageList(props: MessageListProps) {
             {props.messages.map((message: Message, index: number) => {
               switch (message.role) {
                 case "user": {
-                  if (!isHumanChatMessage(message)) {
-                    throw new Error("Expected user message in user branch.");
-                  }
-
                   return (
                     <HumanMessage
                       key={message.id || `${message.role}-${index}`}
@@ -121,12 +104,6 @@ export function MessageList(props: MessageListProps) {
                 }
 
                 case "assistant": {
-                  if (!isAssistantChatMessage(message)) {
-                    throw new Error(
-                      "Expected assistant message in assistant branch.",
-                    );
-                  }
-
                   return (
                     <AssistantMessage
                       key={message.id || `${message.role}-${index}`}
@@ -150,8 +127,8 @@ export function MessageList(props: MessageListProps) {
                   return null;
 
                 default: {
-                  const exhaustiveRole: never = message.role;
-                  return exhaustiveRole;
+                  const exhaustiveMessage: never = message;
+                  return exhaustiveMessage;
                 }
               }
             })}

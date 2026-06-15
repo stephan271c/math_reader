@@ -1,5 +1,9 @@
 import { useMemo, useState } from "react";
-import type { Message, StatementSearchSourceData } from "@/lib/chat-types";
+import type {
+  AssistantChatMessage,
+  Message,
+  StatementSearchSourceData,
+} from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
 import { getContentString } from "../utils";
 import { MarkdownText } from "../markdown-text";
@@ -17,8 +21,6 @@ import {
 } from "@/lib/chat-citations";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
-
-type AssistantChatMessage = Message & { role: "assistant" };
 
 export function AssistantMessage({
   message,
