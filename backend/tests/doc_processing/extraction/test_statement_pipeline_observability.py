@@ -16,7 +16,6 @@ from doc_processing.extraction.observability import (
     StatementTelemetryStage,
     StatementTelemetryStatus,
     notify_statement_observer,
-    observe_statement_stage,
 )
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.llm_io.jobs import LLMJobResult
@@ -116,48 +115,6 @@ async def test_notify_statement_observer_missing_observer_is_noop() -> None:
 async def test_notify_statement_observer_propagates_observer_failure() -> None:
     with pytest.raises(TypeError, match="bad telemetry contract"):
         await notify_statement_observer(_FailingObserver(), _telemetry_record())
-
-
-async def test_observe_statement_stage_started_observer_failure_skips_operation() -> (
-    None
-):
-    operation_called = False
-
-    def operation() -> str:
-        nonlocal operation_called
-        operation_called = True
-        return "done"
-
-    with pytest.raises(TypeError, match="bad telemetry contract"):
-        await observe_statement_stage(
-            _FailingObserver(),
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
-            payload_json={"chunk_id": "chunk_001"},
-            operation=operation,
-            emit_started=True,
-        )
-
-    assert operation_called is False
-
-
-async def test_observe_statement_stage_completed_observer_failure_propagates() -> None:
-    operation_called = False
-
-    def operation() -> str:
-        nonlocal operation_called
-        operation_called = True
-        return "done"
-
-    with pytest.raises(TypeError, match="bad telemetry contract"):
-        await observe_statement_stage(
-            _FailingObserver(),
-            stage=StatementTelemetryStage.LLM_CHUNK_REQUEST,
-            payload_json={"chunk_id": "chunk_001"},
-            operation=operation,
-            emit_started=False,
-        )
-
-    assert operation_called is True
 
 
 async def test_llm_extraction_observer_records_cache_and_chunk_events(

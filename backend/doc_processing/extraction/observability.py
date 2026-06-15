@@ -131,15 +131,21 @@ async def observe_statement_stage(
         else:
             result = maybe_result
     except Exception as exc:
-        await notify_statement_event(
-            observer,
-            stage=stage,
-            status=StatementTelemetryStatus.FAILED,
-            level=failed_level,
-            duration_ms=duration_ms(start),
-            error=exc,
-            payload_json=payload_json,
-        )
+        try:
+            await notify_statement_event(
+                observer,
+                stage=stage,
+                status=StatementTelemetryStatus.FAILED,
+                level=failed_level,
+                duration_ms=duration_ms(start),
+                error=exc,
+                payload_json=payload_json,
+            )
+        except Exception as observer_exc:
+            exc.add_note(
+                "Statement telemetry failed while recording failed stage: "
+                f"{type(observer_exc).__name__}: {observer_exc}"
+            )
         raise
 
     if emit_completed:
