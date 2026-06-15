@@ -1,13 +1,13 @@
 import type { UIMessage, UITools } from "ai";
 import type {
+  ActiveSelectionRequest,
   ChatMessageRead,
   ChatThreadRead,
-  SelectionInput,
 } from "./api-client/types.gen";
 import type { RegionGeometry } from "./pdf-highlights";
 
 export type { ChatMessageRead };
-export type ChatMessageSelection = SelectionInput;
+export type ChatMessageSelection = ActiveSelectionRequest;
 export type ChatThread = ChatThreadRead;
 export type ModelDocumentStatus =
   | "no_ocr_markdown"

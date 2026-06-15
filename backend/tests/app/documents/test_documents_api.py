@@ -13,6 +13,7 @@ import threading
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import inspect, select
 
 from app.chat.enums import ChatMessageRole
@@ -23,6 +24,7 @@ from app.documents.alignment import AlignmentIndexService
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.documents.schemas import Rect, SelectionResolveRequest
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
@@ -32,6 +34,70 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+@pytest.mark.parametrize(
+    "rect",
+    [
+        {"x0": 1, "y0": 0, "x1": 1, "y1": 10},
+        {"x0": 0, "y0": 5, "x1": 10, "y1": 5},
+        {"x0": True, "y0": 0, "x1": 10, "y1": 5},
+    ],
+)
+async def test_selection_resolve_rejects_invalid_rectangles_at_request_boundary(
+    client,
+    rect: dict[str, object],
+) -> None:
+    response = await client.post(
+        f"/api/v1/documents/{uuid4()}/selection/resolve",
+        json={
+            "pages": [{"page_index": 0, "rects": [rect]}],
+            "text": "Selected text.",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"page_index": "0", "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": 0.0, "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": True, "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
+        {"page_index": 0, "rects": [{"x0": "0", "y0": 0, "x1": 10, "y1": 5}]},
+    ],
+)
+async def test_selection_resolve_rejects_coerced_numeric_values_at_request_boundary(
+    client,
+    page: dict[str, object],
+) -> None:
+    response = await client.post(
+        f"/api/v1/documents/{uuid4()}/selection/resolve",
+        json={"pages": [page], "text": "Selected text."},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_selection_resolve_schema_rejects_non_finite_rectangles(value: float) -> None:
+    with pytest.raises(ValidationError):
+        SelectionResolveRequest(
+            pages=[
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": value, "y0": 0, "x1": 10, "y1": 5}],
+                }
+            ],
+            text="Selected text.",
+        )
+
+
+def test_selection_resolve_schema_accepts_and_normalizes_reversed_rectangles() -> None:
+    rect = Rect(x0=10, y0=5, x1=0, y1=1)
+
+    assert rect.model_dump() == {"x0": 0.0, "y0": 1.0, "x1": 10.0, "y1": 5.0}
 
 
 async def test_upload_persists_document_and_artifact(

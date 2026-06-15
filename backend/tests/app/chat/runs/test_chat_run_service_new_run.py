@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,6 +28,85 @@ from tests.app.chat_run_service_helpers import (
     _fail_list_messages,
     _service_request,
 )
+
+
+def _valid_chat_selection() -> dict[str, object]:
+    return {
+        "document_id": str(uuid4()),
+        "text": "selected text",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "selection_patch",
+    [
+        {"pages": []},
+        {"pages": [{"page_index": 0, "rects": []}]},
+        {"pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 1, "y1": 4}]}]},
+        {
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": float("nan"), "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ]
+        },
+        {
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": True, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ]
+        },
+        {
+            "pages": [
+                {
+                    "page_index": "0",
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ]
+        },
+        {
+            "pages": [
+                {
+                    "page_index": 0.0,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ]
+        },
+        {
+            "pages": [
+                {
+                    "page_index": True,
+                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ]
+        },
+        {
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": "1", "y0": 2, "x1": 3, "y1": 4}],
+                }
+            ]
+        },
+        {"text": " \n\t "},
+    ],
+)
+def test_chat_run_request_rejects_invalid_active_selection(
+    selection_patch: dict[str, object],
+) -> None:
+    selection = _valid_chat_selection() | selection_patch
+
+    with pytest.raises(ValidationError):
+        ChatRunRequest(message="question", selection=selection)
 
 
 async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_context(

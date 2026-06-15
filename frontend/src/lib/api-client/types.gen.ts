@@ -5,6 +5,74 @@ export type ClientOptions = {
 };
 
 /**
+ * ActiveSelectionPageRequest
+ */
+export type ActiveSelectionPageRequest = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Rects
+     */
+    rects: Array<ActiveSelectionRectRequest>;
+};
+
+/**
+ * ActiveSelectionRectRequest
+ */
+export type ActiveSelectionRectRequest = {
+    /**
+     * X0
+     */
+    x0: number;
+    /**
+     * X1
+     */
+    x1: number;
+    /**
+     * Y0
+     */
+    y0: number;
+    /**
+     * Y1
+     */
+    y1: number;
+};
+
+/**
+ * ActiveSelectionRequest
+ */
+export type ActiveSelectionRequest = {
+    debug_metrics?: SelectionDebugMetrics | null;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Title
+     */
+    document_title?: string | null;
+    /**
+     * Pages
+     */
+    pages: Array<ActiveSelectionPageRequest>;
+    /**
+     * Raw Pdf Text
+     */
+    raw_pdf_text?: string | null;
+    selection_expansion?: SelectionExpansionInput | null;
+    /**
+     * Statements
+     */
+    statements?: Array<SelectionStatementInput> | null;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
  * Body_saveAnnotatedDocumentPdf
  */
 export type BodySaveAnnotatedDocumentPdf = {
@@ -93,7 +161,7 @@ export type ChatEditRequest = {
      * Message Id
      */
     message_id?: string | null;
-    selection?: SelectionInput | null;
+    selection?: ActiveSelectionRequest | null;
 };
 
 /**
@@ -167,7 +235,7 @@ export type ChatRerunRequest = {
      */
     currentPdfName?: string | null;
     currentPdfPage?: CurrentPdfPageInput | null;
-    selection?: SelectionInput | null;
+    selection?: ActiveSelectionRequest | null;
 };
 
 /**
@@ -211,7 +279,7 @@ export type ChatRunRequest = {
      * Message Id
      */
     message_id?: string | null;
-    selection?: SelectionInput | null;
+    selection?: ActiveSelectionRequest | null;
 };
 
 /**
@@ -694,6 +762,255 @@ export type LinkExistingDocumentsRequest = {
 };
 
 /**
+ * MatchedBlocksByPagePayload
+ */
+export type MatchedBlocksByPagePayload = {
+    /**
+     * Block Indices
+     */
+    block_indices: Array<number>;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
+ * ObservabilityTimelineEventItem
+ */
+export type ObservabilityTimelineEventItem = {
+    /**
+     * Celery Task Id
+     */
+    celery_task_id?: string | null;
+    /**
+     * Chat Message Id
+     */
+    chat_message_id?: string | null;
+    /**
+     * Chat Turn Id
+     */
+    chat_turn_id?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Document Id
+     */
+    document_id?: string | null;
+    /**
+     * Duration Ms
+     */
+    duration_ms?: number | null;
+    /**
+     * Error Type
+     */
+    error_type?: string | null;
+    /**
+     * Event Type
+     */
+    event_type: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Kind
+     */
+    kind: 'event';
+    /**
+     * Level
+     */
+    level: string;
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Parent Request Id
+     */
+    parent_request_id?: string | null;
+    /**
+     * Pipeline Phase
+     */
+    pipeline_phase?: string | null;
+    /**
+     * Project Id
+     */
+    project_id?: string | null;
+    /**
+     * Request Id
+     */
+    request_id?: string | null;
+    /**
+     * Safe Payload
+     */
+    safe_payload?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Status
+     */
+    status?: string | null;
+    /**
+     * Thread Id
+     */
+    thread_id?: string | null;
+};
+
+/**
+ * ObservabilityTimelineLlmUsageItem
+ */
+export type ObservabilityTimelineLlmUsageItem = {
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens?: number | null;
+    /**
+     * Celery Task Id
+     */
+    celery_task_id?: string | null;
+    /**
+     * Chat Message Id
+     */
+    chat_message_id?: string | null;
+    /**
+     * Chat Turn Id
+     */
+    chat_turn_id?: string | null;
+    /**
+     * Cost Source
+     */
+    cost_source?: string | null;
+    /**
+     * Cost Usd
+     */
+    cost_usd?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Document Id
+     */
+    document_id?: string | null;
+    /**
+     * Duration Ms
+     */
+    duration_ms?: number | null;
+    /**
+     * Error Type
+     */
+    error_type?: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Input Tokens
+     */
+    input_tokens?: number | null;
+    /**
+     * Kind
+     */
+    kind: 'llm_usage';
+    /**
+     * Llm Call Id
+     */
+    llm_call_id?: string | null;
+    /**
+     * Model
+     */
+    model?: string | null;
+    /**
+     * Operation
+     */
+    operation: string;
+    /**
+     * Output Tokens
+     */
+    output_tokens?: number | null;
+    /**
+     * Parent Request Id
+     */
+    parent_request_id?: string | null;
+    /**
+     * Pipeline Phase
+     */
+    pipeline_phase?: string | null;
+    /**
+     * Project Id
+     */
+    project_id?: string | null;
+    /**
+     * Provider
+     */
+    provider?: string | null;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens?: number | null;
+    /**
+     * Request Id
+     */
+    request_id?: string | null;
+    /**
+     * Success
+     */
+    success: boolean;
+    /**
+     * Thread Id
+     */
+    thread_id?: string | null;
+    /**
+     * Total Tokens
+     */
+    total_tokens?: number | null;
+};
+
+/**
+ * ObservabilityTimelineResponse
+ */
+export type ObservabilityTimelineResponse = {
+    /**
+     * Items
+     */
+    items: Array<ObservabilityTimelineEventItem | ObservabilityTimelineLlmUsageItem>;
+    summary: ObservabilityTimelineSummary;
+};
+
+/**
+ * ObservabilityTimelineSummary
+ */
+export type ObservabilityTimelineSummary = {
+    /**
+     * Event Count
+     */
+    event_count: number;
+    /**
+     * Llm Failure Count
+     */
+    llm_failure_count: number;
+    /**
+     * Llm Success Count
+     */
+    llm_success_count: number;
+    /**
+     * Llm Usage Count
+     */
+    llm_usage_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
  * PdfRegion
  */
 export type PdfRegion = {
@@ -769,28 +1086,6 @@ export type Rect = {
 };
 
 /**
- * RectInput
- */
-export type RectInput = {
-    /**
-     * X0
-     */
-    x0: number;
-    /**
-     * X1
-     */
-    x1: number;
-    /**
-     * Y0
-     */
-    y0: number;
-    /**
-     * Y1
-     */
-    y1: number;
-};
-
-/**
  * ResolvedSelectionResponse
  */
 export type ResolvedSelectionResponse = {
@@ -806,9 +1101,7 @@ export type ResolvedSelectionResponse = {
     /**
      * Matched Blocks By Page
      */
-    matched_blocks_by_page: Array<{
-        [key: string]: unknown;
-    }>;
+    matched_blocks_by_page: Array<MatchedBlocksByPagePayload>;
     /**
      * Matched Page Indices
      */
@@ -830,12 +1123,7 @@ export type ResolvedSelectionResponse = {
      * Sentence Indices
      */
     sentence_indices: Array<number>;
-    /**
-     * Source Offsets
-     */
-    source_offsets: {
-        [key: string]: number | null;
-    };
+    source_offsets: SelectionOffsetRange;
     /**
      * Statements
      */
@@ -961,38 +1249,6 @@ export type SelectionExpansionInput = {
 };
 
 /**
- * SelectionInput
- */
-export type SelectionInput = {
-    debug_metrics?: SelectionDebugMetrics | null;
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Title
-     */
-    document_title?: string | null;
-    /**
-     * Pages
-     */
-    pages: Array<SelectionPageInput>;
-    /**
-     * Raw Pdf Text
-     */
-    raw_pdf_text?: string | null;
-    selection_expansion?: SelectionExpansionInput | null;
-    /**
-     * Statements
-     */
-    statements?: Array<SelectionStatementInput>;
-    /**
-     * Text
-     */
-    text: string;
-};
-
-/**
  * SelectionMarkdownLocation
  */
 export type SelectionMarkdownLocation = {
@@ -1048,20 +1304,6 @@ export type SelectionOffsetRange = {
      * Start
      */
     start: number | null;
-};
-
-/**
- * SelectionPageInput
- */
-export type SelectionPageInput = {
-    /**
-     * Page Index
-     */
-    page_index: number;
-    /**
-     * Rects
-     */
-    rects: Array<RectInput>;
 };
 
 /**
@@ -1210,6 +1452,563 @@ export type SelectionStatementInput = {
      * Used By Names
      */
     used_by_names?: Array<string>;
+};
+
+/**
+ * UsageChatTurnGroup
+ */
+export type UsageChatTurnGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Chat Turn Id
+     */
+    chat_turn_id: string;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'chat_turn';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Kind
+     */
+    kind: 'chat_turn';
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageDayGroup
+ */
+export type UsageDayGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Date
+     */
+    date: string;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'day';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageDocumentGroup
+ */
+export type UsageDocumentGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'document';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Kind
+     */
+    kind: 'document';
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageGroupBy
+ */
+export type UsageGroupBy = 'day' | 'model' | 'provider' | 'operation' | 'pipeline_phase' | 'document' | 'thread' | 'chat_turn';
+
+/**
+ * UsageModelGroup
+ */
+export type UsageModelGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'model';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Model
+     */
+    model?: string | null;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Provider
+     */
+    provider?: string | null;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageOperationGroup
+ */
+export type UsageOperationGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'operation';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key?: string | null;
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Operation
+     */
+    operation?: string | null;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsagePipelinePhaseGroup
+ */
+export type UsagePipelinePhaseGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'pipeline_phase';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key?: string | null;
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Pipeline Phase
+     */
+    pipeline_phase?: string | null;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageProviderGroup
+ */
+export type UsageProviderGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'provider';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key?: string | null;
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Provider
+     */
+    provider?: string | null;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageSummaryRange
+ */
+export type UsageSummaryRange = {
+    /**
+     * Since
+     */
+    since?: string | null;
+    /**
+     * Until
+     */
+    until?: string | null;
+};
+
+/**
+ * UsageSummaryResponse
+ */
+export type UsageSummaryResponse = {
+    /**
+     * Groups
+     */
+    groups: Array<UsageDayGroup | UsageModelGroup | UsageProviderGroup | UsageOperationGroup | UsagePipelinePhaseGroup | UsageDocumentGroup | UsageThreadGroup | UsageChatTurnGroup>;
+    range: UsageSummaryRange;
+    totals: UsageSummaryTotals;
+};
+
+/**
+ * UsageSummaryTotals
+ */
+export type UsageSummaryTotals = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * UsageThreadGroup
+ */
+export type UsageThreadGroup = {
+    /**
+     * Average Duration Ms
+     */
+    average_duration_ms?: number | null;
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number;
+    /**
+     * Failed Call Count
+     */
+    failed_call_count: number;
+    /**
+     * Group By
+     */
+    group_by: 'thread';
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Kind
+     */
+    kind: 'thread';
+    /**
+     * Llm Call Count
+     */
+    llm_call_count: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Successful Call Count
+     */
+    successful_call_count: number;
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+    /**
+     * Total Cost Usd
+     */
+    total_cost_usd: string;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
 };
 
 export type GetChatThreadData = {
@@ -2321,6 +3120,216 @@ export type GetDocumentStatementDetailResponses = {
 };
 
 export type GetDocumentStatementDetailResponse = GetDocumentStatementDetailResponses[keyof GetDocumentStatementDetailResponses];
+
+export type ListObservabilityEventsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Request Id
+         */
+        request_id?: string | null;
+        /**
+         * Document Id
+         */
+        document_id?: string | null;
+        /**
+         * Project Id
+         */
+        project_id?: string | null;
+        /**
+         * Thread Id
+         */
+        thread_id?: string | null;
+        /**
+         * Chat Message Id
+         */
+        chat_message_id?: string | null;
+        /**
+         * Chat Turn Id
+         */
+        chat_turn_id?: string | null;
+        /**
+         * Pipeline Phase
+         */
+        pipeline_phase?: string | null;
+        /**
+         * Level
+         */
+        level?: string | null;
+        /**
+         * Status
+         */
+        status?: string | null;
+        /**
+         * Event Type
+         */
+        event_type?: string | null;
+        /**
+         * Kind
+         *
+         * Restrict the timeline to one observability source.
+         */
+        kind?: 'event' | 'llm_usage' | null;
+        /**
+         * Since
+         */
+        since?: string | null;
+        /**
+         * Until
+         */
+        until?: string | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/observability/events';
+};
+
+export type ListObservabilityEventsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListObservabilityEventsError = ListObservabilityEventsErrors[keyof ListObservabilityEventsErrors];
+
+export type ListObservabilityEventsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ObservabilityTimelineResponse;
+};
+
+export type ListObservabilityEventsResponse = ListObservabilityEventsResponses[keyof ListObservabilityEventsResponses];
+
+export type GetObservabilityUsageSummaryData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Request Id
+         */
+        request_id?: string | null;
+        /**
+         * Since
+         */
+        since?: string | null;
+        /**
+         * Until
+         */
+        until?: string | null;
+        /**
+         * Document Id
+         */
+        document_id?: string | null;
+        /**
+         * Project Id
+         */
+        project_id?: string | null;
+        /**
+         * Thread Id
+         */
+        thread_id?: string | null;
+        /**
+         * Chat Turn Id
+         */
+        chat_turn_id?: string | null;
+        /**
+         * Pipeline Phase
+         */
+        pipeline_phase?: string | null;
+        /**
+         * Operation
+         */
+        operation?: string | null;
+        /**
+         * Provider
+         */
+        provider?: string | null;
+        /**
+         * Model
+         */
+        model?: string | null;
+        /**
+         * Select the single usage grouping returned in groups.
+         */
+        group_by?: UsageGroupBy;
+        /**
+         * Group Limit
+         */
+        group_limit?: number;
+    };
+    url: '/api/v1/observability/usage-summary';
+};
+
+export type GetObservabilityUsageSummaryErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetObservabilityUsageSummaryError = GetObservabilityUsageSummaryErrors[keyof GetObservabilityUsageSummaryErrors];
+
+export type GetObservabilityUsageSummaryResponses = {
+    /**
+     * Successful Response
+     */
+    200: UsageSummaryResponse;
+};
+
+export type GetObservabilityUsageSummaryResponse = GetObservabilityUsageSummaryResponses[keyof GetObservabilityUsageSummaryResponses];
 
 export type ListProjectsData = {
     body?: never;

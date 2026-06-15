@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus
@@ -13,10 +14,26 @@ from app.selection_debug_metrics import SelectionDebugMetrics
 
 
 class Rect(BaseModel):
-    x0: float
-    y0: float
-    x1: float
-    y1: float
+    x0: float = Field(strict=True)
+    y0: float = Field(strict=True)
+    x1: float = Field(strict=True)
+    y1: float = Field(strict=True)
+
+    @model_validator(mode="after")
+    def normalize_and_validate_area(self) -> Rect:
+        if not all(isfinite(value) for value in (self.x0, self.y0, self.x1, self.y1)):
+            raise ValueError("rectangle coordinates must be finite")
+
+        x0, x1 = sorted((self.x0, self.x1))
+        y0, y1 = sorted((self.y0, self.y1))
+        if x1 <= x0 or y1 <= y0:
+            raise ValueError("rectangle must have positive area")
+
+        self.x0 = x0
+        self.y0 = y0
+        self.x1 = x1
+        self.y1 = y1
+        return self
 
 
 class PdfRegion(BaseModel):
@@ -37,7 +54,7 @@ class LineRegion(BaseModel):
 
 
 class SelectionPageRequest(BaseModel):
-    page_index: int = Field(ge=0)
+    page_index: int = Field(strict=True, ge=0)
     rects: list[Rect] = Field(min_length=1)
 
 

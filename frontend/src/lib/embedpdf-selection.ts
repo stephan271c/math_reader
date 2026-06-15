@@ -26,8 +26,8 @@ interface EmbedPdfRect {
 
 interface EmbedPdfFormattedSelection {
   pageIndex: number;
-  rect: EmbedPdfRect;
-  segmentRects: EmbedPdfRect[];
+  rect?: EmbedPdfRect;
+  segmentRects?: EmbedPdfRect[];
 }
 
 function toSelectionRect(rect: EmbedPdfRect): SelectionRect | null {
@@ -40,16 +40,28 @@ function toSelectionRect(rect: EmbedPdfRect): SelectionRect | null {
     typeof x !== "number" ||
     typeof y !== "number" ||
     typeof width !== "number" ||
-    typeof height !== "number"
+    typeof height !== "number" ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
   ) {
+    return null;
+  }
+
+  const x1 = x + width;
+  const y1 = y + height;
+  if (!Number.isFinite(x1) || !Number.isFinite(y1)) {
     return null;
   }
 
   return {
     x0: x,
     y0: y,
-    x1: x + width,
-    y1: y + height,
+    x1,
+    y1,
   };
 }
 
@@ -59,27 +71,41 @@ export function buildPendingSelectionFromEmbedPdf(
   textSegments: string[],
   documentTitle?: string | null,
 ): PendingSelection | null {
-  const pages = selections
-    .map((selection): SelectionPage | null => {
-      const rects = (
-        selection.segmentRects.length > 0
-          ? selection.segmentRects
-          : [selection.rect]
-      )
-        .map(toSelectionRect)
-        .filter((rect): rect is SelectionRect => rect !== null);
+  const pages: SelectionPage[] = [];
+  for (const selection of selections) {
+    if (
+      !Number.isInteger(selection.pageIndex) ||
+      selection.pageIndex < 0
+    ) {
+      return null;
+    }
 
-      if (!rects.length) {
+    const rectSources =
+      selection.segmentRects && selection.segmentRects.length > 0
+        ? selection.segmentRects
+        : selection.rect
+          ? [selection.rect]
+          : null;
+    if (!rectSources?.length) {
+      return null;
+    }
+
+    const rects: SelectionRect[] = [];
+    for (const rectSource of rectSources) {
+      const rect = toSelectionRect(rectSource);
+      if (rect === null) {
         return null;
       }
+      rects.push(rect);
+    }
 
-      return {
-        page_index: selection.pageIndex,
-        rects,
-      };
-    })
-    .filter((page): page is SelectionPage => page !== null)
-    .sort((left, right) => left.page_index - right.page_index);
+    pages.push({
+      page_index: selection.pageIndex,
+      rects,
+    });
+  }
+
+  pages.sort((left, right) => left.page_index - right.page_index);
 
   const text = textSegments.join("\n").trim();
 

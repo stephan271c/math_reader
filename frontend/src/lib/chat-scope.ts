@@ -1,7 +1,7 @@
 import type { Message } from "@/lib/chat-types";
 import type {
+  ActiveSelectionRequest,
   SelectionDebugMetrics,
-  SelectionInput,
 } from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
@@ -119,7 +119,7 @@ export interface SelectionPage {
   rects: SelectionRect[];
 }
 
-export interface PendingSelection extends SelectionInput {
+export interface PendingSelection extends ActiveSelectionRequest {
   pages: SelectionPage[];
   // Resolved OCR markdown text, enriched with client-side alignment metadata.
   text: string;
@@ -185,7 +185,7 @@ export function formatSelectionPages(pages: SelectionPage[]): string {
 }
 
 export function selectionDocumentTitle(
-  selection: Pick<SelectionInput, "document_id" | "document_title">,
+  selection: Pick<ActiveSelectionRequest, "document_id" | "document_title">,
   documents: SelectionDocumentTitleSource[] = [],
 ): string {
   const title = selection.document_title?.trim();

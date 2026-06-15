@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
@@ -24,6 +25,30 @@ from tests.app.chat_run_service_helpers import (
     _fail_list_messages,
     _service_request,
 )
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [{"page_index": 0, "rects": []}],
+        [{"page_index": "0", "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        [{"page_index": 0.0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        [{"page_index": True, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        [{"page_index": 0, "rects": [{"x0": "1", "y0": 2, "x1": 3, "y1": 4}]}],
+    ],
+)
+def test_chat_edit_request_rejects_explicit_invalid_active_selection(
+    pages: list[dict[str, object]],
+) -> None:
+    with pytest.raises(ValidationError):
+        ChatEditRequest(
+            message="updated question",
+            selection={
+                "document_id": str(uuid4()),
+                "text": "selected text",
+                "pages": pages,
+            },
+        )
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
@@ -444,3 +469,45 @@ async def test_prepare_edit_selection_metadata_preserves_omitted_and_clears_expl
     assert malformed.replacement_plan.generated_context_drafts == ()
     assert isinstance(malformed.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" not in malformed.agent_input["messages"][0].content
+
+
+async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    legacy_selection = {
+        "document_id": str(uuid4()),
+        "text": "legacy selected text",
+        "pages": [{"page_index": 0, "rects": []}],
+    }
+    _, thread_id = await app_factory.create_thread()
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: {"selection": legacy_selection}},
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            _service_request(_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=ChatEditRequest(message="new question"),
+        )
+
+    assert prepared.context["selection"] == legacy_selection
+    assert prepared.replacement_plan is not None
+    assert prepared.replacement_plan.update_human_message is not None
+    assert prepared.replacement_plan.update_human_message.metadata_json == {
+        "selection": legacy_selection
+    }
+    assert len(prepared.replacement_plan.generated_context_drafts) == 1
+    assert (
+        prepared.replacement_plan.generated_context_drafts[0].event
+        == "active_selection"
+    )

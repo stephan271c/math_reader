@@ -10,22 +10,36 @@ from app.chat.context.selection_types import (
     selection_input_from_metadata,
 )
 from app.chat.models import ChatMessage
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest
+from app.chat.schemas import ActiveSelectionRequest, ChatEditRequest, ChatRerunRequest
 from app.selection_debug_metrics import sanitize_selection_debug_metrics
 
 logger = logging.getLogger("app.chat.runs.service")
 
 
+SelectionRequestOrInput = ActiveSelectionRequest | SelectionInput
+
+
+def selection_request_to_input(
+    selection: SelectionRequestOrInput | None,
+) -> SelectionInput | None:
+    if selection is None:
+        return None
+    if isinstance(selection, ActiveSelectionRequest):
+        return selection.to_selection_input()
+    return selection
+
+
 def message_metadata_from_selection(
-    selection: SelectionInput | None,
+    selection: SelectionRequestOrInput | None,
 ) -> ChatMessageMetadata | None:
     selection = selection_without_debug_metrics(selection)
     return {"selection": selection} if selection is not None else None
 
 
 def selection_without_debug_metrics(
-    selection: SelectionInput | None,
+    selection: SelectionRequestOrInput | None,
 ) -> SelectionInput | None:
+    selection = selection_request_to_input(selection)
     if selection is None:
         return None
     clean = dict(selection)
@@ -35,10 +49,11 @@ def selection_without_debug_metrics(
 
 def log_selection_debug_metrics(
     *,
-    selection: SelectionInput | None,
+    selection: SelectionRequestOrInput | None,
     thread_id: UUID,
     human_message_id: UUID,
 ) -> None:
+    selection = selection_request_to_input(selection)
     if selection is None:
         return
     metrics = sanitize_selection_debug_metrics(selection.get("debug_metrics"))

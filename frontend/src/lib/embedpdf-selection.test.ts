@@ -131,18 +131,18 @@ test("preserves geometry across multiple selected pages", () => {
       "doc-4",
       [
         {
-          pageIndex: 1,
-          rect: {
-            origin: { x: 2, y: 4 },
-            size: { width: 10, height: 6 },
-          },
-          segmentRects: [],
-        },
-        {
           pageIndex: 3,
           rect: {
             origin: { x: 1, y: 2 },
             size: { width: 8, height: 5 },
+          },
+          segmentRects: [],
+        },
+        {
+          pageIndex: 1,
+          rect: {
+            origin: { x: 2, y: 4 },
+            size: { width: 10, height: 6 },
           },
           segmentRects: [],
         },
@@ -157,6 +157,112 @@ test("preserves geometry across multiple selected pages", () => {
       ],
       text: "Across\npages",
     },
+  );
+});
+
+test("returns null when any segment rect is malformed", () => {
+  assert.equal(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-malformed-segment",
+      [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: 2, width: 10, height: 4 },
+          segmentRects: [
+            { x: 1, y: 2, width: 5, height: 4 },
+            { x: 6, y: 2, width: 0, height: 4 },
+          ],
+        },
+      ],
+      ["Selected text"],
+    ),
+    null,
+  );
+});
+
+test("returns null when any selected page is malformed", () => {
+  assert.equal(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-malformed-page",
+      [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: 2, width: 3, height: 4 },
+          segmentRects: [],
+        },
+        {
+          pageIndex: 1,
+          rect: {},
+          segmentRects: [],
+        },
+      ],
+      ["Selected text"],
+    ),
+    null,
+  );
+});
+
+test("returns null for zero-width and zero-height rects", () => {
+  for (const rect of [
+    { x: 1, y: 2, width: 0, height: 4 },
+    { x: 1, y: 2, width: 3, height: 0 },
+  ]) {
+    assert.equal(
+      buildPendingSelectionFromEmbedPdf(
+        "doc-zero-area",
+        [{ pageIndex: 0, rect, segmentRects: [] }],
+        ["Selected text"],
+      ),
+      null,
+    );
+  }
+});
+
+test("returns null for non-finite rect coordinates and dimensions", () => {
+  for (const rect of [
+    { x: Number.NaN, y: 2, width: 3, height: 4 },
+    { x: 1, y: Number.POSITIVE_INFINITY, width: 3, height: 4 },
+    { x: 1, y: 2, width: Number.NEGATIVE_INFINITY, height: 4 },
+    { x: 1, y: 2, width: 3, height: Number.NaN },
+  ]) {
+    assert.equal(
+      buildPendingSelectionFromEmbedPdf(
+        "doc-non-finite",
+        [{ pageIndex: 0, rect, segmentRects: [] }],
+        ["Selected text"],
+      ),
+      null,
+    );
+  }
+});
+
+test("returns null for negative and non-integer page indices", () => {
+  for (const pageIndex of [-1, 0.5]) {
+    assert.equal(
+      buildPendingSelectionFromEmbedPdf(
+        "doc-bad-page-index",
+        [
+          {
+            pageIndex,
+            rect: { x: 1, y: 2, width: 3, height: 4 },
+            segmentRects: [],
+          },
+        ],
+        ["Selected text"],
+      ),
+      null,
+    );
+  }
+});
+
+test("returns null when a selected page has no rect source", () => {
+  assert.equal(
+    buildPendingSelectionFromEmbedPdf(
+      "doc-no-rect-source",
+      [{ pageIndex: 0, segmentRects: [] }],
+      ["Selected text"],
+    ),
+    null,
   );
 });
 
