@@ -20,7 +20,6 @@ from langchain.tools import tool
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import (
     _model_call_correlation,
-    _require_model_call_context,
     create_pdf_chat_agent,
 )
 from app.chat.agent.runtime_config import (
@@ -59,9 +58,19 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
     }
 
 
-def test_pdf_chat_model_call_context_is_required_at_langchain_boundary() -> None:
-    with pytest.raises(RuntimeError, match="context is required"):
-        _require_model_call_context(None)
+async def test_pdf_chat_model_call_context_is_required_at_langchain_boundary() -> None:
+    agent = create_pdf_chat_agent(
+        model=ScriptedToolChatModel(responses=[AIMessage(content="Unused.")]),
+        checkpointer=create_memory_checkpointer(),
+    )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await agent.ainvoke(
+            {"messages": [HumanMessage(content="Missing context")]},
+            config={"configurable": {"thread_id": "missing-context"}},
+            context=None,  # type: ignore[arg-type]
+        )
+    assert str(exc_info.value) == "PDF chat model-call context is required."
 
 
 @pytest.mark.parametrize(
