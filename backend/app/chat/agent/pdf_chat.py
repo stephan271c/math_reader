@@ -44,7 +44,7 @@ class PdfChatAgent(Protocol):
         input: PdfTurnAgentInput,
         *,
         config: RunnableConfig | None = None,
-        context: PdfChatModelCallContext | None = None,
+        context: PdfChatModelCallContext,
         stream_mode: Any = None,
         version: str | None = None,
     ) -> AsyncIterator[Any]: ...
@@ -54,7 +54,7 @@ class PdfChatAgent(Protocol):
         input: PdfTurnAgentInput,
         *,
         config: RunnableConfig | None = None,
-        context: PdfChatModelCallContext | None = None,
+        context: PdfChatModelCallContext,
         **kwargs: Any,
     ) -> Any: ...
 
@@ -101,7 +101,8 @@ def create_pdf_chat_agent(
             [ModelRequest[PdfChatModelCallContext]], Awaitable[ModelResponse]
         ],
     ) -> ModelResponse:
-        model = explicit_model or create_chat_model(context=request.runtime.context)
+        context = _require_model_call_context(request.runtime.context)
+        model = explicit_model or create_chat_model(context=context)
         return await handler(request.override(model=model))
 
     @wrap_model_call
@@ -111,13 +112,14 @@ def create_pdf_chat_agent(
             [ModelRequest[PdfChatModelCallContext]], Awaitable[ModelResponse]
         ],
     ) -> ModelResponse:
+        context = _require_model_call_context(request.runtime.context)
         model = request.model
         llm_call_id = new_llm_call_id()
         started_at = perf_counter()
         recorder = ChatObservabilityRecorder(
             session_factory_provider(),
             get_settings(),
-            correlation=_model_call_correlation(request.runtime.context),
+            correlation=_model_call_correlation(context),
         )
         try:
             response = await handler(request)
@@ -165,11 +167,17 @@ def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel 
     return create_chat_model(model=model)
 
 
-def _model_call_correlation(
+def _require_model_call_context(
     context: PdfChatModelCallContext | None,
-) -> CorrelationSnapshot:
+) -> PdfChatModelCallContext:
     if context is None:
         raise RuntimeError("PDF chat model-call context is required.")
+    return context
+
+
+def _model_call_correlation(
+    context: PdfChatModelCallContext,
+) -> CorrelationSnapshot:
     try:
         request_id = context["observabilityRequestId"]
         thread_id = context["observabilityThreadId"]

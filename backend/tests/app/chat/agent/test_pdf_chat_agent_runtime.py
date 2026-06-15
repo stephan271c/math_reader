@@ -18,7 +18,11 @@ from langchain_core.tools import BaseTool
 from langchain.tools import tool
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.pdf_chat import _model_call_correlation, create_pdf_chat_agent
+from app.chat.agent.pdf_chat import (
+    _model_call_correlation,
+    _require_model_call_context,
+    create_pdf_chat_agent,
+)
 from app.chat.agent.runtime_config import (
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
@@ -55,9 +59,9 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
     }
 
 
-def test_pdf_chat_model_call_correlation_requires_context() -> None:
+def test_pdf_chat_model_call_context_is_required_at_langchain_boundary() -> None:
     with pytest.raises(RuntimeError, match="context is required"):
-        _model_call_correlation(None)
+        _require_model_call_context(None)
 
 
 @pytest.mark.parametrize(
@@ -209,6 +213,26 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
         SystemMessage,
         HumanMessage,
     ]
+
+
+async def test_pdf_chat_agent_astream_uses_explicit_model_call_context() -> None:
+    agent = create_pdf_chat_agent(
+        model=ScriptedToolChatModel(responses=[AIMessage(content="Streamed.")]),
+        checkpointer=create_memory_checkpointer(),
+    )
+
+    chunks = [
+        chunk
+        async for chunk in agent.astream(
+            {"messages": [HumanMessage(content="Stream with context")]},
+            config={"configurable": {"thread_id": "explicit-stream-context"}},
+            context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+            stream_mode=["updates", "messages"],
+            version="v2",
+        )
+    ]
+
+    assert chunks
 
 
 async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate() -> (
