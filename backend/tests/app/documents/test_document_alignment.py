@@ -33,14 +33,9 @@ from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
 )
-
-
-def _current_source_hashes() -> AlignmentSourceHashes:
-    return AlignmentSourceHashes(
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256=None,
-    )
+from tests.app.documents.alignment_test_factories import (
+    current_alignment_source_hashes,
+)
 
 
 def _selection_source(
@@ -51,7 +46,7 @@ def _selection_source(
     return SelectionAlignmentReadSource(
         document_id=document_id,
         ocr_markdown="Mapped markdown.",
-        source_hashes=source_hashes or _current_source_hashes(),
+        source_hashes=source_hashes or current_alignment_source_hashes(),
     )
 
 
@@ -62,7 +57,7 @@ def _summary_source(
 ) -> PageAlignmentSummaryReadSource:
     return PageAlignmentSummaryReadSource(
         document_id=document_id,
-        source_hashes=source_hashes or _current_source_hashes(),
+        source_hashes=source_hashes or current_alignment_source_hashes(),
     )
 
 

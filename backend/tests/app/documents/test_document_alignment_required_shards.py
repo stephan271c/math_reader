@@ -18,9 +18,12 @@ from app.documents.alignment_read_source import (
     SelectionAlignmentReadSource,
 )
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentAlignmentPage
-from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
+from app.documents.models import Document
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from tests.app.documents.alignment_test_factories import (
+    current_alignment_page,
+    valid_alignment_line_json,
+)
 
 
 async def test_require_current_page_shards_allows_empty_page_indices(
@@ -110,7 +113,7 @@ async def test_require_current_page_shards_raises_for_partial_coverage(
         await session.flush()
         source = _selection_read_source(document.id)
         session.add(
-            _alignment_page(
+            current_alignment_page(
                 document_id=document.id,
                 page_index=0,
                 source_hashes=source.source_hashes,
@@ -149,7 +152,7 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
         await session.flush()
         source = _selection_read_source(document.id)
         session.add(
-            _alignment_page(
+            current_alignment_page(
                 document_id=document.id,
                 page_index=0,
                 source_hashes=source.source_hashes,
@@ -157,12 +160,8 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
                     "page_index": 0,
                     "lines": [
                         {
-                            "global_line_index": 0,
-                            "page_index": 0,
-                            "block_index": 0,
-                            "line_index": 0,
+                            **valid_alignment_line_json(),
                             "bbox_2d": [0.0, 0.0, 100.0],
-                            "text": "Mapped markdown.",
                         }
                     ],
                 },
@@ -200,7 +199,7 @@ async def test_require_current_page_shards_raises_for_stale_pages(
             source_pdf_sha256=source.source_hashes.source_pdf_sha256,
         )
         session.add(
-            _alignment_page(
+            current_alignment_page(
                 document_id=document.id,
                 page_index=0,
                 source_hashes=stale_hashes,
@@ -238,7 +237,7 @@ async def test_require_current_page_shards_returns_current_page_json(
         session.add(document)
         await session.flush()
         source = _selection_read_source(document.id)
-        page = _alignment_page(
+        page = current_alignment_page(
             document_id=document.id,
             page_index=0,
             source_hashes=source.source_hashes,
@@ -273,7 +272,7 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
         await session.flush()
         source = _selection_read_source(document.id)
         session.add(
-            _alignment_page(
+            current_alignment_page(
                 document_id=document.id,
                 page_index=0,
                 source_hashes=source.source_hashes,
@@ -304,51 +303,4 @@ def _selection_read_source(
             ocr_blocks_sha256="b" * 64,
             source_pdf_sha256=None,
         ),
-    )
-
-
-def _alignment_page(
-    *,
-    document_id: Any,
-    page_index: int,
-    source_hashes: AlignmentSourceHashes,
-    alignment_version: int = SELECTION_ALIGNMENT_VERSION,
-    alignment_json: dict[str, Any] | None = None,
-) -> DocumentAlignmentPage:
-    return DocumentAlignmentPage(
-        document_id=document_id,
-        page_index=page_index,
-        alignment_version=alignment_version,
-        source_ocr_markdown_sha256=source_hashes.ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_hashes.ocr_blocks_sha256,
-        source_pdf_sha256=source_hashes.source_pdf_sha256,
-        pdf_line_count=1,
-        mapped_line_count=1,
-        markdown_start_offset=0,
-        markdown_end_offset=16,
-        markdown_start_line=1,
-        markdown_end_line=1,
-        confidence="high",
-        alignment_json=alignment_json
-        if alignment_json is not None
-        else {
-            "source_alignment_version": alignment_version,
-            "page_index": page_index,
-            "lines": [
-                {
-                    "global_line_index": 0,
-                    "page_index": page_index,
-                    "block_index": 0,
-                    "line_index": 0,
-                    "bbox_2d": [0.0, 0.0, 100.0, 20.0],
-                    "text": "Mapped markdown.",
-                    "markdown_fragments": [
-                        {
-                            "markdown_offsets": {"start": 0, "end": 16},
-                            "sentence_indices": [0],
-                        }
-                    ],
-                }
-            ],
-        },
     )

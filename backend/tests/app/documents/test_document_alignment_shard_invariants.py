@@ -18,73 +18,13 @@ from app.documents.alignment_read_source import (
 )
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
+from app.documents.models import Document, DocumentArtifact
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
-
-
-def _current_source_hashes() -> AlignmentSourceHashes:
-    return AlignmentSourceHashes(
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256=None,
-    )
-
-
-def _valid_alignment_line(page_index: int = 0) -> dict[str, Any]:
-    return {
-        "global_line_index": 0,
-        "page_index": page_index,
-        "block_index": 0,
-        "line_index": 0,
-        "bbox_2d": [0.0, 0.0, 100.0, 20.0],
-        "text": "Mapped markdown.",
-        "markdown_fragments": [
-            {
-                "markdown_offsets": {"start": 0, "end": 16},
-                "sentence_indices": [0],
-            }
-        ],
-    }
-
-
-def _valid_alignment_json(page_index: int = 0) -> dict[str, Any]:
-    return {
-        "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
-        "page_index": page_index,
-        "lines": [_valid_alignment_line(page_index)],
-    }
-
-
-def _current_alignment_page(
-    *,
-    document_id: Any,
-    page_index: int = 0,
-    source_hashes: AlignmentSourceHashes | None = None,
-    alignment_json: Any | None = None,
-    alignment_version: int = SELECTION_ALIGNMENT_VERSION,
-) -> DocumentAlignmentPage:
-    source_hashes = source_hashes or _current_source_hashes()
-    return DocumentAlignmentPage(
-        document_id=document_id,
-        page_index=page_index,
-        alignment_version=alignment_version,
-        source_ocr_markdown_sha256=source_hashes.ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_hashes.ocr_blocks_sha256,
-        source_pdf_sha256=source_hashes.source_pdf_sha256,
-        pdf_line_count=1,
-        mapped_line_count=1,
-        markdown_start_offset=0,
-        markdown_end_offset=16,
-        markdown_start_line=1,
-        markdown_end_line=1,
-        confidence="high",
-        alignment_json=(
-            _valid_alignment_json(page_index)
-            if alignment_json is None
-            else alignment_json
-        ),
-    )
+from tests.app.documents.alignment_test_factories import (
+    current_alignment_page,
+    current_alignment_source_hashes,
+    valid_alignment_line_json,
+)
 
 
 def _selection_source(
@@ -95,7 +35,7 @@ def _selection_source(
     return SelectionAlignmentReadSource(
         document_id=document_id,
         ocr_markdown="Mapped markdown.",
-        source_hashes=source_hashes or _current_source_hashes(),
+        source_hashes=source_hashes or current_alignment_source_hashes(),
     )
 
 
@@ -111,21 +51,21 @@ def _selection_source(
         (
             {
                 "page_index": 0,
-                "lines": [{**_valid_alignment_line(), "page_index": True}],
+                "lines": [{**valid_alignment_line_json(), "page_index": True}],
             },
             "page_index",
         ),
         (
             {
                 "page_index": 0,
-                "lines": [{**_valid_alignment_line(), "page_index": 1}],
+                "lines": [{**valid_alignment_line_json(), "page_index": 1}],
             },
             "must match row page_index",
         ),
         (
             {
                 "page_index": 0,
-                "lines": [{**_valid_alignment_line(), "bbox_2d": [0, 0, 1]}],
+                "lines": [{**valid_alignment_line_json(), "bbox_2d": [0, 0, 1]}],
             },
             "bbox_2d",
         ),
@@ -134,7 +74,7 @@ def _selection_source(
                 "page_index": 0,
                 "lines": [
                     {
-                        **_valid_alignment_line(),
+                        **valid_alignment_line_json(),
                         "bbox_2d": [0, 0, float("inf"), 1],
                     }
                 ],
@@ -147,7 +87,7 @@ def _selection_source(
                 "lines": [
                     {
                         key: value
-                        for key, value in _valid_alignment_line().items()
+                        for key, value in valid_alignment_line_json().items()
                         if key != "text"
                     }
                 ],
@@ -157,14 +97,16 @@ def _selection_source(
         (
             {
                 "page_index": 0,
-                "lines": [{**_valid_alignment_line(), "markdown_fragments": {}}],
+                "lines": [{**valid_alignment_line_json(), "markdown_fragments": {}}],
             },
             "markdown_fragments must be a list",
         ),
         (
             {
                 "page_index": 0,
-                "lines": [{**_valid_alignment_line(), "markdown_fragments": [None]}],
+                "lines": [
+                    {**valid_alignment_line_json(), "markdown_fragments": [None]}
+                ],
             },
             "fragment 0 must be a mapping",
         ),
@@ -173,7 +115,7 @@ def _selection_source(
                 "page_index": 0,
                 "lines": [
                     {
-                        **_valid_alignment_line(),
+                        **valid_alignment_line_json(),
                         "markdown_fragments": [{"markdown_offsets": {"start": 0}}],
                     }
                 ],
@@ -185,7 +127,7 @@ def _selection_source(
                 "page_index": 0,
                 "lines": [
                     {
-                        **_valid_alignment_line(),
+                        **valid_alignment_line_json(),
                         "markdown_fragments": [
                             {"markdown_offsets": {"start": 2, "end": 2}}
                         ],
@@ -199,7 +141,7 @@ def _selection_source(
                 "page_index": 0,
                 "lines": [
                     {
-                        **_valid_alignment_line(),
+                        **valid_alignment_line_json(),
                         "markdown_fragments": [
                             {
                                 "markdown_offsets": {"start": 0, "end": 1},
@@ -232,7 +174,7 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
         document_id = document.id
         source = _selection_source(document_id)
         session.add(
-            _current_alignment_page(
+            current_alignment_page(
                 document_id=document_id,
                 source_hashes=source.source_hashes,
                 alignment_json=alignment_json,
@@ -266,7 +208,7 @@ async def test_get_current_page_shards_does_not_validate_stale_malformed_shard(
         document_id = document.id
         source = _selection_source(document_id)
         session.add(
-            _current_alignment_page(
+            current_alignment_page(
                 document_id=document_id,
                 source_hashes=source.source_hashes,
                 alignment_version=0,
@@ -302,14 +244,14 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
         document_id = document.id
         source = _selection_source(document_id)
         session.add(
-            _current_alignment_page(
+            current_alignment_page(
                 document_id=document_id,
                 source_hashes=source.source_hashes,
                 alignment_json={
                     "page_index": 0,
                     "lines": [
                         {
-                            **_valid_alignment_line(),
+                            **valid_alignment_line_json(),
                             "bbox_2d": [0.0, 0.0, 100.0],
                         }
                     ],
@@ -343,7 +285,7 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
         await session.flush()
         document_id = document.id
         source = _selection_source(document_id)
-        page = _current_alignment_page(
+        page = current_alignment_page(
             document_id=document_id,
             source_hashes=source.source_hashes,
         )

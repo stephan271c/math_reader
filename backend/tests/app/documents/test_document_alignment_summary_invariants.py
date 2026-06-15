@@ -18,72 +18,12 @@ from app.documents.alignment_read_source import (
 )
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
+from app.documents.models import Document, DocumentArtifact
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
-
-
-def _current_source_hashes() -> AlignmentSourceHashes:
-    return AlignmentSourceHashes(
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256=None,
-    )
-
-
-def _valid_alignment_line(page_index: int = 0) -> dict[str, Any]:
-    return {
-        "global_line_index": 0,
-        "page_index": page_index,
-        "block_index": 0,
-        "line_index": 0,
-        "bbox_2d": [0.0, 0.0, 100.0, 20.0],
-        "text": "Mapped markdown.",
-        "markdown_fragments": [
-            {
-                "markdown_offsets": {"start": 0, "end": 16},
-                "sentence_indices": [0],
-            }
-        ],
-    }
-
-
-def _valid_alignment_json(page_index: int = 0) -> dict[str, Any]:
-    return {
-        "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
-        "page_index": page_index,
-        "lines": [_valid_alignment_line(page_index)],
-    }
-
-
-def _current_alignment_page(
-    *,
-    document_id: Any,
-    page_index: int = 0,
-    source_hashes: AlignmentSourceHashes | None = None,
-    markdown_start_offset: int | None = 0,
-    markdown_end_offset: int | None = 16,
-    markdown_start_line: int | None = 1,
-    markdown_end_line: int | None = 1,
-    confidence: str | None = "high",
-) -> DocumentAlignmentPage:
-    source_hashes = source_hashes or _current_source_hashes()
-    return DocumentAlignmentPage(
-        document_id=document_id,
-        page_index=page_index,
-        alignment_version=SELECTION_ALIGNMENT_VERSION,
-        source_ocr_markdown_sha256=source_hashes.ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_hashes.ocr_blocks_sha256,
-        source_pdf_sha256=source_hashes.source_pdf_sha256,
-        pdf_line_count=1,
-        mapped_line_count=1 if markdown_start_offset is not None else 0,
-        markdown_start_offset=markdown_start_offset,
-        markdown_end_offset=markdown_end_offset,
-        markdown_start_line=markdown_start_line,
-        markdown_end_line=markdown_end_line,
-        confidence=confidence,
-        alignment_json=_valid_alignment_json(page_index),
-    )
+from tests.app.documents.alignment_test_factories import (
+    current_alignment_page,
+    current_alignment_source_hashes,
+)
 
 
 def _summary_source(
@@ -93,7 +33,7 @@ def _summary_source(
 ) -> PageAlignmentSummaryReadSource:
     return PageAlignmentSummaryReadSource(
         document_id=document_id,
-        source_hashes=source_hashes or _current_source_hashes(),
+        source_hashes=source_hashes or current_alignment_source_hashes(),
     )
 
 
@@ -159,9 +99,10 @@ async def test_get_current_page_summary_returns_none_for_valid_unmapped_current_
         document_id = document.id
         source = _summary_source(document_id)
         session.add(
-            _current_alignment_page(
+            current_alignment_page(
                 document_id=document_id,
                 source_hashes=source.source_hashes,
+                mapped_line_count=0,
                 markdown_start_offset=None,
                 markdown_end_offset=None,
                 markdown_start_line=None,
@@ -221,7 +162,7 @@ async def test_get_current_page_summary_raises_for_corrupt_current_summary(
         }
         defaults.update(summary_fields)
         session.add(
-            _current_alignment_page(
+            current_alignment_page(
                 document_id=document_id,
                 source_hashes=source.source_hashes,
                 **defaults,
@@ -257,7 +198,7 @@ async def test_get_current_page_summary_preserves_builder_confidence(
         document_id = document.id
         source = _summary_source(document_id)
         session.add(
-            _current_alignment_page(
+            current_alignment_page(
                 document_id=document_id,
                 source_hashes=source.source_hashes,
                 markdown_start_offset=0,

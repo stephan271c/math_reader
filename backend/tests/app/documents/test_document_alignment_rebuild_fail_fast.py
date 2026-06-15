@@ -108,6 +108,141 @@ def _test_alignment_shard(
     )
 
 
+def _install_failing_page_shard_producer(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    message: str,
+) -> list[Any]:
+    instances: list[Any] = []
+
+    class Producer:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            self.stopped = False
+            self.joined = False
+            instances.append(self)
+
+        def start(self) -> None:
+            return None
+
+        async def next(self) -> None:
+            raise RuntimeError(message)
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        async def join(self) -> None:
+            self.joined = True
+
+    monkeypatch.setattr(
+        document_alignment_module,
+        "_PageShardProducer",
+        Producer,
+    )
+    return instances
+
+
+def _install_single_shard_page_shard_producer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Producer:
+        def __init__(self, **kwargs: Any) -> None:
+            self.source = kwargs["source"]
+            self.sent = False
+
+        def start(self) -> None:
+            return None
+
+        async def next(self) -> SelectionAlignmentPageShard | None:
+            if self.sent:
+                return None
+            self.sent = True
+            return _test_alignment_shard(source_hashes=self.source.source_hashes)
+
+        def stop(self) -> None:
+            return None
+
+        async def join(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        document_alignment_module,
+        "_PageShardProducer",
+        Producer,
+    )
+
+
+def _install_blocking_page_shard_producer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[Any]:
+    instances: list[Any] = []
+
+    class Producer:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            self.started = asyncio.Event()
+            self.stopped = asyncio.Event()
+            instances.append(self)
+
+        def start(self) -> None:
+            self.started.set()
+
+        async def next(self) -> None:
+            await self.started.wait()
+            await asyncio.Event().wait()
+
+        def stop(self) -> None:
+            self.stopped.set()
+
+        async def join(self) -> None:
+            await asyncio.wait_for(self.stopped.wait(), timeout=1)
+
+    monkeypatch.setattr(
+        document_alignment_module,
+        "_PageShardProducer",
+        Producer,
+    )
+    return instances
+
+
+def _record_async_session_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[str],
+) -> None:
+    original_rollback = AsyncSession.rollback
+
+    async def record_rollback(self) -> None:
+        events.append("rollback")
+        await original_rollback(self)
+
+    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+
+
+def _record_async_session_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[str],
+) -> None:
+    async def record_commit(self) -> None:
+        del self
+        events.append("commit")
+
+    monkeypatch.setattr(AsyncSession, "commit", record_commit)
+
+
+def _fail_async_session_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[str],
+    *,
+    message: str,
+) -> None:
+    async def fail_commit(self) -> None:
+        del self
+        events.append("commit")
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(AsyncSession, "commit", fail_commit)
+
+
 async def _artifact_hash_tuple(
     session: AsyncSession,
     document_id: Any,
@@ -121,7 +256,7 @@ async def _artifact_hash_tuple(
     )
 
 
-async def _alignment_page_payloads(
+async def _alignment_payloads(
     session: AsyncSession,
     document_id: Any,
 ) -> list[dict[str, Any]]:
@@ -339,35 +474,12 @@ async def test_rebuild_for_document_caller_owned_failure_rolls_back_hashes_and_p
         )
         await session.commit()
 
-    class FailingProducer:
-        def __init__(self, **kwargs: Any) -> None:
-            del kwargs
-
-        def start(self) -> None:
-            return None
-
-        async def next(self) -> None:
-            raise RuntimeError("builder broke after hash update")
-
-        def stop(self) -> None:
-            return None
-
-        async def join(self) -> None:
-            return None
-
     events: list[str] = []
-    original_rollback = AsyncSession.rollback
-
-    async def record_rollback(self) -> None:
-        events.append("rollback")
-        await original_rollback(self)
-
-    monkeypatch.setattr(
-        document_alignment_module,
-        "_PageShardProducer",
-        FailingProducer,
+    _install_failing_page_shard_producer(
+        monkeypatch,
+        message="builder broke after hash update",
     )
-    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+    _record_async_session_rollback(monkeypatch, events)
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="builder broke after hash update"):
@@ -380,12 +492,12 @@ async def test_rebuild_for_document_caller_owned_failure_rolls_back_hashes_and_p
         assert events == []
         assert session.in_transaction()
         assert await _artifact_hash_tuple(session, document_id) == original_hashes
-        assert await _alignment_page_payloads(session, document_id) == [{"stale": True}]
+        assert await _alignment_payloads(session, document_id) == [{"stale": True}]
         await session.commit()
 
     async with session_factory() as session:
         assert await _artifact_hash_tuple(session, document_id) == original_hashes
-        assert await _alignment_page_payloads(session, document_id) == [{"stale": True}]
+        assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
 async def test_rebuild_for_document_owned_failure_rolls_back_hashes_and_pages(
@@ -434,35 +546,12 @@ async def test_rebuild_for_document_owned_failure_rolls_back_hashes_and_pages(
         )
         await session.commit()
 
-    class FailingProducer:
-        def __init__(self, **kwargs: Any) -> None:
-            del kwargs
-
-        def start(self) -> None:
-            return None
-
-        async def next(self) -> None:
-            raise RuntimeError("owned builder broke after hash update")
-
-        def stop(self) -> None:
-            return None
-
-        async def join(self) -> None:
-            return None
-
     events: list[str] = []
-    original_rollback = AsyncSession.rollback
-
-    async def record_rollback(self) -> None:
-        events.append("rollback")
-        await original_rollback(self)
-
-    monkeypatch.setattr(
-        document_alignment_module,
-        "_PageShardProducer",
-        FailingProducer,
+    _install_failing_page_shard_producer(
+        monkeypatch,
+        message="owned builder broke after hash update",
     )
-    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+    _record_async_session_rollback(monkeypatch, events)
 
     async with session_factory() as session:
         with pytest.raises(
@@ -478,7 +567,7 @@ async def test_rebuild_for_document_owned_failure_rolls_back_hashes_and_pages(
 
     async with session_factory() as session:
         assert await _artifact_hash_tuple(session, document_id) == original_hashes
-        assert await _alignment_page_payloads(session, document_id) == [{"stale": True}]
+        assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
 async def test_rebuild_all_alignment_pages_for_document_rolls_back_artifact_hash_update_failure(
@@ -513,23 +602,18 @@ async def test_rebuild_all_alignment_pages_for_document_rolls_back_artifact_hash
         await session.commit()
 
     events: list[str] = []
-    original_rollback = AsyncSession.rollback
 
     async def fail_update_artifact_source_hashes(self, **kwargs: Any) -> None:
         del self, kwargs
         events.append("update")
         raise RuntimeError("hash flush broke")
 
-    async def record_rollback(self) -> None:
-        events.append("rollback")
-        await original_rollback(self)
-
     monkeypatch.setattr(
         document_alignment_module.DocumentArtifactRepository,
         "update_artifact_source_hashes",
         fail_update_artifact_source_hashes,
     )
-    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+    _record_async_session_rollback(monkeypatch, events)
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="hash flush broke"):
@@ -563,31 +647,9 @@ async def test_rebuild_all_alignment_pages_from_source_propagates_builder_failur
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FailingProducer:
-        instances: list["FailingProducer"] = []
-
-        def __init__(self, **kwargs: Any) -> None:
-            del kwargs
-            self.stopped = False
-            self.joined = False
-            FailingProducer.instances.append(self)
-
-        def start(self) -> None:
-            return None
-
-        async def next(self) -> None:
-            raise RuntimeError("builder broke")
-
-        def stop(self) -> None:
-            self.stopped = True
-
-        async def join(self) -> None:
-            self.joined = True
-
-    monkeypatch.setattr(
-        document_alignment_module,
-        "_PageShardProducer",
-        FailingProducer,
+    producer_instances = _install_failing_page_shard_producer(
+        monkeypatch,
+        message="builder broke",
     )
 
     async with session_factory() as session:
@@ -605,44 +667,20 @@ async def test_rebuild_all_alignment_pages_from_source_propagates_builder_failur
                 commit_on_rebuild=False,
             )
 
-    assert len(FailingProducer.instances) == 1
-    assert FailingProducer.instances[0].stopped is True
-    assert FailingProducer.instances[0].joined is True
+    assert len(producer_instances) == 1
+    assert producer_instances[0].stopped is True
+    assert producer_instances[0].joined is True
 
 
 async def test_rebuild_all_alignment_pages_from_source_propagates_insert_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class SingleShardProducer:
-        def __init__(self, **kwargs: Any) -> None:
-            self.source = kwargs["source"]
-            self.sent = False
-
-        def start(self) -> None:
-            return None
-
-        async def next(self) -> SelectionAlignmentPageShard | None:
-            if self.sent:
-                return None
-            self.sent = True
-            return _test_alignment_shard(source_hashes=self.source.source_hashes)
-
-        def stop(self) -> None:
-            return None
-
-        async def join(self) -> None:
-            return None
-
     async def fail_add_alignment_page(self, **kwargs: Any) -> None:
         del self, kwargs
         raise RuntimeError("insert broke")
 
-    monkeypatch.setattr(
-        document_alignment_module,
-        "_PageShardProducer",
-        SingleShardProducer,
-    )
+    _install_single_shard_page_shard_producer(monkeypatch)
     monkeypatch.setattr(
         document_alignment_module.DocumentAlignmentRepository,
         "add_alignment_page",
@@ -669,26 +707,6 @@ async def test_rebuild_all_alignment_pages_from_source_rolls_back_owned_commit_f
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class SingleShardProducer:
-        def __init__(self, **kwargs: Any) -> None:
-            self.source = kwargs["source"]
-            self.sent = False
-
-        def start(self) -> None:
-            return None
-
-        async def next(self) -> SelectionAlignmentPageShard | None:
-            if self.sent:
-                return None
-            self.sent = True
-            return _test_alignment_shard(source_hashes=self.source.source_hashes)
-
-        def stop(self) -> None:
-            return None
-
-        async def join(self) -> None:
-            return None
-
     async with session_factory() as session:
         document = Document(
             title="Commit Failure",
@@ -703,24 +721,9 @@ async def test_rebuild_all_alignment_pages_from_source_rolls_back_owned_commit_f
         document_id = document.id
 
     events: list[str] = []
-    original_rollback = AsyncSession.rollback
-
-    async def fail_commit(self) -> None:
-        del self
-        events.append("commit")
-        raise RuntimeError("commit broke")
-
-    async def record_rollback(self) -> None:
-        events.append("rollback")
-        await original_rollback(self)
-
-    monkeypatch.setattr(
-        document_alignment_module,
-        "_PageShardProducer",
-        SingleShardProducer,
-    )
-    monkeypatch.setattr(AsyncSession, "commit", fail_commit)
-    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+    _install_single_shard_page_shard_producer(monkeypatch)
+    _fail_async_session_commit(monkeypatch, events, message="commit broke")
+    _record_async_session_rollback(monkeypatch, events)
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="commit broke"):
@@ -743,40 +746,10 @@ async def test_rebuild_from_source_preserves_caller_transaction_on_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FailingProducer:
-        def __init__(self, **kwargs: Any) -> None:
-            del kwargs
-
-        def start(self) -> None:
-            return None
-
-        async def next(self) -> None:
-            raise RuntimeError("builder broke")
-
-        def stop(self) -> None:
-            return None
-
-        async def join(self) -> None:
-            return None
-
     events: list[str] = []
-    original_rollback = AsyncSession.rollback
-
-    async def record_commit(self) -> None:
-        del self
-        events.append("commit")
-
-    async def record_rollback(self) -> None:
-        events.append("rollback")
-        await original_rollback(self)
-
-    monkeypatch.setattr(
-        document_alignment_module,
-        "_PageShardProducer",
-        FailingProducer,
-    )
-    monkeypatch.setattr(AsyncSession, "commit", record_commit)
-    monkeypatch.setattr(AsyncSession, "rollback", record_rollback)
+    _install_failing_page_shard_producer(monkeypatch, message="builder broke")
+    _record_async_session_commit(monkeypatch, events)
+    _record_async_session_rollback(monkeypatch, events)
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="builder broke"):
@@ -822,33 +795,7 @@ async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(
         session.add(artifact)
         await session.commit()
 
-        class BlockingProducer:
-            instances: list["BlockingProducer"] = []
-
-            def __init__(self, **kwargs: Any) -> None:
-                del kwargs
-                self.started = asyncio.Event()
-                self.stopped = asyncio.Event()
-                BlockingProducer.instances.append(self)
-
-            def start(self) -> None:
-                self.started.set()
-
-            async def next(self) -> None:
-                await self.started.wait()
-                await asyncio.Event().wait()
-
-            def stop(self) -> None:
-                self.stopped.set()
-
-            async def join(self) -> None:
-                await asyncio.wait_for(self.stopped.wait(), timeout=1)
-
-        monkeypatch.setattr(
-            document_alignment_module,
-            "_PageShardProducer",
-            BlockingProducer,
-        )
+        producer_instances = _install_blocking_page_shard_producer(monkeypatch)
 
         task = asyncio.create_task(
             AlignmentIndexService().rebuild_all_alignment_pages_from_source(
@@ -864,14 +811,11 @@ async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(
                 commit_on_rebuild=False,
             )
         )
-        while (
-            not BlockingProducer.instances
-            or not BlockingProducer.instances[0].started.is_set()
-        ):
+        while not producer_instances or not producer_instances[0].started.is_set():
             await asyncio.sleep(0)
 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=1)
 
-        assert BlockingProducer.instances[0].stopped.is_set()
+        assert producer_instances[0].stopped.is_set()
