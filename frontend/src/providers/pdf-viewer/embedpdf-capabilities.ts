@@ -108,6 +108,36 @@ export interface ExportCapability extends ExportDocumentScope {
   forDocument?: (documentId: string) => ExportDocumentScope;
 }
 
+export const ANNOTATION_AUTOSAVE_CAPABILITY_ERROR =
+  "Annotation autosave requested before viewer capabilities were registered.";
+
+export function requireAnnotationAutosaveCapabilities(
+  exportApi: ExportCapability | null,
+  annotation: AnnotationCapability | null,
+): { exportApi: ExportCapability; annotation: AnnotationCapability } {
+  if (!exportApi || !annotation) {
+    throw new Error(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
+  }
+  return { exportApi, annotation };
+}
+
+export function resolveAnnotationAutosaveCapabilities(options: {
+  exportApi: ExportCapability | null;
+  annotation: AnnotationCapability | null;
+  uploadStatus: ViewerDocumentSnapshot["uploadStatus"];
+}): { exportApi: ExportCapability; annotation: AnnotationCapability } | null {
+  if (
+    options.uploadStatus === "uploading" ||
+    options.uploadStatus === "error"
+  ) {
+    return null;
+  }
+  return requireAnnotationAutosaveCapabilities(
+    options.exportApi,
+    options.annotation,
+  );
+}
+
 export interface EmbedPdfRect {
   origin?: {
     x: number;

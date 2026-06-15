@@ -4,6 +4,7 @@ import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 
 import { LocalDocumentCard } from "./local-document-card";
+import { getLocalViewerDocuments } from "./project-document-list-contracts";
 import { ProjectDocumentCard } from "./project-document-card";
 
 interface ProjectDocumentListProps {
@@ -24,12 +25,7 @@ interface ProjectDocumentListProps {
 }
 
 export function ProjectDocumentList(props: ProjectDocumentListProps) {
-  const localDocumentIds = props.viewerState.openDocumentIds.filter(
-    (id) =>
-      !props.projectDocuments.some(
-        (document) => document.id === props.resolveDocumentId(id),
-      ),
-  );
+  const localDocuments = getLocalViewerDocuments(props);
 
   return (
     <div className="mt-4 flex flex-col gap-3">
@@ -80,15 +76,12 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
         );
       })}
 
-      {localDocumentIds.map((documentId) => {
-        const document = props.viewerState.documents[documentId];
-        if (!document) return null;
-
+      {localDocuments.map((document) => {
         return (
           <LocalDocumentCard
-            key={documentId}
+            key={document.id}
             document={document}
-            isActive={props.viewerState.activeDocumentId === documentId}
+            isActive={props.viewerState.activeDocumentId === document.id}
             onActivate={(targetDocumentId) => {
               props.activateDocument(targetDocumentId);
               props.onNavigate?.();
