@@ -42,7 +42,10 @@ from doc_processing.selection.alignment import (
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
 )
-from doc_processing.selection.source_hashes import build_alignment_source_hashes
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceSnapshot,
+    build_alignment_source_hashes,
+)
 
 
 def _union_bbox(*bboxes: list[float] | None) -> list[float]:
@@ -154,9 +157,11 @@ def _page_alignment_json(
     shards = list(
         iter_selection_alignment_page_shards(
             document_id=document_id,
-            markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            source=AlignmentSourceSnapshot(
+                markdown_text=markdown_text,
+                ocr_blocks=ocr_blocks,
+                source_pdf=source_pdf,
+            ),
         )
     )
     assert len(shards) == 1
@@ -372,9 +377,11 @@ class TestIterSelectionAlignmentPageShards:
         shards = list(
             iter_selection_alignment_page_shards(
                 document_id="test-doc",
-                markdown_text=md,
-                ocr_blocks=blocks,
-                source_pdf=None,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=blocks,
+                    source_pdf=None,
+                ),
             )
         )
 
@@ -407,21 +414,65 @@ class TestIterSelectionAlignmentPageShards:
         shard1 = next(
             iter_selection_alignment_page_shards(
                 document_id="doc1",
-                markdown_text=md,
-                ocr_blocks=blocks,
-                source_pdf=None,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=blocks,
+                    source_pdf=None,
+                ),
             )
         )
         shard2 = next(
             iter_selection_alignment_page_shards(
                 document_id="doc2",
-                markdown_text=md,
-                ocr_blocks=blocks,
-                source_pdf=None,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=blocks,
+                    source_pdf=None,
+                ),
             )
         )
 
         assert shard1.source_hashes == shard2.source_hashes
+
+    def test_snapshot_ocr_blocks_do_not_drift_after_caller_mutation(self) -> None:
+        md = "Stable OCR line."
+        pdf_bytes = _build_pdf_bytes([md])
+        blocks = _ocr_blocks_for_pdf_text(pdf_bytes, md)
+        source = AlignmentSourceSnapshot(
+            markdown_text=md,
+            ocr_blocks=blocks,
+            source_pdf=pdf_bytes,
+        )
+        expected_hashes = source.source_hashes
+
+        blocks[0][0]["content"] = "Mutated OCR line."
+        blocks.append([_ocr_block(index=1, content="Injected OCR page.")])
+
+        assert source.ocr_blocks[0][0]["content"] == md
+        with pytest.raises(TypeError):
+            source.ocr_blocks[0][0]["content"] = "Direct mutation."
+        assert source.ocr_blocks[0][0]["content"] == md
+
+        with pytest.raises(TypeError):
+            source.ocr_blocks[0][0] |= {"content": "Merged OCR line."}
+        assert source.ocr_blocks[0][0]["content"] == md
+
+        frozen_block = source.ocr_blocks[0][0]
+        with pytest.raises(TypeError):
+            frozen_block |= {"content": "Merged OCR line."}
+        assert source.ocr_blocks[0][0]["content"] == md
+
+        shards = list(
+            iter_selection_alignment_page_shards(
+                document_id="test-doc",
+                source=source,
+            )
+        )
+
+        assert len(shards) == 1
+        assert shards[0].source_hashes == expected_hashes
+        assert shards[0].alignment_json["source_hashes"] == expected_hashes.as_dict()
+        assert [line["text"] for line in shards[0].alignment_json["lines"]] == [md]
 
     def test_page_shard_contains_line_records(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
@@ -455,9 +506,11 @@ class TestIterSelectionAlignmentPageShards:
         shards = list(
             iter_selection_alignment_page_shards(
                 document_id="test-doc",
-                markdown_text=md,
-                ocr_blocks=blocks,
-                source_pdf=pdf_bytes,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=blocks,
+                    source_pdf=pdf_bytes,
+                ),
             )
         )
         assert [shard.page_index for shard in shards] == [0, 1]
@@ -486,9 +539,11 @@ class TestIterSelectionAlignmentPageShards:
         shards = list(
             iter_selection_alignment_page_shards(
                 document_id="test-doc",
-                markdown_text=md,
-                ocr_blocks=blocks,
-                source_pdf=pdf_bytes,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=blocks,
+                    source_pdf=pdf_bytes,
+                ),
             )
         )
 
@@ -540,9 +595,11 @@ class TestIterSelectionAlignmentPageShards:
         shards = list(
             iter_selection_alignment_page_shards(
                 document_id="test-doc",
-                markdown_text=md,
-                ocr_blocks=ocr_blocks,
-                source_pdf=pdf_bytes,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=ocr_blocks,
+                    source_pdf=pdf_bytes,
+                ),
             )
         )
         page_one_shard = next(shard for shard in shards if shard.page_index == 1)

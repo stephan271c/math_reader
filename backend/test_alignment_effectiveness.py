@@ -7,6 +7,7 @@ from app.db.session import get_session_factory
 from app.documents.models import Document
 from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
 from doc_processing.selection.alignment import iter_selection_alignment_page_shards
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 
 async def main():
@@ -38,9 +39,11 @@ async def main():
         shards = list(
             iter_selection_alignment_page_shards(
                 document_id=str(doc.id),
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=ocr_blocks,
-                source_pdf=artifact.source_pdf,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=artifact.ocr_markdown,
+                    ocr_blocks=ocr_blocks,
+                    source_pdf=artifact.source_pdf,
+                ),
             )
         )
         lines = [

@@ -6,17 +6,14 @@ from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
-from app.documents.artifact_repository import (
-    DocumentArtifactRepository,
-    set_artifact_source_hashes,
-)
+from app.documents.artifact_repository import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -121,8 +118,7 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        ocr_markdown: str,
-        ocr_blocks_json: OcrBlocksPayload,
+        source: AlignmentSourceSnapshot,
         status: DocumentStatus = DocumentStatus.ocr_ready,
     ) -> Document:
         document = await self.session.get(Document, document_id)
@@ -131,13 +127,10 @@ class DocumentPipelineStateService:
                 f"Document {document_id} was not found."
             )
 
-        artifact = await DocumentArtifactRepository(
-            self.session
-        ).get_or_create_artifact(document_id)
-        artifact.ocr_markdown = ocr_markdown
-        artifact.ocr_blocks_json = ocr_blocks_json
-        artifact.rag_manifest_json = None
-        set_artifact_source_hashes(artifact)
+        await DocumentArtifactRepository(self.session).store_ocr_success_artifact(
+            document_id=document_id,
+            source=source,
+        )
         document.status = status
         document.processing_progress_json = None
         await StatementIndexRepository(self.session).delete_for_document(

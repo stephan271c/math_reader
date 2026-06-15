@@ -43,8 +43,8 @@ from doc_processing.matching.tokens import (
     token_values,
 )
 from doc_processing.selection.source_hashes import (
-    SourceHashes,
-    build_alignment_source_hashes,
+    AlignmentSourceHashes,
+    AlignmentSourceSnapshot,
 )
 from doc_processing.text_spans import trim_text_span
 
@@ -62,7 +62,7 @@ SELECTION_ALIGNMENT_SHARD_VERSION = 2
 class SelectionAlignmentPageShard:
     page_index: int
     alignment_json: dict[str, Any]
-    source_hashes: dict[str, str | None]
+    source_hashes: AlignmentSourceHashes
     pdf_line_count: int
     mapped_line_count: int
     markdown_start_offset: int | None
@@ -668,7 +668,7 @@ def _build_alignment_shard_for_page(
     ocr_blocks: OcrBlocksPayload,
     page_index: int,
     global_block_start: int | None,
-    source_hashes: dict[str, str | None],
+    source_hashes: AlignmentSourceHashes,
     pdf_line_index: dict[str, Any] | None,
     markdown_cursor: int,
 ) -> tuple[SelectionAlignmentPageShard, int]:
@@ -707,10 +707,7 @@ def _build_alignment_shard_for_page(
 def iter_selection_alignment_page_shards(
     *,
     document_id: str,
-    markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
-    source_pdf: bytes | None,
-    source_hashes: SourceHashes | None = None,
+    source: AlignmentSourceSnapshot,
 ) -> Iterator[SelectionAlignmentPageShard]:
     """Yield canonical page-sharded selection alignment JSON payloads.
 
@@ -721,12 +718,10 @@ def iter_selection_alignment_page_shards(
     4. align OCR markdown fragments to candidate PDF lines;
     5. attach fragment offsets to line records and emit shard JSON.
     """
-    if source_hashes is None:
-        source_hashes = build_alignment_source_hashes(
-            markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
-        )
+    markdown_text = source.markdown_text
+    ocr_blocks = source.ocr_blocks
+    source_pdf = source.source_pdf
+    source_hashes = source.source_hashes
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
 
     pdf_page_indexes: set[int] = set()
@@ -788,7 +783,7 @@ def _serialize_page_shard_from_alignment_parts(
     *,
     document_id: str,
     page_index: int,
-    source_hashes: dict[str, str | None],
+    source_hashes: AlignmentSourceHashes,
     markdown_text: str,
     pdf_line_index: dict[str, Any] | None,
     fragment_spans: list[DocumentFragmentSpan],
@@ -819,6 +814,7 @@ def _serialize_page_shard_from_alignment_parts(
         mapped_line_count,
     ) = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
 
+    source_hash_dict = source_hashes.as_dict()
     return SelectionAlignmentPageShard(
         page_index=page_index,
         alignment_json={
@@ -826,7 +822,7 @@ def _serialize_page_shard_from_alignment_parts(
             "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
             "document_id": document_id,
             "page_index": page_index,
-            "source_hashes": source_hashes,
+            "source_hashes": source_hash_dict,
             "lines": lines,
             "build_summary": {
                 "line_count": len(lines),

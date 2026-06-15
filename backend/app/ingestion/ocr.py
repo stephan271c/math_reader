@@ -33,6 +33,7 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     parse_glm_ocr_blocks_payload,
 )
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -193,10 +194,14 @@ class DocumentOcrService:
         recorder: PipelineStageRecorder,
     ) -> bool:
         async with self.session_factory() as session:
+            source = AlignmentSourceSnapshot(
+                markdown_text=markdown,
+                ocr_blocks=blocks,
+                source_pdf=source_pdf,
+            )
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
-                ocr_markdown=markdown,
-                ocr_blocks_json=blocks,
+                source=source,
             )
             alignment_rebuilt = False
             alignment_start = perf_counter()
@@ -210,9 +215,7 @@ class DocumentOcrService:
                 alignment_result = await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
                     source=AlignmentRebuildSource(
                         document_id=document_id,
-                        markdown_text=markdown,
-                        ocr_blocks=blocks,
-                        source_pdf=source_pdf,
+                        source=source,
                     ),
                     session=session,
                     commit_on_rebuild=False,

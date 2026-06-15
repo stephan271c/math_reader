@@ -29,6 +29,7 @@ from app.documents.models import (
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 
 class DocumentsRepository:
@@ -299,7 +300,9 @@ def _alignment_rebuild_source_from_loaded_document(
     assert artifact.ocr_blocks_json is not None
     return AlignmentRebuildSource(
         document_id=document_id,
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
-        source_pdf=artifact.source_pdf,
+        source=AlignmentSourceSnapshot(
+            markdown_text=artifact.ocr_markdown,
+            ocr_blocks=artifact.ocr_blocks_json,
+            source_pdf=artifact.source_pdf,
+        ),
     )

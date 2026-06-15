@@ -30,6 +30,7 @@ from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -470,10 +471,14 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         await session.commit()
 
     async with session_factory() as session:
+        source = AlignmentSourceSnapshot(
+            markdown_text="new markdown",
+            ocr_blocks=canonical_ocr_payload("new", index=1),
+            source_pdf=b"%PDF-1.4 fake",
+        )
         document = await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
-            ocr_markdown="new markdown",
-            ocr_blocks_json=canonical_ocr_payload("new", index=1),
+            source=source,
         )
         await session.commit()
         assert document.status == DocumentStatus.ocr_ready
@@ -517,9 +522,54 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert artifact.rag_manifest_json is None
         assert artifact.ocr_markdown_sha256 is not None
         assert artifact.ocr_blocks_sha256 is not None
+        assert artifact.source_pdf_sha256 == source.source_hashes["source_pdf_sha256"]
         assert statements == []
         assert chunks == []
         assert alignment_pages == []
+
+
+async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pdf(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    source_pdf = b"%PDF-1.4 inserted artifact"
+    source = AlignmentSourceSnapshot(
+        markdown_text="inserted markdown",
+        ocr_blocks=canonical_ocr_payload("inserted", index=1),
+        source_pdf=source_pdf,
+    )
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                content_type="application/pdf",
+                file_size=len(source_pdf),
+                checksum_sha256=hashlib.sha256(source_pdf).hexdigest(),
+                status=DocumentStatus.ocr_pending,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        await DocumentPipelineStateService(session).store_ocr_success(
+            document_id=document_id,
+            source=source,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.source_pdf == source_pdf
+        assert artifact.ocr_markdown == source.markdown_text
+        assert artifact.ocr_blocks_json == source.ocr_blocks
+        assert artifact.source_pdf_sha256 == source.source_hashes["source_pdf_sha256"]
+        assert (
+            artifact.ocr_markdown_sha256 == source.source_hashes["ocr_markdown_sha256"]
+        )
+        assert artifact.ocr_blocks_sha256 == source.source_hashes["ocr_blocks_sha256"]
 
 
 async def test_statement_rerun_clears_existing_rag_until_reindex(

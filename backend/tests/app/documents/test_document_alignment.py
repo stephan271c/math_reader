@@ -31,6 +31,7 @@ from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifa
 from app.documents.repository import DocumentsRepository
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import (
+    AlignmentSourceSnapshot,
     SourceHashes,
     build_alignment_source_hashes,
 )
@@ -58,7 +59,7 @@ async def _assert_single_current_alignment_page(
     assert page.source_ocr_markdown_sha256 == source_hashes["ocr_markdown_sha256"]
     assert page.source_ocr_blocks_sha256 == source_hashes["ocr_blocks_sha256"]
     assert page.source_pdf_sha256 == source_hashes["source_pdf_sha256"]
-    assert page.alignment_json["source_hashes"] == source_hashes
+    assert page.alignment_json["source_hashes"] == source_hashes.as_dict()
 
     read_source = SelectionAlignmentReadSource(
         document_id=document_id,
@@ -165,7 +166,7 @@ def test_page_summary_read_source_requires_loaded_artifact() -> None:
     )
     document.artifact = None
 
-    with pytest.raises(AlignmentReadSourceInvariantError):
+    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
         page_alignment_summary_read_source_from_document(document)
 
 
@@ -268,11 +269,41 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
 
     assert source.document_id == document.id
     assert source.ocr_markdown == "Mapped markdown."
-    assert source.source_hashes == {
+    assert source.source_hashes.as_dict() == {
         "ocr_markdown_sha256": "7" * 64,
         "ocr_blocks_sha256": "8" * 64,
         "source_pdf_sha256": None,
     }
+
+
+@pytest.mark.parametrize(
+    "missing_hash_field", ["ocr_markdown_sha256", "ocr_blocks_sha256"]
+)
+def test_read_sources_require_ocr_currentness_hashes(
+    missing_hash_field: str,
+) -> None:
+    document = Document(
+        id=uuid4(),
+        title="Missing Source Hash",
+        original_filename="missing-source-hash.pdf",
+        content_type="application/pdf",
+        file_size=3,
+        checksum_sha256="9" * 64,
+        status=DocumentStatus.ocr_ready,
+    )
+    document.artifact = DocumentArtifact(
+        ocr_markdown="Mapped markdown.",
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256=None,
+    )
+    setattr(document.artifact, missing_hash_field, None)
+
+    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+        selection_alignment_read_source_from_document(document)
+
+    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+        page_alignment_summary_read_source_from_document(document)
 
 
 async def test_repository_selection_read_source_returns_none_for_missing_document(
@@ -324,7 +355,7 @@ async def test_repository_selection_read_source_returns_loaded_dto(
     assert source is not None
     assert source.document_id == document_id
     assert source.ocr_markdown == "Mapped markdown."
-    assert source.source_hashes == expected_hashes
+    assert source.source_hashes.as_dict() == expected_hashes
 
 
 async def test_repository_selection_read_source_raises_for_missing_artifact(
@@ -430,9 +461,11 @@ async def test_repository_alignment_rebuild_source_returns_loaded_dto(
 
     assert source == AlignmentRebuildSource(
         document_id=document_id,
-        markdown_text="Mapped markdown.",
-        ocr_blocks=blocks,
-        source_pdf=b"pdf",
+        source=AlignmentSourceSnapshot(
+            markdown_text="Mapped markdown.",
+            ocr_blocks=blocks,
+            source_pdf=b"pdf",
+        ),
     )
 
 
@@ -546,7 +579,7 @@ async def test_repository_page_summary_read_source_returns_loaded_hashes(
 
     assert source is not None
     assert source.document_id == document_id
-    assert source.source_hashes == expected_hashes
+    assert source.source_hashes.as_dict() == expected_hashes
 
 
 async def test_get_current_page_shards_returns_empty_without_rebuild(
@@ -680,9 +713,11 @@ async def test_rebuild_all_alignment_pages_from_source_replaces_stale_pages(
         result = await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
             source=AlignmentRebuildSource(
                 document_id=document_id,
-                markdown_text=markdown_text,
-                ocr_blocks=ocr_blocks,
-                source_pdf=None,
+                source=AlignmentSourceSnapshot(
+                    markdown_text=markdown_text,
+                    ocr_blocks=ocr_blocks,
+                    source_pdf=None,
+                ),
             ),
             session=session,
             commit_on_rebuild=False,
@@ -787,9 +822,11 @@ async def test_rebuild_all_alignment_pages_from_source_raises_for_invalid_source
             await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
                 source=AlignmentRebuildSource(
                     document_id=uuid4(),
-                    markdown_text="",
-                    ocr_blocks=[],
-                    source_pdf=None,
+                    source=AlignmentSourceSnapshot(
+                        markdown_text="",
+                        ocr_blocks=[],
+                        source_pdf=None,
+                    ),
                 ),
                 session=session,
             )
@@ -852,9 +889,11 @@ async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(
             AlignmentIndexService().rebuild_all_alignment_pages_from_source(
                 source=AlignmentRebuildSource(
                     document_id=document.id,
-                    markdown_text="Mapped markdown.",
-                    ocr_blocks=[],
-                    source_pdf=b"pdf",
+                    source=AlignmentSourceSnapshot(
+                        markdown_text="Mapped markdown.",
+                        ocr_blocks=[],
+                        source_pdf=b"pdf",
+                    ),
                 ),
                 session=session,
                 commit_on_rebuild=False,

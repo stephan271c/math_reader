@@ -4,12 +4,14 @@ import hashlib
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.models import DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import (
-    SourceHashes,
+    AlignmentSourceSnapshot,
+    AlignmentSourceHashes,
     build_alignment_source_hashes,
 )
 
@@ -27,7 +29,7 @@ def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
 
 def apply_artifact_source_hashes(
     artifact: DocumentArtifact,
-    source_hashes: SourceHashes,
+    source_hashes: AlignmentSourceHashes,
 ) -> None:
     artifact.ocr_markdown_sha256 = source_hashes["ocr_markdown_sha256"]
     artifact.ocr_blocks_sha256 = source_hashes["ocr_blocks_sha256"]
@@ -118,7 +120,7 @@ class DocumentArtifactRepository:
         self,
         *,
         document_id: UUID,
-        source_hashes: SourceHashes,
+        source_hashes: AlignmentSourceHashes,
     ) -> DocumentArtifact | None:
         artifact = await self.get_artifact(document_id)
         if artifact is None:
@@ -126,6 +128,36 @@ class DocumentArtifactRepository:
         apply_artifact_source_hashes(artifact, source_hashes)
         await self.session.flush()
         return artifact
+
+    async def store_ocr_success_artifact(
+        self,
+        *,
+        document_id: UUID,
+        source: AlignmentSourceSnapshot,
+    ) -> None:
+        source_hashes = source.source_hashes
+        values = {
+            "source_pdf": source.source_pdf,
+            "ocr_markdown": source.markdown_text,
+            "ocr_blocks_json": source.ocr_blocks,
+            "rag_manifest_json": None,
+            "ocr_markdown_sha256": source_hashes["ocr_markdown_sha256"],
+            "ocr_blocks_sha256": source_hashes["ocr_blocks_sha256"],
+            "source_pdf_sha256": source_hashes["source_pdf_sha256"],
+        }
+        result = await self.session.execute(
+            update(DocumentArtifact)
+            .where(DocumentArtifact.document_id == document_id)
+            .values(**values)
+        )
+        if result.rowcount == 0:
+            self.session.add(
+                DocumentArtifact(
+                    document_id=document_id,
+                    **values,
+                )
+            )
+        await self.session.flush()
 
     async def store_annotated_pdf(
         self,

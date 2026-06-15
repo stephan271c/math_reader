@@ -13,7 +13,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest, CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_read_source import AlignmentReadSourceInvariantError
+from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import DocumentAlignmentPage
 from app.documents.repository import DocumentsRepository
@@ -21,8 +21,8 @@ from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
-    _build_source_hashes,
 )
+from doc_processing.selection.source_hashes import build_alignment_source_hashes
 from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
     _page_alignment_json,
@@ -185,7 +185,7 @@ async def test_current_page_context_fails_fast_when_ocr_snapshot_has_no_artifact
     )
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceInvariantError):
+        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
             await resolve_current_page_context(
                 session=session,
                 project_id=project_id,
@@ -275,11 +275,11 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    source_hashes = _build_source_hashes(
-        "line 1\nline 2\nline 3\nline 4\n",
-        [],
-        None,
-    )
+    source_hashes = build_alignment_source_hashes(
+        markdown_text="line 1\nline 2\nline 3\nline 4\n",
+        ocr_blocks=[],
+        source_pdf=None,
+    ).as_dict()
     async with session_factory() as session:
         session.add(
             DocumentAlignmentPage(

@@ -14,8 +14,8 @@ from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
-    _build_source_hashes,
 )
+from doc_processing.selection.source_hashes import build_alignment_source_hashes
 
 
 class _FakeCheckpointHistory:
@@ -90,11 +90,11 @@ async def _fake_rebuild_all_alignment_pages_from_source(
 ) -> bool:
     del self, commit_on_rebuild
     document_id = source.document_id
-    source_hashes = _build_source_hashes(
-        "line 1\nline 2\nline 3\nline 4\n",
-        [],
-        None,
-    )
+    source_hashes = build_alignment_source_hashes(
+        markdown_text="line 1\nline 2\nline 3\nline 4\n",
+        ocr_blocks=[],
+        source_pdf=None,
+    ).as_dict()
     await session.execute(
         DocumentAlignmentPage.__table__.delete().where(
             DocumentAlignmentPage.document_id == document_id

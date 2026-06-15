@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.documents.enums import DocumentStatus
 from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
@@ -16,7 +17,11 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+_SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
 
 
 class _FakeRuntimeManager:
@@ -185,8 +190,59 @@ async def test_document_ocr_service_persists_results(
         assert document.status == DocumentStatus.ocr_ready
         assert artifact.ocr_markdown == "# Parsed OCR"
         assert artifact.ocr_blocks_json == canonical_ocr_payload("Parsed OCR", index=1)
+        expected_source = AlignmentSourceSnapshot(
+            markdown_text="# Parsed OCR",
+            ocr_blocks=canonical_ocr_payload("Parsed OCR", index=1),
+            source_pdf=b"%PDF-1.4 fake",
+        )
+        assert (
+            artifact.ocr_markdown_sha256
+            == expected_source.source_hashes["ocr_markdown_sha256"]
+        )
+        assert (
+            artifact.ocr_blocks_sha256
+            == expected_source.source_hashes["ocr_blocks_sha256"]
+        )
+        assert (
+            artifact.source_pdf_sha256
+            == expected_source.source_hashes["source_pdf_sha256"]
+        )
 
     assert runtime_manager.calls == 1
+
+
+async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
+    source_pdf_selects: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        normalized = " ".join(statement.lower().split())
+        if normalized.startswith("select") and _SOURCE_PDF_SELECT_RE.search(normalized):
+            source_pdf_selects.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        service = DocumentOcrService(
+            session_factory,
+            runtime_manager=_FakeRuntimeManager(),
+        )
+        await service.process_document(document_id)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert len(source_pdf_selects) == 1, "\n\n".join(source_pdf_selects)
 
 
 async def test_document_ocr_service_records_success_stage_events(
@@ -243,11 +299,11 @@ async def test_document_ocr_service_records_success_stage_events(
     alignment_completed = by_type["document_pipeline.ocr.alignment_rebuild.completed"]
     assert alignment_completed.duration_ms is not None
     assert alignment_completed.payload_json["alignment_rebuilt"] is True
-    for event in events:
-        assert event.document_id == document_id
-        assert event.celery_task_id is None
-        assert event.parent_request_id is None
-        assert event.pipeline_phase == "ocr"
+    for logged_event in events:
+        assert logged_event.document_id == document_id
+        assert logged_event.celery_task_id is None
+        assert logged_event.parent_request_id is None
+        assert logged_event.pipeline_phase == "ocr"
 
 
 async def test_document_ocr_service_clears_stale_statement_index(

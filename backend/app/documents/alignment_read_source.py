@@ -10,6 +10,10 @@ from app.documents.artifact_repository import (
 )
 from app.documents.models import Document, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
+    AlignmentSourceSnapshot,
+)
 
 _SOURCE_HASH_FIELDS = (
     "ocr_markdown_sha256",
@@ -30,21 +34,35 @@ class AlignmentReadSourceInvariantError(ValueError):
 class SelectionAlignmentReadSource:
     document_id: UUID
     ocr_markdown: str
-    source_hashes: dict[str, str | None]
+    source_hashes: AlignmentSourceHashes
 
 
 @dataclass(frozen=True, slots=True)
 class PageAlignmentSummaryReadSource:
     document_id: UUID
-    source_hashes: dict[str, str | None]
+    source_hashes: AlignmentSourceHashes
 
 
 @dataclass(frozen=True, slots=True)
 class AlignmentRebuildSource:
     document_id: UUID
-    markdown_text: str
-    ocr_blocks: OcrBlocksPayload
-    source_pdf: bytes | None
+    source: AlignmentSourceSnapshot
+
+    @property
+    def markdown_text(self) -> str:
+        return self.source.markdown_text
+
+    @property
+    def ocr_blocks(self) -> OcrBlocksPayload:
+        return self.source.ocr_blocks
+
+    @property
+    def source_pdf(self) -> bytes | None:
+        return self.source.source_pdf
+
+    @property
+    def source_hashes(self) -> AlignmentSourceHashes:
+        return self.source.source_hashes
 
 
 def selection_alignment_read_source_from_document(
@@ -54,7 +72,6 @@ def selection_alignment_read_source_from_document(
     artifact = _loaded_artifact(
         document,
         context=context,
-        missing_error=AlignmentReadSourceOcrNotReadyError,
     )
     _require_loaded_fields(
         artifact,
@@ -71,7 +88,10 @@ def selection_alignment_read_source_from_document(
     return SelectionAlignmentReadSource(
         document_id=document_id,
         ocr_markdown=artifact.ocr_markdown,
-        source_hashes=_source_hashes_from_loaded_artifact(artifact),
+        source_hashes=_source_hashes_from_loaded_artifact(
+            artifact,
+            context=context,
+        ),
     )
 
 
@@ -82,7 +102,6 @@ def page_alignment_summary_read_source_from_document(
     artifact = _loaded_artifact(
         document,
         context=context,
-        missing_error=AlignmentReadSourceInvariantError,
     )
     _require_loaded_fields(
         artifact,
@@ -91,7 +110,10 @@ def page_alignment_summary_read_source_from_document(
     )
     return PageAlignmentSummaryReadSource(
         document_id=_document_id(document, context=context),
-        source_hashes=_source_hashes_from_loaded_artifact(artifact),
+        source_hashes=_source_hashes_from_loaded_artifact(
+            artifact,
+            context=context,
+        ),
     )
 
 
@@ -99,7 +121,6 @@ def _loaded_artifact(
     document: Document,
     *,
     context: str,
-    missing_error: type[ValueError],
 ) -> DocumentArtifact:
     state = inspect(document)
     if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
@@ -108,7 +129,9 @@ def _loaded_artifact(
         )
     artifact = state.attrs.artifact.value
     if artifact is None:
-        raise missing_error(f"{context} requires a loaded document artifact")
+        raise AlignmentReadSourceOcrNotReadyError(
+            f"{context} requires a loaded document artifact"
+        )
     return artifact
 
 
@@ -130,12 +153,19 @@ def _require_loaded_fields(
 
 def _source_hashes_from_loaded_artifact(
     artifact: DocumentArtifact,
-) -> dict[str, str | None]:
-    return {
-        "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
-        "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
-        "source_pdf_sha256": artifact.source_pdf_sha256,
-    }
+    *,
+    context: str,
+) -> AlignmentSourceHashes:
+    source_hashes = AlignmentSourceHashes(
+        ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+        ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+        source_pdf_sha256=artifact.source_pdf_sha256,
+    )
+    try:
+        source_hashes.require_ocr_currentness(context=context)
+    except ValueError as exc:
+        raise AlignmentReadSourceOcrNotReadyError(str(exc)) from exc
+    return source_hashes
 
 
 def _document_id(document: Document, *, context: str) -> UUID:
