@@ -35,23 +35,22 @@ import {
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
 import { usePdfViewer } from "./PdfViewer";
-import { requireSubmitHumanMessage } from "./stream-contracts";
 import {
-  startStreamProviderChatEdit,
-  startStreamProviderChatRerun,
-} from "./stream-provider-actions";
+  buildValidatedChatEditMessages,
+  buildValidatedChatRerunMessages,
+  requireSubmitHumanMessage,
+  type StateType,
+  type SubmitOptions,
+  type SubmitPayload,
+} from "./stream-contracts";
+import { startValidatedChatMutation } from "./stream-provider-actions";
 
-export type StateType = {
-  messages: Message[];
-};
+export type {
+  StateType,
+  SubmitOptions,
+  SubmitPayload,
+} from "./stream-contracts";
 
-export type SubmitPayload = {
-  messages: Message[];
-};
-export type SubmitOptions = {
-  context: ChatRunContext;
-  optimisticValues?: (prev: StateType) => StateType;
-};
 type RunStreamingOptions = {
   onError?: () => void;
 };
@@ -291,13 +290,23 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const rerun = useCallback(
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
-      startStreamProviderChatRerun({
-        apiUrl,
-        assistantMessageId,
+      startValidatedChatMutation({
         context,
+        getNextMessages: (currentMessages) =>
+          buildValidatedChatRerunMessages({
+            assistantMessageId,
+            messages: currentMessages,
+          }),
         lastSentPdfContextByThread: lastSentPdfContextByThread.current,
         messages,
-        rerunChatMessageRequest: rerunChatMessage,
+        request: (requestContext, signal) =>
+          rerunChatMessage(
+            apiUrl,
+            threadId,
+            assistantMessageId,
+            requestContext,
+            signal,
+          ),
         runStreamingRequest,
         setMessages,
         threadId,
@@ -311,14 +320,25 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       if (!threadId || isLoading) return;
       const trimmedMessage = message.trim();
       if (!trimmedMessage) return;
-      startStreamProviderChatEdit({
-        apiUrl,
-        content: trimmedMessage,
+      startValidatedChatMutation({
         context,
-        editChatMessageRequest: editChatMessage,
-        humanMessageId,
+        getNextMessages: (currentMessages) =>
+          buildValidatedChatEditMessages({
+            content: trimmedMessage,
+            humanMessageId,
+            messages: currentMessages,
+          }),
         lastSentPdfContextByThread: lastSentPdfContextByThread.current,
         messages,
+        request: (requestContext, signal) =>
+          editChatMessage(
+            apiUrl,
+            threadId,
+            humanMessageId,
+            trimmedMessage,
+            requestContext,
+            signal,
+          ),
         runStreamingRequest,
         setMessages,
         threadId,

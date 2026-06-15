@@ -2,8 +2,21 @@ import {
   removeMessageAndFollowing,
   replaceHumanMessageAndRemoveFollowing,
 } from "@/lib/chat-stream-state";
+import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
-import type { SubmitPayload } from "@/providers/Stream";
+
+export type StateType = {
+  messages: Message[];
+};
+
+export type SubmitPayload = {
+  messages: Message[];
+};
+
+export type SubmitOptions = {
+  context: ChatRunContext;
+  optimisticValues?: (prev: StateType) => StateType;
+};
 
 export function requireSubmitHumanMessage(payload: SubmitPayload): Message {
   const humanMessage = [...payload.messages]
@@ -15,32 +28,24 @@ export function requireSubmitHumanMessage(payload: SubmitPayload): Message {
   return humanMessage;
 }
 
-export function startValidatedChatRerun(options: {
+export function buildValidatedChatRerunMessages(options: {
   assistantMessageId: string;
   messages: Message[];
-  setMessages: (messages: Message[]) => void;
-  startRequest: () => void;
-}): void {
-  const nextMessages = removeMessageAndFollowing(
+}): Message[] {
+  return removeMessageAndFollowing(
     options.messages,
     options.assistantMessageId,
   );
-  options.setMessages(nextMessages);
-  options.startRequest();
 }
 
-export function startValidatedChatEdit(options: {
+export function buildValidatedChatEditMessages(options: {
   content: string;
   humanMessageId: string;
   messages: Message[];
-  setMessages: (messages: Message[]) => void;
-  startRequest: () => void;
-}): void {
-  const nextMessages = replaceHumanMessageAndRemoveFollowing(
+}): Message[] {
+  return replaceHumanMessageAndRemoveFollowing(
     options.messages,
     options.humanMessageId,
     options.content,
   );
-  options.setMessages(nextMessages);
-  options.startRequest();
 }

@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildRunContext, type PendingSelection } from "@/lib/chat-scope";
-import type { SubmitOptions, SubmitPayload } from "@/providers/Stream";
-import { submitChatPanelDraft } from "./chat-panel-submit";
+import type { PendingSelection } from "@/lib/chat-scope";
+import { prepareChatPanelDraftSubmit } from "./chat-panel-submit";
 
 const selection: PendingSelection = {
   document_id: "doc-1",
@@ -12,21 +11,10 @@ const selection: PendingSelection = {
   text: "Selected text",
 };
 
-test("chat panel submit without active project preserves draft and selection", () => {
-  let showedProjectError = false;
-  let submitted = false;
-  let clearedInput = false;
-  let clearedSelection = false;
-  let clearedHighlights = false;
+test("chat panel submit without active project preserves draft inputs", () => {
   let createdMessageId = false;
-  let activeRunMessageId: string | null | undefined;
-  let assistantTextReceived: boolean | undefined;
 
-  const submittedDraft = submitChatPanelDraft({
-    buildRunContextForSelection: () => buildRunContext("", selection),
-    clearDocumentHighlights: () => {
-      clearedHighlights = true;
-    },
+  const preparedSubmit = prepareChatPanelDraftSubmit({
     createMessageId: () => {
       createdMessageId = true;
       return "h1";
@@ -35,79 +23,56 @@ test("chat panel submit without active project preserves draft and selection", (
     isLoading: false,
     pendingSelection: selection,
     projectId: "",
-    setActiveRunHumanMessageId: (messageId) => {
-      activeRunMessageId = messageId;
-    },
-    setAssistantTextReceived: (value) => {
-      assistantTextReceived = value;
-    },
-    setInput: () => {
-      clearedInput = true;
-    },
-    setPendingSelection: () => {
-      clearedSelection = true;
-    },
-    showNoActiveProjectError: () => {
-      showedProjectError = true;
-    },
-    submit: (_payload: SubmitPayload, _options: SubmitOptions) => {
-      submitted = true;
-    },
   });
 
-  assert.equal(submittedDraft, false);
-  assert.equal(showedProjectError, true);
-  assert.equal(submitted, false);
-  assert.equal(clearedInput, false);
-  assert.equal(clearedSelection, false);
-  assert.equal(clearedHighlights, false);
+  assert.deepEqual(preparedSubmit, { kind: "missing-project" });
   assert.equal(createdMessageId, false);
-  assert.equal(activeRunMessageId, undefined);
-  assert.equal(assistantTextReceived, undefined);
 });
 
-test("chat panel submit with active project clears draft after submitting", () => {
-  const events: string[] = [];
+test("chat panel submit ignores blank and loading drafts", () => {
+  assert.deepEqual(
+    prepareChatPanelDraftSubmit({
+      createMessageId: () => "h1",
+      input: "   ",
+      isLoading: false,
+      pendingSelection: selection,
+      projectId: "project-1",
+    }),
+    { kind: "ignored" },
+  );
 
-  const submittedDraft = submitChatPanelDraft({
-    buildRunContextForSelection: () => buildRunContext("project-1", selection),
-    clearDocumentHighlights: (documentId) => {
-      events.push(`clear-highlights:${documentId}`);
-    },
+  assert.deepEqual(
+    prepareChatPanelDraftSubmit({
+      createMessageId: () => "h1",
+      input: "Explain this selection",
+      isLoading: true,
+      pendingSelection: selection,
+      projectId: "project-1",
+    }),
+    { kind: "ignored" },
+  );
+});
+
+test("chat panel submit with active project prepares a human message", () => {
+  const preparedSubmit = prepareChatPanelDraftSubmit({
     createMessageId: () => "h1",
     input: "Explain this selection",
     isLoading: false,
     pendingSelection: selection,
     projectId: "project-1",
-    setActiveRunHumanMessageId: (messageId) => {
-      events.push(`active:${messageId ?? ""}`);
-    },
-    setAssistantTextReceived: (value) => {
-      events.push(`assistant-text:${String(value)}`);
-    },
-    setInput: (value) => {
-      events.push(`input:${value}`);
-    },
-    setPendingSelection: (nextSelection) => {
-      events.push(`selection:${nextSelection?.document_id ?? ""}`);
-    },
-    showNoActiveProjectError: () => {
-      events.push("project-error");
-    },
-    submit: (payload: SubmitPayload, options: SubmitOptions) => {
-      events.push(`submit:${payload.messages[0]?.id ?? ""}`);
-      events.push(`context:${options.context.project_id}`);
-    },
   });
 
-  assert.equal(submittedDraft, true);
-  assert.deepEqual(events, [
-    "assistant-text:false",
-    "active:h1",
-    "submit:h1",
-    "context:project-1",
-    "input:",
-    "clear-highlights:doc-1",
-    "selection:",
-  ]);
+  assert.equal(preparedSubmit.kind, "ready");
+  assert.deepEqual(preparedSubmit, {
+    kind: "ready",
+    message: {
+      id: "h1",
+      role: "user",
+      parts: [{ type: "text", text: "Explain this selection" }],
+      metadata: {
+        backend_message_id: "h1",
+        selection,
+      },
+    },
+  });
 });

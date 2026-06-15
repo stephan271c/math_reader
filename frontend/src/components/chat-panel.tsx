@@ -8,12 +8,12 @@ import { toast } from "sonner";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatHeader } from "@/components/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/components/chat/chat-panel-error-toast";
-import { submitChatPanelDraft } from "@/components/chat/chat-panel-submit";
+import { prepareChatPanelDraftSubmit } from "@/components/chat/chat-panel-submit";
 import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
 import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
-import { selectionDocumentTitle } from "@/lib/chat-scope";
+import { buildSubmitPayload, selectionDocumentTitle } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -96,25 +96,41 @@ export function ChatPanel() {
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    submitChatPanelDraft({
-      buildRunContextForSelection,
-      clearDocumentHighlights,
+
+    const preparedSubmit = prepareChatPanelDraftSubmit({
       createMessageId: uuidv4,
       input,
       isLoading,
       pendingSelection,
       projectId,
-      setActiveRunHumanMessageId: (messageId) => {
-        activeRunHumanMessageId.current = messageId;
-      },
-      setAssistantTextReceived,
-      setInput,
-      setPendingSelection,
-      showNoActiveProjectError: () => {
-        toast.error("Select a project before starting a chat.");
-      },
-      submit: stream.submit,
     });
+
+    if (preparedSubmit.kind === "ignored") {
+      return;
+    }
+
+    if (preparedSubmit.kind === "missing-project") {
+      toast.error("Select a project before starting a chat.");
+      return;
+    }
+
+    const newHumanMessage: Message = preparedSubmit.message;
+    const context = buildRunContextForSelection(pendingSelection);
+    activeRunHumanMessageId.current = newHumanMessage.id ?? null;
+    setAssistantTextReceived(false);
+
+    stream.submit(buildSubmitPayload([newHumanMessage]), {
+      context,
+      optimisticValues: (prev) => ({
+        messages: [...prev.messages, newHumanMessage],
+      }),
+    });
+
+    setInput("");
+    if (pendingSelection) {
+      clearDocumentHighlights(pendingSelection.document_id);
+    }
+    setPendingSelection(null);
   };
 
   const handleRegenerate = () => {
