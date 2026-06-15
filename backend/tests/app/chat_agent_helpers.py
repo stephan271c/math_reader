@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.chat.agent.project_scope import ProjectScope
 from app.chat.context.selection_types import SelectionInput
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PdfChatContext, PdfChatModelCallContext
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.embeddings import embed_query
@@ -36,13 +36,8 @@ def _pdf_chat_context(
     agent_base_url: str | None = None,
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
-    observability_request_id: str | None = "req_pdf_chat_test",
-    observability_thread_id: str | None | object = _DEFAULT_OBSERVABILITY_UUID,
-    observability_chat_message_id: str | None | object = _DEFAULT_OBSERVABILITY_UUID,
-    observability_chat_turn_id: str | None | object = _DEFAULT_OBSERVABILITY_UUID,
-    omit_observability_keys: set[str] | None = None,
 ) -> PdfChatContext:
-    context: PdfChatContext = {
+    return {
         "project_id": project_id,
         "selection": selection,
         "currentPdfName": current_pdf_name,
@@ -52,8 +47,34 @@ def _pdf_chat_context(
         "agentProvider": agent_provider,
         "agentBaseUrl": agent_base_url,
     }
-    omitted_keys = omit_observability_keys or set()
-    observability_values = {
+
+
+def _pdf_chat_model_call_context(
+    *,
+    project_id: str,
+    selection: SelectionInput | None = None,
+    agent_model: str | None = None,
+    agent_api_key: str | None = None,
+    agent_provider: str | None = None,
+    agent_base_url: str | None = None,
+    current_pdf_name: str | None = None,
+    current_pdf_document_id: str | None = None,
+    observability_request_id: str = "req_pdf_chat_test",
+    observability_thread_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
+    observability_chat_message_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
+    observability_chat_turn_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
+) -> PdfChatModelCallContext:
+    context: PdfChatModelCallContext = {
+        **_pdf_chat_context(
+            project_id=project_id,
+            selection=selection,
+            agent_model=agent_model,
+            agent_api_key=agent_api_key,
+            agent_provider=agent_provider,
+            agent_base_url=agent_base_url,
+            current_pdf_name=current_pdf_name,
+            current_pdf_document_id=current_pdf_document_id,
+        ),
         "observabilityRequestId": observability_request_id,
         "observabilityThreadId": _observability_uuid_or_default(
             observability_thread_id
@@ -65,16 +86,15 @@ def _pdf_chat_context(
             observability_chat_turn_id
         ),
     }
-    for key, value in observability_values.items():
-        if key not in omitted_keys:
-            context[key] = value  # type: ignore[literal-required]
     return context
 
 
-def _observability_uuid_or_default(value: str | None | object) -> str | None:
+def _observability_uuid_or_default(value: str | object) -> str:
     if value is _DEFAULT_OBSERVABILITY_UUID:
         return str(uuid4())
-    return value  # type: ignore[return-value]
+    if not isinstance(value, str):
+        raise TypeError("Observability UUID test value must be a string.")
+    return value
 
 
 def _project_scope(project_id: str) -> ProjectScope:

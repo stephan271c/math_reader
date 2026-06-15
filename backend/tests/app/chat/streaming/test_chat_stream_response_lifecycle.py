@@ -212,14 +212,7 @@ async def test_missing_or_blank_request_id_raises_before_agent_and_releases_lock
         ]
 
     assert stream_called is False
-    assert len(recorded_calls) == 1
-    assert recorded_calls[0]["status"] == "failed"
-    assert recorded_calls[0]["error_type"] == "RuntimeError"
-    correlation = recorded_calls[0]["correlation"]
-    assert correlation.request_id is None
-    assert correlation.thread_id == thread_id
-    assert correlation.chat_message_id is not None
-    assert correlation.chat_turn_id == prepared.turn_id
+    assert recorded_calls == []
     await _assert_thread_lock_released(manager, thread_id)
 
 
@@ -470,7 +463,7 @@ async def test_stream_escaped_exception_records_failed_and_releases_lock(
 
 
 @pytest.mark.parametrize("project_id_value", ("not-a-project-uuid", "", "   "))
-async def test_invalid_stream_correlation_records_timing_and_releases_lock(
+async def test_invalid_stream_correlation_skips_timing_and_releases_lock(
     monkeypatch,
     project_id_value: str,
 ) -> None:
@@ -514,13 +507,5 @@ async def test_invalid_stream_correlation_records_timing_and_releases_lock(
         ]
 
     assert stream_called is False
-    assert len(recorded_calls) == 1
-    assert recorded_calls[0]["status"] == "failed"
-    assert recorded_calls[0]["error_type"] == "ValueError"
-    correlation = recorded_calls[0]["correlation"]
-    assert correlation.request_id == "req_invalid_correlation"
-    assert correlation.thread_id == thread_id
-    assert correlation.chat_message_id is not None
-    assert correlation.chat_turn_id == prepared.turn_id
-    assert correlation.project_id is None
+    assert recorded_calls == []
     await _assert_thread_lock_released(manager, thread_id)

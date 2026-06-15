@@ -13,12 +13,12 @@ from app.chat.agent.tool.document_target import (
     resolve_retrieval_document_id,
     resolve_statement_search_document_id,
 )
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PdfChatModelCallContext
 
 
 @dataclass(frozen=True, slots=True)
 class PdfChatToolRuntime:
-    context: PdfChatContext
+    context: PdfChatModelCallContext
     scope: ProjectScope
     session_factory: async_sessionmaker[AsyncSession]
     tool_call_id: str | None
@@ -26,7 +26,7 @@ class PdfChatToolRuntime:
     @classmethod
     def from_langchain(
         cls,
-        runtime: ToolRuntime[PdfChatContext],
+        runtime: ToolRuntime[PdfChatModelCallContext],
         *,
         session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]],
     ) -> PdfChatToolRuntime:

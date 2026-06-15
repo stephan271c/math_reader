@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from time import perf_counter
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -36,6 +36,15 @@ CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
 
 logger = logging.getLogger(__name__)
+
+
+class ChatStreamTimingRecorder(Protocol):
+    async def record_event_record(
+        self,
+        record: ObservabilityEventRecord,
+        *,
+        raise_on_error: bool = False,
+    ) -> None: ...
 
 
 class ChatObservabilityRecorder:
@@ -126,15 +135,13 @@ class ChatObservabilityRecorder:
 
 async def record_chat_stream_timing(
     *,
-    service: ObservabilityService,
+    service: ChatStreamTimingRecorder,
     correlation: CorrelationSnapshot,
     status: str,
     duration_ms: int,
     error_type: str | None = None,
     error_message: str | None = None,
 ) -> None:
-    if not isinstance(service, ObservabilityService):
-        raise RuntimeError("Chat stream observability service is required.")
     level = "error" if status == "failed" else "info"
     try:
         await service.record_event_record(

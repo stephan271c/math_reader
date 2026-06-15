@@ -32,7 +32,7 @@ from app.rag.models import DocumentChunk
 
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
-    _pdf_chat_context,
+    _pdf_chat_model_call_context,
     _seed_ready_document,
 )
 
@@ -73,10 +73,8 @@ def test_pdf_chat_model_call_correlation_rejects_missing_observability_key(
     context_key: str,
     field_label: str,
 ) -> None:
-    context = _pdf_chat_context(
-        project_id=str(uuid4()),
-        omit_observability_keys={context_key},
-    )
+    context: Any = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    del context[context_key]
 
     with pytest.raises(RuntimeError, match=field_label):
         _model_call_correlation(context)
@@ -95,8 +93,8 @@ def test_pdf_chat_model_call_correlation_rejects_none_observability_values(
     context_key: str,
     field_label: str,
 ) -> None:
-    context = _pdf_chat_context(project_id=str(uuid4()))
-    context[context_key] = None  # type: ignore[literal-required]
+    context: Any = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    context[context_key] = None
 
     with pytest.raises(RuntimeError, match=field_label):
         _model_call_correlation(context)
@@ -117,8 +115,8 @@ def test_pdf_chat_model_call_correlation_rejects_blank_required_fields(
     field_name: str,
     value: str,
 ) -> None:
-    context = _pdf_chat_context(project_id=str(uuid4()))
-    context[context_key] = value  # type: ignore[literal-required]
+    context: Any = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    context[context_key] = value
 
     with pytest.raises(ValueError, match=field_name):
         _model_call_correlation(context)
@@ -128,7 +126,7 @@ def test_pdf_chat_model_call_correlation_rejects_blank_required_fields(
 def test_pdf_chat_model_call_correlation_rejects_blank_request_id(
     value: str,
 ) -> None:
-    context = _pdf_chat_context(project_id=str(uuid4()))
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
     context["observabilityRequestId"] = value
 
     with pytest.raises(RuntimeError, match="request id"):
@@ -140,7 +138,7 @@ def test_pdf_chat_model_call_correlation_uses_routed_observability_context() -> 
     thread_id = uuid4()
     message_id = uuid4()
     turn_id = uuid4()
-    context = _pdf_chat_context(
+    context = _pdf_chat_model_call_context(
         project_id=str(project_id),
         observability_request_id="req_pdf_chat_routed",
         observability_thread_id=str(thread_id),
@@ -192,7 +190,7 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
             ]
         },
         config={"configurable": {"thread_id": "flatten-system-thread"}},
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
     )
 
     system_messages = [
@@ -255,7 +253,7 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
             ]
         },
         config=config,
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
     )
     await agent.ainvoke(
         {
@@ -267,7 +265,7 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
             ]
         },
         config=config,
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
     )
 
     assert len(captured_calls) == 2
@@ -329,7 +327,7 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
             "thread_id": "thread-1",
         }
     }
-    context = _pdf_chat_context(project_id=project["id"])
+    context = _pdf_chat_model_call_context(project_id=project["id"])
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -404,7 +402,7 @@ async def test_agent_allows_tool_from_custom_middleware() -> None:
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use the custom lookup")]},
         config={"configurable": {"thread_id": "custom-tool-thread"}},
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
     )
 
     tool_messages = [
@@ -446,7 +444,7 @@ async def test_agent_hides_invalid_tool_from_model_bound_tools() -> None:
     await agent.ainvoke(
         {"messages": [HumanMessage(content="Answer without tools")]},
         config={"configurable": {"thread_id": "hidden-invalid-tool-thread"}},
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
     )
 
     assert "invalid_tool" not in bound_tool_names
@@ -532,7 +530,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Search the open PDF")]},
         config={"configurable": {"thread_id": "thread-current-retrieval"}},
-        context=_pdf_chat_context(
+        context=_pdf_chat_model_call_context(
             project_id=project["id"],
             current_pdf_document_id=current_document["id"],
         ),
@@ -593,7 +591,7 @@ async def test_agent_can_read_file_before_answering(
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Read line 2")]},
         config={"configurable": {"thread_id": "thread-read-markdown"}},
-        context=_pdf_chat_context(project_id=project["id"]),
+        context=_pdf_chat_model_call_context(project_id=project["id"]),
     )
 
     tool_messages = [
@@ -645,7 +643,7 @@ async def test_agent_read_file_defaults_to_current_pdf_document(
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Read line 2 of the open PDF")]},
         config={"configurable": {"thread_id": "thread-read-current"}},
-        context=_pdf_chat_context(
+        context=_pdf_chat_model_call_context(
             project_id=project["id"],
             current_pdf_document_id=document["id"],
         ),
@@ -710,7 +708,7 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
     )
-    context = _pdf_chat_context(project_id=project["id"])
+    context = _pdf_chat_model_call_context(project_id=project["id"])
 
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find and confirm the theorem statement")]},
@@ -817,7 +815,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
             "thread_id": "thread-1",
         }
     }
-    context = _pdf_chat_context(project_id=project["id"])
+    context = _pdf_chat_model_call_context(project_id=project["id"])
 
     first = await agent.ainvoke(
         {"messages": [HumanMessage(content="Find the theorem statement")]},
@@ -839,7 +837,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
     second = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use the selected snippet")]},
         config=config,
-        context=_pdf_chat_context(
+        context=_pdf_chat_model_call_context(
             project_id=project["id"],
             selection=selection,
         ),
@@ -874,7 +872,7 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
     first = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use model one")]},
         config=config,
-        context=_pdf_chat_context(
+        context=_pdf_chat_model_call_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             agent_model="first",
         ),
@@ -882,7 +880,7 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
     second = await agent.ainvoke(
         {"messages": [HumanMessage(content="Use model two")]},
         config=config,
-        context=_pdf_chat_context(
+        context=_pdf_chat_model_call_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             agent_model="second",
         ),

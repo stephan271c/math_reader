@@ -4,7 +4,7 @@ import app.chat.agent.pdf_chat as pdf_chat_module
 from app.chat.agent.chat_model import (
     EchoChatModel,
 )
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PdfChatModelCallContext
 
 
 def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) -> None:
@@ -36,5 +36,5 @@ def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) 
     assert "RepeatedToolCallMiddleware" in middleware_names
     assert "ToolCallNameRepairMiddleware" in middleware_names
     assert "FlattenSystemMessagesMiddleware" not in middleware_names
-    assert captured["context_schema"] is PdfChatContext
+    assert captured["context_schema"] is PdfChatModelCallContext
     assert captured["name"] == "pdf_chat"

@@ -19,7 +19,7 @@ from app.chat.agent.tool.types import (
     ReadFileResult,
     RetrievalSourceArtifact,
 )
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PdfChatModelCallContext
 from app.db.session import get_session_factory
 from app.statement_index.types import StatementSearchSourceArtifact
 
@@ -32,7 +32,7 @@ def build_pdf_chat_tools(
 ) -> list[BaseTool]:
     @tool
     async def list_project_documents(
-        runtime: ToolRuntime[PdfChatContext],
+        runtime: ToolRuntime[PdfChatModelCallContext],
     ) -> list[ProjectDocumentToolResult]:
         """List the documents available in the current project."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
@@ -55,7 +55,7 @@ def build_pdf_chat_tools(
     @tool(response_format="content_and_artifact")
     async def retrieve_project_context(
         query: str,
-        runtime: ToolRuntime[PdfChatContext],
+        runtime: ToolRuntime[PdfChatModelCallContext],
         scope: RetrievalTarget | None = None,
         document_id: str | None = None,
         limit: int = 5,
@@ -89,7 +89,7 @@ def build_pdf_chat_tools(
     @tool(response_format="content_and_artifact")
     async def statement_search(
         query: str,
-        runtime: ToolRuntime[PdfChatContext],
+        runtime: ToolRuntime[PdfChatModelCallContext],
         document_id: str | None = None,
     ) -> tuple[str, StatementSearchSourceArtifact | None]:
         """Look up one indexed statement by theorem/lemma/proposition name.
@@ -119,7 +119,7 @@ def build_pdf_chat_tools(
 
     @tool
     async def read_file(
-        runtime: ToolRuntime[PdfChatContext],
+        runtime: ToolRuntime[PdfChatModelCallContext],
         document_id: str | None = None,
         offset: int = 1,
         limit: int = DEFAULT_READ_FILE_LIMIT,

@@ -4,7 +4,6 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from time import perf_counter
-from typing import Any
 from uuid import UUID
 
 from fastapi import Request
@@ -12,6 +11,7 @@ from fastapi import Request
 from app.chat.agent.runtime import get_pdf_chat_agent
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.correlation import parse_optional_uuid_boundary
+from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import duration_ms, record_chat_stream_timing
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
@@ -60,18 +60,13 @@ async def stream_chat_response(
 ) -> AsyncIterator[str]:
     """Route-facing chat stream boundary for SSE generation."""
     state = AssistantStreamState()
-    correlation = CorrelationSnapshot(
-        thread_id=prepared.thread_id,
-        chat_message_id=state.assistant_message_id,
-        chat_turn_id=prepared.turn_id,
-    )
+    correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
     status: str | None = None
     error_type: str | None = None
     error_message: str | None = None
     try:
         request_id = require_request_id(request)
-        correlation = correlation.merge(request_id=request_id)
         correlation = _stream_correlation(
             request_id=request_id,
             prepared=prepared,
@@ -106,14 +101,15 @@ async def stream_chat_response(
     finally:
         if turn_lock is not None:
             await asyncio.shield(turn_lock.release())
-        await record_chat_stream_timing(
-            service=_observability_service(request),
-            correlation=correlation,
-            status=status or "failed",
-            duration_ms=duration_ms(started_at),
-            error_type=error_type,
-            error_message=error_message,
-        )
+        if correlation is not None:
+            await record_chat_stream_timing(
+                service=_observability_service(request),
+                correlation=correlation,
+                status=status or "failed",
+                duration_ms=duration_ms(started_at),
+                error_type=error_type,
+                error_message=error_message,
+            )
 
 
 async def _stream_agent_chunks(
@@ -209,17 +205,33 @@ def _agent_context_with_observability(
     *,
     prepared: PreparedChatRun,
     correlation: CorrelationSnapshot,
-) -> dict[str, Any]:
+) -> PdfChatModelCallContext:
     return {
         **prepared.context,
-        "observabilityRequestId": correlation.request_id,
-        "observabilityThreadId": str(correlation.thread_id)
-        if correlation.thread_id is not None
-        else None,
-        "observabilityChatMessageId": str(correlation.chat_message_id)
-        if correlation.chat_message_id is not None
-        else None,
-        "observabilityChatTurnId": str(correlation.chat_turn_id)
-        if correlation.chat_turn_id is not None
-        else None,
+        "observabilityRequestId": _required_observability_request_id(correlation),
+        "observabilityThreadId": str(
+            _required_observability_uuid(correlation.thread_id, "thread_id")
+        ),
+        "observabilityChatMessageId": str(
+            _required_observability_uuid(
+                correlation.chat_message_id,
+                "chat_message_id",
+            )
+        ),
+        "observabilityChatTurnId": str(
+            _required_observability_uuid(correlation.chat_turn_id, "chat_turn_id")
+        ),
     }
+
+
+def _required_observability_request_id(correlation: CorrelationSnapshot) -> str:
+    request_id = correlation.request_id
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise RuntimeError("PDF chat model-call context is missing request id.")
+    return request_id
+
+
+def _required_observability_uuid(value: UUID | None, field_name: str) -> UUID:
+    if value is None:
+        raise RuntimeError(f"PDF chat model-call context is missing {field_name}.")
+    return value

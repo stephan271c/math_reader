@@ -38,7 +38,14 @@ class PdfChatContext(TypedDict):
     agentProvider: NotRequired[str | None]
     agentBaseUrl: str | None
     agentReasoningEffort: NotRequired[str | None]
-    observabilityRequestId: NotRequired[str | None]
-    observabilityThreadId: NotRequired[str | None]
-    observabilityChatMessageId: NotRequired[str | None]
-    observabilityChatTurnId: NotRequired[str | None]
+
+
+class PdfChatObservabilityContext(TypedDict):
+    observabilityRequestId: str
+    observabilityThreadId: str
+    observabilityChatMessageId: str
+    observabilityChatTurnId: str
+
+
+class PdfChatModelCallContext(PdfChatContext, PdfChatObservabilityContext):
+    pass

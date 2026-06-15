@@ -13,10 +13,10 @@ from app.chat.agent.runtime_config import (
     CHAT_TURN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PdfChatModelCallContext
 
 
-def _chat_context() -> PdfChatContext:
+def _chat_context() -> PdfChatModelCallContext:
     return {
         "project_id": str(uuid4()),
         "selection": None,

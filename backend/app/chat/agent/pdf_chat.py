@@ -29,7 +29,7 @@ from app.chat.agent.tool_call_safety import (
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.correlation import parse_optional_uuid_boundary
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import (
     ChatObservabilityRecorder,
     duration_ms,
@@ -44,7 +44,7 @@ class PdfChatAgent(Protocol):
         input: PdfTurnAgentInput,
         *,
         config: RunnableConfig | None = None,
-        context: PdfChatContext | None = None,
+        context: PdfChatModelCallContext | None = None,
         stream_mode: Any = None,
         version: str | None = None,
     ) -> AsyncIterator[Any]: ...
@@ -54,7 +54,7 @@ class PdfChatAgent(Protocol):
         input: PdfTurnAgentInput,
         *,
         config: RunnableConfig | None = None,
-        context: PdfChatContext | None = None,
+        context: PdfChatModelCallContext | None = None,
         **kwargs: Any,
     ) -> Any: ...
 
@@ -96,16 +96,20 @@ def create_pdf_chat_agent(
 
     @wrap_model_call
     async def select_pdf_chat_model(
-        request: ModelRequest[PdfChatContext],
-        handler: Callable[[ModelRequest[PdfChatContext]], Awaitable[ModelResponse]],
+        request: ModelRequest[PdfChatModelCallContext],
+        handler: Callable[
+            [ModelRequest[PdfChatModelCallContext]], Awaitable[ModelResponse]
+        ],
     ) -> ModelResponse:
         model = explicit_model or create_chat_model(context=request.runtime.context)
         return await handler(request.override(model=model))
 
     @wrap_model_call
     async def record_pdf_chat_model_call(
-        request: ModelRequest[PdfChatContext],
-        handler: Callable[[ModelRequest[PdfChatContext]], Awaitable[ModelResponse]],
+        request: ModelRequest[PdfChatModelCallContext],
+        handler: Callable[
+            [ModelRequest[PdfChatModelCallContext]], Awaitable[ModelResponse]
+        ],
     ) -> ModelResponse:
         model = request.model
         llm_call_id = new_llm_call_id()
@@ -142,7 +146,7 @@ def create_pdf_chat_agent(
             *extra_middleware,
             record_pdf_chat_model_call,
         ],
-        context_schema=PdfChatContext,
+        context_schema=PdfChatModelCallContext,
         checkpointer=checkpointer,
         name="pdf_chat",
     )
@@ -161,13 +165,28 @@ def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel 
     return create_chat_model(model=model)
 
 
-def _model_call_correlation(context: PdfChatContext | None) -> CorrelationSnapshot:
+def _model_call_correlation(
+    context: PdfChatModelCallContext | None,
+) -> CorrelationSnapshot:
     if context is None:
         raise RuntimeError("PDF chat model-call context is required.")
+    try:
+        request_id = context["observabilityRequestId"]
+        thread_id = context["observabilityThreadId"]
+        chat_message_id = context["observabilityChatMessageId"]
+        chat_turn_id = context["observabilityChatTurnId"]
+    except KeyError as exc:
+        missing_key = str(exc.args[0])
+        field_label = _OBSERVABILITY_CONTEXT_FIELD_LABELS.get(
+            missing_key,
+            missing_key,
+        )
+        raise RuntimeError(
+            f"PDF chat model-call context is missing {field_label}."
+        ) from exc
     return CorrelationSnapshot(
         request_id=_required_context_str(
-            context,
-            "observabilityRequestId",
+            request_id,
             "request id",
         ),
         project_id=parse_optional_uuid_boundary(
@@ -175,40 +194,41 @@ def _model_call_correlation(context: PdfChatContext | None) -> CorrelationSnapsh
             "project_id",
         ),
         thread_id=_required_context_uuid(
-            context,
-            "observabilityThreadId",
+            thread_id,
             "thread_id",
         ),
         chat_message_id=_required_context_uuid(
-            context,
-            "observabilityChatMessageId",
+            chat_message_id,
             "chat_message_id",
         ),
         chat_turn_id=_required_context_uuid(
-            context,
-            "observabilityChatTurnId",
+            chat_turn_id,
             "chat_turn_id",
         ),
     )
 
 
+_OBSERVABILITY_CONTEXT_FIELD_LABELS = {
+    "observabilityRequestId": "request id",
+    "observabilityThreadId": "thread_id",
+    "observabilityChatMessageId": "chat_message_id",
+    "observabilityChatTurnId": "chat_turn_id",
+}
+
+
 def _required_context_str(
-    context: PdfChatContext,
-    key: str,
+    value: object,
     label: str,
 ) -> str:
-    value = context.get(key)  # type: ignore[literal-required]
     if not isinstance(value, str) or not value.strip():
         raise RuntimeError(f"PDF chat model-call context is missing {label}.")
     return value
 
 
 def _required_context_uuid(
-    context: PdfChatContext,
-    key: str,
+    value: object,
     field_name: str,
 ) -> UUID:
-    value = context.get(key)  # type: ignore[literal-required]
     if value is None:
         raise RuntimeError(f"PDF chat model-call context is missing {field_name}.")
     parsed_value = parse_optional_uuid_boundary(value, field_name)

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 import inspect
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -12,10 +13,17 @@ from langchain.agents.middleware import ModelResponse
 from sqlalchemy import select
 
 from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming.response import _agent_context_with_observability
 from app.core.config import Settings
-from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    LlmUsageRecord,
+    ObservabilityEventRecord,
+)
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
+from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _install_test_pdf_chat_agent,
@@ -32,15 +40,143 @@ RAW_PROVIDER_USAGE = {
 }
 
 
-@pytest.mark.parametrize("service", (None, object()))
-async def test_chat_stream_timing_rejects_invalid_service(service: object) -> None:
-    with pytest.raises(RuntimeError, match="observability service"):
-        await record_chat_stream_timing(
-            service=service,  # type: ignore[arg-type]
-            correlation=CorrelationSnapshot(),
-            status="completed",
-            duration_ms=1,
+def test_agent_context_with_observability_requires_routed_ids() -> None:
+    thread_id = uuid4()
+    message_id = uuid4()
+    turn_id = uuid4()
+    prepared = PreparedChatRun(
+        thread_id=thread_id,
+        human_message_id=uuid4(),
+        turn_id=turn_id,
+        agent_input={"messages": []},
+        title_text="Track usage",
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    context = _agent_context_with_observability(
+        prepared=prepared,
+        correlation=CorrelationSnapshot(
+            request_id="req_agent_context",
+            thread_id=thread_id,
+            chat_message_id=message_id,
+            chat_turn_id=turn_id,
+        ),
+    )
+
+    assert context["project_id"] == prepared.context["project_id"]
+    assert context["observabilityRequestId"] == "req_agent_context"
+    assert context["observabilityThreadId"] == str(thread_id)
+    assert context["observabilityChatMessageId"] == str(message_id)
+    assert context["observabilityChatTurnId"] == str(turn_id)
+
+
+@pytest.mark.parametrize(
+    ("correlation", "field_label"),
+    (
+        (
+            CorrelationSnapshot(
+                thread_id=uuid4(),
+                chat_message_id=uuid4(),
+                chat_turn_id=uuid4(),
+            ),
+            "request id",
+        ),
+        (
+            CorrelationSnapshot(
+                request_id="req_agent_context",
+                chat_message_id=uuid4(),
+                chat_turn_id=uuid4(),
+            ),
+            "thread_id",
+        ),
+        (
+            CorrelationSnapshot(
+                request_id="req_agent_context",
+                thread_id=uuid4(),
+                chat_turn_id=uuid4(),
+            ),
+            "chat_message_id",
+        ),
+        (
+            CorrelationSnapshot(
+                request_id="req_agent_context",
+                thread_id=uuid4(),
+                chat_message_id=uuid4(),
+            ),
+            "chat_turn_id",
+        ),
+    ),
+)
+def test_agent_context_with_observability_rejects_incomplete_correlation(
+    correlation: CorrelationSnapshot,
+    field_label: str,
+) -> None:
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": []},
+        title_text="Track usage",
+        context=_pdf_chat_context(project_id=str(uuid4())),
+    )
+
+    with pytest.raises(RuntimeError, match=field_label):
+        _agent_context_with_observability(
+            prepared=prepared,
+            correlation=correlation,
         )
+
+
+async def test_chat_stream_timing_accepts_minimal_event_recorder() -> None:
+    class _FakeStreamTimingRecorder:
+        def __init__(self) -> None:
+            self.records: list[ObservabilityEventRecord] = []
+
+        async def record_event_record(
+            self,
+            record: ObservabilityEventRecord,
+            *,
+            raise_on_error: bool = False,
+        ) -> None:
+            del raise_on_error
+            self.records.append(record)
+
+    service = _FakeStreamTimingRecorder()
+    correlation = CorrelationSnapshot(request_id="req_stream_timing")
+
+    await record_chat_stream_timing(
+        service=service,
+        correlation=correlation,
+        status="completed",
+        duration_ms=1,
+    )
+
+    assert len(service.records) == 1
+    record = service.records[0]
+    assert record.event_type == "chat.stream"
+    assert record.correlation == correlation
+    assert record.status == "completed"
+    assert record.level == "info"
+    assert record.payload_json == {"status": "completed"}
+
+
+async def test_chat_stream_timing_recorder_failure_does_not_raise() -> None:
+    class _BrokenStreamTimingRecorder:
+        async def record_event_record(
+            self,
+            record: ObservabilityEventRecord,
+            *,
+            raise_on_error: bool = False,
+        ) -> None:
+            del record, raise_on_error
+            raise RuntimeError("db unavailable")
+
+    await record_chat_stream_timing(
+        service=_BrokenStreamTimingRecorder(),
+        correlation=CorrelationSnapshot(request_id="req_stream_timing"),
+        status="completed",
+        duration_ms=1,
+    )
 
 
 class _UsageStreamingChatModel(BaseChatModel):
