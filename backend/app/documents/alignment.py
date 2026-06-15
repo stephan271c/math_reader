@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
 from app.documents.alignment_read_source import (
+    AlignmentReadSourceInvariantError,
+    AlignmentReadSourceOcrNotReadyError,
     AlignmentRebuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
@@ -25,8 +27,32 @@ from doc_processing.selection.alignment import (
     SelectionAlignmentPageShard,
     iter_selection_alignment_page_shards,
 )
+from doc_processing.selection.source_hashes import (
+    SourceHashes,
+    build_alignment_source_hashes,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _source_hashes_for_rebuild(source: AlignmentRebuildSource) -> SourceHashes:
+    if not isinstance(source.markdown_text, str) or not source.markdown_text.strip():
+        raise AlignmentReadSourceOcrNotReadyError(
+            "alignment rebuild source requires non-empty OCR markdown"
+        )
+    if source.ocr_blocks is None:
+        raise AlignmentReadSourceOcrNotReadyError(
+            "alignment rebuild source requires OCR blocks"
+        )
+    if source.source_pdf is not None and not isinstance(source.source_pdf, bytes):
+        raise AlignmentReadSourceInvariantError(
+            "alignment rebuild source PDF must be bytes or None"
+        )
+    return build_alignment_source_hashes(
+        markdown_text=source.markdown_text,
+        ocr_blocks=source.ocr_blocks,
+        source_pdf=source.source_pdf,
+    )
 
 
 @dataclass(frozen=True)
@@ -54,6 +80,22 @@ class AlignmentIndexService:
         session: AsyncSession,
         commit_on_rebuild: bool = True,
     ) -> AlignmentRebuildResult:
+        source_hashes = _source_hashes_for_rebuild(source)
+        return await self._rebuild_all_alignment_pages_from_valid_source(
+            source=source,
+            source_hashes=source_hashes,
+            session=session,
+            commit_on_rebuild=commit_on_rebuild,
+        )
+
+    async def _rebuild_all_alignment_pages_from_valid_source(
+        self,
+        *,
+        source: AlignmentRebuildSource,
+        source_hashes: SourceHashes,
+        session: AsyncSession,
+        commit_on_rebuild: bool,
+    ) -> AlignmentRebuildResult:
         alignment_pages = DocumentAlignmentRepository(session)
         produced_any = False
         producer: _PageShardProducer | None = None
@@ -64,6 +106,7 @@ class AlignmentIndexService:
                 markdown_text=source.markdown_text,
                 ocr_blocks=source.ocr_blocks,
                 source_pdf=source.source_pdf,
+                source_hashes=source_hashes,
             )
             async with session.begin_nested():
                 await alignment_pages.delete_alignment_pages(
@@ -123,11 +166,21 @@ class AlignmentIndexService:
         if source is None:
             return AlignmentRebuildResult(rebuilt=False)
 
-        await DocumentArtifactRepository(session).refresh_artifact_source_hashes(
-            document_id=document_id
+        source_hashes = _source_hashes_for_rebuild(source)
+        artifact = await DocumentArtifactRepository(
+            session
+        ).update_artifact_source_hashes(
+            document_id=document_id,
+            source_hashes=source_hashes,
         )
-        return await self.rebuild_all_alignment_pages_from_source(
+        if artifact is None:
+            raise AlignmentReadSourceOcrNotReadyError(
+                f"alignment rebuild source requires a document artifact for {document_id}"
+            )
+
+        return await self._rebuild_all_alignment_pages_from_valid_source(
             source=source,
+            source_hashes=source_hashes,
             session=session,
             commit_on_rebuild=commit_on_rebuild,
         )
@@ -224,11 +277,13 @@ class _PageShardProducer:
         markdown_text: str,
         ocr_blocks: OcrBlocksPayload,
         source_pdf: bytes | None,
+        source_hashes: SourceHashes,
     ) -> None:
         self._document_id = document_id
         self._markdown_text = markdown_text
         self._ocr_blocks = ocr_blocks
         self._source_pdf = source_pdf
+        self._source_hashes = source_hashes
         self._queue: queue.Queue[SelectionAlignmentPageShard | BaseException | None] = (
             queue.Queue(maxsize=2)
         )
@@ -258,6 +313,7 @@ class _PageShardProducer:
                 markdown_text=self._markdown_text,
                 ocr_blocks=self._ocr_blocks,
                 source_pdf=self._source_pdf,
+                source_hashes=self._source_hashes,
             ):
                 if self._stop.is_set():
                     break

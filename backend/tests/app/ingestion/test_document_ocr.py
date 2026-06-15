@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
+from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
 from app.observability.models import ObservabilityEvent
@@ -80,6 +81,12 @@ class _WarningAlignmentIndexService:
         assert source.source_pdf == b"%PDF-1.4 fake"
         assert kwargs["commit_on_rebuild"] is False
         return False
+
+
+class _SourceContractFailingAlignmentIndexService:
+    async def rebuild_all_alignment_pages_from_source(self, **kwargs) -> bool:
+        del kwargs
+        raise AlignmentReadSourceOcrNotReadyError("OCR source is not ready")
 
 
 def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser]:
@@ -518,6 +525,39 @@ async def test_document_ocr_service_records_alignment_warning_when_no_pages_rebu
     assert warning.level == "warning"
     assert warning.error_type is None
     assert warning.payload_json["alignment_rebuilt"] is False
+
+
+async def test_document_ocr_service_fails_on_alignment_source_contract_error(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id)
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SourceContractFailingAlignmentIndexService,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+        await service.process_document(document_id)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.failed
+
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.alignment_rebuild.warning" not in by_type
+    failure = by_type["document_pipeline.ocr.storage.failed"]
+    assert failure.error_type == "AlignmentReadSourceOcrNotReadyError"
+    assert failure.payload_json["stage"] == "storage"
 
 
 async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(

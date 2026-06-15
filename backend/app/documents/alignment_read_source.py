@@ -7,7 +7,6 @@ from sqlalchemy import inspect
 
 from app.documents.artifact_repository import (
     require_ocr_markdown_artifact,
-    require_ocr_source_artifact,
 )
 from app.documents.models import Document, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -93,38 +92,6 @@ def page_alignment_summary_read_source_from_document(
     return PageAlignmentSummaryReadSource(
         document_id=_document_id(document, context=context),
         source_hashes=_source_hashes_from_loaded_artifact(artifact),
-    )
-
-
-def alignment_rebuild_source_from_document(
-    document: Document,
-) -> AlignmentRebuildSource | None:
-    context = "alignment rebuild source"
-    try:
-        artifact = _loaded_artifact(
-            document,
-            context=context,
-            missing_error=AlignmentReadSourceOcrNotReadyError,
-        )
-    except AlignmentReadSourceOcrNotReadyError:
-        return None
-    _require_loaded_fields(
-        artifact,
-        ("ocr_markdown", "ocr_blocks_json", "source_pdf"),
-        context=context,
-    )
-    document_id = _document_id(document, context=context)
-    try:
-        require_ocr_source_artifact(artifact, document_id=document_id)
-    except ValueError:
-        return None
-    assert isinstance(artifact.ocr_markdown, str)
-    assert artifact.ocr_blocks_json is not None
-    return AlignmentRebuildSource(
-        document_id=document_id,
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
-        source_pdf=artifact.source_pdf,
     )
 
 

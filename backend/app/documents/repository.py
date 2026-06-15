@@ -4,18 +4,20 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from app.documents.alignment_read_source import (
+    AlignmentReadSourceInvariantError,
+    AlignmentReadSourceOcrNotReadyError,
     AlignmentRebuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
-    alignment_rebuild_source_from_document,
     page_alignment_summary_read_source_from_document,
     selection_alignment_read_source_from_document,
 )
+from app.documents.artifact_repository import require_ocr_source_artifact
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -117,7 +119,7 @@ class DocumentsRepository:
         )
         if document is None:
             return None
-        return alignment_rebuild_source_from_document(document)
+        return _alignment_rebuild_source_from_loaded_document(document)
 
     async def get_for_rag_indexing(self, document_id: UUID) -> Document | None:
         return await self.session.scalar(
@@ -255,3 +257,49 @@ class DocumentsRepository:
         )
         await self.session.flush()
         return orphaned_document_ids
+
+
+def _alignment_rebuild_source_from_loaded_document(
+    document: Document,
+) -> AlignmentRebuildSource:
+    context = "alignment rebuild source"
+    state = inspect(document)
+    if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
+        raise AlignmentReadSourceInvariantError(
+            f"{context} requires the artifact relationship to be loaded"
+        )
+    artifact = state.attrs.artifact.value
+    if artifact is None:
+        raise AlignmentReadSourceOcrNotReadyError(
+            f"{context} requires a loaded document artifact"
+        )
+
+    artifact_state = inspect(artifact)
+    unloaded = artifact_state.unloaded | artifact_state.expired_attributes
+    fields = ("ocr_markdown", "ocr_blocks_json", "source_pdf")
+    missing = [field for field in fields if field in unloaded]
+    if missing:
+        joined = ", ".join(f"artifact.{field}" for field in missing)
+        raise AlignmentReadSourceInvariantError(
+            f"{context} requires loaded fields: {joined}"
+        )
+
+    if document.id is None:
+        raise AlignmentReadSourceInvariantError(f"{context} requires a document id")
+    document_id = UUID(str(document.id))
+
+    try:
+        require_ocr_source_artifact(artifact, document_id=document_id)
+    except ValueError as exc:
+        raise AlignmentReadSourceOcrNotReadyError(
+            f"{context} requires available OCR markdown and blocks"
+        ) from exc
+
+    assert isinstance(artifact.ocr_markdown, str)
+    assert artifact.ocr_blocks_json is not None
+    return AlignmentRebuildSource(
+        document_id=document_id,
+        markdown_text=artifact.ocr_markdown,
+        ocr_blocks=artifact.ocr_blocks_json,
+        source_pdf=artifact.source_pdf,
+    )

@@ -18,7 +18,11 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
 )
 from app.documents.alignment import AlignmentIndexService, AlignmentRebuildResult
-from app.documents.alignment_read_source import AlignmentRebuildSource
+from app.documents.alignment_read_source import (
+    AlignmentReadSourceInvariantError,
+    AlignmentReadSourceOcrNotReadyError,
+    AlignmentRebuildSource,
+)
 from app.documents.repository import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
@@ -214,6 +218,11 @@ class DocumentOcrService:
                     commit_on_rebuild=False,
                 )
                 alignment_rebuilt = bool(alignment_result)
+            except (
+                AlignmentReadSourceInvariantError,
+                AlignmentReadSourceOcrNotReadyError,
+            ):
+                raise
             except Exception as exc:
                 logger.warning(
                     "Failed to build selection alignment for document %s; storing OCR without alignment.",

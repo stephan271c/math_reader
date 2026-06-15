@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Any
 from uuid import UUID
 
@@ -9,26 +8,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.models import DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
-
-
-def _sha256(data: bytes | str | None) -> str | None:
-    if data is None:
-        return None
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    return hashlib.sha256(data).hexdigest()
-
-
-def _canonical_json_sha256(payload: Any) -> str | None:
-    if payload is None:
-        return None
-    return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+from doc_processing.selection.source_hashes import (
+    SourceHashes,
+    build_alignment_source_hashes,
+)
 
 
 def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
-    artifact.ocr_markdown_sha256 = _sha256(artifact.ocr_markdown)
-    artifact.ocr_blocks_sha256 = _canonical_json_sha256(artifact.ocr_blocks_json)
-    artifact.source_pdf_sha256 = _sha256(artifact.source_pdf)
+    apply_artifact_source_hashes(
+        artifact,
+        build_alignment_source_hashes(
+            markdown_text=artifact.ocr_markdown,
+            ocr_blocks=artifact.ocr_blocks_json,
+            source_pdf=artifact.source_pdf,
+        ),
+    )
+
+
+def apply_artifact_source_hashes(
+    artifact: DocumentArtifact,
+    source_hashes: SourceHashes,
+) -> None:
+    artifact.ocr_markdown_sha256 = source_hashes["ocr_markdown_sha256"]
+    artifact.ocr_blocks_sha256 = source_hashes["ocr_blocks_sha256"]
+    artifact.source_pdf_sha256 = source_hashes["source_pdf_sha256"]
 
 
 def require_ocr_markdown_artifact(
@@ -111,15 +114,16 @@ class DocumentArtifactRepository:
             await self.session.refresh(artifact)
         return artifact
 
-    async def refresh_artifact_source_hashes(
+    async def update_artifact_source_hashes(
         self,
         *,
         document_id: UUID,
+        source_hashes: SourceHashes,
     ) -> DocumentArtifact | None:
         artifact = await self.get_artifact(document_id)
         if artifact is None:
             return None
-        set_artifact_source_hashes(artifact)
+        apply_artifact_source_hashes(artifact, source_hashes)
         await self.session.flush()
         return artifact
 

@@ -38,11 +38,11 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
     _bbox_index_for_page,
-    _build_source_hashes,
     _serialize_page_shard_from_alignment_parts,
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
 )
+from doc_processing.selection.source_hashes import build_alignment_source_hashes
 
 
 def _union_bbox(*bboxes: list[float] | None) -> list[float]:
@@ -197,7 +197,11 @@ def _build_page_alignment_for_fragment_lines(
         block_region={"page_index": 0, "block_index": 0},
         line_regions=line_regions,
     )
-    source_hashes = _build_source_hashes(markdown_text, [], None)
+    source_hashes = build_alignment_source_hashes(
+        markdown_text=markdown_text,
+        ocr_blocks=[],
+        source_pdf=None,
+    )
     shard = _serialize_page_shard_from_alignment_parts(
         document_id="test-doc",
         page_index=0,

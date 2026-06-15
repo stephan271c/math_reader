@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.documents.alignment as document_alignment_module
@@ -27,8 +27,67 @@ from app.documents.alignment_read_source import (
 )
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.repository import DocumentsRepository
+from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.selection.source_hashes import (
+    SourceHashes,
+    build_alignment_source_hashes,
+)
+
+
+async def _assert_single_current_alignment_page(
+    *,
+    session: AsyncSession,
+    document_id: Any,
+    markdown_text: str,
+    source_hashes: SourceHashes,
+) -> DocumentAlignmentPage:
+    pages = list(
+        (
+            await session.scalars(
+                select(DocumentAlignmentPage)
+                .where(DocumentAlignmentPage.document_id == document_id)
+                .order_by(DocumentAlignmentPage.page_index.asc())
+            )
+        ).all()
+    )
+    assert len(pages) == 1
+    page = pages[0]
+    assert page.page_index == 0
+    assert page.source_ocr_markdown_sha256 == source_hashes["ocr_markdown_sha256"]
+    assert page.source_ocr_blocks_sha256 == source_hashes["ocr_blocks_sha256"]
+    assert page.source_pdf_sha256 == source_hashes["source_pdf_sha256"]
+    assert page.alignment_json["source_hashes"] == source_hashes
+
+    read_source = SelectionAlignmentReadSource(
+        document_id=document_id,
+        ocr_markdown=markdown_text,
+        source_hashes=source_hashes,
+    )
+    assert await AlignmentIndexService().get_current_page_shards(
+        source=read_source,
+        page_indices={0},
+        session=session,
+    ) == [page.alignment_json]
+
+    mismatched_hashes = {
+        **source_hashes,
+        "ocr_blocks_sha256": "0" * 64,
+    }
+    assert (
+        await AlignmentIndexService().get_current_page_shards(
+            source=SelectionAlignmentReadSource(
+                document_id=document_id,
+                ocr_markdown=markdown_text,
+                source_hashes=mismatched_hashes,
+            ),
+            page_indices={0},
+            session=session,
+        )
+        == []
+    )
+    return page
 
 
 async def test_get_current_page_shards_allows_empty_page_indices_without_artifact(
@@ -385,7 +444,7 @@ async def test_repository_alignment_rebuild_source_returns_loaded_dto(
         ("Mapped markdown.", None),
     ],
 )
-async def test_repository_alignment_rebuild_source_returns_none_without_ocr_source(
+async def test_repository_alignment_rebuild_source_raises_without_ocr_source(
     session_factory: async_sessionmaker[AsyncSession],
     ocr_markdown: str | None,
     ocr_blocks_json: object | None,
@@ -413,14 +472,11 @@ async def test_repository_alignment_rebuild_source_returns_none_without_ocr_sour
         await session.commit()
 
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_alignment_rebuild_source(
-            document_id
-        )
-
-    assert source is None
+        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+            await DocumentsRepository(session).get_alignment_rebuild_source(document_id)
 
 
-async def test_repository_alignment_rebuild_source_returns_none_for_missing_artifact(
+async def test_repository_alignment_rebuild_source_raises_for_missing_artifact(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -438,11 +494,8 @@ async def test_repository_alignment_rebuild_source_returns_none_for_missing_arti
         await session.commit()
 
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_alignment_rebuild_source(
-            document_id
-        )
-
-    assert source is None
+        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+            await DocumentsRepository(session).get_alignment_rebuild_source(document_id)
 
 
 async def test_repository_page_summary_read_source_returns_none_for_missing_document(
@@ -584,6 +637,162 @@ async def test_get_current_page_summary_returns_none_without_rebuild(
         )
 
     assert result is None
+
+
+async def test_rebuild_all_alignment_pages_from_source_replaces_stale_pages(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    markdown_text = "Mapped markdown."
+    ocr_blocks: OcrBlocksPayload = [[]]
+    source_hashes = build_alignment_source_hashes(
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=None,
+    )
+    async with session_factory() as session:
+        document = Document(
+            title="Source Rebuild",
+            original_filename="source-rebuild.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="1" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=99,
+                alignment_version=0,
+                source_ocr_markdown_sha256="a" * 64,
+                source_ocr_blocks_sha256="b" * 64,
+                source_pdf_sha256="c" * 64,
+                pdf_line_count=1,
+                mapped_line_count=0,
+                alignment_json={"stale": True},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
+            source=AlignmentRebuildSource(
+                document_id=document_id,
+                markdown_text=markdown_text,
+                ocr_blocks=ocr_blocks,
+                source_pdf=None,
+            ),
+            session=session,
+            commit_on_rebuild=False,
+        )
+
+        assert result.rebuilt is True
+        assert session.in_transaction()
+        page = await _assert_single_current_alignment_page(
+            session=session,
+            document_id=document_id,
+            markdown_text=markdown_text,
+            source_hashes=source_hashes,
+        )
+        assert page.alignment_json["document_id"] == str(document_id)
+        assert page.alignment_json.get("stale") is None
+        await session.commit()
+
+    async with session_factory() as session:
+        await _assert_single_current_alignment_page(
+            session=session,
+            document_id=document_id,
+            markdown_text=markdown_text,
+            source_hashes=source_hashes,
+        )
+
+
+async def test_rebuild_all_alignment_pages_for_document_uses_loaded_source(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    markdown_text = "Wrapper markdown."
+    ocr_blocks: OcrBlocksPayload = [[]]
+    source_hashes = build_alignment_source_hashes(
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=None,
+    )
+    async with session_factory() as session:
+        document = Document(
+            title="Wrapper Rebuild",
+            original_filename="wrapper-rebuild.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=None,
+                ocr_markdown=markdown_text,
+                ocr_blocks_json=ocr_blocks,
+                ocr_markdown_sha256="a" * 64,
+                ocr_blocks_sha256="b" * 64,
+                source_pdf_sha256="c" * 64,
+            )
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=99,
+                alignment_version=0,
+                source_ocr_markdown_sha256="a" * 64,
+                source_ocr_blocks_sha256="b" * 64,
+                source_pdf_sha256="c" * 64,
+                pdf_line_count=1,
+                mapped_line_count=0,
+                alignment_json={"stale": True},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().rebuild_all_alignment_pages_for_document(
+            document_id=document_id,
+            session=session,
+        )
+
+    assert result.rebuilt is True
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.ocr_markdown_sha256 == source_hashes["ocr_markdown_sha256"]
+        assert artifact.ocr_blocks_sha256 == source_hashes["ocr_blocks_sha256"]
+        assert artifact.source_pdf_sha256 == source_hashes["source_pdf_sha256"]
+        await _assert_single_current_alignment_page(
+            session=session,
+            document_id=document_id,
+            markdown_text=markdown_text,
+            source_hashes=source_hashes,
+        )
+
+
+async def test_rebuild_all_alignment_pages_from_source_raises_for_invalid_source(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+            await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
+                source=AlignmentRebuildSource(
+                    document_id=uuid4(),
+                    markdown_text="",
+                    ocr_blocks=[],
+                    source_pdf=None,
+                ),
+                session=session,
+            )
 
 
 async def test_rebuild_all_alignment_pages_stops_producer_on_cancellation(

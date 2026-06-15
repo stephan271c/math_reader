@@ -9,8 +9,6 @@ unmapped lines.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -44,6 +42,10 @@ from doc_processing.matching.tokens import (
     raw_span_for_token_range,
     token_values,
 )
+from doc_processing.selection.source_hashes import (
+    SourceHashes,
+    build_alignment_source_hashes,
+)
 from doc_processing.text_spans import trim_text_span
 
 logger = logging.getLogger(__name__)
@@ -68,32 +70,6 @@ class SelectionAlignmentPageShard:
     markdown_start_line: int | None
     markdown_end_line: int | None
     confidence: str | None
-
-
-def _sha256(data: bytes | str | None) -> str | None:
-    if data is None:
-        return None
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    return hashlib.sha256(data).hexdigest()
-
-
-def _canonical_json_sha256(payload: Any) -> str | None:
-    if payload is None:
-        return None
-    return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-
-
-def _build_source_hashes(
-    markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
-    source_pdf: bytes | None,
-) -> dict[str, str | None]:
-    return {
-        "ocr_markdown_sha256": _sha256(markdown_text),
-        "ocr_blocks_sha256": _canonical_json_sha256(ocr_blocks),
-        "source_pdf_sha256": _sha256(source_pdf),
-    }
 
 
 def _bbox_index_for_page(
@@ -734,6 +710,7 @@ def iter_selection_alignment_page_shards(
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes | None,
+    source_hashes: SourceHashes | None = None,
 ) -> Iterator[SelectionAlignmentPageShard]:
     """Yield canonical page-sharded selection alignment JSON payloads.
 
@@ -744,7 +721,12 @@ def iter_selection_alignment_page_shards(
     4. align OCR markdown fragments to candidate PDF lines;
     5. attach fragment offsets to line records and emit shard JSON.
     """
-    source_hashes = _build_source_hashes(markdown_text, ocr_blocks, source_pdf)
+    if source_hashes is None:
+        source_hashes = build_alignment_source_hashes(
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+        )
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
 
     pdf_page_indexes: set[int] = set()
