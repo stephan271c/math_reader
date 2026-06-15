@@ -12,6 +12,7 @@ from .contracts import ReferenceResolverStatementPayload
 @dataclass(slots=True)
 class ResolutionContext:
     statements: Sequence[ReferenceResolverStatementPayload]
+    statement_by_index: dict[int, ReferenceResolverStatementPayload]
     registry: dict[tuple[str, str], list[int]]
     equation_statement_registry: dict[str, list[int]]
     bbox_index: BboxIndex | None

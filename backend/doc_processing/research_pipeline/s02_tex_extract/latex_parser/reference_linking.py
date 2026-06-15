@@ -11,8 +11,6 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from ..reference_linking.mention_contracts import ReferenceMention
-
 from ..reference_linking.contracts import (
     ReferenceResolutionResult,
     ReferenceTarget,
@@ -503,20 +501,12 @@ def link_references(
 
             mention = reference_mention_from_payload(ref_copy)
             if mention is None:
-                _project_resolution_to_ref(
-                    ref_copy,
-                    ReferenceResolutionResult(
-                        mention=ReferenceMention(
-                            raw_text=str(ref_copy.get("raw") or ""),
-                            kind="unknown",
-                        ),
-                        status="unlinked",
-                        reason="parse_failure",
-                        candidate_count=0,
-                    ),
+                payload_keys = sorted(str(key) for key in ref_copy)
+                raise ValueError(
+                    "internal reference payload for statement index "
+                    f"{statement.get('index')} is missing parseable raw text; "
+                    f"payload_keys={payload_keys}"
                 )
-                resolved_refs.append(ref_copy)
-                continue
 
             result = resolve_reference_mention(
                 mention,

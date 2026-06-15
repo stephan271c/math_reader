@@ -761,6 +761,60 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         )
                     )
 
+    def test_process_files_async_rejects_bool_statement_index(self) -> None:
+        for bool_index in (True, False):
+            with self.subTest(statement_index=bool_index):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    _, part_file, prompt_file = self._setup_part_tree(root)
+                    self._write_single_statement_payload(part_file)
+
+                    async def fake_run_llm_jobs(items, worker, **kwargs):
+                        return [
+                            LLMJobResult(
+                                item=items[0],
+                                value=[
+                                    {
+                                        "source_part_path": str(part_file),
+                                        "statement_index": bool_index,
+                                        "request": {},
+                                        "error": None,
+                                    }
+                                ],
+                                error=None,
+                            )
+                        ]
+
+                    with (
+                        patch(
+                            "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                            return_value=object(),
+                        ),
+                        patch(
+                            "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.run_llm_jobs",
+                            new=fake_run_llm_jobs,
+                        ),
+                    ):
+                        with self.assertRaisesRegex(
+                            TypeError,
+                            r"statement_index must be a non-bool int .*scheduled batch .*part_001\.json",
+                        ):
+                            asyncio.run(
+                                process_files_async(
+                                    input_paths=[root],
+                                    prompt_file=prompt_file,
+                                    model="GLM-5",
+                                    source_model="GLM-5",
+                                    output_model="reference-audit-GLM-5",
+                                    delay=0,
+                                    delay_after_request=0,
+                                    concurrency=1,
+                                    batch_char_limit=None,
+                                    dry_run=False,
+                                    skip_existing=True,
+                                )
+                            )
+
     def test_process_files_async_rejects_out_of_batch_statement_index(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

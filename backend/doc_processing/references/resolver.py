@@ -190,17 +190,41 @@ def _compact_used_by_reference(ref: dict[str, Any]) -> UsedByReferencePayload:
     return compact
 
 
+def _required_resolver_statement_index(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+) -> int:
+    index = statement.get("index")
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise ValueError(
+            f"resolver statement at position {position} is missing integer index"
+        )
+    return index
+
+
+def _statement_by_index(
+    statements: list[ReferenceResolverStatementPayload],
+) -> dict[int, ReferenceResolverStatementPayload]:
+    statement_by_index: dict[int, ReferenceResolverStatementPayload] = {}
+    for position, statement in enumerate(statements):
+        index = _required_resolver_statement_index(statement, position=position)
+        if index in statement_by_index:
+            raise ValueError(f"resolver statement index {index} appears more than once")
+        statement_by_index[index] = statement
+    return statement_by_index
+
+
 def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) -> None:
     """Attach reverse statement-use links derived from resolved references."""
+    statement_by_index = _statement_by_index(statements)
+
     for statement in statements:
         statement["used_by"] = []
 
     pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
-    for fallback_index, source_statement in enumerate(statements):
-        source_index = source_statement.get("index")
-        if not isinstance(source_index, int):
-            source_index = fallback_index
-
+    for source_statement in statements:
+        source_index = source_statement["index"]
         references = source_statement.get("references")
         if not isinstance(references, list):
             continue
@@ -210,14 +234,22 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
                 continue
 
             target_index = ref.get("resolved_index")
+            if ref.get("citation") is not None:
+                continue
+            if isinstance(target_index, bool):
+                raise ValueError(
+                    "resolved reference from statement "
+                    f"{source_index} has boolean resolved_index {target_index}"
+                )
             if not isinstance(target_index, int):
                 continue
             if target_index == source_index:
                 continue
-            if target_index < 0 or target_index >= len(statements):
-                continue
-            if ref.get("citation") is not None:
-                continue
+            if target_index not in statement_by_index:
+                raise ValueError(
+                    "resolved reference from statement "
+                    f"{source_index} points to unknown statement index {target_index}"
+                )
 
             target_links = pending_by_target[target_index]
             source_entry = target_links.get(source_index)
@@ -230,7 +262,7 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
             source_entry["references"].append(_compact_used_by_reference(ref))
 
     for target_index, source_entries in pending_by_target.items():
-        statements[target_index]["used_by"] = sorted(
+        statement_by_index[target_index]["used_by"] = sorted(
             source_entries.values(),
             key=lambda entry: entry["statement_index"],
         )
@@ -365,17 +397,19 @@ def resolve_references(
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
     resolver_statements = build_reference_resolver_statements(statements)
+    statement_by_index = _statement_by_index(resolver_statements)
     registry = build_statement_registry(resolver_statements)
     equation_statement_registry = build_equation_statement_registry(resolver_statements)
 
     context = ResolutionContext(
         statements=resolver_statements,
+        statement_by_index=statement_by_index,
         registry=registry,
         equation_statement_registry=equation_statement_registry,
         bbox_index=bbox_index,
         statement_norms={
-            statement["index"]: normalize_statement_text(statement.get("statement", ""))
-            for statement in resolver_statements
+            index: normalize_statement_text(statement.get("statement", ""))
+            for index, statement in statement_by_index.items()
         },
     )
 

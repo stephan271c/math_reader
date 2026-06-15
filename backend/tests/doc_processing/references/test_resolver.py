@@ -11,6 +11,7 @@ from doc_processing.references.contracts import (
     build_reference_resolver_statements,
 )
 from doc_processing.references.resolver import (
+    attach_used_by_links,
     load_flattened_statements,
     resolve_directory,
     resolve_references,
@@ -336,6 +337,209 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
     assert result.statements[0]["markdown_start_offset"] == 12
     for statement in result.statements:
         assert "debug_payload" not in statement
+
+
+def test_attach_used_by_links_rejects_missing_source_statement_index() -> None:
+    statement = _resolver_statement()
+    del statement["index"]
+
+    with pytest.raises(
+        ValueError, match="resolver statement at position 0 is missing integer index"
+    ):
+        attach_used_by_links([statement])
+
+
+def test_attach_used_by_links_rejects_bool_source_statement_index() -> None:
+    statement = _resolver_statement(index=True)
+
+    with pytest.raises(
+        ValueError, match="resolver statement at position 0 is missing integer index"
+    ):
+        attach_used_by_links([statement])
+
+
+def test_attach_used_by_links_rejects_duplicate_statement_index() -> None:
+    statements = [_resolver_statement(index=2), _resolver_statement(index=2)]
+
+    with pytest.raises(
+        ValueError, match="resolver statement index 2 appears more than once"
+    ):
+        attach_used_by_links(statements)
+
+
+def test_attach_used_by_links_rejects_unknown_resolved_target() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "Lemma 99",
+                    "kind": "absolute",
+                    "resolved_index": 99,
+                    "citation": None,
+                }
+            ],
+        ),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match="resolved reference from statement 20 points to unknown statement index 99",
+    ):
+        attach_used_by_links(statements)
+
+
+def test_attach_used_by_links_rejects_bool_resolved_target() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "Lemma true",
+                    "kind": "absolute",
+                    "resolved_index": True,
+                    "citation": None,
+                }
+            ],
+        ),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match="resolved reference from statement 20 has boolean resolved_index True",
+    ):
+        attach_used_by_links(statements)
+
+
+def test_attach_used_by_links_uses_non_dense_statement_identity() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "Lemma 10",
+                    "kind": "absolute",
+                    "resolved_index": 10,
+                    "citation": None,
+                }
+            ],
+        ),
+    ]
+
+    attach_used_by_links(statements)
+
+    assert statements[0]["used_by"] == [
+        {
+            "statement_index": 20,
+            "references": [{"raw": "Lemma 10", "kind": "absolute"}],
+        }
+    ]
+    assert statements[1]["used_by"] == []
+
+
+def test_resolve_references_rejects_missing_statement_index_at_entrypoint() -> None:
+    statement = _resolver_statement()
+    del statement["index"]
+
+    with pytest.raises(
+        ValueError, match="resolver statement at position 0 is missing integer index"
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_bool_resolved_index_before_status() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "previous result",
+                    "kind": "relative",
+                    "resolved_index": True,
+                    "citation": None,
+                }
+            ],
+        ),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match="resolved_index must be an integer statement index, not bool: True",
+    ):
+        resolve_references(
+            statements,
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_uses_non_dense_statement_identity() -> None:
+    statements = [
+        _resolver_statement(
+            index=10,
+            author_label="1",
+            system_number="1",
+            statement="Lemma 1. Non-dense identity.",
+            markdown_start_offset=10,
+        ),
+        _resolver_statement(
+            index=20,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            statement="The theorem uses Lemma 1.",
+            markdown_start_offset=100,
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[1]["references"][0]
+    assert resolved_ref["resolved_index"] == 10
+    assert resolved_ref["resolved_type"] == "Lemma"
+    assert result.statements[0]["used_by"] == [
+        {
+            "statement_index": 20,
+            "references": [
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "resolved_type": "Lemma",
+                    "resolution_method": "absolute_target_registry",
+                    "resolution_confidence": "high",
+                }
+            ],
+        }
+    ]
 
 
 def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None:

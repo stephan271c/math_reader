@@ -95,13 +95,43 @@ def _primary_target_value(statement: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _coerce_statement_index(statement: Mapping[str, Any], *, position: int) -> int:
+    if "index" not in statement:
+        raise ValueError(
+            f"statement target index is missing statement index at position {position}"
+        )
+    raw_index = statement["index"]
+    if isinstance(raw_index, bool):
+        raise ValueError("statement target index has invalid bool statement index")
+    if not isinstance(raw_index, int):
+        raise ValueError(
+            "statement target index has invalid statement index at "
+            f"position {position}: {raw_index!r} ({type(raw_index).__name__})"
+        )
+    return raw_index
+
+
+def _statements_by_index(
+    statements: list[dict[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    statements_by_index: dict[int, dict[str, Any]] = {}
+    for position, statement in enumerate(statements):
+        statement_index = _coerce_statement_index(statement, position=position)
+        if statement_index in statements_by_index:
+            raise ValueError(
+                f"statement target index has duplicate statement index {statement_index}"
+            )
+        statements_by_index[statement_index] = statement
+    return statements_by_index
+
+
 def _statement_target(
     statement: dict[str, Any],
     label: str | None = None,
     *,
     locator: str | None = None,
 ) -> ReferenceTarget:
-    statement_index = int(statement["index"])
+    statement_index = _coerce_statement_index(statement, position=-1)
     display_text = locator or _primary_target_value(statement)
     return ReferenceTarget(
         target_kind="statement",
@@ -119,7 +149,7 @@ def _facts_from_statement_payloads(
     aux_map: Mapping[str, str],
 ) -> list[StatementReferenceFacts]:
     facts: list[StatementReferenceFacts] = []
-    for statement in statements:
+    for position, statement in enumerate(statements):
         raw_labels: list[str] = []
         if isinstance(statement.get("label"), str):
             raw_labels.append(statement["label"])
@@ -151,7 +181,7 @@ def _facts_from_statement_payloads(
 
         facts.append(
             StatementReferenceFacts(
-                statement_index=int(statement["index"]),
+                statement_index=_coerce_statement_index(statement, position=position),
                 statement_type=str(statement.get("type"))
                 if statement.get("type") is not None
                 else None,
@@ -172,9 +202,7 @@ def build_statement_reference_target_index_from_facts(
 ) -> ReferenceTargetIndex:
     raw_aux_map = aux_label_to_number or {}
     aux_map = _normalized_aux_label_map(raw_aux_map)
-    statements_by_index = {
-        int(statement["index"]): statement for statement in statements
-    }
+    statements_by_index = _statements_by_index(statements)
     by_label: dict[str, list[ReferenceTarget]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[ReferenceTarget]] = defaultdict(list)
     by_type_label_suffix: dict[tuple[str, str], list[ReferenceTarget]] = defaultdict(
@@ -184,9 +212,18 @@ def build_statement_reference_target_index_from_facts(
     by_equation_label: dict[str, list[ReferenceTarget]] = defaultdict(list)
 
     for facts in statement_facts:
-        statement = statements_by_index.get(int(facts.statement_index))
+        fact_index = facts.statement_index
+        if isinstance(fact_index, bool) or not isinstance(fact_index, int):
+            raise ValueError(
+                "statement reference facts refer to unknown statement index "
+                f"{fact_index}"
+            )
+        statement = statements_by_index.get(fact_index)
         if statement is None:
-            continue
+            raise ValueError(
+                "statement reference facts refer to unknown statement index "
+                f"{facts.statement_index}; known statement count={len(statements_by_index)}"
+            )
 
         normalized_type = normalize_type(
             facts.statement_type

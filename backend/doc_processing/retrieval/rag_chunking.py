@@ -18,7 +18,6 @@ from doc_processing.markdown.planning import (
     ProtectedSpan,
     build_chunk_plan,
 )
-from doc_processing.extraction.statement_offsets import find_statement_start_offset
 from doc_processing.retrieval.region_normalization import (
     normalize_regions,
     page_indices_from_regions,
@@ -39,9 +38,53 @@ class StatementInterval:
     part_file: str | None
 
 
-def _statement_index(statement: dict[str, Any], fallback: int) -> int:
+@dataclass(frozen=True, slots=True)
+class StatementPayloadItem:
+    position: int
+    index: int
+    statement: dict[str, Any]
+
+
+def _required_statement_index(
+    statement: dict[str, Any],
+    *,
+    position: int,
+    context: str,
+) -> int:
     index = statement.get("index")
-    return index if isinstance(index, int) else fallback
+    if isinstance(index, bool):
+        raise ValueError(
+            f"{context} statement at position {position} has invalid bool index"
+        )
+    if not isinstance(index, int):
+        raise ValueError(
+            f"{context} statement at position {position} is missing integer index"
+        )
+    return index
+
+
+def _validated_statement_items(
+    resolved_payload: dict[str, Any],
+) -> list[StatementPayloadItem]:
+    if "statements" not in resolved_payload:
+        return []
+    raw_statements = resolved_payload["statements"]
+    if not isinstance(raw_statements, list):
+        raise ValueError("RAG statements payload must be a list")
+
+    items: list[StatementPayloadItem] = []
+    seen: set[int] = set()
+    for position, statement in enumerate(raw_statements):
+        if not isinstance(statement, dict):
+            raise ValueError(f"RAG statement at position {position} is not an object")
+        index = _required_statement_index(statement, position=position, context="RAG")
+        if index in seen:
+            raise ValueError(f"RAG statement index {index} appears more than once")
+        seen.add(index)
+        items.append(
+            StatementPayloadItem(position=position, index=index, statement=statement)
+        )
+    return items
 
 
 def _strict_int_list(value: Any) -> list[int]:
@@ -108,11 +151,10 @@ def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> s
 def _statement_context_from_payload(
     statement: dict[str, Any],
     *,
-    fallback_index: int,
+    statement_index: int,
     line_starts: list[int] | None = None,
     text_length: int | None = None,
 ) -> dict[str, Any]:
-    statement_index = _statement_index(statement, fallback_index)
     statement_start = _strict_int_or_none(statement.get("markdown_start_offset"))
     statement_end = _strict_int_or_none(statement.get("markdown_end_offset"))
     proof_start = _strict_int_or_none(statement.get("proof_markdown_start_offset"))
@@ -190,35 +232,35 @@ def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
 
 
 def _statement_intervals(
-    text: str, resolved_payload: dict[str, Any]
+    text: str, statement_items: list[StatementPayloadItem]
 ) -> list[StatementInterval]:
     intervals: list[StatementInterval] = []
-    cursor = 0
 
-    for fallback, statement in enumerate(resolved_payload.get("statements", [])):
-        if not isinstance(statement, dict):
-            continue
-
+    for item in statement_items:
+        statement = item.statement
         statement_text = statement.get("statement")
         if not isinstance(statement_text, str) or not statement_text.strip():
-            continue
+            raise ValueError(
+                f"RAG statement index {item.index} is missing non-empty statement text"
+            )
 
         statement_span = _valid_span_from_offsets(
             text,
             statement.get("markdown_start_offset"),
             statement.get("markdown_end_offset"),
         )
-        start = statement_span.start if statement_span is not None else None
-
-        if start is None:
-            start = find_statement_start_offset(text, statement_text, start_at=cursor)
-            if start is None:
-                start = find_statement_start_offset(text, statement_text)
-            if isinstance(start, int):
-                statement_span = TextSpan(start, start + len(statement_text))
-
         if statement_span is None:
-            continue
+            raise ValueError(
+                "RAG statement index "
+                f"{item.index} has invalid markdown offsets: "
+                f"start={statement.get('markdown_start_offset')!r}, "
+                f"end={statement.get('markdown_end_offset')!r}, "
+                f"text_length={len(text)}"
+            )
+        if text[statement_span.start : statement_span.end] != statement_text:
+            raise ValueError(
+                f"RAG statement index {item.index} offsets do not match statement text"
+            )
 
         proof_span = _valid_span_from_offsets(
             text,
@@ -232,10 +274,9 @@ def _statement_intervals(
                 max(statement_span.end, proof_span.end),
             )
 
-        cursor = max(cursor, statement_span.end)
         intervals.append(
             StatementInterval(
-                statement_index=_statement_index(statement, fallback),
+                statement_index=item.index,
                 statement_span=statement_span,
                 proof_span=proof_span,
                 protected_span=protected_span,
@@ -268,10 +309,11 @@ def build_rag_chunks(
         raise ValueError("max_chars must be positive")
     if min_chunk_chars < 0:
         raise ValueError("min_chunk_chars must be non-negative")
+    statement_items = _validated_statement_items(resolved_payload)
+    statement_intervals = _statement_intervals(text, statement_items)
     if not text.strip():
         return []
 
-    statement_intervals = _statement_intervals(text, resolved_payload)
     statement_protected_spans = [
         ProtectedSpan(
             interval.protected_span.start,
@@ -311,13 +353,12 @@ def build_rag_chunks(
     statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
     proof_regions_by_index: dict[int, list[dict[str, Any]]] = {}
     statement_context_by_index: dict[int, dict[str, Any]] = {}
-    for fallback_index, statement in enumerate(resolved_payload.get("statements", [])):
-        if not isinstance(statement, dict):
-            continue
-        index = _statement_index(statement, fallback_index)
+    for item in statement_items:
+        statement = item.statement
+        index = item.index
         statement_context_by_index[index] = _statement_context_from_payload(
             statement,
-            fallback_index=fallback_index,
+            statement_index=index,
             line_starts=line_starts,
             text_length=len(text),
         )

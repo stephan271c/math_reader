@@ -341,6 +341,130 @@ class RagChunkingTests(unittest.TestCase):
         )
         self.assertIsNone(statement_chunk["statements"][0]["proof_markdown_end_offset"])
 
+    def test_build_rag_chunks_rejects_missing_statement_index(self) -> None:
+        statement = "Lemma 1. Statement identity is required."
+        resolved = {
+            "statements": [
+                {
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement at position 0 is missing integer index"
+        ):
+            build_rag_chunks(statement, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_bool_statement_index(self) -> None:
+        statement = "Lemma 1. Bool is not a statement identity."
+        resolved = {
+            "statements": [
+                {
+                    "index": True,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement at position 0 has invalid bool index"
+        ):
+            build_rag_chunks(statement, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_duplicate_statement_index(self) -> None:
+        first = "Lemma 1. First statement."
+        second = "Lemma 2. Second statement."
+        markdown = f"{first}\n\n{second}"
+        second_start = markdown.index(second)
+        resolved = {
+            "statements": [
+                {
+                    "index": 5,
+                    "statement": first,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(first),
+                },
+                {
+                    "index": 5,
+                    "statement": second,
+                    "markdown_start_offset": second_start,
+                    "markdown_end_offset": second_start + len(second),
+                },
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement index 5 appears more than once"
+        ):
+            build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_missing_statement_offsets(self) -> None:
+        repeated = "Lemma 1. Repeated statement text."
+        markdown = f"{repeated}\n\n{repeated}"
+        resolved = {"statements": [{"index": 1, "statement": repeated}]}
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement index 1 has invalid markdown offsets"
+        ):
+            build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_statement_offset_text_mismatch(self) -> None:
+        statement = "Lemma 1. Expected statement text."
+        other = "Remark. Different text occupies this span."
+        markdown = f"{other}\n\n{statement}"
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(other),
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement index 1 offsets do not match statement text"
+        ):
+            build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_statement_payload_when_markdown_blank(
+        self,
+    ) -> None:
+        statement = "Lemma 1. Blank markdown must not bypass validation."
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement index 1 has invalid markdown offsets"
+        ):
+            build_rag_chunks("", resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_allows_blank_text_without_statements(self) -> None:
+        self.assertEqual(
+            build_rag_chunks("   ", {}, max_chars=100, min_chunk_chars=0),
+            [],
+        )
+        self.assertEqual(
+            build_rag_chunks(
+                "   ", {"statements": []}, max_chars=100, min_chunk_chars=0
+            ),
+            [],
+        )
+
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
         inline_math = "$a_1 + a_2 + a_3 = b$"
         display_math = "$$\nE = mc^2 + \\int_0^1 x^2 \\, dx\n$$"

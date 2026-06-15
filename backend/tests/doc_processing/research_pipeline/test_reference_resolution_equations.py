@@ -216,6 +216,7 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
         stats = ResolutionStats()
         context = ResolutionContext(
             statements=[{"index": 0, "statement": "Anchor statement"}],
+            statement_by_index={0: {"index": 0, "statement": "Anchor statement"}},
             registry={},
             equation_statement_registry={"2.1": [7]},
             bbox_index=None,

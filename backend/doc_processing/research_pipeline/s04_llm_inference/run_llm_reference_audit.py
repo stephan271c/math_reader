@@ -735,9 +735,10 @@ def _validate_statement_batch_results(
                 f"scheduled batch {batch_job.source_part_path}"
             ) from exc
         statement_index = statement_result["statement_index"]
-        if not isinstance(statement_index, int):
+        if not isinstance(statement_index, int) or isinstance(statement_index, bool):
             raise TypeError(
-                "Statement batch result statement_index must be int for scheduled "
+                "Statement batch result statement_index must be a non-bool int "
+                "for scheduled "
                 f"batch {batch_job.source_part_path}"
             )
         if part_path not in states:

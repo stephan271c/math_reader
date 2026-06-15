@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -170,7 +169,7 @@ def _has_strict_locality_preference(
 def _resolve_candidate_choice(
     *,
     source_statement: ReferenceResolverStatementPayload,
-    statements: Sequence[ReferenceResolverStatementPayload],
+    statement_by_index: dict[int, ReferenceResolverStatementPayload],
     candidate_indices: list[int],
     requested_label: str | None,
     parsed_label: str | None,
@@ -188,7 +187,7 @@ def _resolve_candidate_choice(
         (
             _candidate_resolution_score(
                 source_statement=source_statement,
-                candidate_statement=statements[idx],
+                candidate_statement=statement_by_index[idx],
                 requested_label=requested_label,
                 parsed_label=parsed_label,
                 parsed_type=parsed_type,
@@ -267,6 +266,10 @@ def _set_resolution_metadata(
 def normalize_resolved_indices(ref_copy: dict[str, Any]) -> list[int]:
     indices: list[int] = []
     resolved_index = ref_copy.get("resolved_index")
+    if isinstance(resolved_index, bool):
+        raise ValueError(
+            f"resolved_index must be an integer statement index, not bool: {resolved_index}"
+        )
     if isinstance(resolved_index, int):
         indices.append(resolved_index)
 
@@ -278,7 +281,7 @@ def _set_resolved_from_indices(
     indices: list[int],
     *,
     statement_index: int,
-    statements: Sequence[ReferenceResolverStatementPayload],
+    statement_by_index: dict[int, ReferenceResolverStatementPayload],
     preferred_primary: int | None = None,
 ) -> None:
     if not indices:
@@ -296,7 +299,7 @@ def _set_resolved_from_indices(
         return
 
     ref_copy["resolved_index"] = primary
-    primary_type = statements[primary].get("type")
+    primary_type = statement_by_index[primary].get("type")
     ref_copy["resolved_type"] = primary_type if isinstance(primary_type, str) else None
 
 
@@ -338,7 +341,7 @@ def _resolve_primary_absolute_reference(
             candidates = context.registry.get(key, [])
             decision = _resolve_candidate_choice(
                 source_statement=statement,
-                statements=context.statements,
+                statement_by_index=context.statement_by_index,
                 candidate_indices=candidates,
                 requested_label=label,
                 parsed_label=parsed_label_from_raw,
@@ -371,7 +374,7 @@ def _resolve_primary_absolute_reference(
         ref_copy,
         resolved_indices,
         statement_index=statement["index"],
-        statements=context.statements,
+        statement_by_index=context.statement_by_index,
         preferred_primary=preferred_primary,
     )
 
@@ -455,7 +458,7 @@ def resolve_single_absolute_reference(
             ref_copy,
             sorted(combined),
             statement_index=statement["index"],
-            statements=context.statements,
+            statement_by_index=context.statement_by_index,
         )
 
         equation_link = ref_copy.get("equation_link")

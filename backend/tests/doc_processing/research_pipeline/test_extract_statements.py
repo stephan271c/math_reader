@@ -894,6 +894,41 @@ class ReferenceLinkingTests(unittest.TestCase):
             "unlinked",
         )
 
+    def test_link_references_rejects_malformed_internal_reference_payload(
+        self,
+    ) -> None:
+        statements = [
+            {
+                "index": 3,
+                "type": "remark",
+                "statement": r"See \ref{missing}.",
+                "proof": None,
+            }
+        ]
+
+        with patch.object(
+            reference_linking,
+            "extract_references_from_text",
+            return_value=[{"kind": "absolute"}],
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                "internal reference payload for statement index 3 "
+                "is missing parseable raw text",
+            ):
+                reference_linking.link_references(
+                    statements,
+                    equation_candidates=[],
+                    bibliography_registry={},
+                    non_math_label_scopes={},
+                    non_math_label_objects={},
+                    aux_label_to_number={},
+                    aux_bib_key_to_marker={},
+                    aux_compile_available=True,
+                    reference_policy=ReferencePolicy(),
+                    global_label_index={},
+                )
+
     def test_equation_number_in_statement_prefers_statement_link(self) -> None:
         tex = (
             "\\begin{theorem}\\label{thm:one}Assume:\n"

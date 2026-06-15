@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.research_pipeline.s02_tex_extract.reference_linking.target_index import (
     StatementReferenceFacts,
     build_statement_reference_target_index,
@@ -79,6 +81,88 @@ def test_statement_target_index_uses_fact_locator_for_typed_number() -> None:
 
     assert index.by_type_number[("theorem", "2.1")][0].index == 0
     assert index.by_type_number[("theorem", "2.1")][0].display_text == "2.1"
+
+
+def test_statement_target_index_rejects_unknown_statement_fact() -> None:
+    statements = [{"index": 0, "type": "theorem", "label": "thm:main"}]
+
+    with pytest.raises(
+        ValueError,
+        match="statement reference facts refer to unknown statement index 99",
+    ):
+        build_statement_reference_target_index_from_facts(
+            statements,
+            [StatementReferenceFacts(statement_index=99, statement_type="theorem")],
+            aux_label_to_number={},
+        )
+
+
+def test_statement_target_index_rejects_duplicate_statement_index() -> None:
+    statements = [
+        {"index": 4, "type": "lemma", "label": "lem:first"},
+        {"index": 4, "type": "lemma", "label": "lem:second"},
+    ]
+
+    with pytest.raises(
+        ValueError, match="statement target index has duplicate statement index 4"
+    ):
+        build_statement_reference_target_index_from_facts(
+            statements,
+            [StatementReferenceFacts(statement_index=4, statement_type="lemma")],
+            aux_label_to_number={},
+        )
+
+
+def test_statement_target_index_rejects_bool_statement_index() -> None:
+    statements = [{"index": True, "type": "lemma", "label": "lem:bool"}]
+
+    with pytest.raises(
+        ValueError, match="statement target index has invalid bool statement index"
+    ):
+        build_statement_reference_target_index_from_facts(
+            statements,
+            [StatementReferenceFacts(statement_index=1, statement_type="lemma")],
+            aux_label_to_number={},
+        )
+
+
+def test_statement_target_index_rejects_string_statement_index() -> None:
+    statements = [{"index": "1", "type": "lemma", "label": "lem:string"}]
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "statement target index has invalid statement index at "
+            "position 0: '1' \\(str\\)"
+        ),
+    ):
+        build_statement_reference_target_index(statements, aux_label_to_number={})
+
+
+@pytest.mark.parametrize("raw_index", [1.0, 1.9])
+def test_statement_target_index_rejects_float_statement_index(
+    raw_index: float,
+) -> None:
+    statements = [{"index": raw_index, "type": "lemma", "label": "lem:float"}]
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "statement target index has invalid statement index at "
+            f"position 0: {raw_index!r} \\(float\\)"
+        ),
+    ):
+        build_statement_reference_target_index(statements, aux_label_to_number={})
+
+
+def test_statement_target_index_rejects_missing_statement_index() -> None:
+    statements = [{"type": "lemma", "label": "lem:missing"}]
+
+    with pytest.raises(
+        ValueError,
+        match="statement target index is missing statement index at position 0",
+    ):
+        build_statement_reference_target_index(statements, aux_label_to_number={})
 
 
 def test_tex_target_index_covers_objects_bibliography_and_aux_maps() -> None:
