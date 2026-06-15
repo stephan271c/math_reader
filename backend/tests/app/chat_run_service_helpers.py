@@ -94,7 +94,7 @@ async def _fake_rebuild_all_alignment_pages_from_source(
         markdown_text="line 1\nline 2\nline 3\nline 4\n",
         ocr_blocks=[],
         source_pdf=None,
-    ).as_dict()
+    ).as_alignment_json()
     await session.execute(
         DocumentAlignmentPage.__table__.delete().where(
             DocumentAlignmentPage.document_id == document_id

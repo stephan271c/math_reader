@@ -36,17 +36,37 @@ class SelectionAlignmentReadSource:
     ocr_markdown: str
     source_hashes: AlignmentSourceHashes
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_hashes, AlignmentSourceHashes):
+            raise TypeError(
+                "SelectionAlignmentReadSource.source_hashes must be "
+                "AlignmentSourceHashes."
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class PageAlignmentSummaryReadSource:
     document_id: UUID
     source_hashes: AlignmentSourceHashes
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_hashes, AlignmentSourceHashes):
+            raise TypeError(
+                "PageAlignmentSummaryReadSource.source_hashes must be "
+                "AlignmentSourceHashes."
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class AlignmentRebuildSource:
     document_id: UUID
     source: AlignmentSourceSnapshot
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, AlignmentSourceSnapshot):
+            raise TypeError(
+                "AlignmentRebuildSource.source must be AlignmentSourceSnapshot."
+            )
 
     @property
     def markdown_text(self) -> str:

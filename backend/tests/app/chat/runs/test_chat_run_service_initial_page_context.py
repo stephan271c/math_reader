@@ -279,7 +279,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
         markdown_text="line 1\nline 2\nline 3\nline 4\n",
         ocr_blocks=[],
         source_pdf=None,
-    ).as_dict()
+    ).as_alignment_json()
     async with session_factory() as session:
         session.add(
             DocumentAlignmentPage(

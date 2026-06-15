@@ -21,6 +21,7 @@ from app.documents.alignment_read_source import (
     AlignmentRebuildSource,
     AlignmentReadSourceInvariantError,
     AlignmentReadSourceOcrNotReadyError,
+    PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
     page_alignment_summary_read_source_from_document,
     selection_alignment_read_source_from_document,
@@ -30,9 +31,10 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.repository import DocumentsRepository
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.selection.alignment import SelectionAlignmentPageShard
 from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
     AlignmentSourceSnapshot,
-    SourceHashes,
     build_alignment_source_hashes,
 )
 
@@ -42,7 +44,7 @@ async def _assert_single_current_alignment_page(
     session: AsyncSession,
     document_id: Any,
     markdown_text: str,
-    source_hashes: SourceHashes,
+    source_hashes: AlignmentSourceHashes,
 ) -> DocumentAlignmentPage:
     pages = list(
         (
@@ -56,10 +58,10 @@ async def _assert_single_current_alignment_page(
     assert len(pages) == 1
     page = pages[0]
     assert page.page_index == 0
-    assert page.source_ocr_markdown_sha256 == source_hashes["ocr_markdown_sha256"]
-    assert page.source_ocr_blocks_sha256 == source_hashes["ocr_blocks_sha256"]
-    assert page.source_pdf_sha256 == source_hashes["source_pdf_sha256"]
-    assert page.alignment_json["source_hashes"] == source_hashes.as_dict()
+    assert page.source_ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
+    assert page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
+    assert page.source_pdf_sha256 == source_hashes.source_pdf_sha256
+    assert page.alignment_json["source_hashes"] == source_hashes.as_alignment_json()
 
     read_source = SelectionAlignmentReadSource(
         document_id=document_id,
@@ -72,10 +74,11 @@ async def _assert_single_current_alignment_page(
         session=session,
     ) == [page.alignment_json]
 
-    mismatched_hashes = {
-        **source_hashes,
-        "ocr_blocks_sha256": "0" * 64,
-    }
+    mismatched_hashes = AlignmentSourceHashes(
+        ocr_markdown_sha256=source_hashes.ocr_markdown_sha256,
+        ocr_blocks_sha256="0" * 64,
+        source_pdf_sha256=source_hashes.source_pdf_sha256,
+    )
     assert (
         await AlignmentIndexService().get_current_page_shards(
             source=SelectionAlignmentReadSource(
@@ -97,11 +100,11 @@ async def test_get_current_page_shards_allows_empty_page_indices_without_artifac
     source = SelectionAlignmentReadSource(
         document_id=uuid4(),
         ocr_markdown="",
-        source_hashes={
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-            "source_pdf_sha256": None,
-        },
+        source_hashes=AlignmentSourceHashes(
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
+            source_pdf_sha256=None,
+        ),
     )
 
     async with session_factory() as session:
@@ -112,6 +115,51 @@ async def test_get_current_page_shards_allows_empty_page_indices_without_artifac
         )
 
     assert result == []
+
+
+def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
+    with pytest.raises(TypeError, match="AlignmentSourceHashes"):
+        SelectionAlignmentReadSource(
+            document_id=uuid4(),
+            ocr_markdown="Mapped markdown.",
+            source_hashes={  # type: ignore[arg-type]
+                "ocr_markdown_sha256": "a" * 64,
+                "ocr_blocks_sha256": "b" * 64,
+                "source_pdf_sha256": None,
+            },
+        )
+
+
+def test_page_summary_read_source_rejects_raw_source_hash_dict() -> None:
+    with pytest.raises(TypeError, match="AlignmentSourceHashes"):
+        PageAlignmentSummaryReadSource(
+            document_id=uuid4(),
+            source_hashes={  # type: ignore[arg-type]
+                "ocr_markdown_sha256": "a" * 64,
+                "ocr_blocks_sha256": "b" * 64,
+                "source_pdf_sha256": None,
+            },
+        )
+
+
+def test_alignment_page_shard_rejects_raw_source_hash_dict() -> None:
+    with pytest.raises(TypeError, match="AlignmentSourceHashes"):
+        SelectionAlignmentPageShard(
+            page_index=0,
+            alignment_json={},
+            source_hashes={  # type: ignore[arg-type]
+                "ocr_markdown_sha256": "a" * 64,
+                "ocr_blocks_sha256": "b" * 64,
+                "source_pdf_sha256": None,
+            },
+            pdf_line_count=0,
+            mapped_line_count=0,
+            markdown_start_offset=None,
+            markdown_end_offset=None,
+            markdown_start_line=None,
+            markdown_end_line=None,
+            confidence=None,
+        )
 
 
 def test_selection_read_source_requires_loaded_artifact() -> None:
@@ -269,7 +317,7 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
 
     assert source.document_id == document.id
     assert source.ocr_markdown == "Mapped markdown."
-    assert source.source_hashes.as_dict() == {
+    assert source.source_hashes.as_alignment_json() == {
         "ocr_markdown_sha256": "7" * 64,
         "ocr_blocks_sha256": "8" * 64,
         "source_pdf_sha256": None,
@@ -355,7 +403,7 @@ async def test_repository_selection_read_source_returns_loaded_dto(
     assert source is not None
     assert source.document_id == document_id
     assert source.ocr_markdown == "Mapped markdown."
-    assert source.source_hashes.as_dict() == expected_hashes
+    assert source.source_hashes.as_alignment_json() == expected_hashes
 
 
 async def test_repository_selection_read_source_raises_for_missing_artifact(
@@ -579,7 +627,7 @@ async def test_repository_page_summary_read_source_returns_loaded_hashes(
 
     assert source is not None
     assert source.document_id == document_id
-    assert source.source_hashes.as_dict() == expected_hashes
+    assert source.source_hashes.as_alignment_json() == expected_hashes
 
 
 async def test_get_current_page_shards_returns_empty_without_rebuild(
@@ -803,9 +851,9 @@ async def test_rebuild_all_alignment_pages_for_document_uses_loaded_source(
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
-        assert artifact.ocr_markdown_sha256 == source_hashes["ocr_markdown_sha256"]
-        assert artifact.ocr_blocks_sha256 == source_hashes["ocr_blocks_sha256"]
-        assert artifact.source_pdf_sha256 == source_hashes["source_pdf_sha256"]
+        assert artifact.ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
+        assert artifact.ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
+        assert artifact.source_pdf_sha256 == source_hashes.source_pdf_sha256
         await _assert_single_current_alignment_page(
             session=session,
             document_id=document_id,

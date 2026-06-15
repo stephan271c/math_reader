@@ -197,15 +197,15 @@ async def test_document_ocr_service_persists_results(
         )
         assert (
             artifact.ocr_markdown_sha256
-            == expected_source.source_hashes["ocr_markdown_sha256"]
+            == expected_source.source_hashes.ocr_markdown_sha256
         )
         assert (
             artifact.ocr_blocks_sha256
-            == expected_source.source_hashes["ocr_blocks_sha256"]
+            == expected_source.source_hashes.ocr_blocks_sha256
         )
         assert (
             artifact.source_pdf_sha256
-            == expected_source.source_hashes["source_pdf_sha256"]
+            == expected_source.source_hashes.source_pdf_sha256
         )
 
     assert runtime_manager.calls == 1

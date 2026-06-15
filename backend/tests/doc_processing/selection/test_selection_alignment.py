@@ -448,18 +448,14 @@ class TestIterSelectionAlignmentPageShards:
         blocks[0][0]["content"] = "Mutated OCR line."
         blocks.append([_ocr_block(index=1, content="Injected OCR page.")])
 
-        assert source.ocr_blocks[0][0]["content"] == md
-        with pytest.raises(TypeError):
-            source.ocr_blocks[0][0]["content"] = "Direct mutation."
-        assert source.ocr_blocks[0][0]["content"] == md
+        returned_blocks = source.ocr_blocks
+        assert returned_blocks[0][0]["content"] == md
+        returned_blocks[0][0]["content"] = "Direct mutation."
+        returned_blocks[0][0] |= {"content": "Merged OCR line."}
+        returned_blocks.append([_ocr_block(index=1, content="Returned OCR page.")])
 
-        with pytest.raises(TypeError):
-            source.ocr_blocks[0][0] |= {"content": "Merged OCR line."}
         assert source.ocr_blocks[0][0]["content"] == md
-
-        frozen_block = source.ocr_blocks[0][0]
-        with pytest.raises(TypeError):
-            frozen_block |= {"content": "Merged OCR line."}
+        assert len(source.ocr_blocks) == 1
         assert source.ocr_blocks[0][0]["content"] == md
 
         shards = list(
@@ -471,7 +467,10 @@ class TestIterSelectionAlignmentPageShards:
 
         assert len(shards) == 1
         assert shards[0].source_hashes == expected_hashes
-        assert shards[0].alignment_json["source_hashes"] == expected_hashes.as_dict()
+        assert (
+            shards[0].alignment_json["source_hashes"]
+            == expected_hashes.as_alignment_json()
+        )
         assert [line["text"] for line in shards[0].alignment_json["lines"]] == [md]
 
     def test_page_shard_contains_line_records(self) -> None:

@@ -522,7 +522,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert artifact.rag_manifest_json is None
         assert artifact.ocr_markdown_sha256 is not None
         assert artifact.ocr_blocks_sha256 is not None
-        assert artifact.source_pdf_sha256 == source.source_hashes["source_pdf_sha256"]
+        assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
         assert statements == []
         assert chunks == []
         assert alignment_pages == []
@@ -565,11 +565,9 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
         assert artifact.source_pdf == source_pdf
         assert artifact.ocr_markdown == source.markdown_text
         assert artifact.ocr_blocks_json == source.ocr_blocks
-        assert artifact.source_pdf_sha256 == source.source_hashes["source_pdf_sha256"]
-        assert (
-            artifact.ocr_markdown_sha256 == source.source_hashes["ocr_markdown_sha256"]
-        )
-        assert artifact.ocr_blocks_sha256 == source.source_hashes["ocr_blocks_sha256"]
+        assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
+        assert artifact.ocr_markdown_sha256 == source.source_hashes.ocr_markdown_sha256
+        assert artifact.ocr_blocks_sha256 == source.source_hashes.ocr_blocks_sha256
 
 
 async def test_statement_rerun_clears_existing_rag_until_reindex(

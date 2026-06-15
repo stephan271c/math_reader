@@ -252,15 +252,15 @@ class AlignmentIndexService:
     ) -> bool:
         if (
             not pages
-            or source_hashes.get("ocr_markdown_sha256") is None
-            or source_hashes.get("ocr_blocks_sha256") is None
+            or source_hashes.ocr_markdown_sha256 is None
+            or source_hashes.ocr_blocks_sha256 is None
         ):
             return False
         return all(
             page.alignment_version == SELECTION_ALIGNMENT_VERSION
-            and page.source_ocr_markdown_sha256 == source_hashes["ocr_markdown_sha256"]
-            and page.source_ocr_blocks_sha256 == source_hashes["ocr_blocks_sha256"]
-            and page.source_pdf_sha256 == source_hashes["source_pdf_sha256"]
+            and page.source_ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
+            and page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
+            and page.source_pdf_sha256 == source_hashes.source_pdf_sha256
             for page in pages
         )
 

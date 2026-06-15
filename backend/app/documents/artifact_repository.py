@@ -31,9 +31,9 @@ def apply_artifact_source_hashes(
     artifact: DocumentArtifact,
     source_hashes: AlignmentSourceHashes,
 ) -> None:
-    artifact.ocr_markdown_sha256 = source_hashes["ocr_markdown_sha256"]
-    artifact.ocr_blocks_sha256 = source_hashes["ocr_blocks_sha256"]
-    artifact.source_pdf_sha256 = source_hashes["source_pdf_sha256"]
+    artifact.ocr_markdown_sha256 = source_hashes.ocr_markdown_sha256
+    artifact.ocr_blocks_sha256 = source_hashes.ocr_blocks_sha256
+    artifact.source_pdf_sha256 = source_hashes.source_pdf_sha256
 
 
 def require_ocr_markdown_artifact(
@@ -141,9 +141,7 @@ class DocumentArtifactRepository:
             "ocr_markdown": source.markdown_text,
             "ocr_blocks_json": source.ocr_blocks,
             "rag_manifest_json": None,
-            "ocr_markdown_sha256": source_hashes["ocr_markdown_sha256"],
-            "ocr_blocks_sha256": source_hashes["ocr_blocks_sha256"],
-            "source_pdf_sha256": source_hashes["source_pdf_sha256"],
+            **source_hashes.as_artifact_update(),
         }
         result = await self.session.execute(
             update(DocumentArtifact)

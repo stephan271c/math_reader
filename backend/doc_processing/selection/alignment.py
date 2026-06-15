@@ -71,6 +71,13 @@ class SelectionAlignmentPageShard:
     markdown_end_line: int | None
     confidence: str | None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_hashes, AlignmentSourceHashes):
+            raise TypeError(
+                "SelectionAlignmentPageShard.source_hashes must be "
+                "AlignmentSourceHashes."
+            )
+
 
 def _bbox_index_for_page(
     *,
@@ -814,7 +821,6 @@ def _serialize_page_shard_from_alignment_parts(
         mapped_line_count,
     ) = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
 
-    source_hash_dict = source_hashes.as_dict()
     return SelectionAlignmentPageShard(
         page_index=page_index,
         alignment_json={
@@ -822,7 +828,7 @@ def _serialize_page_shard_from_alignment_parts(
             "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
             "document_id": document_id,
             "page_index": page_index,
-            "source_hashes": source_hash_dict,
+            "source_hashes": source_hashes.as_alignment_json(),
             "lines": lines,
             "build_summary": {
                 "line_count": len(lines),
