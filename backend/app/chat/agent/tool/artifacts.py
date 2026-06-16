@@ -9,7 +9,7 @@ from app.chat.agent.tool.types import (
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
 )
-from app.rag.retrieval import RetrievalResult
+from app.rag.retrieval_results import RetrievalResult
 from app.region_geometry import line_regions_to_payload, pdf_regions_to_payload
 from app.statement_index.types import StatementContextResult
 

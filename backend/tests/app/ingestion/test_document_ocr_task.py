@@ -141,7 +141,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
 ) -> None:
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
     extraction_config_id = asyncio.run(
-        app_factory.create_extraction_config_record(document_id=document_id)
+        app_factory.request_extraction_config_record(document_id=document_id)
     )
 
     class _FakeService:

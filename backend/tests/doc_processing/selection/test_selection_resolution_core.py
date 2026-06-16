@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from doc_processing.selection.resolution import (
     SelectionOffsets,
+    SelectionResolutionResult,
     resolve_from_alignment_index,
 )
 from tests.selection_builders import (
@@ -25,6 +26,29 @@ class Rect:
 class PageSelection:
     page_index: int
     rects: list[Rect]
+
+
+def test_resolve_from_alignment_index_returns_typed_result() -> None:
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                block_index=None,
+                line_index=None,
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        raw_text="Raw Line",
+    )
+
+    assert isinstance(result, SelectionResolutionResult)
+    assert not isinstance(result, dict)
+    assert result.text == "Raw Line"
 
 
 def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
@@ -78,3 +102,29 @@ def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:
     assert result is not None
     assert result.text == "Raw Line"
     assert result.resolution_method == "raw_pdf_text"
+
+
+def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> None:
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Unmapped Line 0",
+                global_line_index=0,
+                block_index=None,
+                line_index=None,
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=[
+            PageSelection(
+                page_index=0,
+                rects=[Rect(x0=200, y0=200, x1=300, y1=300)],
+            )
+        ],
+        raw_text="Some noisy text",
+    )
+
+    assert result is None

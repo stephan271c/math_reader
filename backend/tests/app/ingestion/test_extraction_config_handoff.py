@@ -66,7 +66,7 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.env_backed_extraction_config_record(
         document_id=document_id,
         api_key="not-stored-for-env",
         model="env-model",
@@ -74,7 +74,6 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
         base_url="https://env.test/v1",
         chunk_limit=12345,
         reasoning_effort="medium",
-        source="environment",
     )
     calls: list[object] = []
 
@@ -121,7 +120,7 @@ async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
     app_factory,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="request-key",
         model="request-model",
@@ -129,7 +128,7 @@ async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
         base_url="https://request.test/v1",
         chunk_limit=10000,
     )
-    expired_config_id = await app_factory.create_expired_extraction_config_record(
+    expired_config_id = await app_factory.expired_extraction_config_record(
         document_id=document_id,
     )
 

@@ -19,28 +19,7 @@ from app.observability.pipeline import (
     PipelineTaskOutcome,
     run_pipeline_task_lifecycle,
 )
-
-
-class _ApplyAsyncResult:
-    id = "celery-result-id"
-
-
-class _ApplyAsyncCapture:
-    def __init__(self, *, error: Exception | None = None) -> None:
-        self.error = error
-        self.calls: list[str] = []
-        self.args = None
-        self.queue = None
-        self.headers = None
-
-    def __call__(self, *, args, queue, headers):
-        self.calls.append("apply_async")
-        self.args = args
-        self.queue = queue
-        self.headers = headers
-        if self.error is not None:
-            raise self.error
-        return _ApplyAsyncResult()
+from tests.app.apply_async_capture import ApplyAsyncCapture
 
 
 def _request(
@@ -175,7 +154,7 @@ async def _events_for_document(session_factory, document_id: UUID):
 def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -> None:
     document_id = uuid4()
     calls: list[object] = []
-    apply_async = _ApplyAsyncCapture()
+    apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
     def fake_record_enqueue(dispatch, *, settings, retry_attempt=None):
@@ -211,7 +190,7 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
 
 def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
     calls: list[str] = []
-    apply_async = _ApplyAsyncCapture(error=ConnectionError("redis unavailable"))
+    apply_async = ApplyAsyncCapture(error=ConnectionError("redis unavailable"))
 
     def record_enqueue(dispatch, *, settings, retry_attempt=None):
         calls.append("record_enqueue")
@@ -266,7 +245,7 @@ def test_malformed_document_id_fails_before_enqueue_dispatch(
     task_path,
 ) -> None:
     calls: list[str] = []
-    apply_async = _ApplyAsyncCapture()
+    apply_async = ApplyAsyncCapture()
 
     def fake_record_enqueue(dispatch, *, settings, retry_attempt=None):
         calls.append("record_enqueue")
@@ -402,7 +381,7 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
     helper_name,
 ) -> None:
     calls: list[str] = []
-    apply_async = _ApplyAsyncCapture()
+    apply_async = ApplyAsyncCapture()
 
     def fake_record_enqueue(dispatch, *, settings, retry_attempt=None):
         calls.append("record_enqueue")
@@ -421,7 +400,7 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
 
 async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> None:
     document_id = uuid4()
-    apply_async = _ApplyAsyncCapture()
+    apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
     def fail_sync_recording(dispatch, *, settings, retry_attempt=None):
@@ -468,7 +447,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         "kind": "database",
         "config_id": extraction_config_id,
     }
-    apply_async = _ApplyAsyncCapture()
+    apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
     def fail_sync_recording(dispatch, *, settings, retry_attempt=None):
@@ -517,7 +496,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         "kind": "database",
         "config_id": extraction_config_id,
     }
-    apply_async = _ApplyAsyncCapture()
+    apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
     def fail_sync_recording(dispatch, *, settings, retry_attempt=None):

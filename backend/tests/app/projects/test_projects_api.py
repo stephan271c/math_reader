@@ -3,13 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-import pytest
-from fastapi.exceptions import RequestValidationError
 from sqlalchemy import func, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
-from app.core.config import get_settings
 from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
@@ -21,65 +18,8 @@ from app.documents.models import (
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
-from app.projects.routes import _extraction_config_from_form, _resolve_extraction_config
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-
-
-def test_upload_form_extraction_config_blank_values_are_absent() -> None:
-    assert (
-        _extraction_config_from_form(
-            api_key=" ",
-            model="",
-            provider="\t",
-            base_url=" ",
-            chunk_limit=None,
-            reasoning_effort="",
-        )
-        is None
-    )
-
-
-def test_upload_form_extraction_config_omits_blank_provider() -> None:
-    config = _extraction_config_from_form(
-        api_key="test-key",
-        model="test-model",
-        provider=" ",
-        base_url="https://llm.test/v1",
-        chunk_limit=10000,
-    )
-
-    assert config is not None
-    assert config.provider is None
-    assert config.api_key == "test-key"
-    assert config.model == "test-model"
-    assert config.base_url == "https://llm.test/v1"
-    assert config.chunk_limit == 10000
-
-
-def test_upload_form_partial_request_config_raises_request_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("APP_EXTRACTION_LLM_API_KEY", raising=False)
-    monkeypatch.delenv("APP_EXTRACTION_LLM_MODEL", raising=False)
-    monkeypatch.delenv("APP_EXTRACTION_LLM_PROVIDER", raising=False)
-    monkeypatch.delenv("APP_EXTRACTION_LLM_BASE_URL", raising=False)
-    get_settings.cache_clear()
-    config = _extraction_config_from_form(
-        api_key="test-key",
-        model="test-model",
-        provider=None,
-        base_url="",
-        chunk_limit=10000,
-    )
-
-    try:
-        with pytest.raises(RequestValidationError) as exc_info:
-            _resolve_extraction_config(config)
-    finally:
-        get_settings.cache_clear()
-
-    assert "base_url" in str(exc_info.value)
 
 
 async def test_create_list_and_update_projects(client) -> None:

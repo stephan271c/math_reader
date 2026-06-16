@@ -234,7 +234,7 @@ async def test_app_factory_extraction_config_helpers_preserve_handoff_fields(
     document_id = await app_factory.create_document()
     expires_at = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
 
-    config_id = await app_factory.create_extraction_config_record(
+    config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -271,9 +271,8 @@ async def test_app_factory_environment_config_does_not_store_api_key(
 ) -> None:
     document_id = await app_factory.create_document()
 
-    config_id = await app_factory.create_extraction_config_record(
+    config_id = await app_factory.env_backed_extraction_config_record(
         document_id=document_id,
-        source="environment",
         api_key="env-secret",
         model="env-model",
     )
@@ -294,10 +293,10 @@ async def test_app_factory_expired_and_consumed_extraction_config_helpers(
     document_id = await app_factory.create_document()
     consumed_at = datetime(2026, 6, 15, 13, 0, tzinfo=UTC)
 
-    expired_id = await app_factory.create_expired_extraction_config_record(
+    expired_id = await app_factory.expired_extraction_config_record(
         document_id=document_id
     )
-    consumed_id = await app_factory.create_consumed_extraction_config_record(
+    consumed_id = await app_factory.consumed_extraction_config_record(
         document_id=document_id,
         consumed_at=consumed_at,
     )

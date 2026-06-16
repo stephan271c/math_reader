@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import dataclass
 from uuid import uuid4
 
 import pytest
@@ -22,8 +24,81 @@ from tests.app.chat_run_service_helpers import (
     _ReplayOperation,
     _expected_selection,
     _fail_list_messages,
-    _selection,
     _service_request,
+)
+
+
+def _malformed_selection_metadata(selection: dict) -> dict:
+    return {
+        "selection": {
+            **selection,
+            "selection_expansion": {
+                "original_offsets": {"start": 0, "end": 1},
+                "expanded_offsets": {"start": 0, "end": 2},
+                "threshold": 0.5,
+                "expanded_statement_indices": [False],
+            },
+        }
+    }
+
+
+_REPLAY_SELECTION = {
+    "document_id": "00000000-0000-4000-8000-000000000001",
+    "text": "selected text",
+    "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+}
+_EXPECTED_REPLAY_SELECTION = _expected_selection(_REPLAY_SELECTION)
+_VALID_SELECTION_METADATA = {"selection": _REPLAY_SELECTION}
+_MALFORMED_SELECTION_METADATA = _malformed_selection_metadata(_REPLAY_SELECTION)
+
+
+@dataclass(frozen=True)
+class _SelectionReplayScenario:
+    id: str
+    original_metadata: dict
+    edit_payload: ChatEditRequest
+    rerun_payload: ChatRerunRequest
+    expected_context_selection: dict | None
+    expected_generated_context_events: tuple[str, ...]
+    expected_active_selection_prompt: bool
+    expected_agent_message_types: tuple[type, ...]
+    expected_human_metadata: dict
+
+
+_SELECTION_REPLAY_SCENARIOS = (
+    _SelectionReplayScenario(
+        id="preserve-omitted",
+        original_metadata=_VALID_SELECTION_METADATA,
+        edit_payload=ChatEditRequest(message="new question"),
+        rerun_payload=ChatRerunRequest(),
+        expected_context_selection=_EXPECTED_REPLAY_SELECTION,
+        expected_generated_context_events=("active_selection",),
+        expected_active_selection_prompt=True,
+        expected_agent_message_types=(SystemMessage, HumanMessage),
+        expected_human_metadata=_VALID_SELECTION_METADATA,
+    ),
+    _SelectionReplayScenario(
+        id="clear-explicit-none",
+        original_metadata=_VALID_SELECTION_METADATA,
+        edit_payload=ChatEditRequest(message="new question", selection=None),
+        rerun_payload=ChatRerunRequest(selection=None),
+        expected_context_selection=None,
+        expected_generated_context_events=(),
+        expected_active_selection_prompt=False,
+        expected_agent_message_types=(SystemMessage, HumanMessage),
+        expected_human_metadata=_VALID_SELECTION_METADATA,
+    ),
+    _SelectionReplayScenario(
+        id="ignore-malformed-metadata",
+        original_metadata=_MALFORMED_SELECTION_METADATA,
+        edit_payload=ChatEditRequest(message="new question"),
+        rerun_payload=ChatRerunRequest(),
+        expected_context_selection=None,
+        expected_generated_context_events=(),
+        expected_active_selection_prompt=False,
+        expected_agent_message_types=(SystemMessage, HumanMessage),
+        expected_human_metadata=_MALFORMED_SELECTION_METADATA,
+    ),
 )
 
 
@@ -82,14 +157,22 @@ async def test_prepare_replay_uses_targeted_queries_and_rebuilds_context(
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
 
     async with session_factory() as session:
-        prepared = await operation.prepare(
-            session,
-            checkpoint_history=_FakeCheckpointHistory(),
-            thread_id=thread_id,
-            human_message_id=human_id,
-            assistant_message_id=assistant_id,
-            message="new question",
-        )
+        if operation.name == "edit":
+            prepared = await operation.prepare(
+                session,
+                checkpoint_history=_FakeCheckpointHistory(),
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=ChatEditRequest(message="new question"),
+            )
+        else:
+            prepared = await operation.prepare(
+                session,
+                checkpoint_history=_FakeCheckpointHistory(),
+                thread_id=thread_id,
+                assistant_message_id=assistant_id,
+                payload=ChatRerunRequest(),
+            )
 
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfPage"] == page_context
@@ -131,14 +214,22 @@ async def test_prepare_replay_later_turn_does_not_rebuild_initial_prompt(
     )
 
     async with session_factory() as session:
-        prepared = await operation.prepare(
-            session,
-            checkpoint_history=_FakeCheckpointHistory(),
-            thread_id=thread_id,
-            human_message_id=second_human_id,
-            assistant_message_id=second_assistant_id,
-            message="new follow-up",
-        )
+        if operation.name == "edit":
+            prepared = await operation.prepare(
+                session,
+                checkpoint_history=_FakeCheckpointHistory(),
+                thread_id=thread_id,
+                human_message_id=second_human_id,
+                payload=ChatEditRequest(message="new follow-up"),
+            )
+        else:
+            prepared = await operation.prepare(
+                session,
+                checkpoint_history=_FakeCheckpointHistory(),
+                thread_id=thread_id,
+                assistant_message_id=second_assistant_id,
+                payload=ChatRerunRequest(),
+            )
 
     assert prepared.replacement_plan is not None
     assert prepared.replacement_plan.delete_message_ids == (second_assistant_id,)
@@ -249,14 +340,22 @@ async def test_prepare_replay_rejects_missing_checkpoint_history_without_mutatio
 
     async with session_factory() as session:
         with pytest.raises(ChatCheckpointUnavailableError) as exc_info:
-            await operation.prepare(
-                session,
-                checkpoint_history=checkpoint_history,
-                thread_id=thread_id,
-                human_message_id=human_id,
-                assistant_message_id=assistant_id,
-                message="new question",
-            )
+            if operation.name == "edit":
+                await operation.prepare(
+                    session,
+                    checkpoint_history=checkpoint_history,
+                    thread_id=thread_id,
+                    human_message_id=human_id,
+                    payload=ChatEditRequest(message="new question"),
+                )
+            else:
+                await operation.prepare(
+                    session,
+                    checkpoint_history=checkpoint_history,
+                    thread_id=thread_id,
+                    assistant_message_id=assistant_id,
+                    payload=ChatRerunRequest(),
+                )
 
     assert exc_info.value.status_code == 409
     assert "checkpoint history" in exc_info.value.detail
@@ -292,14 +391,22 @@ async def test_prepare_replay_rejects_legacy_message_without_turn_id(
 
     async with session_factory() as session:
         with pytest.raises(ChatTurnReplayUnavailableError) as exc_info:
-            await operation.prepare(
-                session,
-                checkpoint_history=checkpoint_history,
-                thread_id=thread_id,
-                human_message_id=human_id,
-                assistant_message_id=assistant_id,
-                message="updated legacy question",
-            )
+            if operation.name == "edit":
+                await operation.prepare(
+                    session,
+                    checkpoint_history=checkpoint_history,
+                    thread_id=thread_id,
+                    human_message_id=human_id,
+                    payload=ChatEditRequest(message="updated legacy question"),
+                )
+            else:
+                await operation.prepare(
+                    session,
+                    checkpoint_history=checkpoint_history,
+                    thread_id=thread_id,
+                    assistant_message_id=assistant_id,
+                    payload=ChatRerunRequest(),
+                )
 
     assert exc_info.value.status_code == 409
     assert "before turn tracking" in exc_info.value.detail
@@ -311,13 +418,18 @@ async def test_prepare_replay_rejects_legacy_message_without_turn_id(
     _REPLAY_OPERATIONS,
     ids=[operation.name for operation in _REPLAY_OPERATIONS],
 )
-async def test_prepare_replay_selection_preserves_omitted_value(
+@pytest.mark.parametrize(
+    "scenario",
+    _SELECTION_REPLAY_SCENARIOS,
+    ids=[scenario.id for scenario in _SELECTION_REPLAY_SCENARIOS],
+)
+async def test_prepare_replay_selection_contract(
     operation: _ReplayOperation,
+    scenario: _SelectionReplayScenario,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
-    selection = _selection()
-    expected_selection = _expected_selection(selection)
+    original_metadata = deepcopy(scenario.original_metadata)
     _, thread_id = await app_factory.create_thread()
     human_id, assistant_id = await app_factory.seed_messages(
         thread_id,
@@ -325,134 +437,52 @@ async def test_prepare_replay_selection_preserves_omitted_value(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
-        metadata_by_index={0: {"selection": selection}},
+        metadata_by_index={0: original_metadata},
     )
 
     async with session_factory() as session:
-        prepared = await operation.prepare(
-            session,
-            checkpoint_history=_FakeCheckpointHistory(),
-            thread_id=thread_id,
-            human_message_id=human_id,
-            assistant_message_id=assistant_id,
-            message="new question",
-        )
+        if operation.name == "edit":
+            prepared = await operation.prepare(
+                session,
+                checkpoint_history=_FakeCheckpointHistory(),
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=scenario.edit_payload,
+            )
+        else:
+            prepared = await operation.prepare(
+                session,
+                checkpoint_history=_FakeCheckpointHistory(),
+                thread_id=thread_id,
+                assistant_message_id=assistant_id,
+                payload=scenario.rerun_payload,
+            )
 
-    assert prepared.context["selection"] == expected_selection
+    assert prepared.context["selection"] == scenario.expected_context_selection
     assert prepared.replacement_plan is not None
-    assert len(prepared.replacement_plan.generated_context_drafts) == 1
     assert (
-        prepared.replacement_plan.generated_context_drafts[0].event
-        == "active_selection"
-    )
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "<active_selection>" in prepared.agent_input["messages"][0].content
-    await _assert_original_messages(
-        session_factory,
-        thread_id=thread_id,
-        expected_human_metadata={"selection": selection},
-        expected_human_content="old question",
-    )
-
-
-@pytest.mark.parametrize(
-    "operation",
-    _REPLAY_OPERATIONS,
-    ids=[operation.name for operation in _REPLAY_OPERATIONS],
-)
-async def test_prepare_replay_selection_clears_explicit_none(
-    operation: _ReplayOperation,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    selection = _selection()
-    _, thread_id = await app_factory.create_thread()
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-        metadata_by_index={0: {"selection": selection}},
-    )
-
-    async with session_factory() as session:
-        prepared = await operation.prepare(
-            session,
-            checkpoint_history=_FakeCheckpointHistory(),
-            thread_id=thread_id,
-            human_message_id=human_id,
-            assistant_message_id=assistant_id,
-            message="new question",
-            selection=None,
+        tuple(
+            draft.event for draft in prepared.replacement_plan.generated_context_drafts
         )
-
-    assert prepared.context["selection"] is None
-    assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.generated_context_drafts == ()
-    assert len(prepared.agent_input["messages"]) == 2
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
-    assert "<active_selection>" not in prepared.agent_input["messages"][0].content
+        == scenario.expected_generated_context_events
+    )
+    assert len(prepared.agent_input["messages"]) == len(
+        scenario.expected_agent_message_types
+    )
+    for message, expected_type in zip(
+        prepared.agent_input["messages"],
+        scenario.expected_agent_message_types,
+        strict=True,
+    ):
+        assert isinstance(message, expected_type)
+    if scenario.expected_active_selection_prompt:
+        assert "<active_selection>" in prepared.agent_input["messages"][0].content
+    else:
+        assert "<active_selection>" not in prepared.agent_input["messages"][0].content
     await _assert_original_messages(
         session_factory,
         thread_id=thread_id,
-        expected_human_metadata={"selection": selection},
-        expected_human_content="old question",
-    )
-
-
-@pytest.mark.parametrize(
-    "operation",
-    _REPLAY_OPERATIONS,
-    ids=[operation.name for operation in _REPLAY_OPERATIONS],
-)
-async def test_prepare_replay_selection_ignores_malformed_message_metadata(
-    operation: _ReplayOperation,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    selection = _selection()
-    malformed_metadata = {
-        "selection": {
-            **selection,
-            "selection_expansion": {
-                "original_offsets": {"start": 0, "end": 1},
-                "expanded_offsets": {"start": 0, "end": 2},
-                "threshold": 0.5,
-                "expanded_statement_indices": [False],
-            },
-        }
-    }
-    _, thread_id = await app_factory.create_thread()
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-        metadata_by_index={0: malformed_metadata},
-    )
-
-    async with session_factory() as session:
-        prepared = await operation.prepare(
-            session,
-            checkpoint_history=_FakeCheckpointHistory(),
-            thread_id=thread_id,
-            human_message_id=human_id,
-            assistant_message_id=assistant_id,
-            message="new question",
-        )
-
-    assert prepared.context["selection"] is None
-    assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.generated_context_drafts == ()
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "<active_selection>" not in prepared.agent_input["messages"][0].content
-    await _assert_original_messages(
-        session_factory,
-        thread_id=thread_id,
-        expected_human_metadata=malformed_metadata,
+        expected_human_metadata=scenario.expected_human_metadata,
         expected_human_content="old question",
     )
 

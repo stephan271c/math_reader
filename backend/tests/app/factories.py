@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -303,17 +303,17 @@ class AppTestFactory:
             )
             await session.commit()
 
-    async def create_extraction_config_record(
+    async def _extraction_config_record(
         self,
         *,
         document_id: UUID,
-        api_key: str = "request-key",
+        source: Literal["request", "environment"],
+        stored_api_key: str | None,
         model: str = "request-model",
         provider: str = "openrouter",
         base_url: str = "https://request.test/v1",
         chunk_limit: int = 10000,
         reasoning_effort: str | None = None,
-        source: str = "request",
         expires_at: datetime | None = None,
         consumed_at: datetime | None = None,
     ) -> UUID:
@@ -323,7 +323,7 @@ class AppTestFactory:
             record = ExtractionPipelineConfigRecord(
                 document_id=document_id,
                 source=source,
-                api_key=api_key if source == "request" else None,
+                api_key=stored_api_key,
                 model=model,
                 provider=provider,
                 base_url=base_url,
@@ -336,7 +336,60 @@ class AppTestFactory:
             await session.commit()
             return UUID(str(record.id))
 
-    async def create_expired_extraction_config_record(
+    async def request_extraction_config_record(
+        self,
+        *,
+        document_id: UUID,
+        api_key: str = "request-key",
+        model: str = "request-model",
+        provider: str = "openrouter",
+        base_url: str = "https://request.test/v1",
+        chunk_limit: int = 10000,
+        reasoning_effort: str | None = None,
+        expires_at: datetime | None = None,
+        consumed_at: datetime | None = None,
+    ) -> UUID:
+        return await self._extraction_config_record(
+            document_id=document_id,
+            source="request",
+            stored_api_key=api_key,
+            model=model,
+            provider=provider,
+            base_url=base_url,
+            chunk_limit=chunk_limit,
+            reasoning_effort=reasoning_effort,
+            expires_at=expires_at,
+            consumed_at=consumed_at,
+        )
+
+    async def env_backed_extraction_config_record(
+        self,
+        *,
+        document_id: UUID,
+        api_key: str = "environment-key-not-stored",
+        model: str = "env-model",
+        provider: str = "openrouter",
+        base_url: str = "https://env.test/v1",
+        chunk_limit: int = 10000,
+        reasoning_effort: str | None = None,
+        expires_at: datetime | None = None,
+        consumed_at: datetime | None = None,
+    ) -> UUID:
+        del api_key
+        return await self._extraction_config_record(
+            document_id=document_id,
+            source="environment",
+            stored_api_key=None,
+            model=model,
+            provider=provider,
+            base_url=base_url,
+            chunk_limit=chunk_limit,
+            reasoning_effort=reasoning_effort,
+            expires_at=expires_at,
+            consumed_at=consumed_at,
+        )
+
+    async def expired_extraction_config_record(
         self,
         *,
         document_id: UUID,
@@ -346,9 +399,8 @@ class AppTestFactory:
         base_url: str = "https://expired.test/v1",
         chunk_limit: int = 10000,
         reasoning_effort: str | None = None,
-        source: str = "request",
     ) -> UUID:
-        return await self.create_extraction_config_record(
+        return await self.request_extraction_config_record(
             document_id=document_id,
             api_key=api_key,
             model=model,
@@ -356,11 +408,10 @@ class AppTestFactory:
             base_url=base_url,
             chunk_limit=chunk_limit,
             reasoning_effort=reasoning_effort,
-            source=source,
             expires_at=datetime.now(UTC) - timedelta(hours=1),
         )
 
-    async def create_consumed_extraction_config_record(
+    async def consumed_extraction_config_record(
         self,
         *,
         document_id: UUID,
@@ -370,10 +421,9 @@ class AppTestFactory:
         base_url: str = "https://consumed.test/v1",
         chunk_limit: int = 10000,
         reasoning_effort: str | None = None,
-        source: str = "request",
         consumed_at: datetime | None = None,
     ) -> UUID:
-        return await self.create_extraction_config_record(
+        return await self.request_extraction_config_record(
             document_id=document_id,
             api_key=api_key,
             model=model,
@@ -381,7 +431,6 @@ class AppTestFactory:
             base_url=base_url,
             chunk_limit=chunk_limit,
             reasoning_effort=reasoning_effort,
-            source=source,
             consumed_at=consumed_at or datetime.now(UTC),
         )
 

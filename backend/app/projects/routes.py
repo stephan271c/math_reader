@@ -19,11 +19,10 @@ from app.documents.schemas import DocumentRead
 from app.documents.serialization import serialize_document
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import (
-    ExtractionPipelineConfig,
-    ResolvedExtractionPipelineConfig,
     resolve_extraction_pipeline_config,
 )
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
+from app.projects.extraction_config_forms import extraction_config_from_upload_form
 from app.projects.repository import ProjectsRepository
 from app.projects.schemas import (
     LinkExistingDocumentsRequest,
@@ -33,65 +32,6 @@ from app.projects.schemas import (
 )
 
 router = APIRouter()
-
-
-def _blank_to_none(value: str | None) -> str | None:
-    if value is None:
-        return None
-    stripped = value.strip()
-    return stripped or None
-
-
-def _extraction_config_from_form(
-    *,
-    api_key: str | None,
-    model: str | None,
-    provider: str | None,
-    base_url: str | None,
-    chunk_limit: int | None,
-    reasoning_effort: str | None = None,
-) -> ExtractionPipelineConfig | None:
-    normalized_api_key = _blank_to_none(api_key)
-    normalized_model = _blank_to_none(model)
-    normalized_provider = _blank_to_none(provider)
-    normalized_base_url = _blank_to_none(base_url)
-    normalized_reasoning_effort = _blank_to_none(reasoning_effort)
-    if all(
-        value is None
-        for value in (
-            normalized_api_key,
-            normalized_model,
-            normalized_provider,
-            normalized_base_url,
-            chunk_limit,
-            normalized_reasoning_effort,
-        )
-    ):
-        return None
-    config_kwargs: dict[str, object] = {
-        "api_key": normalized_api_key,
-        "model": normalized_model,
-        "base_url": normalized_base_url,
-    }
-    if chunk_limit is not None:
-        config_kwargs["chunk_limit"] = chunk_limit
-    if normalized_provider is not None:
-        config_kwargs["provider"] = normalized_provider
-    if normalized_reasoning_effort is not None:
-        config_kwargs["reasoning_effort"] = normalized_reasoning_effort
-    try:
-        return ExtractionPipelineConfig(**config_kwargs)
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
-
-
-def _resolve_extraction_config(
-    config: ExtractionPipelineConfig | None,
-) -> ResolvedExtractionPipelineConfig | None:
-    try:
-        return resolve_extraction_pipeline_config(config, settings=get_settings())
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
 
 
 async def _require_project(repository: ProjectsRepository, project_id: UUID):
@@ -254,16 +194,20 @@ async def upload_project_document(
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
-    extraction_config = _resolve_extraction_config(
-        _extraction_config_from_form(
-            api_key=extraction_api_key,
-            model=extraction_model,
-            provider=extraction_provider,
-            base_url=extraction_base_url,
-            chunk_limit=extraction_chunk_limit,
-            reasoning_effort=extraction_reasoning_effort,
+    try:
+        extraction_config = resolve_extraction_pipeline_config(
+            extraction_config_from_upload_form(
+                api_key=extraction_api_key,
+                model=extraction_model,
+                provider=extraction_provider,
+                base_url=extraction_base_url,
+                chunk_limit=extraction_chunk_limit,
+                reasoning_effort=extraction_reasoning_effort,
+            ),
+            settings=get_settings(),
         )
-    )
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
     ingest = DocumentIngestService(session)
     document = await ingest.create_upload_record(
         project_id=project_id,

@@ -3,7 +3,6 @@ from __future__ import annotations
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionOffsets,
-    SelectionResolutionResult,
     resolve_from_alignment_index,
 )
 from tests.selection_builders import (
@@ -13,29 +12,6 @@ from tests.selection_builders import (
     rect,
     selection_page,
 )
-
-
-def test_resolve_from_alignment_index_returns_typed_result() -> None:
-    alignment = alignment_page(
-        [
-            alignment_line(
-                "Raw Line",
-                global_line_index=0,
-                block_index=None,
-                line_index=None,
-            ),
-        ]
-    )
-
-    result = resolve_from_alignment_index(
-        alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=20)])],
-        raw_text="Raw Line",
-    )
-
-    assert isinstance(result, SelectionResolutionResult)
-    assert not isinstance(result, dict)
-    assert result.text == "Raw Line"
 
 
 def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
@@ -842,24 +818,3 @@ def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
     assert result.text == "A short raw middle B"
     assert result.source_offsets == SelectionOffsets(start=0, end=2000)
     assert result.resolution_method == "selection_alignment_mixed"
-
-
-def test_resolve_from_alignment_index_returns_none_when_no_line_matches():
-    alignment = alignment_page(
-        [
-            alignment_line(
-                "Unmapped Line 0",
-                global_line_index=0,
-                block_index=None,
-                line_index=None,
-            ),
-        ]
-    )
-
-    result = resolve_from_alignment_index(
-        alignment=alignment,
-        pages=[selection_page(rects=[rect(x0=200, y0=200, x1=300, y1=300)])],
-        raw_text="Some noisy text",
-    )
-
-    assert result is None

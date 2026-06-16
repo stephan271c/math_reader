@@ -22,6 +22,7 @@ from app.observability.pipeline import EnqueuedPipelineTask
 from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
 from app.statement_index.sanitization import AppResolvedStatements
+from tests.app.apply_async_capture import ApplyAsyncCapture
 
 
 def _rag_dispatch(document_id: UUID | str) -> EnqueuedPipelineTask:
@@ -101,7 +102,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         fake_enqueue_document_rag,
     )
 
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -183,22 +184,10 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
 
-    class _ApplyAsyncResult:
-        id = "rag-task-id"
+    apply_async = ApplyAsyncCapture(result_id="rag-task-id")
+    monkeypatch.setattr(process_document_rag_task, "apply_async", apply_async)
 
-    def fake_apply_async(*, args, queue, headers):
-        captured.update(
-            {
-                "queued_document_id": UUID(args[0]),
-                "rag_queue": queue,
-                "rag_headers": headers,
-            }
-        )
-        return _ApplyAsyncResult()
-
-    monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
-
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -216,9 +205,9 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     assert captured["api_key"] == "frontend-key"
     assert captured["model"] == "openrouter/owl-alpha"
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
-    assert captured["queued_document_id"] == document_id
-    assert captured["rag_queue"] == "math_reader.ocr"
-    assert captured["rag_headers"] == {}
+    assert UUID(apply_async.args[0]) == document_id
+    assert apply_async.queue == "math_reader.ocr"
+    assert apply_async.headers == {}
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -280,7 +269,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         fake_enqueue_document_rag,
     )
 
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -336,7 +325,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
 
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -393,7 +382,7 @@ async def test_process_document_statements_task_marks_failed_on_progress_persist
         _FailingProgressPersistenceService,
     )
 
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -492,7 +481,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         "app.document_pipeline.dispatch.async_enqueue_document_rag", fail_enqueue
     )
 
-    extraction_config_id = await app_factory.create_extraction_config_record(
+    extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",

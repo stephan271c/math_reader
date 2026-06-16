@@ -1,13 +1,20 @@
 from __future__ import annotations
 
-import ast
-import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from tests.doc_processing.integration.policy_helpers import (
+    AllowedImport,
+    AllowedExactImportFrom,
+    AllowedModuleImport,
+    AllowedPathPrefixImport,
     assert_module_symbols_absent,
     assert_modules_unavailable,
     collect_forbidden_imports,
+    collect_sys_path_insert_calls,
     run_json_probe,
 )
 
@@ -120,21 +127,6 @@ def _iter_repo_and_app_python_files() -> list[Path]:
     )
 
 
-def _relative_path(path: Path) -> str:
-    return str(path.relative_to(PROJECT_ROOT))
-
-
-def _assert_module_symbols_absent(
-    module_name: str,
-    symbols: tuple[str, ...],
-) -> None:
-    assert_module_symbols_absent(module_name, symbols)
-
-
-def _assert_modules_unavailable(module_names: set[str]) -> None:
-    assert_modules_unavailable(module_names)
-
-
 S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT = (
     "doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit"
 )
@@ -161,115 +153,197 @@ STATEMENT_VERIFIER_TYPES_IMPORT = (
 )
 
 
-def _is_allowed_absolute_pipeline_import(path: Path, module: str) -> bool:
-    rel = path.relative_to(PROJECT_ROOT)
-    if path == RUN_VERIFY_GOLD_SET_WRAPPER and (
-        module == RUN_VERIFY_GOLD_SET_CLI_IMPORT
-        or module.startswith(RUN_VERIFY_GOLD_SET_CLI_IMPORT + ".")
-    ):
-        return True
-
-    if path == STATEMENT_VERIFIER_MATCH_STATUS:
-        return module == STATEMENT_VERIFIER_TYPES_IMPORT + ".ThresholdConfig"
-
-    return rel.parts[:3] == (
-        "doc_processing",
-        "research_pipeline",
-        "s06_analysis",
-    ) and (
-        module == S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT
-        or module.startswith(S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT + ".")
-    )
+ABSOLUTE_PIPELINE_IMPORT_ALLOWANCES = (
+    AllowedModuleImport(
+        module=RUN_VERIFY_GOLD_SET_CLI_IMPORT,
+        path=RUN_VERIFY_GOLD_SET_WRAPPER,
+    ),
+    AllowedExactImportFrom(
+        module=STATEMENT_VERIFIER_TYPES_IMPORT,
+        path=STATEMENT_VERIFIER_MATCH_STATUS,
+        imported_names=frozenset({"ThresholdConfig"}),
+    ),
+    AllowedPathPrefixImport(
+        module=S06_PROGRAMMATIC_AUDIT_OWNER_IMPORT,
+        path_parts_prefix=("doc_processing", "research_pipeline", "s06_analysis"),
+    ),
+)
 
 
-def _is_allowed_match_status_threshold_config_import(
-    path: Path, node: ast.ImportFrom
-) -> bool:
-    return (
-        path == STATEMENT_VERIFIER_MATCH_STATUS
-        and node.level == 0
-        and node.module == STATEMENT_VERIFIER_TYPES_IMPORT
-        and len(node.names) == 1
-        and node.names[0].name == "ThresholdConfig"
-    )
+@dataclass(frozen=True)
+class ModuleSymbolAbsence:
+    module_name: str
+    symbols: tuple[str, ...]
 
 
-def _collect_forbidden_imports(
-    paths: list[Path],
-    forbidden_prefixes: set[str],
-    *,
-    allow_absolute_pipeline_imports: bool = False,
-) -> list[str]:
-    return collect_forbidden_imports(
-        paths,
-        forbidden_prefixes,
-        relative_to=PROJECT_ROOT,
-        allow_import=(
-            _is_allowed_absolute_pipeline_import
-            if allow_absolute_pipeline_imports
-            else None
+@dataclass(frozen=True)
+class ImportPolicyRule:
+    name: str
+    paths: Callable[[], list[Path]]
+    forbidden_prefixes: frozenset[str]
+    message: str
+    allowed_imports: tuple[AllowedImport, ...] = ()
+    unavailable_modules: frozenset[str] = frozenset()
+    absent_symbols: tuple[ModuleSymbolAbsence, ...] = ()
+
+
+IMPORT_POLICY_RULES = (
+    ImportPolicyRule(
+        name="pipeline-no-absolute-research-pipeline-imports",
+        paths=_iter_pipeline_python_files,
+        forbidden_prefixes=frozenset({"doc_processing.research_pipeline"}),
+        message="Absolute pipeline imports are forbidden:",
+        allowed_imports=ABSOLUTE_PIPELINE_IMPORT_ALLOWANCES,
+    ),
+    ImportPolicyRule(
+        name="shared-doc-processing-no-research-pipeline",
+        paths=_iter_non_research_doc_processing_python_files,
+        forbidden_prefixes=frozenset({"doc_processing.research_pipeline"}),
+        message="Shared doc_processing packages must not import research_pipeline:",
+    ),
+    ImportPolicyRule(
+        name="app-no-research-pipeline",
+        paths=_iter_app_python_files,
+        forbidden_prefixes=frozenset({"doc_processing.research_pipeline"}),
+        message="app packages must not import research_pipeline:",
+    ),
+    ImportPolicyRule(
+        name="shared-doc-processing-no-moved-statement-verifier",
+        paths=_iter_non_research_doc_processing_python_files,
+        forbidden_prefixes=frozenset({MOVED_STATEMENT_VERIFIER_IMPORT}),
+        message=(
+            "Shared doc_processing packages must not import statement verifier "
+            "research code:"
         ),
-        allow_import_from=(
-            _is_allowed_match_status_threshold_config_import
-            if allow_absolute_pipeline_imports
-            else None
+    ),
+    ImportPolicyRule(
+        name="app-no-moved-statement-verifier",
+        paths=_iter_app_python_files,
+        forbidden_prefixes=frozenset({MOVED_STATEMENT_VERIFIER_IMPORT}),
+        message="app packages must not import statement verifier research code:",
+    ),
+    ImportPolicyRule(
+        name="pipeline-no-legacy-tex-parser-modules",
+        paths=_iter_pipeline_python_files,
+        forbidden_prefixes=frozenset(
+            {
+                "doc_processing.research_pipeline.s02_tex_extract.statement_parser",
+                "doc_processing.research_pipeline.s02_tex_extract.reference_parser",
+            }
         ),
-    )
+        message="Legacy TeX parser imports are forbidden:",
+    ),
+    ImportPolicyRule(
+        name="latex-utils-no-pipeline-modules",
+        paths=lambda: sorted(
+            path for path in LATEX_UTILS_ROOT.rglob("*.py") if path.is_file()
+        ),
+        forbidden_prefixes=frozenset({"doc_processing.research_pipeline"}),
+        message="latex_utils must not depend on pipeline modules:",
+    ),
+    ImportPolicyRule(
+        name="removed-latex-utils-shim-imports",
+        paths=_iter_repo_python_files,
+        forbidden_prefixes=frozenset(
+            {
+                "doc_processing.latex_utils.bibliography",
+                "doc_processing.latex_utils.core",
+                "doc_processing.latex_utils.environment_discovery",
+                "doc_processing.latex_utils.grammar",
+                "doc_processing.latex_utils.label_classification",
+                "doc_processing.latex_utils.latex_structure",
+                "doc_processing.latex_utils.reference_expansion",
+                "doc_processing.latex_utils.reference_mentions",
+                "doc_processing.latex_utils.reference_normalization",
+                "doc_processing.latex_utils.reference_parsing",
+                "doc_processing.latex_utils.reference_semantics",
+                "doc_processing.latex_utils.statement_text",
+                "doc_processing.latex_utils.tex_normalization",
+            }
+        ),
+        message="Removed latex_utils shim imports are forbidden:",
+    ),
+    ImportPolicyRule(
+        name="removed-statement-verifier-imports",
+        paths=_iter_repo_python_files,
+        forbidden_prefixes=frozenset({"doc_processing.statement_verifier"}),
+        message="Removed statement_verifier imports are forbidden:",
+    ),
+    ImportPolicyRule(
+        name="removed-shared-llm-artifact-imports",
+        paths=_iter_repo_python_files,
+        forbidden_prefixes=frozenset(REMOVED_SHARED_LLM_ARTIFACT_MODULES),
+        message="Removed shared LLM artifact imports are forbidden:",
+        unavailable_modules=frozenset(REMOVED_SHARED_LLM_ARTIFACT_MODULES),
+        absent_symbols=(
+            ModuleSymbolAbsence(
+                module_name="doc_processing.llm_io",
+                symbols=REMOVED_SHARED_LLM_ARTIFACT_SYMBOLS,
+            ),
+        ),
+    ),
+    ImportPolicyRule(
+        name="removed-shared-llm-runtime-imports",
+        paths=_iter_repo_and_app_python_files,
+        forbidden_prefixes=frozenset(REMOVED_SHARED_LLM_RUNTIME_MODULES),
+        message="Removed shared LLM runtime imports are forbidden:",
+        unavailable_modules=frozenset(REMOVED_SHARED_LLM_RUNTIME_MODULES),
+    ),
+    ImportPolicyRule(
+        name="removed-shared-tex-source-imports",
+        paths=_iter_repo_and_app_python_files,
+        forbidden_prefixes=frozenset(REMOVED_SHARED_TEX_SOURCE_MODULES),
+        message="Removed shared TeX source helper imports are forbidden:",
+        unavailable_modules=frozenset(REMOVED_SHARED_TEX_SOURCE_MODULES),
+    ),
+    ImportPolicyRule(
+        name="removed-shared-reference-linking-imports",
+        paths=_iter_repo_and_app_python_files,
+        forbidden_prefixes=frozenset(REMOVED_SHARED_REFERENCE_LINKING_MODULES),
+        message="Removed shared reference-linking imports are forbidden:",
+        unavailable_modules=frozenset(REMOVED_SHARED_REFERENCE_LINKING_MODULES),
+    ),
+    ImportPolicyRule(
+        name="removed-shared-reference-mention-imports",
+        paths=_iter_repo_and_app_python_files,
+        forbidden_prefixes=frozenset(REMOVED_SHARED_REFERENCE_MENTION_MODULES),
+        message="Removed shared reference mention imports are forbidden:",
+        unavailable_modules=frozenset(REMOVED_SHARED_REFERENCE_MENTION_MODULES),
+    ),
+    ImportPolicyRule(
+        name="removed-small-legacy-shim-imports",
+        paths=_iter_repo_and_app_python_files,
+        forbidden_prefixes=frozenset(REMOVED_SMALL_LEGACY_SHIM_MODULES),
+        message="Removed small legacy shim imports are forbidden:",
+        unavailable_modules=frozenset(REMOVED_SMALL_LEGACY_SHIM_MODULES),
+    ),
+)
 
 
-def test_statement_verifier_match_status_import_allowlist_is_symbol_specific(
-    tmp_path, monkeypatch
-) -> None:
-    match_status_path = (
-        tmp_path
-        / "doc_processing"
-        / "research_pipeline"
-        / "s06_analysis"
-        / "statement_verifier"
-        / "match_status.py"
-    )
-    match_status_path.parent.mkdir(parents=True)
+def _render_violations(violations: list[object]) -> str:
+    return "\n".join(str(violation) for violation in violations)
 
-    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(
-        sys.modules[__name__], "STATEMENT_VERIFIER_MATCH_STATUS", match_status_path
-    )
 
-    def collect(source: str) -> list[str]:
-        match_status_path.write_text(source, encoding="utf-8")
-        return _collect_forbidden_imports(
-            [match_status_path],
-            {"doc_processing.research_pipeline"},
-            allow_absolute_pipeline_imports=True,
-        )
+def test_collect_sys_path_insert_calls_reports_structured_violations(tmp_path) -> None:
+    blocked_path = tmp_path / "blocked.py"
+    allowed_path = tmp_path / "allowed.py"
+    source = "import sys\nsys.path.insert(0, 'repo-root')\n"
+    blocked_path.write_text(source, encoding="utf-8")
+    allowed_path.write_text(source, encoding="utf-8")
 
-    assert (
-        collect(
-            "from "
-            "doc_processing.research_pipeline.s06_analysis.statement_verifier.types "
-            "import ThresholdConfig\n"
-        )
-        == []
+    violations = collect_sys_path_insert_calls(
+        [blocked_path, allowed_path],
+        relative_to=tmp_path,
+        allowed_paths={allowed_path},
     )
 
-    broad_import_violations = collect(
-        "import "
-        "doc_processing.research_pipeline.s06_analysis.statement_verifier.types\n"
-    )
-    wildcard_violations = collect(
-        "from "
-        "doc_processing.research_pipeline.s06_analysis.statement_verifier.types "
-        "import *\n"
-    )
-    extra_symbol_violations = collect(
-        "from "
-        "doc_processing.research_pipeline.s06_analysis.statement_verifier.types "
-        "import MatchResult, ThresholdConfig\n"
-    )
-
-    assert broad_import_violations
-    assert wildcard_violations
-    assert extra_symbol_violations
+    assert len(violations) == 1
+    violation = violations[0]
+    assert violation.path == blocked_path
+    assert violation.line == 2
+    assert violation.kind == "call"
+    assert violation.name == "sys.path.insert"
+    assert violation.rendered == "blocked.py:2 sys.path.insert(...)"
 
 
 def test_legacy_document_pipeline_package_is_absent() -> None:
@@ -278,290 +352,57 @@ def test_legacy_document_pipeline_package_is_absent() -> None:
 
 def test_legacy_statement_verifier_package_is_absent() -> None:
     assert not STATEMENT_VERIFIER_ROOT.exists()
-    _assert_modules_unavailable({"doc_processing.statement_verifier"})
+    assert_modules_unavailable({"doc_processing.statement_verifier"})
 
 
 def test_markdown_splitting_does_not_expose_legacy_section_splitter() -> None:
-    _assert_module_symbols_absent(
+    assert_module_symbols_absent(
         "doc_processing.markdown.splitting",
         LEGACY_MARKDOWN_SPLITTING_SYMBOLS,
     )
 
 
-def test_pipeline_does_not_use_absolute_research_pipeline_imports() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_pipeline_python_files(),
-        {"doc_processing.research_pipeline"},
-        allow_absolute_pipeline_imports=True,
+@pytest.mark.parametrize(
+    "rule",
+    [pytest.param(rule, id=rule.name) for rule in IMPORT_POLICY_RULES],
+)
+def test_import_removal_policy(rule: ImportPolicyRule) -> None:
+    violations = collect_forbidden_imports(
+        rule.paths(),
+        set(rule.forbidden_prefixes),
+        relative_to=PROJECT_ROOT,
+        allowed_imports=rule.allowed_imports,
     )
-    assert not violations, "Absolute pipeline imports are forbidden:\n" + "\n".join(
-        violations
-    )
+    assert not violations, f"{rule.message}\n{_render_violations(violations)}"
 
-
-def test_shared_doc_processing_packages_do_not_import_research_pipeline() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_non_research_doc_processing_python_files(),
-        {"doc_processing.research_pipeline"},
-    )
-    assert not violations, (
-        "Shared doc_processing packages must not import research_pipeline:\n"
-        + "\n".join(violations)
-    )
-
-
-def test_app_does_not_import_research_pipeline() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_app_python_files(),
-        {"doc_processing.research_pipeline"},
-    )
-    assert not violations, (
-        "app packages must not import research_pipeline:\n" + "\n".join(violations)
-    )
-
-
-def test_shared_doc_processing_packages_do_not_import_moved_statement_verifier() -> (
-    None
-):
-    violations = _collect_forbidden_imports(
-        _iter_non_research_doc_processing_python_files(),
-        {MOVED_STATEMENT_VERIFIER_IMPORT},
-    )
-    assert not violations, (
-        "Shared doc_processing packages must not import statement verifier research "
-        "code:\n" + "\n".join(violations)
-    )
-
-
-def test_app_does_not_import_moved_statement_verifier() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_app_python_files(),
-        {MOVED_STATEMENT_VERIFIER_IMPORT},
-    )
-    assert not violations, (
-        "app packages must not import statement verifier research code:\n"
-        + "\n".join(violations)
-    )
+    if rule.unavailable_modules:
+        assert_modules_unavailable(set(rule.unavailable_modules))
+    for absence in rule.absent_symbols:
+        assert_module_symbols_absent(absence.module_name, absence.symbols)
 
 
 def test_pipeline_does_not_bootstrap_sys_path() -> None:
-    violations: list[str] = []
-
-    for path in _iter_pipeline_python_files():
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        rel = _relative_path(path)
-
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            if not isinstance(func, ast.Attribute) or func.attr != "insert":
-                continue
-            value = func.value
-            if not isinstance(value, ast.Attribute) or value.attr != "path":
-                continue
-            if not isinstance(value.value, ast.Name) or value.value.id != "sys":
-                continue
-            if path == RUN_VERIFY_GOLD_SET_WRAPPER:
-                continue
-            violations.append(f"{rel}:{node.lineno} sys.path.insert(...)")
-
-    assert not violations, (
-        "sys.path bootstrap is forbidden in pipeline modules:\n" + "\n".join(violations)
-    )
-
-
-def test_pipeline_does_not_import_legacy_tex_parser_modules() -> None:
-    violations: list[str] = []
-    forbidden = {
-        "doc_processing.research_pipeline.s02_tex_extract.statement_parser",
-        "doc_processing.research_pipeline.s02_tex_extract.reference_parser",
-    }
-
-    for path in _iter_pipeline_python_files():
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        rel = _relative_path(path)
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    name = alias.name
-                    if any(
-                        name == prefix or name.startswith(prefix + ".")
-                        for prefix in forbidden
-                    ):
-                        violations.append(f"{rel}:{node.lineno} import {name}")
-            if isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if any(
-                    module == prefix or module.startswith(prefix + ".")
-                    for prefix in forbidden
-                ):
-                    violations.append(f"{rel}:{node.lineno} from {module} import ...")
-
-    assert not violations, "Legacy TeX parser imports are forbidden:\n" + "\n".join(
-        violations
-    )
-
-
-def test_latex_utils_does_not_depend_on_pipeline_modules() -> None:
-    violations: list[str] = []
-
-    for path in sorted(LATEX_UTILS_ROOT.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        rel = str(path.relative_to(LATEX_UTILS_ROOT.parent))
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    name = alias.name
-                    if name == "doc_processing.research_pipeline" or name.startswith(
-                        "doc_processing.research_pipeline."
-                    ):
-                        violations.append(f"{rel}:{node.lineno} import {name}")
-            if isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if module == "doc_processing.research_pipeline" or module.startswith(
-                    "doc_processing.research_pipeline."
-                ):
-                    violations.append(f"{rel}:{node.lineno} from {module} import ...")
-
-    assert not violations, (
-        "latex_utils must not depend on pipeline modules:\n" + "\n".join(violations)
-    )
-
-
-def test_removed_latex_utils_shim_imports_are_forbidden() -> None:
-    legacy_modules = {
-        "doc_processing.latex_utils.bibliography",
-        "doc_processing.latex_utils.core",
-        "doc_processing.latex_utils.environment_discovery",
-        "doc_processing.latex_utils.grammar",
-        "doc_processing.latex_utils.label_classification",
-        "doc_processing.latex_utils.latex_structure",
-        "doc_processing.latex_utils.reference_expansion",
-        "doc_processing.latex_utils.reference_mentions",
-        "doc_processing.latex_utils.reference_normalization",
-        "doc_processing.latex_utils.reference_parsing",
-        "doc_processing.latex_utils.reference_semantics",
-        "doc_processing.latex_utils.statement_text",
-        "doc_processing.latex_utils.tex_normalization",
-    }
-    violations = _collect_forbidden_imports(_iter_repo_python_files(), legacy_modules)
-
-    assert not violations, (
-        "Removed latex_utils shim imports are forbidden:\n" + "\n".join(violations)
-    )
-
-
-def test_removed_statement_verifier_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_python_files(),
-        {"doc_processing.statement_verifier"},
+    violations = collect_sys_path_insert_calls(
+        _iter_pipeline_python_files(),
+        relative_to=PROJECT_ROOT,
+        allowed_paths={RUN_VERIFY_GOLD_SET_WRAPPER},
     )
 
     assert not violations, (
-        "Removed statement_verifier imports are forbidden:\n" + "\n".join(violations)
+        "sys.path bootstrap is forbidden in pipeline modules:\n"
+        + _render_violations(violations)
     )
-
-
-def test_removed_shared_llm_artifact_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_python_files(),
-        REMOVED_SHARED_LLM_ARTIFACT_MODULES,
-    )
-
-    assert not violations, (
-        "Removed shared LLM artifact imports are forbidden:\n" + "\n".join(violations)
-    )
-
-    _assert_modules_unavailable(REMOVED_SHARED_LLM_ARTIFACT_MODULES)
-    _assert_module_symbols_absent(
-        "doc_processing.llm_io",
-        REMOVED_SHARED_LLM_ARTIFACT_SYMBOLS,
-    )
-
-
-def test_removed_shared_llm_runtime_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_and_app_python_files(),
-        REMOVED_SHARED_LLM_RUNTIME_MODULES,
-    )
-
-    assert not violations, (
-        "Removed shared LLM runtime imports are forbidden:\n" + "\n".join(violations)
-    )
-
-    _assert_modules_unavailable(REMOVED_SHARED_LLM_RUNTIME_MODULES)
-
-
-def test_removed_shared_tex_source_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_and_app_python_files(),
-        REMOVED_SHARED_TEX_SOURCE_MODULES,
-    )
-
-    assert not violations, (
-        "Removed shared TeX source helper imports are forbidden:\n"
-        + "\n".join(violations)
-    )
-
-    _assert_modules_unavailable(REMOVED_SHARED_TEX_SOURCE_MODULES)
-
-
-def test_removed_shared_reference_linking_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_and_app_python_files(),
-        REMOVED_SHARED_REFERENCE_LINKING_MODULES,
-    )
-
-    assert not violations, (
-        "Removed shared reference-linking imports are forbidden:\n"
-        + "\n".join(violations)
-    )
-
-    _assert_modules_unavailable(REMOVED_SHARED_REFERENCE_LINKING_MODULES)
-
-
-def test_removed_shared_reference_mention_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_and_app_python_files(),
-        REMOVED_SHARED_REFERENCE_MENTION_MODULES,
-    )
-
-    assert not violations, (
-        "Removed shared reference mention imports are forbidden:\n"
-        + "\n".join(violations)
-    )
-
-    _assert_modules_unavailable(REMOVED_SHARED_REFERENCE_MENTION_MODULES)
 
 
 def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
-    _assert_module_symbols_absent(
+    assert_module_symbols_absent(
         "doc_processing.latex_utils.references.parsing",
         STRUCTURED_REFERENCE_MENTION_SYMBOLS,
     )
 
 
-def test_removed_small_legacy_shim_imports_are_forbidden() -> None:
-    violations = _collect_forbidden_imports(
-        _iter_repo_and_app_python_files(),
-        REMOVED_SMALL_LEGACY_SHIM_MODULES,
-    )
-
-    assert not violations, (
-        "Removed small legacy shim imports are forbidden:\n" + "\n".join(violations)
-    )
-
-    _assert_modules_unavailable(REMOVED_SMALL_LEGACY_SHIM_MODULES)
-
-
 def test_shared_reference_contracts_do_not_expose_tex_linking_symbols() -> None:
-    _assert_module_symbols_absent(
+    assert_module_symbols_absent(
         "doc_processing.references.contracts",
         TEX_LINKING_CONTRACT_SYMBOLS,
     )

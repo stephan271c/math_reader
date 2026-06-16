@@ -5,7 +5,12 @@ Scenario map:
 - raw-edge preservation around mapped markdown;
 - partial-line selection expansion;
 - bounded markdown span inference with raw edges preserved outside it;
-- statement expansion after alignment.
+- statement expansion after alignment;
+- service fallback when alignment has no matching line geometry;
+- statement metadata attachment;
+- statement/proof expansion after alignment;
+- response DTO serialization;
+- session requirement and DB-backed statement context behavior.
 """
 
 from __future__ import annotations

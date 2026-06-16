@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 import re
 from uuid import UUID
 
@@ -11,14 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.projects.models import ProjectDocument
-from app.rag.models import DocumentChunk
+from app.rag import retrieval_results
 from app.rag.embeddings import embed_query
-from app.region_geometry import (
-    AppLineRegion,
-    AppPdfRegion,
-    RegionGeometryContractError,
-    normalize_line_regions_for_app,
-    normalize_pdf_regions_for_app,
+from app.rag.models import DocumentChunk
+from app.rag.retrieval_config import normalize_hnsw_iterative_scan
+from app.rag.retrieval_results import (
+    required_search_text_for_retrieval,
+    retrieval_result_from_persisted_chunk,
 )
 from doc_processing.retrieval.search_normalization import (
     normalize_search_query,
@@ -30,27 +28,6 @@ RRF_CANDIDATE_MULTIPLIER = 10
 RRF_MIN_CANDIDATES = 50
 TEXT_SEARCH_CONFIG = "simple"
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
-
-
-@dataclass(slots=True)
-class RetrievalResult:
-    document_id: UUID
-    chunk_id: str
-    score: float
-    text: str
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    page_indices: list[int]
-    pdf_regions: list[AppPdfRegion]
-    line_regions: list[AppLineRegion]
-    statement_indices: list[int]
-    math_spans: list[str]
-
-
-class RAGChunkContractError(ValueError):
-    """Raised when persisted chunk data violates the retrieval contract."""
 
 
 class RetrievalService:
@@ -67,7 +44,7 @@ class RetrievalService:
         project_id: UUID,
         document_id: UUID | None = None,
         limit: int = 5,
-    ) -> list[RetrievalResult]:
+    ) -> list[retrieval_results.RetrievalResult]:
         if not query.strip():
             return []
 
@@ -88,7 +65,7 @@ class RetrievalService:
         project_id: UUID,
         document_id: UUID | None,
         limit: int,
-    ) -> list[RetrievalResult]:
+    ) -> list[retrieval_results.RetrievalResult]:
         await self._configure_hnsw_search()
 
         candidate_limit = _rrf_candidate_limit(limit)
@@ -197,7 +174,7 @@ class RetrievalService:
         )
         rows = (await self.session.execute(stmt)).all()
         return [
-            _retrieval_result_from_chunk(chunk, score=float(score))
+            retrieval_result_from_persisted_chunk(chunk, score=float(score))
             for chunk, score in rows
         ]
 
@@ -208,7 +185,7 @@ class RetrievalService:
         project_id: UUID,
         document_id: UUID | None,
         limit: int,
-    ) -> list[RetrievalResult]:
+    ) -> list[retrieval_results.RetrievalResult]:
         stmt = (
             select(DocumentChunk)
             .join(
@@ -239,7 +216,9 @@ class RetrievalService:
             for rank, (_score, chunk) in enumerate(semantic_ranked, start=1)
         }
         query_tokens = _token_counts(normalize_search_query(query))
-        chunk_search_text = {chunk.id: _required_search_text(chunk) for chunk in chunks}
+        chunk_search_text = {
+            chunk.id: required_search_text_for_retrieval(chunk) for chunk in chunks
+        }
         keyword_ranked = [
             (score, chunk)
             for chunk in chunks
@@ -279,7 +258,7 @@ class RetrievalService:
             )
         )
         return [
-            _retrieval_result_from_chunk(chunk, score=score)
+            retrieval_result_from_persisted_chunk(chunk, score=score)
             for score, _semantic_rank, _keyword_rank, chunk in fused_ranked[:limit]
         ]
 
@@ -290,26 +269,11 @@ class RetrievalService:
             raise ValueError("rag_hnsw_ef_search must be greater than zero.")
         await self.session.execute(text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
 
-        iterative_scan = _normalize_hnsw_iterative_scan(
-            settings.rag_hnsw_iterative_scan
-        )
+        iterative_scan = normalize_hnsw_iterative_scan(settings.rag_hnsw_iterative_scan)
         if iterative_scan is not None:
             await self.session.execute(
                 text(f"SET LOCAL hnsw.iterative_scan = {iterative_scan}")
             )
-
-
-def _normalize_hnsw_iterative_scan(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip().lower()
-    if normalized in {"", "none", "off", "disabled", "false"}:
-        return None
-    if normalized not in {"strict_order", "relaxed_order"}:
-        raise ValueError(
-            "rag_hnsw_iterative_scan must be strict_order, relaxed_order, or disabled."
-        )
-    return normalized
 
 
 def _rrf_candidate_limit(limit: int) -> int:
@@ -323,145 +287,6 @@ def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:
     if keyword_rank is not None:
         score += 1.0 / (RRF_K + keyword_rank)
     return score
-
-
-def _required_search_text(chunk: DocumentChunk) -> str:
-    if not chunk.search_text:
-        raise RAGChunkContractError(
-            "DocumentChunk search_text must be a non-empty persisted value "
-            f"for chunk_id={chunk.chunk_id!r}."
-        )
-    return chunk.search_text
-
-
-def _nullable_list(
-    value: object,
-    *,
-    field_name: str,
-    chunk: DocumentChunk,
-) -> list[object]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise RAGChunkContractError(
-            f"DocumentChunk {field_name} must be a list or None for "
-            f"chunk_id={chunk.chunk_id!r}; got {type(value).__name__}."
-        )
-    return value
-
-
-def _list_of_ints(
-    value: object,
-    *,
-    field_name: str,
-    chunk: DocumentChunk,
-) -> list[int]:
-    items = _nullable_list(value, field_name=field_name, chunk=chunk)
-    result: list[int] = []
-    for index, item in enumerate(items):
-        if not isinstance(item, int) or isinstance(item, bool):
-            raise RAGChunkContractError(
-                f"DocumentChunk {field_name}[{index}] must be a strict integer "
-                f"for chunk_id={chunk.chunk_id!r}; got {type(item).__name__}."
-            )
-        result.append(item)
-    return result
-
-
-def _list_of_strings(
-    value: object,
-    *,
-    field_name: str,
-    chunk: DocumentChunk,
-) -> list[str]:
-    items = _nullable_list(value, field_name=field_name, chunk=chunk)
-    result: list[str] = []
-    for index, item in enumerate(items):
-        if not isinstance(item, str):
-            raise RAGChunkContractError(
-                f"DocumentChunk {field_name}[{index}] must be a string "
-                f"for chunk_id={chunk.chunk_id!r}; got {type(item).__name__}."
-            )
-        result.append(item)
-    return result
-
-
-def _pdf_regions_for_chunk(
-    value: object,
-    *,
-    field_name: str,
-    chunk: DocumentChunk,
-) -> list[AppPdfRegion]:
-    try:
-        return normalize_pdf_regions_for_app(
-            value,  # type: ignore[arg-type]
-            field_name=field_name,
-        )
-    except RegionGeometryContractError as exc:
-        raise RAGChunkContractError(
-            f"DocumentChunk {field_name} violates the region geometry contract "
-            f"for chunk_id={chunk.chunk_id!r}: {exc}"
-        ) from exc
-
-
-def _line_regions_for_chunk(
-    value: object,
-    *,
-    field_name: str,
-    chunk: DocumentChunk,
-) -> list[AppLineRegion]:
-    try:
-        return normalize_line_regions_for_app(
-            value,  # type: ignore[arg-type]
-            field_name=field_name,
-        )
-    except RegionGeometryContractError as exc:
-        raise RAGChunkContractError(
-            f"DocumentChunk {field_name} violates the region geometry contract "
-            f"for chunk_id={chunk.chunk_id!r}: {exc}"
-        ) from exc
-
-
-def _retrieval_result_from_chunk(
-    chunk: DocumentChunk,
-    *,
-    score: float,
-) -> RetrievalResult:
-    return RetrievalResult(
-        document_id=chunk.document_id,
-        chunk_id=chunk.chunk_id,
-        score=score,
-        text=chunk.text,
-        markdown_start_offset=chunk.markdown_start_offset,
-        markdown_end_offset=chunk.markdown_end_offset,
-        markdown_start_line=chunk.markdown_start_line,
-        markdown_end_line=chunk.markdown_end_line,
-        page_indices=_list_of_ints(
-            chunk.page_indices_json,
-            field_name="page_indices_json",
-            chunk=chunk,
-        ),
-        pdf_regions=_pdf_regions_for_chunk(
-            chunk.pdf_regions_json,
-            field_name="pdf_regions_json",
-            chunk=chunk,
-        ),
-        line_regions=_line_regions_for_chunk(
-            chunk.line_regions_json,
-            field_name="line_regions_json",
-            chunk=chunk,
-        ),
-        statement_indices=_list_of_ints(
-            chunk.statement_indices_json,
-            field_name="statement_indices_json",
-            chunk=chunk,
-        ),
-        math_spans=_list_of_strings(
-            chunk.math_spans_json,
-            field_name="math_spans_json",
-            chunk=chunk,
-        ),
-    )
 
 
 def _token_counts(text_value: str) -> dict[str, int]:

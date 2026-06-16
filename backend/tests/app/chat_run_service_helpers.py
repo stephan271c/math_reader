@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.service import ChatRunService
+from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import AlignmentRebuildSource
@@ -145,12 +145,9 @@ async def _fail_list_messages(
     raise AssertionError("list_messages should not be used")
 
 
-_UNSET = object()
-
-
 @dataclass(frozen=True)
-class _ReplayOperation:
-    name: str
+class _EditReplayOperation:
+    name: Literal["edit"] = "edit"
 
     async def prepare(
         self,
@@ -159,34 +156,42 @@ class _ReplayOperation:
         checkpoint_history: _FakeCheckpointHistory,
         thread_id: UUID,
         human_message_id: UUID,
-        assistant_message_id: UUID,
-        message: str = "new question",
-        selection: object = _UNSET,
-    ) -> Any:
+        payload: ChatEditRequest,
+    ) -> PreparedChatRun:
         service = ChatRunService(session, _service_request(checkpoint_history))
-        if self.name == "edit":
-            payload_kwargs: dict[str, Any] = {"message": message}
-            if selection is not _UNSET:
-                payload_kwargs["selection"] = selection
-            return await service.prepare_edit_for_streaming(
-                thread_id=thread_id,
-                human_message_id=human_message_id,
-                payload=ChatEditRequest(**payload_kwargs),
-            )
-
-        payload_kwargs = {}
-        if selection is not _UNSET:
-            payload_kwargs["selection"] = selection
-        return await service.prepare_rerun_for_streaming(
+        return await service.prepare_edit_for_streaming(
             thread_id=thread_id,
-            assistant_message_id=assistant_message_id,
-            payload=ChatRerunRequest(**payload_kwargs),
+            human_message_id=human_message_id,
+            payload=payload,
         )
 
 
+@dataclass(frozen=True)
+class _RerunReplayOperation:
+    name: Literal["rerun"] = "rerun"
+
+    async def prepare(
+        self,
+        session: AsyncSession,
+        *,
+        checkpoint_history: _FakeCheckpointHistory,
+        thread_id: UUID,
+        assistant_message_id: UUID,
+        payload: ChatRerunRequest,
+    ) -> PreparedChatRun:
+        service = ChatRunService(session, _service_request(checkpoint_history))
+        return await service.prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_message_id,
+            payload=payload,
+        )
+
+
+_ReplayOperation = _EditReplayOperation | _RerunReplayOperation
+
 _REPLAY_OPERATIONS = (
-    _ReplayOperation("edit"),
-    _ReplayOperation("rerun"),
+    _EditReplayOperation(),
+    _RerunReplayOperation(),
 )
 
 

@@ -9,7 +9,6 @@ Scenario map:
 from __future__ import annotations
 
 import hashlib
-import threading
 from uuid import UUID, uuid4
 
 import pytest
@@ -30,10 +29,9 @@ from app.documents.models import (
 )
 from app.documents.serialization import _anchor_pages_from_persisted_json
 from app.documents.schemas import SelectionResolveRequest
-from app.selection.geometry import StrictSelectionRect
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
+from app.selection.geometry import StrictSelectionRect
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
@@ -183,19 +181,9 @@ async def test_upload_persists_document_and_artifact(
     assert project["id"] in document["project_ids"]
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert config_id is not None
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_upload_parent"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
-    await _assert_extraction_config_record(
-        session_factory,
-        config_id,
-        document_id=document["id"],
-        source="request",
-        api_key="test-key",
-        model=_EXTRACTION_MODEL,
-        provider=_EXTRACTION_PROVIDER,
-        base_url=_EXTRACTION_BASE_URL,
-        chunk_limit=_EXTRACTION_CHUNK_LIMIT,
-    )
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -240,95 +228,6 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
     }.issubset(unloaded)
 
 
-async def test_upload_reports_enqueue_failure_after_saving_document(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    captured_document_tasks.fail_ocr_with(ConnectionError("Redis is unavailable."))
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    response = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert response.status_code == 201
-    uploaded_document = response.json()
-    assert uploaded_document["status"] == "failed"
-    assert project["id"] in uploaded_document["project_ids"]
-
-    async with session_factory() as session:
-        document = await session.scalar(
-            select(Document).where(Document.original_filename == "paper.pdf")
-        )
-        assert document is not None
-        assert document.status == DocumentStatus.failed
-        artifact = await session.scalar(
-            select(DocumentArtifact).where(DocumentArtifact.document_id == document.id)
-        )
-        assert artifact is not None
-        assert artifact.source_pdf == pdf_bytes
-
-
-async def test_upload_ocr_enqueue_failure_deletes_new_extraction_config(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    captured_document_tasks.fail_ocr_with(ConnectionError("Redis is unavailable."))
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    response = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data=_upload_extraction_form("test-key"),
-    )
-
-    assert response.status_code == 201
-    document = response.json()
-    assert document["status"] == "failed"
-    async with session_factory() as session:
-        record = await session.scalar(
-            select(ExtractionPipelineConfigRecord).where(
-                ExtractionPipelineConfigRecord.document_id == UUID(document["id"])
-            )
-        )
-    assert record is None
-
-
-async def test_retry_document_ocr_reports_enqueue_failure(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-    captured_document_tasks.fail_ocr_with(ConnectionError("Redis is unavailable."))
-
-    response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
-    assert response.status_code == 503
-    error = response.json()["error"]
-    assert error["code"] == "ocr_enqueue_unavailable"
-    assert error["message"] == "OCR could not be queued. Try again later."
-    assert error["details"] == {"document_id": document["id"]}
-    assert "Redis" not in response.text
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        assert stored.status == DocumentStatus.failed
-
-
 async def test_retry_document_ocr_requeues_failed_document(
     client,
     session_factory,
@@ -358,22 +257,62 @@ async def test_retry_document_ocr_requeues_failed_document(
         json=extraction_config,
     )
     assert response.status_code == 200
-    assert response.json()["status"] == "ocr_pending"
+    payload = response.json()
+    assert payload["id"] == document["id"]
+    assert payload["status"] == "ocr_pending"
+    assert project["id"] in payload["project_ids"]
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
+    assert config_id is not None
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_retry_parent"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
-    await _assert_extraction_config_record(
-        session_factory,
-        config_id,
-        document_id=document["id"],
-        source="request",
-        api_key="retry-key",
-        model=extraction_config["model"],
-        provider=extraction_config["provider"],
-        base_url=extraction_config["base_url"],
-        chunk_limit=extraction_config["chunk_limit"],
+
+
+async def test_retry_document_ocr_returns_503_when_enqueue_fails(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
     )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        stored.status = DocumentStatus.failed
+        await session.commit()
+
+    captured_document_tasks.fail_ocr_with(ConnectionError("redis secret unavailable"))
+
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/ocr/retry",
+        headers={REQUEST_ID_HEADER: "req_retry_enqueue_failure"},
+        json=_request_extraction_config("retry-key"),
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "code": "ocr_enqueue_unavailable",
+            "message": "OCR could not be queued. Try again later.",
+            "details": {"document_id": document["id"]},
+            "request_id": "req_retry_enqueue_failure",
+        }
+    }
+    assert captured_document_tasks.ocr_calls == []
+
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        assert stored.status == DocumentStatus.failed
 
 
 async def test_resume_document_statements_enqueues_without_ocr(
@@ -410,10 +349,14 @@ async def test_resume_document_statements_enqueues_without_ocr(
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "statements_pending"
+    payload = response.json()
+    assert payload["id"] == document["id"]
+    assert payload["status"] == "statements_pending"
+    assert project["id"] in payload["project_ids"]
     assert captured_document_tasks.ocr_calls == []
     assert len(captured_document_tasks.statement_calls) == 1
     config_id = captured_document_tasks.statement_calls[0].extraction_config_id
+    assert config_id is not None
     assert (
         captured_document_tasks.statement_calls[0].parent_request_id
         == "req_statement_parent"
@@ -421,60 +364,9 @@ async def test_resume_document_statements_enqueues_without_ocr(
     assert captured_document_tasks.statement_payloads() == [
         (document["id"], config_id, False)
     ]
-    await _assert_extraction_config_record(
-        session_factory,
-        config_id,
-        document_id=document["id"],
-        source="request",
-        api_key="resume-key",
-        model=extraction_config["model"],
-        provider=extraction_config["provider"],
-        base_url=extraction_config["base_url"],
-        chunk_limit=extraction_config["chunk_limit"],
-    )
 
 
-async def test_resume_document_statements_rejects_whitespace_only_ocr_markdown(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-        assert artifact is not None
-        stored.status = DocumentStatus.statement_failed
-        artifact.ocr_markdown = " \n\t"
-        artifact.ocr_blocks_json = []
-        await session.commit()
-
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/statements/resume",
-        json=_request_extraction_config("resume-key"),
-    )
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "document_ocr_not_ready"
-    assert captured_document_tasks.statement_calls == []
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        assert stored.status == DocumentStatus.statement_failed
-
-
-async def test_resume_document_statements_reports_enqueue_failure(
+async def test_resume_document_statements_returns_503_when_enqueue_fails(
     client,
     session_factory,
     pdf_bytes: bytes,
@@ -501,211 +393,31 @@ async def test_resume_document_statements_reports_enqueue_failure(
         await session.commit()
 
     captured_document_tasks.fail_statements_with(
-        ConnectionError("Redis is unavailable.")
+        ConnectionError("provider secret unavailable")
     )
 
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
+        headers={REQUEST_ID_HEADER: "req_statement_enqueue_failure"},
         json=_request_extraction_config("resume-key"),
     )
 
     assert response.status_code == 503
-    error = response.json()["error"]
-    assert error["code"] == "statement_extraction_enqueue_unavailable"
-    assert error["details"] == {"document_id": document["id"]}
+    assert response.json() == {
+        "error": {
+            "code": "statement_extraction_enqueue_unavailable",
+            "message": "Statement extraction could not be queued. Try again later.",
+            "details": {"document_id": document["id"]},
+            "request_id": "req_statement_enqueue_failure",
+        }
+    }
+    assert captured_document_tasks.ocr_calls == []
+    assert captured_document_tasks.statement_calls == []
+
     async with session_factory() as session:
         stored = await session.get(Document, UUID(document["id"]))
         assert stored is not None
         assert stored.status == DocumentStatus.statement_failed
-        record = await session.scalar(
-            select(ExtractionPipelineConfigRecord).where(
-                ExtractionPipelineConfigRecord.document_id == UUID(document["id"])
-            )
-        )
-        assert record is None
-
-
-async def test_resume_document_statements_is_idempotent_when_already_pending(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-        assert artifact is not None
-        stored.status = DocumentStatus.statements_pending
-        artifact.ocr_markdown = "# OCR\n\nStatement text."
-        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-        await session.commit()
-
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/statements/resume",
-        json=_request_extraction_config("resume-key"),
-    )
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "statements_pending"
-    assert captured_document_tasks.statement_calls == []
-
-
-async def test_resume_document_statements_rejects_non_resumable_status(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-        assert artifact is not None
-        stored.status = DocumentStatus.indexed
-        artifact.ocr_markdown = "# OCR\n\nStatement text."
-        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-        await session.commit()
-
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/statements/resume",
-        json=_request_extraction_config("resume-key"),
-    )
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == (
-        "document_statement_extraction_not_resumable"
-    )
-    assert captured_document_tasks.statement_calls == []
-
-
-async def test_resume_document_statements_passes_force_refresh(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-        assert artifact is not None
-        stored.status = DocumentStatus.statement_failed
-        artifact.ocr_markdown = "# OCR\n\nStatement text."
-        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-        await session.commit()
-
-    extraction_config = _request_extraction_config("resume-key")
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/statements/resume",
-        params={"force_refresh": "true"},
-        json=extraction_config,
-    )
-
-    assert response.status_code == 200
-    assert len(captured_document_tasks.statement_calls) == 1
-    config_id = captured_document_tasks.statement_calls[0].extraction_config_id
-    assert captured_document_tasks.statement_payloads() == [
-        (document["id"], config_id, True)
-    ]
-    await _assert_extraction_config_record(
-        session_factory,
-        config_id,
-        document_id=document["id"],
-        source="request",
-        api_key="resume-key",
-        model=extraction_config["model"],
-        provider=extraction_config["provider"],
-        base_url=extraction_config["base_url"],
-        chunk_limit=extraction_config["chunk_limit"],
-    )
-
-
-async def test_retry_document_ocr_enqueues_off_event_loop_thread(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    event_loop_thread_id = threading.get_ident()
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        stored.status = DocumentStatus.failed
-        await session.commit()
-
-    response = await client.post(f"/api/v1/documents/{document['id']}/ocr/retry")
-    assert response.status_code == 200
-    assert response.json()["status"] == "ocr_pending"
-    assert [call.document_id for call in captured_document_tasks.ocr_calls] == [
-        document["id"]
-    ]
-    assert all(
-        call.thread_id != event_loop_thread_id
-        for call in captured_document_tasks.ocr_calls
-    )
-
-
-async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
-    client,
-    app_factory,
-) -> None:
-    document_id = await app_factory.create_document(
-        title="Broken Document",
-        original_filename="broken.pdf",
-        status=DocumentStatus.failed,
-    )
-
-    response = await client.post(f"/api/v1/documents/{document_id}/ocr/retry")
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "document_pdf_not_found"
-
-
-async def test_retry_document_ocr_returns_404_when_document_is_missing(client) -> None:
-    response = await client.post(f"/api/v1/documents/{uuid4()}/ocr/retry")
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "document_not_found"
 
 
 async def test_list_document_statement_catalog_returns_lightweight_items(
@@ -1947,30 +1659,3 @@ async def test_selection_resolve_returns_ocr_not_ready_when_ocr_markdown_is_inva
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "document_ocr_not_ready"
-
-
-async def _assert_extraction_config_record(
-    session_factory,
-    config_id: str | None,
-    *,
-    document_id: str,
-    source: str,
-    api_key: str | None,
-    model: str,
-    provider: str,
-    base_url: str,
-    chunk_limit: int,
-) -> None:
-    assert config_id is not None
-    async with session_factory() as session:
-        record = await session.get(ExtractionPipelineConfigRecord, UUID(config_id))
-
-    assert record is not None
-    assert record.document_id == UUID(document_id)
-    assert record.source == source
-    assert record.api_key == api_key
-    assert record.model == model
-    assert record.provider == provider
-    assert record.base_url == base_url
-    assert record.chunk_limit == chunk_limit
-    assert record.expires_at is not None

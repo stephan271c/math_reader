@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.rag.retrieval import RetrievalResult
+from app.rag.retrieval_results import RetrievalResult
 from app.region_geometry import AppLineRegion, AppPdfRegion, RegionGeometryContractError
 from app.statement_index.context import (
     statement_context,

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
+from dataclasses import dataclass
 import json
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import Literal
 
 
 def run_json_probe(code: str) -> dict[str, object]:
@@ -80,8 +81,138 @@ def assert_modules_unavailable(module_names: set[str]) -> None:
     assert spec_absence == {module_name: True for module_name in ordered_module_names}
 
 
-ImportAllow = Callable[[Path, str], bool]
-ImportFromAllow = Callable[[Path, ast.ImportFrom], bool]
+@dataclass(frozen=True)
+class ImportViolation:
+    path: Path
+    line: int
+    kind: Literal["import", "from", "call"]
+    name: str
+    rendered: str
+
+    def __str__(self) -> str:
+        return self.rendered
+
+
+@dataclass(frozen=True)
+class AllowedModuleImport:
+    module: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class AllowedPathPrefixImport:
+    module: str
+    path_parts_prefix: tuple[str, ...]
+    allow_submodules: bool = True
+
+
+@dataclass(frozen=True)
+class AllowedExactImportFrom:
+    module: str
+    path: Path
+    imported_names: frozenset[str]
+
+
+AllowedImport = AllowedModuleImport | AllowedPathPrefixImport | AllowedExactImportFrom
+
+
+def _matches_prefix(name: str, prefixes: set[str]) -> bool:
+    return any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)
+
+
+def _matches_module(
+    name: str,
+    module: str,
+    *,
+    allow_submodules: bool,
+) -> bool:
+    return name == module or (allow_submodules and name.startswith(module + "."))
+
+
+def _allowance_matches_path(
+    allowance: AllowedImport,
+    path: Path,
+    *,
+    relative_to: Path,
+) -> bool:
+    if isinstance(allowance, AllowedPathPrefixImport):
+        relative_parts = path.relative_to(relative_to).parts
+        return relative_parts[: len(allowance.path_parts_prefix)] == (
+            allowance.path_parts_prefix
+        )
+    return path == allowance.path
+
+
+def _allowance_matches_import_name(
+    allowance: AllowedImport,
+    path: Path,
+    name: str,
+    *,
+    relative_to: Path,
+) -> bool:
+    if isinstance(allowance, AllowedExactImportFrom):
+        return False
+    allow_submodules = (
+        allowance.allow_submodules
+        if isinstance(allowance, AllowedPathPrefixImport)
+        else False
+    )
+    return _allowance_matches_path(
+        allowance, path, relative_to=relative_to
+    ) and _matches_module(
+        name,
+        allowance.module,
+        allow_submodules=allow_submodules,
+    )
+
+
+def _allowance_matches_import_from(
+    allowance: AllowedImport,
+    path: Path,
+    node: ast.ImportFrom,
+    *,
+    relative_to: Path,
+) -> bool:
+    if node.level != 0:
+        return False
+    if not _allowance_matches_path(allowance, path, relative_to=relative_to):
+        return False
+    if isinstance(allowance, AllowedExactImportFrom):
+        return (
+            node.module == allowance.module
+            and frozenset(alias.name for alias in node.names)
+            == allowance.imported_names
+        )
+    allow_submodules = (
+        allowance.allow_submodules
+        if isinstance(allowance, AllowedPathPrefixImport)
+        else False
+    )
+    if not _matches_module(
+        node.module or "",
+        allowance.module,
+        allow_submodules=allow_submodules,
+    ):
+        return False
+    return True
+
+
+def _is_import_name_allowed(
+    path: Path,
+    name: str,
+    *,
+    relative_to: Path,
+    allowed_imports: tuple[AllowedImport, ...],
+) -> bool:
+    return any(
+        _allowance_matches_import_name(
+            allowance,
+            path,
+            name,
+            relative_to=relative_to,
+        )
+        for allowance in allowed_imports
+    )
 
 
 def collect_forbidden_imports(
@@ -89,16 +220,9 @@ def collect_forbidden_imports(
     forbidden_prefixes: set[str],
     *,
     relative_to: Path,
-    allow_import: ImportAllow | None = None,
-    allow_import_from: ImportFromAllow | None = None,
-) -> list[str]:
-    violations: list[str] = []
-
-    def is_forbidden_import(name: str) -> bool:
-        return any(
-            name == prefix or name.startswith(prefix + ".")
-            for prefix in forbidden_prefixes
-        )
+    allowed_imports: tuple[AllowedImport, ...] = (),
+) -> list[ImportViolation]:
+    violations: list[ImportViolation] = []
 
     for path in paths:
         source = path.read_text(encoding="utf-8")
@@ -109,12 +233,35 @@ def collect_forbidden_imports(
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if is_forbidden_import(name) and not (
-                        allow_import is not None and allow_import(path, name)
+                    if _matches_prefix(name, forbidden_prefixes) and not (
+                        _is_import_name_allowed(
+                            path,
+                            name,
+                            relative_to=relative_to,
+                            allowed_imports=allowed_imports,
+                        )
                     ):
-                        violations.append(f"{rel}:{node.lineno} import {name}")
+                        violations.append(
+                            ImportViolation(
+                                path=path,
+                                line=node.lineno,
+                                kind="import",
+                                name=name,
+                                rendered=f"{rel}:{node.lineno} import {name}",
+                            )
+                        )
             if isinstance(node, ast.ImportFrom):
-                if allow_import_from is not None and allow_import_from(path, node):
+                if node.level > 0:
+                    continue
+                if any(
+                    _allowance_matches_import_from(
+                        allowance,
+                        path,
+                        node,
+                        relative_to=relative_to,
+                    )
+                    for allowance in allowed_imports
+                ):
                     continue
 
                 module = node.module or ""
@@ -129,12 +276,64 @@ def collect_forbidden_imports(
                 for name in sorted(imported_names):
                     if not name:
                         continue
-                    if is_forbidden_import(name) and not (
-                        allow_import is not None and allow_import(path, name)
+                    if _matches_prefix(name, forbidden_prefixes) and not (
+                        _is_import_name_allowed(
+                            path,
+                            name,
+                            relative_to=relative_to,
+                            allowed_imports=allowed_imports,
+                        )
                     ):
                         violations.append(
-                            f"{rel}:{node.lineno} from {module} import ..."
+                            ImportViolation(
+                                path=path,
+                                line=node.lineno,
+                                kind="from",
+                                name=name,
+                                rendered=(
+                                    f"{rel}:{node.lineno} from {module} import ..."
+                                ),
+                            )
                         )
                         break
+
+    return violations
+
+
+def collect_sys_path_insert_calls(
+    paths: list[Path],
+    *,
+    relative_to: Path,
+    allowed_paths: set[Path] | frozenset[Path] = frozenset(),
+) -> list[ImportViolation]:
+    violations: list[ImportViolation] = []
+
+    for path in paths:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        rel = str(path.relative_to(relative_to))
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not isinstance(func, ast.Attribute) or func.attr != "insert":
+                continue
+            value = func.value
+            if not isinstance(value, ast.Attribute) or value.attr != "path":
+                continue
+            if not isinstance(value.value, ast.Name) or value.value.id != "sys":
+                continue
+            if path in allowed_paths:
+                continue
+            violations.append(
+                ImportViolation(
+                    path=path,
+                    line=node.lineno,
+                    kind="call",
+                    name="sys.path.insert",
+                    rendered=f"{rel}:{node.lineno} sys.path.insert(...)",
+                )
+            )
 
     return violations

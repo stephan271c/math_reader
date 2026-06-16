@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from app.rag.retrieval import RetrievalResult
+from app.rag.retrieval_results import RetrievalResult
 from app.region_geometry import (
     AppLineRegion,
     AppPdfRegion,

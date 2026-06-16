@@ -17,7 +17,8 @@ from app.chat.agent.tool.types import (
     RetrievalSourceArtifact,
 )
 from app.documents.models import Document
-from app.rag.retrieval import RetrievalResult, RetrievalService
+from app.rag.retrieval import RetrievalService
+from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.context import statement_contexts_for_retrieval_results
 from app.statement_index.service import StatementIndexService
 

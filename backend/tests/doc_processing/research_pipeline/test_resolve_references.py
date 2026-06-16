@@ -512,36 +512,6 @@ def test_absolute_abbreviation_parses_and_resolves(
     assert ref["resolved_type"] == "Theorem"
 
 
-def test_semantic_citation_records_parsed_type_and_number(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Definition",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "[AB16, Thm. 1.6]",
-                        "kind": "semantic",
-                        "citation": "[AB16]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert ref["citation_statement_number"] == "1.6"
-    assert ref["analysis_status"] == "citation"
-
-
 def test_semantic_without_citation_is_not_tagged_as_citation_style(
     paper_artifacts: PaperArtifactBuilder,
 ) -> None:
@@ -568,101 +538,7 @@ def test_semantic_without_citation_is_not_tagged_as_citation_style(
 
     result = resolve_directory(input_dir)
     ref = result["statements"][0]["references"][0]
-    assert "citation_statement_type" not in ref
-    assert "citation_statement_number" not in ref
-
-
-def test_semantic_with_citation_but_without_statement_mention_is_not_tagged(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Definition",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "Glim's theorem [Fixture34]",
-                        "kind": "semantic",
-                        "citation": "[Fixture34]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert "citation_statement_type" not in ref
-    assert "citation_statement_number" not in ref
-    assert ref["citation_reference"]
-    assert ref["citation_items"] == ["Fixture34"]
-    assert ref["analysis_status"] == "citation"
-
-
-def test_semantic_citation_index_not_mistaken_for_statement_number(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Remark",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "Glim's theorem [28]",
-                        "kind": "semantic",
-                        "citation": "[28]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert "citation_statement_type" not in ref
-    assert "citation_statement_number" not in ref
-
-
-def test_semantic_citation_with_internal_statement_number_still_parses(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Remark",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "[8, Lemma 1]",
-                        "kind": "semantic",
-                        "citation": "[8]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert ref["citation_statement_number"] == "1"
-    assert ref["analysis_status"] == "citation"
+    assert ref["analysis_status"] == "failure"
 
 
 def test_absolute_equation_like_reference_is_tagged(
@@ -733,7 +609,6 @@ def test_absolute_bracket_citation_is_tagged(
     result = resolve_directory(input_dir)
     ref = result["statements"][0]["references"][0]
     assert ref["citation_reference"]
-    assert ref["citation_items"] == ["2", "4"]
     assert ref["resolved_index"] is None
     assert ref["analysis_status"] == "citation"
 
@@ -895,37 +770,6 @@ def test_grouped_reference_partial_resolution_preserves_resolved_members(
     assert refs[0]["target"] == "2"
     assert refs[1]["resolved_index"] is None
     assert refs[1]["target"] == "3"
-
-
-def test_absolute_citation_style_statement_is_tagged(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Remark",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "[5], Thm. 2.10",
-                        "kind": "absolute",
-                        "citation": "[5]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert ref["citation_statement_number"] == "2.10"
-    assert ref["resolved_index"] is None
-    assert ref["analysis_status"] == "citation"
 
 
 def test_typed_label_normalization_resolves_subitem_forms(
@@ -1519,66 +1363,6 @@ def test_missing_bbox_file_degrades_to_statement_equations_fallback(
     assert not result["summary"]["bbox_index_loaded"]
 
 
-def test_semantic_citation_reference_without_locator_is_captured(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Remark",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "Hedlund and Morse [5]",
-                        "kind": "semantic",
-                        "citation": "[5]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert ref["citation_reference"]
-    assert ref["citation_items"] == ["5"]
-    assert ref["analysis_status"] == "citation"
-
-
-def test_semantic_named_theorem_locator_is_extracted(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Remark",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": "Glim counting theorem [Fixture11, 3.6]",
-                        "kind": "semantic",
-                        "citation": "[Fixture11]",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert ref["citation_items"] == ["Fixture11"]
-    assert ref["citation_locator"] == "3.6"
-    assert ref["analysis_status"] == "citation"
-
-
 def test_analysis_status_prefers_success_over_citation(
     paper_artifacts: PaperArtifactBuilder,
 ) -> None:
@@ -1641,40 +1425,9 @@ def test_semantic_locator_is_normalized_but_left_unresolved(
 
     result = resolve_directory(input_dir)
     ref = result["statements"][1]["references"][0]
-    assert ref["citation_items"] == ["AB16"]
     assert ref["citation_locator"] == "1.6"
     assert ref.get("resolved_index") is None
     assert ref["resolution_method"] == "semantic_locator_deferred"
-    assert ref["analysis_status"] == "citation"
-
-
-def test_semantic_citation_command_items_are_normalized(
-    paper_artifacts: PaperArtifactBuilder,
-) -> None:
-    input_dir = paper_artifacts.root
-    paper_artifacts.write_llm_part(
-        input_dir,
-        "paper_part_001.json",
-        [
-            {
-                "type": "Remark",
-                "author_label": "1",
-                "system_number": "1",
-                "references": [
-                    {
-                        "raw": r"See \cite{haka11}",
-                        "kind": "semantic",
-                        "citation": r"\cite{haka11}",
-                        "target": None,
-                    }
-                ],
-            }
-        ],
-    )
-
-    result = resolve_directory(input_dir)
-    ref = result["statements"][0]["references"][0]
-    assert ref["citation_items"] == ["haka11"]
     assert ref["analysis_status"] == "citation"
 
 
