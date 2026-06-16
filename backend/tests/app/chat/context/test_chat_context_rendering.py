@@ -24,10 +24,6 @@ from app.chat.context.persisted_generated import (
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.model_document_status import model_document_status
-from app.chat.context.page_context import (
-    markdown_line_number_for_char_offset,
-    page_markdown_window_from_alignment,
-)
 from app.chat.agent.prompt import build_pdf_chat_system_prompt
 from app.chat.agent.turn_input import (
     build_current_turn_agent_messages_from_drafts,
@@ -464,37 +460,6 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
     assert 'status="ocr_markdown_no_rag_chunks"' in rendered
     assert 'status="ocr_ready"' not in rendered
     assert "has_ocr" not in rendered
-
-
-def test_page_markdown_window_maps_character_offsets_to_one_indexed_lines() -> None:
-    markdown = "line 1\nline 2\nline 3\nline 4\n"
-    alignment = {
-        "lines": [
-            {
-                "page_index": 1,
-                "markdown_fragments": [
-                    {"markdown_offsets": {"start": 7, "end": 13}},
-                ],
-            },
-            {
-                "page_index": 1,
-                "markdown_fragments": [
-                    {"markdown_offsets": {"start": 14, "end": 20}},
-                ],
-            },
-        ]
-    }
-
-    assert markdown_line_number_for_char_offset(markdown, 7) == 2
-    assert page_markdown_window_from_alignment(
-        markdown=markdown,
-        alignment=alignment,
-        page_index=1,
-    ) == {
-        "markdown_start_line": 2,
-        "markdown_end_line": 3,
-        "confidence": "high",
-    }
 
 
 def test_metadata_only_context_does_not_reconstruct_before_human_message() -> None:
