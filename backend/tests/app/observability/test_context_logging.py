@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import logging
 from io import StringIO
 from uuid import uuid4
@@ -8,6 +10,20 @@ import pytest
 
 from app.core.config import Settings
 from app.observability.logging import _HANDLER_MARKER, configure_logging
+
+
+@contextmanager
+def _registered_log_level(level: int, name: str) -> Iterator[None]:
+    original_name_to_level = logging._nameToLevel.copy()
+    original_level_to_name = logging._levelToName.copy()
+    try:
+        logging.addLevelName(level, name)
+        yield
+    finally:
+        logging._nameToLevel.clear()
+        logging._nameToLevel.update(original_name_to_level)
+        logging._levelToName.clear()
+        logging._levelToName.update(original_level_to_name)
 
 
 def test_correlation_fields_are_attached_from_explicit_log_extra(caplog) -> None:
@@ -85,13 +101,12 @@ def test_configure_logging_rejects_unknown_log_level(log_level: str) -> None:
 
 
 def test_configure_logging_rejects_custom_registered_log_level() -> None:
-    logging.addLevelName(15, "VERBOSE")
-
-    with pytest.raises(
-        ValueError,
-        match="Unsupported configured log level 'VERBOSE'",
-    ):
-        configure_logging(Settings(_env_file=None, log_level="VERBOSE"))
+    with _registered_log_level(15, "VERBOSE"):
+        with pytest.raises(
+            ValueError,
+            match="Unsupported configured log level 'VERBOSE'",
+        ):
+            configure_logging(Settings(_env_file=None, log_level="VERBOSE"))
 
 
 @pytest.mark.parametrize("log_level", ["DEBUG", "debug"])
