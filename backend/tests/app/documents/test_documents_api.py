@@ -9,6 +9,7 @@ Scenario map:
 from __future__ import annotations
 
 import hashlib
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -64,6 +65,60 @@ def _request_extraction_config(api_key: str) -> dict[str, str | int]:
         "base_url": _EXTRACTION_BASE_URL,
         "chunk_limit": _EXTRACTION_CHUNK_LIMIT,
     }
+
+
+async def _upload_failed_ocr_document_for_retry(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        stored.status = DocumentStatus.failed
+        await session.commit()
+
+    return project, document
+
+
+async def _upload_statement_failed_document_for_resume(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document = upload.json()
+    captured_document_tasks.clear()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
+        assert stored is not None
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        stored.status = DocumentStatus.statement_failed
+        artifact.ocr_markdown = "# OCR\n\nStatement text."
+        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
+        await session.commit()
+
+    return project, document
 
 
 @pytest.mark.parametrize(
@@ -234,21 +289,9 @@ async def test_retry_document_ocr_requeues_failed_document(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    project, document = await _upload_failed_ocr_document_for_retry(
+        client, session_factory, pdf_bytes, captured_document_tasks
     )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        stored.status = DocumentStatus.failed
-        await session.commit()
 
     extraction_config = _request_extraction_config("retry-key")
     response = await client.post(
@@ -274,21 +317,9 @@ async def test_retry_document_ocr_returns_503_when_enqueue_fails(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    _, document = await _upload_failed_ocr_document_for_retry(
+        client, session_factory, pdf_bytes, captured_document_tasks
     )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        stored.status = DocumentStatus.failed
-        await session.commit()
 
     captured_document_tasks.fail_ocr_with(ConnectionError("redis secret unavailable"))
 
@@ -321,25 +352,9 @@ async def test_resume_document_statements_enqueues_without_ocr(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    project, document = await _upload_statement_failed_document_for_resume(
+        client, session_factory, pdf_bytes, captured_document_tasks
     )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-        assert artifact is not None
-        stored.status = DocumentStatus.statement_failed
-        artifact.ocr_markdown = "# OCR\n\nStatement text."
-        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-        await session.commit()
 
     extraction_config = _request_extraction_config("resume-key")
     response = await client.post(
@@ -372,25 +387,9 @@ async def test_resume_document_statements_returns_503_when_enqueue_fails(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+    _, document = await _upload_statement_failed_document_for_resume(
+        client, session_factory, pdf_bytes, captured_document_tasks
     )
-    assert upload.status_code == 201
-    document = upload.json()
-    captured_document_tasks.clear()
-
-    async with session_factory() as session:
-        stored = await session.get(Document, UUID(document["id"]))
-        assert stored is not None
-        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
-        assert artifact is not None
-        stored.status = DocumentStatus.statement_failed
-        artifact.ocr_markdown = "# OCR\n\nStatement text."
-        artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
-        await session.commit()
 
     captured_document_tasks.fail_statements_with(
         ConnectionError("provider secret unavailable")
