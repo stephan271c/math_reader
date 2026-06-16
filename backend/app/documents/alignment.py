@@ -111,13 +111,13 @@ class AlignmentIndexService:
         commit_on_rebuild: bool = True,
     ) -> AlignmentRebuildResult:
         _validated_source_for_rebuild(source)
-        return await self._rebuild_all_alignment_pages_from_valid_source(
+        return await self._rebuild_alignment_pages_with_optional_commit(
             source=source,
             session=session,
             commit_on_rebuild=commit_on_rebuild,
         )
 
-    async def _rebuild_all_alignment_pages_from_valid_source(
+    async def _rebuild_alignment_pages_with_optional_commit(
         self,
         *,
         source: AlignmentRebuildSource,
@@ -126,7 +126,7 @@ class AlignmentIndexService:
         update_artifact_hashes: bool = False,
     ) -> AlignmentRebuildResult:
         try:
-            result = await self._rebuild_all_alignment_pages_mutation(
+            result = await self._replace_alignment_cache_pages_from_source(
                 source=source,
                 session=session,
                 update_artifact_hashes=update_artifact_hashes,
@@ -139,7 +139,7 @@ class AlignmentIndexService:
                 await session.rollback()
             raise
 
-    async def _rebuild_all_alignment_pages_mutation(
+    async def _replace_alignment_cache_pages_from_source(
         self,
         *,
         source: AlignmentRebuildSource,
@@ -210,7 +210,7 @@ class AlignmentIndexService:
             return AlignmentRebuildResult(rebuilt=False)
 
         _validated_source_for_rebuild(source)
-        return await self._rebuild_all_alignment_pages_from_valid_source(
+        return await self._rebuild_alignment_pages_with_optional_commit(
             source=source,
             session=session,
             commit_on_rebuild=commit_on_rebuild,
@@ -279,10 +279,11 @@ class AlignmentIndexService:
             document_id=source.document_id,
             page_indices=requested_page_indices,
         )
-        current_pages = self._current_pages(
-            stored_pages,
-            source.source_hashes,
-        )
+        current_pages = [
+            page
+            for page in stored_pages
+            if self._page_is_current(page, source.source_hashes)
+        ]
         current_shards = _validated_current_page_shards(current_pages)
         stored_pages_by_index = {page.page_index: page for page in stored_pages}
         missing_page_indices = [
@@ -293,7 +294,7 @@ class AlignmentIndexService:
         stale_page_indices = [
             page.page_index
             for page in stored_pages
-            if not self._pages_are_current([page], source.source_hashes)
+            if not self._page_is_current(page, source.source_hashes)
         ]
         return _CurrentPageShardRead(
             requested_page_indices=requested_page_indices,
@@ -309,33 +310,17 @@ class AlignmentIndexService:
         page_index: int,
         session: AsyncSession,
     ) -> dict[str, Any] | None:
-        summary = await self._fresh_page_summary(
-            document_id=source.document_id,
-            page_index=page_index,
-            session=session,
-            source_hashes=source.source_hashes,
-        )
-        return summary
-
-    async def _fresh_page_summary(
-        self,
-        *,
-        document_id: UUID,
-        page_index: int,
-        session: AsyncSession,
-        source_hashes: AlignmentSourceHashes,
-    ) -> dict[str, Any] | None:
         _require_ocr_currentness(
-            source_hashes,
+            source.source_hashes,
             context="page alignment summary read source",
         )
         page = await DocumentAlignmentRepository(session).get_alignment_page(
-            document_id=document_id,
+            document_id=source.document_id,
             page_index=page_index,
         )
         if page is None:
             return None
-        if not self._pages_are_current([page], source_hashes):
+        if not self._page_is_current(page, source.source_hashes):
             return None
         if _page_summary_is_unmapped(page):
             return None
@@ -349,33 +334,22 @@ class AlignmentIndexService:
             "confidence": page.confidence,
         }
 
-    def _pages_are_current(
+    def _page_is_current(
         self,
-        pages: list[Any],
+        page: Any,
         source_hashes: AlignmentSourceHashes,
     ) -> bool:
         if (
-            not pages
-            or source_hashes.ocr_markdown_sha256 is None
+            source_hashes.ocr_markdown_sha256 is None
             or source_hashes.ocr_blocks_sha256 is None
         ):
             return False
-        return all(
+        return (
             page.alignment_version == SELECTION_ALIGNMENT_VERSION
             and page.source_ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
             and page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
             and page.source_pdf_sha256 == source_hashes.source_pdf_sha256
-            for page in pages
         )
-
-    def _current_pages(
-        self,
-        pages: list[Any],
-        source_hashes: AlignmentSourceHashes,
-    ) -> list[Any]:
-        return [
-            page for page in pages if self._pages_are_current([page], source_hashes)
-        ]
 
 
 def _require_ocr_currentness(
