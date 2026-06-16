@@ -534,6 +534,40 @@ def test_statement_context_name_requires_app_visible_statement_metadata() -> Non
         statement_context(_context_statement())
 
 
+def test_statement_context_does_not_fallback_to_proof_location() -> None:
+    context = statement_context(
+        _context_statement(
+            statement_type="Theorem",
+            author_label="4.5",
+            proof_text="Proof.",
+            proof_markdown_start_line=12,
+            proof_markdown_end_line=14,
+            proof_page_indices=[2],
+            proof_pdf_regions=[
+                AppPdfRegion(page_index=2, bbox_2d=(5.0, 6.0, 7.0, 8.0))
+            ],
+            proof_line_regions=[
+                AppLineRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+            ],
+        )
+    )
+
+    assert context["markdown_start_line"] is None
+    assert context["markdown_end_line"] is None
+    assert context["page_indices"] == []
+    assert context["pdf_regions"] == []
+    assert context["line_regions"] == []
+    assert context["proof_markdown_start_line"] == 12
+    assert context["proof_markdown_end_line"] == 14
+    assert context["proof_page_indices"] == [2]
+    assert context["proof_pdf_regions"] == [
+        {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
+    ]
+    assert context["proof_line_regions"] == [
+        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+
+
 async def test_statement_contexts_for_retrieval_results_enriches_relationship_names(
     session_factory,
 ) -> None:

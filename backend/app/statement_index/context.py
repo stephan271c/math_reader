@@ -50,37 +50,23 @@ def _snippet(text: str | None) -> str | None:
 
 
 def _statement_page_indices(statement: StatementIndexRecord) -> list[int]:
-    if statement.page_indices:
-        return statement.page_indices
-    return statement.proof_page_indices
+    return statement.page_indices
 
 
 def _statement_pdf_regions(statement: StatementIndexRecord) -> list[AppPdfRegion]:
-    if statement.pdf_regions:
-        return statement.pdf_regions
-    return statement.proof_pdf_regions
+    return statement.pdf_regions
 
 
 def _statement_line_regions(statement: StatementIndexRecord) -> list[AppLineRegion]:
-    if statement.line_regions:
-        return statement.line_regions
-    return statement.proof_line_regions
+    return statement.line_regions
 
 
 def _statement_markdown_start_line(statement: StatementIndexRecord) -> int | None:
-    return (
-        statement.markdown_start_line
-        if statement.markdown_start_line is not None
-        else statement.proof_markdown_start_line
-    )
+    return statement.markdown_start_line
 
 
 def _statement_markdown_end_line(statement: StatementIndexRecord) -> int | None:
-    return (
-        statement.markdown_end_line
-        if statement.markdown_end_line is not None
-        else statement.proof_markdown_end_line
-    )
+    return statement.markdown_end_line
 
 
 def _aliases(statement: StatementIndexRecord) -> list[str]:

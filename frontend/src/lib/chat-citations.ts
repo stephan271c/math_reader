@@ -789,14 +789,7 @@ export function citationTargetFromStatementDetail(
     line_regions: statement.line_regions,
     pdf_regions: statement.pdf_regions,
   });
-  const proofRegions = preferRegions({
-    line_regions: statement.proof_line_regions,
-    pdf_regions: statement.proof_pdf_regions,
-  });
   const statementPages = pageIndices(statement.page_indices);
-  const proofPages = pageIndices(statement.proof_page_indices);
-  const regions = statementRegions.length ? statementRegions : proofRegions;
-  const pages = statementPages.length ? statementPages : proofPages;
   const name = stringValue(statement.name);
 
   return {
@@ -811,16 +804,10 @@ export function citationTargetFromStatementDetail(
     authorLabel: stringValue(statement.author_label) ?? null,
     systemNumber: stringValue(statement.system_number) ?? null,
     aliases: aliasesValue(statement.aliases),
-    pageIndices: pages,
-    markdownStartLine:
-      numberValue(statement.markdown_start_line) ??
-      numberValue(statement.proof_markdown_start_line) ??
-      null,
-    markdownEndLine:
-      numberValue(statement.markdown_end_line) ??
-      numberValue(statement.proof_markdown_end_line) ??
-      null,
-    regions,
+    pageIndices: statementPages,
+    markdownStartLine: numberValue(statement.markdown_start_line) ?? null,
+    markdownEndLine: numberValue(statement.markdown_end_line) ?? null,
+    regions: statementRegions,
     snippet: null,
   };
 }

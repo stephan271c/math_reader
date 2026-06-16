@@ -188,6 +188,24 @@ test("extractCitationTargetsFromToolPayload builds chunk and statement targets",
   });
 });
 
+test("statement payload with only proof geometry does not become a statement target", () => {
+  const targets = extractCitationTargetsFromToolPayload({
+    document_id: "doc-1",
+    document_title: "Alpha Notes",
+    statements: [
+      {
+        statement_index: 4,
+        name: "Theorem 4.5",
+        proof_page_indices: [2],
+        proof_pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
+        proof_line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      },
+    ],
+  });
+
+  assert.deepEqual(targets, []);
+});
+
 test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
   const targets = citationTargetsFromMessageParts([
     {
@@ -1254,7 +1272,7 @@ test("current-document statement target gets a marker without RAG output", () =>
   assert.deepEqual(targets[0]?.regions, []);
 });
 
-test("statement detail hydrates citation target geometry with proof fallback", () => {
+test("statement detail does not hydrate statement target geometry from proof", () => {
   const target = citationTargetFromStatementDetail({
     document_id: "doc-current",
     document_title: "Current Notes",
@@ -1282,10 +1300,10 @@ test("statement detail hydrates citation target geometry with proof fallback", (
 
   assert.equal(target.id, "doc-current:statement:4");
   assert.equal(target.documentTitle, "Current Notes");
-  assert.deepEqual(target.pageIndices, [2]);
-  assert.deepEqual(target.regions, [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }]);
-  assert.equal(target.markdownStartLine, 12);
-  assert.equal(target.markdownEndLine, 14);
+  assert.deepEqual(target.pageIndices, []);
+  assert.deepEqual(target.regions, []);
+  assert.equal(target.markdownStartLine, null);
+  assert.equal(target.markdownEndLine, null);
 });
 
 test("statement from non-current document does not get an automatic marker", () => {

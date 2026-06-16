@@ -12,6 +12,7 @@ from doc_processing.layout.document_layout import (
 from doc_processing.references.contracts import ReferenceResolverStatementPayload
 from doc_processing.references.resolver import resolve_references
 from doc_processing.references.summary import build_reference_resolution_summary
+from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
 
 from .contracts import EnrichmentConfig, FlattenedStatementPayload
 from .extraction_runner import ExtractionPart
@@ -31,14 +32,7 @@ StatementSpanCounts = dict[str, int]
 
 
 def _empty_span_counts() -> StatementSpanCounts:
-    return {
-        "exact": 0,
-        "compact_whitespace": 0,
-        "fuzzy": 0,
-        "partial": 0,
-        "mismatch": 0,
-        "invalid_offsets": 0,
-    }
+    return {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
 
 
 def _flatten_extraction_parts(
@@ -184,7 +178,7 @@ def _attach_statement_regions(
         )
 
         proof_text = statement.get("proof")
-        proof_span = (
+        recovery_proof_span = (
             locate_proof_span(
                 extraction_part=extraction_part,
                 document_markdown=document_markdown,
@@ -200,7 +194,7 @@ def _attach_statement_regions(
             document_markdown=document_markdown,
             statement_text=statement_text,
             statement_span=statement_span,
-            proof_span=proof_span,
+            proof_span=recovery_proof_span,
             next_statement_boundary=next_statement_boundary,
             layout_context=layout_context,
         )
@@ -216,21 +210,29 @@ def _attach_statement_regions(
             else LocatedSpan(source_span=None, document_span=None)
         )
 
-        if isinstance(proof_text, str) and proof_text.strip():
+        statement_span_is_canonical = statement_span_has_canonical_offsets(
+            span_validation
+        )
+        proof_span = LocatedSpan(source_span=None, document_span=None)
+        if (
+            statement_span_is_canonical
+            and isinstance(proof_text, str)
+            and proof_text.strip()
+        ):
             proof_span = locate_proof_span(
                 extraction_part=extraction_part,
                 document_markdown=document_markdown,
                 proof_text=proof_text,
-                statement_span=statement_span,
+                statement_span=canonical_statement_span,
             )
 
-        if statement_span_has_canonical_offsets(span_validation):
+        if statement_span_is_canonical:
             pdf_regions, line_regions = _text_regions(
                 layout_context=layout_context,
-                span=statement_span.document_span,
+                span=canonical_statement_span.document_span,
                 text=statement_text,
                 config=config,
-                suppress_fallback=statement_span.suppress_region_fallback,
+                suppress_fallback=canonical_statement_span.suppress_region_fallback,
             )
         else:
             pdf_regions = []
@@ -243,7 +245,11 @@ def _attach_statement_regions(
             line_regions=line_regions,
         )
 
-        if isinstance(proof_text, str):
+        if (
+            statement_span_is_canonical
+            and isinstance(proof_text, str)
+            and proof_span.document_span is not None
+        ):
             proof_pdf_regions, proof_line_regions = _text_regions(
                 layout_context=layout_context,
                 span=proof_span.document_span,

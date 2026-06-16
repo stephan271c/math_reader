@@ -25,7 +25,7 @@ from doc_processing.retrieval.region_normalization import (
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.statement_span_validation import (
     STATEMENT_SPAN_MATCH_KINDS,
-    StatementSpanValidation as StatementSpanMatch,
+    StatementSpanValidation,
     classify_statement_span_offsets,
 )
 from doc_processing.text_spans import TextSpan, spans_overlap
@@ -52,16 +52,16 @@ class StatementPayloadItem:
 
 
 @dataclass(frozen=True, slots=True)
-class StatementSpanValidation:
+class StatementSpanValidationRecord:
     statement_index: int
     name: str
-    match: StatementSpanMatch
+    match: StatementSpanValidation
 
 
 @dataclass(frozen=True, slots=True)
 class StatementIntervalResult:
     intervals: list[StatementInterval]
-    validations: list[StatementSpanValidation]
+    validations: list[StatementSpanValidationRecord]
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +257,7 @@ def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
 
 
 def _statement_span_validation_manifest(
-    validations: list[StatementSpanValidation],
+    validations: list[StatementSpanValidationRecord],
 ) -> dict[str, Any]:
     match_kind_counts = {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
     accepted_count = 0
@@ -302,7 +302,7 @@ def _statement_intervals(
     text: str, statement_items: list[StatementPayloadItem]
 ) -> StatementIntervalResult:
     intervals: list[StatementInterval] = []
-    validations: list[StatementSpanValidation] = []
+    validations: list[StatementSpanValidationRecord] = []
 
     for item in statement_items:
         statement = item.statement
@@ -313,20 +313,20 @@ def _statement_intervals(
             )
 
         name = _statement_display_name(statement, item.index)
-        statement_match = classify_statement_span_offsets(
+        span_validation = classify_statement_span_offsets(
             document_markdown=text,
             statement_text=statement_text,
             start=statement.get("markdown_start_offset"),
             end=statement.get("markdown_end_offset"),
         )
         validations.append(
-            StatementSpanValidation(
+            StatementSpanValidationRecord(
                 statement_index=item.index,
                 name=name,
-                match=statement_match,
+                match=span_validation,
             )
         )
-        if not statement_match.accepted:
+        if not span_validation.accepted:
             continue
 
         statement_span = _valid_span_from_offsets(

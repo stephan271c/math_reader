@@ -18,6 +18,8 @@ from doc_processing.extraction.extraction_runner import (
 )
 from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.extraction.region_enrichment import (
+    _attach_statement_regions,
+    _empty_span_counts,
     attach_proof_location,
     attach_statement_location,
 )
@@ -32,7 +34,13 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     OcrPageBlocks,
 )
+from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
+
+
+def test_empty_span_counts_uses_shared_statement_span_match_kinds() -> None:
+    assert tuple(_empty_span_counts()) == STATEMENT_SPAN_MATCH_KINDS
 
 
 def _statement_payload(
@@ -806,13 +814,14 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
 async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     proof_text = "Proof. Choose any compatible metric and take its diameter."
-    markdown = "\n\n".join(["# Section", statement_text, proof_text])
+    markdown = "\n\n".join(["# Section", proof_text, statement_text, proof_text])
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         ocr_blocks=[
             [
+                _ocr_block(0, proof_text, bbox_2d=[10, 0, 200, 8]),
                 _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
                 _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
             ]
@@ -829,7 +838,7 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
 
     statement = result["resolved_statements"]["statements"][0]
     statement_start = markdown.index(statement_text)
-    proof_start = markdown.index(proof_text)
+    proof_start = markdown.rindex(proof_text)
 
     assert statement["markdown_start_offset"] == statement_start
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
@@ -1053,6 +1062,52 @@ async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof
     assert "proof_source_offsets" not in statement
 
 
+async def test_statement_pipeline_does_not_attach_proof_regions_from_before_statement() -> (
+    None
+):
+    statement_text = "Proposition 3. Every retract preserves fixed points."
+    proof_text = "Proof. The retraction identity gives the fixed point relation."
+    markdown = "\n\n".join(["# Section", proof_text, statement_text])
+    statements = [
+        _statement_payload(
+            statement=statement_text,
+            proof=proof_text,
+            statement_type="Proposition",
+        )
+    ]
+    layout_context = build_document_layout_context(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[
+            [
+                _ocr_block(1, proof_text, bbox_2d=[10, 10, 200, 30]),
+                _ocr_block(2, statement_text, bbox_2d=[10, 40, 200, 60]),
+            ]
+        ],
+        source_pdf=None,
+    )
+
+    _attach_statement_regions(
+        statements,
+        document_markdown=markdown,
+        statement_part_contexts={},
+        layout_context=layout_context,
+        config=EnrichmentConfig(highlight_max_block_span=1),
+    )
+
+    statement = statements[0]
+
+    assert statement["markdown_start_offset"] == markdown.index(statement_text)
+    assert statement["markdown_end_offset"] == markdown.index(statement_text) + len(
+        statement_text
+    )
+    assert statement["pdf_regions"]
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
+    assert statement["proof_line_regions"] == []
+
+
 async def test_statement_pipeline_resolves_proof_line_regions_separately() -> None:
     statement_text = "Theorem 1. The operator is bounded."
     proof_text = "Proof. Apply the uniform boundedness principle."
@@ -1143,9 +1198,11 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
     assert result["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
-    assert [
-        region["global_line_index"] for region in statement["proof_line_regions"]
-    ] == [5]
+    assert statement["proof"] == proof_text
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
+    assert statement["proof_line_regions"] == []
 
 
 async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drift() -> (
@@ -1392,6 +1449,11 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
     assert result["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
+    assert statement["proof"] == proof_text
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
+    assert statement["proof_line_regions"] == []
 
 
 async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> None:
