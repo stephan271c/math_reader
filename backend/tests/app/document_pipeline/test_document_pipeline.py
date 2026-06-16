@@ -80,15 +80,12 @@ async def _seed_document(
 
 
 async def test_document_pipeline_service_stores_statement_outputs(
-    session_factory, monkeypatch
+    session_factory, app_factory, monkeypatch
 ) -> None:
-    document_id = uuid4()
     source_markdown = "# Doc\n\nStatement text."
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown=source_markdown,
-        blocks=canonical_ocr_payload("Statement text.", index=1),
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=source_markdown,
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
@@ -190,14 +187,12 @@ async def test_document_pipeline_service_stores_statement_outputs(
 
 async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown="# Doc\n\nStatement text.",
-        blocks=canonical_ocr_payload("Statement text.", index=1),
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
@@ -268,14 +263,12 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
 
 async def test_document_pipeline_service_reports_and_clears_statement_progress(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown="# Doc\n\nStatement text.",
-        blocks=canonical_ocr_payload("Statement text.", index=1),
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     observed_progress: list[dict | None] = []
 
@@ -343,13 +336,11 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
 
 async def test_statement_extraction_cache_persists_and_loads_matching_parts(
     session_factory,
+    app_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown="# Doc\n\nStatement text.",
-        blocks=canonical_ocr_payload("Statement text.", index=1),
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
     chunk = MarkdownChunk(
@@ -390,13 +381,11 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
 
 async def test_statement_extraction_cache_ignores_stale_chunk_source(
     session_factory,
+    app_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown="# Doc\n\nStatement text.",
-        blocks=canonical_ocr_payload("Statement text.", index=1),
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="# Doc\n\nStatement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
     original_chunk = MarkdownChunk(
@@ -845,15 +834,12 @@ async def test_document_pipeline_service_stores_rag_chunks(
 
 
 async def test_rag_chunking_fails_without_statement_rows(
-    session_factory, monkeypatch
+    session_factory, app_factory, monkeypatch
 ) -> None:
-    document_id = uuid4()
     statement = "Theorem 1. Stale artifact JSON must not be used."
-    await _seed_document(
-        session_factory,
-        document_id=document_id,
-        markdown=statement,
-        blocks=[],
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=statement,
+        ocr_blocks_json=[],
     )
 
     monkeypatch.setattr(

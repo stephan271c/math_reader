@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReference,
     ExtractionConfigResolver,
@@ -65,12 +62,11 @@ async def test_resolver_resolves_environment_reference_and_prunes(
 
 async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     session_factory,
+    app_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    document_id = await app_factory.create_ocr_ready_document()
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="not-stored-for-env",
         model="env-model",
@@ -97,7 +93,7 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
             app_extraction_llm_api_key="env-worker-key",
         ),
     ).resolve_task_reference(
-        ExtractionConfigReference.database(UUID(extraction_config_id)).to_task_arg(),
+        app_factory.database_extraction_config_reference(extraction_config_id),
         document_id=document_id,
     )
 
@@ -113,7 +109,7 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     async with session_factory() as session:
         record = await session.get(
             ExtractionPipelineConfigRecord,
-            UUID(extraction_config_id),
+            extraction_config_id,
         )
     assert record is not None
     assert record.api_key is None
@@ -122,11 +118,10 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
 
 async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
     session_factory,
+    app_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    document_id = await app_factory.create_ocr_ready_document()
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="request-key",
         model="request-model",
@@ -134,22 +129,15 @@ async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
         base_url="https://request.test/v1",
         chunk_limit=10000,
     )
-    expired_config_id = await _create_extraction_config_record(
-        session_factory,
+    expired_config_id = await app_factory.create_expired_extraction_config_record(
         document_id=document_id,
-        api_key="expired-key",
-        model="expired-model",
-        provider="openrouter",
-        base_url="https://expired.test/v1",
-        chunk_limit=10000,
-        expired=True,
     )
 
     config = await ExtractionConfigResolver(
         session_factory,
         settings=Settings(_env_file=None),
     ).resolve_task_reference(
-        ExtractionConfigReference.database(UUID(extraction_config_id)).to_task_arg(),
+        app_factory.database_extraction_config_reference(extraction_config_id),
         document_id=document_id,
     )
 
@@ -163,11 +151,11 @@ async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
     async with session_factory() as session:
         consumed_record = await session.get(
             ExtractionPipelineConfigRecord,
-            UUID(extraction_config_id),
+            extraction_config_id,
         )
         expired_record = await session.get(
             ExtractionPipelineConfigRecord,
-            UUID(expired_config_id),
+            expired_config_id,
         )
 
     assert consumed_record is not None
@@ -215,52 +203,3 @@ async def test_resolver_prunes_after_database_reference_failures(
 
     assert len(calls) == 1
     assert calls[0][0] is session_factory
-
-
-async def _seed_document(session_factory, document_id: UUID) -> None:
-    async with session_factory() as session:
-        session.add(
-            Document(
-                id=document_id,
-                title="Doc",
-                original_filename="doc.pdf",
-                content_type="application/pdf",
-                file_size=10,
-                checksum_sha256="a" * 64,
-                status=DocumentStatus.ocr_ready,
-            )
-        )
-        await session.commit()
-
-
-async def _create_extraction_config_record(
-    session_factory,
-    *,
-    document_id: UUID,
-    api_key: str,
-    model: str,
-    provider: str,
-    base_url: str,
-    chunk_limit: int,
-    reasoning_effort: str | None = None,
-    source: str = "request",
-    expired: bool = False,
-) -> str:
-    expires_at = datetime.now(UTC) + (
-        timedelta(hours=-1) if expired else timedelta(hours=1)
-    )
-    async with session_factory() as session:
-        record = ExtractionPipelineConfigRecord(
-            document_id=document_id,
-            source=source,
-            api_key=api_key if source == "request" else None,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            chunk_limit=chunk_limit,
-            reasoning_effort=reasoning_effort,
-            expires_at=expires_at,
-        )
-        session.add(record)
-        await session.commit()
-        return str(record.id)

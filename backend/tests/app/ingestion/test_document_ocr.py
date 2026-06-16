@@ -108,51 +108,6 @@ def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser
     return _Parser
 
 
-async def _seed_document(session_factory, document_id: UUID) -> None:
-    async with session_factory() as session:
-        document = Document(
-            id=document_id,
-            title="Doc",
-            original_filename="doc.pdf",
-            content_type="application/pdf",
-            file_size=15,
-            checksum_sha256="a" * 64,
-            status=DocumentStatus.ocr_pending,
-        )
-        artifact = DocumentArtifact(
-            document_id=document_id,
-            source_pdf=b"%PDF-1.4 fake",
-            annotated_pdf=b"%PDF-1.4 annotated copy",
-        )
-        session.add(document)
-        session.add(artifact)
-        await session.commit()
-
-
-async def _seed_document_without_source_pdf(
-    session_factory,
-    document_id: UUID,
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            id=document_id,
-            title="Doc",
-            original_filename="doc.pdf",
-            content_type="application/pdf",
-            file_size=15,
-            checksum_sha256="a" * 64,
-            status=DocumentStatus.ocr_pending,
-        )
-        artifact = DocumentArtifact(
-            document_id=document_id,
-            source_pdf=None,
-            annotated_pdf=b"%PDF-1.4 annotated copy",
-        )
-        session.add(document)
-        session.add(artifact)
-        await session.commit()
-
-
 async def _events_for_document(session_factory, document_id: UUID):
     async with session_factory() as session:
         return (
@@ -165,10 +120,9 @@ async def _events_for_document(session_factory, document_id: UUID):
 
 
 async def test_document_ocr_service_persists_results(
-    session_factory, monkeypatch
+    session_factory, app_factory, monkeypatch
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
@@ -213,10 +167,10 @@ async def test_document_ocr_service_persists_results(
 
 async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
@@ -247,10 +201,10 @@ async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
 
 async def test_document_ocr_service_records_success_stage_events(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
@@ -308,10 +262,10 @@ async def test_document_ocr_service_records_success_stage_events(
 
 async def test_document_ocr_service_clears_stale_statement_index(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
     async with session_factory() as session:
         payload = {"statements": [{"index": 0, "statement": "Stale statement."}]}
         artifact = await session.get(DocumentArtifact, document_id)
@@ -364,10 +318,10 @@ async def test_document_ocr_service_clears_stale_statement_index(
 
 async def test_document_ocr_service_marks_document_failed_on_exception(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _FailingParser)
     service = DocumentOcrService(session_factory, runtime_manager=_FakeRuntimeManager())
@@ -399,10 +353,10 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
 
 async def test_document_ocr_service_records_load_failure_for_missing_source_pdf(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document_without_source_pdf(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document(source_pdf=None)
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     runtime_manager = _FakeRuntimeManager()
@@ -435,10 +389,10 @@ async def test_document_ocr_service_skips_missing_document_without_events(
 
 async def test_document_ocr_service_records_runtime_ensure_failure(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     service = DocumentOcrService(
@@ -467,10 +421,10 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
 
 async def test_document_ocr_service_records_storage_failure(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     async def fail_store_ocr_success_and_rebuild_alignment(self, *args, **kwargs):
         raise RuntimeError("storage failed")
@@ -506,10 +460,10 @@ async def test_document_ocr_service_records_storage_failure(
 
 async def test_document_ocr_service_records_alignment_warning_without_failing_ocr(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     class FailingProducer:
         def __init__(self, **kwargs) -> None:
@@ -559,10 +513,10 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
 
 async def test_document_ocr_service_records_alignment_warning_when_no_pages_rebuilt(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
@@ -589,10 +543,10 @@ async def test_document_ocr_service_records_alignment_warning_when_no_pages_rebu
 
 async def test_document_ocr_service_fails_on_alignment_source_contract_error(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
@@ -622,10 +576,10 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
 
 async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     async def fail_record_event(self, **kwargs):
         raise RuntimeError("db logging failed")
@@ -667,12 +621,12 @@ async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
 )
 async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload(
     session_factory,
+    app_factory,
     monkeypatch,
     json_result: object,
     message: str,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id)
+    document_id = await app_factory.create_ocr_pending_document()
 
     monkeypatch.setattr(
         "app.ingestion.ocr.GlmOcr",

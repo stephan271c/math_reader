@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from app.document_pipeline.state import DocumentPipelineStateService
@@ -137,40 +136,13 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
 
 def test_process_document_ocr_task_marks_statement_failed_when_enqueue_fails(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-
-    async def seed_document() -> None:
-        async with session_factory() as session:
-            session.add(
-                Document(
-                    id=document_id,
-                    title="Doc",
-                    original_filename="doc.pdf",
-                    content_type="application/pdf",
-                    file_size=15,
-                    checksum_sha256="a" * 64,
-                    status=DocumentStatus.ocr_pending,
-                )
-            )
-            session.add(
-                ExtractionPipelineConfigRecord(
-                    id=extraction_config_id,
-                    document_id=document_id,
-                    source="request",
-                    api_key="request-key",
-                    model="request-model",
-                    provider="openrouter",
-                    base_url="https://request.test/v1",
-                    chunk_limit=10000,
-                    expires_at=datetime.now(UTC) + timedelta(hours=1),
-                )
-            )
-            await session.commit()
-
-    extraction_config_id = uuid4()
-    asyncio.run(seed_document())
+    document_id = asyncio.run(app_factory.create_ocr_pending_document())
+    extraction_config_id = asyncio.run(
+        app_factory.create_extraction_config_record(document_id=document_id)
+    )
 
     class _FakeService:
         def __init__(self, session_factory_arg, *, settings, runtime_manager) -> None:

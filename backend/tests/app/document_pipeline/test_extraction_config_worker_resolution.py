@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
@@ -18,40 +17,11 @@ from app.document_pipeline.tasks import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.ingestion.extraction_config_handoff import (
-    ExtractionConfigReference,
-)
-from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import EnqueuedPipelineTask
 from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
 from app.statement_index.sanitization import AppResolvedStatements
-from tests.ocr_fixtures import canonical_ocr_payload
-
-
-async def _seed_document(
-    session_factory, document_id: UUID, *, status: DocumentStatus
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            id=document_id,
-            title="Doc",
-            original_filename="doc.pdf",
-            content_type="application/pdf",
-            file_size=15,
-            checksum_sha256="a" * 64,
-            status=status,
-        )
-        artifact = DocumentArtifact(
-            document_id=document_id,
-            source_pdf=b"%PDF-1.4 fake",
-            ocr_markdown="# Parsed OCR",
-            ocr_blocks_json=canonical_ocr_payload("Parsed OCR", index=1),
-        )
-        session.add(document)
-        session.add(artifact)
-        await session.commit()
 
 
 def _rag_dispatch(document_id: UUID | str) -> EnqueuedPipelineTask:
@@ -65,10 +35,10 @@ def _rag_dispatch(document_id: UUID | str) -> EnqueuedPipelineTask:
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
     captured: dict[str, object] = {"entries": 0, "exits": 0}
 
     @asynccontextmanager
@@ -131,8 +101,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         fake_enqueue_document_rag,
     )
 
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -143,7 +112,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
 
     await pipeline_tasks._run_document_statements_task(
         str(document_id),
-        _database_reference(extraction_config_id),
+        app_factory.database_extraction_config_reference(extraction_config_id),
         correlation=CorrelationSnapshot(
             document_id=document_id,
             pipeline_phase="statement_extraction",
@@ -173,10 +142,10 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
 
 async def test_process_document_statements_task_delegates_config_and_enqueues_rag(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
     captured: dict[str, object] = {}
 
     class _FakeService:
@@ -229,8 +198,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
 
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -239,7 +207,8 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         chunk_limit=10000,
     )
     await process_document_statements(
-        str(document_id), _database_reference(extraction_config_id)
+        str(document_id),
+        app_factory.database_extraction_config_reference(extraction_config_id),
     )
 
     assert captured["document_id"] == document_id
@@ -273,10 +242,10 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
     captured: dict[str, object] = {}
 
     class _FailingService:
@@ -311,8 +280,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         fake_enqueue_document_rag,
     )
 
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -322,7 +290,8 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     )
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(
-            str(document_id), _database_reference(extraction_config_id)
+            str(document_id),
+            app_factory.database_extraction_config_reference(extraction_config_id),
         )
 
     assert "queued_document_id" not in captured
@@ -334,10 +303,10 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
 
 async def test_process_document_statements_task_preserves_failed_statement_progress(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
 
     class _FailingService:
         def __init__(self, session_factory_arg) -> None:
@@ -367,8 +336,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
 
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -378,7 +346,8 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
     )
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(
-            str(document_id), _database_reference(extraction_config_id)
+            str(document_id),
+            app_factory.database_extraction_config_reference(extraction_config_id),
         )
 
     async with session_factory() as session:
@@ -396,10 +365,10 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
 
 async def test_process_document_statements_task_marks_failed_on_progress_persistence_failure(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
 
     class _FailingProgressPersistenceService:
         def __init__(self, session_factory_arg) -> None:
@@ -424,8 +393,7 @@ async def test_process_document_statements_task_marks_failed_on_progress_persist
         _FailingProgressPersistenceService,
     )
 
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -435,7 +403,8 @@ async def test_process_document_statements_task_marks_failed_on_progress_persist
     )
     with pytest.raises(RuntimeError, match="progress persistence failed"):
         await process_document_statements(
-            str(document_id), _database_reference(extraction_config_id)
+            str(document_id),
+            app_factory.database_extraction_config_reference(extraction_config_id),
         )
 
     async with session_factory() as session:
@@ -447,10 +416,10 @@ async def test_process_document_statements_task_marks_failed_on_progress_persist
 
 async def test_process_document_statements_task_marks_failed_on_config_resolution_failure(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
     monkeypatch.setattr(
         "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
@@ -466,10 +435,10 @@ async def test_process_document_statements_task_marks_failed_on_config_resolutio
 
 async def test_process_document_statements_task_marks_indexing_failed_when_rag_enqueue_fails(
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id, status=DocumentStatus.ocr_ready)
+    document_id = await app_factory.create_ocr_ready_document()
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
@@ -523,8 +492,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         "app.document_pipeline.dispatch.async_enqueue_document_rag", fail_enqueue
     )
 
-    extraction_config_id = await _create_extraction_config_record(
-        session_factory,
+    extraction_config_id = await app_factory.create_extraction_config_record(
         document_id=document_id,
         api_key="frontend-key",
         model="openrouter/owl-alpha",
@@ -534,7 +502,8 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
     )
     try:
         await process_document_statements(
-            str(document_id), _database_reference(extraction_config_id)
+            str(document_id),
+            app_factory.database_extraction_config_reference(extraction_config_id),
         )
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."
@@ -552,33 +521,3 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         assert document.status == DocumentStatus.indexing_failed
         assert artifact.rag_manifest_json is None
         assert chunk is None
-
-
-async def _create_extraction_config_record(
-    session_factory,
-    *,
-    document_id: UUID,
-    api_key: str,
-    model: str,
-    provider: str,
-    base_url: str,
-    chunk_limit: int,
-) -> str:
-    async with session_factory() as session:
-        record = ExtractionPipelineConfigRecord(
-            document_id=document_id,
-            source="request",
-            api_key=api_key,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            chunk_limit=chunk_limit,
-            expires_at=datetime.now(UTC) + timedelta(hours=1),
-        )
-        session.add(record)
-        await session.commit()
-        return str(record.id)
-
-
-def _database_reference(config_id: str) -> dict[str, str]:
-    return ExtractionConfigReference.database(UUID(config_id)).to_task_arg()

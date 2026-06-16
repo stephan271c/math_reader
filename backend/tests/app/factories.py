@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -15,7 +16,11 @@ from app.documents.artifact_repository import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.repository import DocumentsRepository
+from app.ingestion.extraction_config_handoff import ExtractionConfigReference
+from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.repository import ProjectsRepository
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 
 
@@ -54,6 +59,7 @@ class AppTestFactory:
         document_id: UUID,
         *,
         source_pdf: bytes | None | _Unset = _UNSET,
+        annotated_pdf: bytes | None | _Unset = _UNSET,
         ocr_markdown: str | None | _Unset = _UNSET,
         ocr_blocks_json: OcrBlocksPayload | None | _Unset = _UNSET,
         rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
@@ -63,6 +69,13 @@ class AppTestFactory:
         )
         if source_pdf is not _UNSET:
             artifact.source_pdf = cast(bytes | None, source_pdf)
+        if annotated_pdf is not _UNSET:
+            artifact.annotated_pdf = cast(bytes | None, annotated_pdf)
+            artifact.annotated_pdf_sha256 = (
+                hashlib.sha256(artifact.annotated_pdf).hexdigest()
+                if artifact.annotated_pdf is not None
+                else None
+            )
         if ocr_markdown is not _UNSET:
             artifact.ocr_markdown = cast(str | None, ocr_markdown)
         if ocr_blocks_json is not _UNSET:
@@ -96,6 +109,93 @@ class AppTestFactory:
                 original_filename=original_filename or f"{title}.pdf",
                 status=status,
             )
+            await session.commit()
+            return document_id
+
+    async def create_ocr_pending_document(
+        self,
+        *,
+        title: str = "Doc",
+        original_filename: str = "doc.pdf",
+        source_pdf: bytes | None = b"%PDF-1.4 fake",
+        annotated_pdf: bytes | None = b"%PDF-1.4 annotated copy",
+    ) -> UUID:
+        async with self._session_factory() as session:
+            document_id = await self._create_document_in_session(
+                session,
+                title=title,
+                original_filename=original_filename,
+                status=DocumentStatus.ocr_pending,
+            )
+            await self._update_artifact_in_session(
+                session,
+                document_id,
+                source_pdf=source_pdf,
+                annotated_pdf=annotated_pdf,
+            )
+            await session.commit()
+            return document_id
+
+    async def create_ocr_ready_document(
+        self,
+        *,
+        title: str = "Doc",
+        original_filename: str = "doc.pdf",
+        source_pdf: bytes | None = b"%PDF-1.4 fake",
+        ocr_markdown: str = "# Parsed OCR",
+        ocr_blocks_json: OcrBlocksPayload | None = None,
+        rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
+    ) -> UUID:
+        async with self._session_factory() as session:
+            document_id = await self._create_document_in_session(
+                session,
+                title=title,
+                original_filename=original_filename,
+                status=DocumentStatus.ocr_ready,
+            )
+            await self._update_artifact_in_session(
+                session,
+                document_id,
+                source_pdf=source_pdf,
+                ocr_markdown=ocr_markdown,
+                ocr_blocks_json=[] if ocr_blocks_json is None else ocr_blocks_json,
+                rag_manifest_json=rag_manifest_json,
+            )
+            await session.commit()
+            return document_id
+
+    async def create_statement_ready_document(
+        self,
+        *,
+        title: str = "Statement Document",
+        original_filename: str = "statements.pdf",
+        source_pdf: bytes | None = b"%PDF-1.4 fake",
+        ocr_markdown: str = "# Parsed OCR",
+        ocr_blocks_json: OcrBlocksPayload | None = None,
+        resolved_statements: dict[str, Any] | None = None,
+    ) -> UUID:
+        async with self._session_factory() as session:
+            document_id = await self._create_document_in_session(
+                session,
+                title=title,
+                original_filename=original_filename,
+                status=DocumentStatus.statements_ready,
+            )
+            await self._update_artifact_in_session(
+                session,
+                document_id,
+                source_pdf=source_pdf,
+                ocr_markdown=ocr_markdown,
+                ocr_blocks_json=[] if ocr_blocks_json is None else ocr_blocks_json,
+            )
+            if resolved_statements is not None:
+                await StatementIndexRepository(session).replace_for_document(
+                    document_id=document_id,
+                    app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                        resolved_statements
+                    ),
+                    ocr_markdown=ocr_markdown,
+                )
             await session.commit()
             return document_id
 
@@ -186,6 +286,7 @@ class AppTestFactory:
         document_id: UUID,
         *,
         source_pdf: bytes | None | _Unset = _UNSET,
+        annotated_pdf: bytes | None | _Unset = _UNSET,
         ocr_markdown: str | None | _Unset = _UNSET,
         ocr_blocks_json: OcrBlocksPayload | None | _Unset = _UNSET,
         rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
@@ -195,11 +296,98 @@ class AppTestFactory:
                 session,
                 document_id,
                 source_pdf=source_pdf,
+                annotated_pdf=annotated_pdf,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=ocr_blocks_json,
                 rag_manifest_json=rag_manifest_json,
             )
             await session.commit()
+
+    async def create_extraction_config_record(
+        self,
+        *,
+        document_id: UUID,
+        api_key: str = "request-key",
+        model: str = "request-model",
+        provider: str = "openrouter",
+        base_url: str = "https://request.test/v1",
+        chunk_limit: int = 10000,
+        reasoning_effort: str | None = None,
+        source: str = "request",
+        expires_at: datetime | None = None,
+        consumed_at: datetime | None = None,
+    ) -> UUID:
+        if expires_at is None:
+            expires_at = datetime.now(UTC) + timedelta(hours=1)
+        async with self._session_factory() as session:
+            record = ExtractionPipelineConfigRecord(
+                document_id=document_id,
+                source=source,
+                api_key=api_key if source == "request" else None,
+                model=model,
+                provider=provider,
+                base_url=base_url,
+                chunk_limit=chunk_limit,
+                reasoning_effort=reasoning_effort,
+                expires_at=expires_at,
+                consumed_at=consumed_at,
+            )
+            session.add(record)
+            await session.commit()
+            return UUID(str(record.id))
+
+    async def create_expired_extraction_config_record(
+        self,
+        *,
+        document_id: UUID,
+        api_key: str = "expired-key",
+        model: str = "expired-model",
+        provider: str = "openrouter",
+        base_url: str = "https://expired.test/v1",
+        chunk_limit: int = 10000,
+        reasoning_effort: str | None = None,
+        source: str = "request",
+    ) -> UUID:
+        return await self.create_extraction_config_record(
+            document_id=document_id,
+            api_key=api_key,
+            model=model,
+            provider=provider,
+            base_url=base_url,
+            chunk_limit=chunk_limit,
+            reasoning_effort=reasoning_effort,
+            source=source,
+            expires_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+
+    async def create_consumed_extraction_config_record(
+        self,
+        *,
+        document_id: UUID,
+        api_key: str = "consumed-key",
+        model: str = "consumed-model",
+        provider: str = "openrouter",
+        base_url: str = "https://consumed.test/v1",
+        chunk_limit: int = 10000,
+        reasoning_effort: str | None = None,
+        source: str = "request",
+        consumed_at: datetime | None = None,
+    ) -> UUID:
+        return await self.create_extraction_config_record(
+            document_id=document_id,
+            api_key=api_key,
+            model=model,
+            provider=provider,
+            base_url=base_url,
+            chunk_limit=chunk_limit,
+            reasoning_effort=reasoning_effort,
+            source=source,
+            consumed_at=consumed_at or datetime.now(UTC),
+        )
+
+    @staticmethod
+    def database_extraction_config_reference(config_id: UUID) -> dict[str, str]:
+        return ExtractionConfigReference.database(config_id).to_task_arg()
 
     async def mark_ocr_ready(
         self,

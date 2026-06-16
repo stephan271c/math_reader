@@ -42,6 +42,32 @@ from doc_processing.selection.alignment import (
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
+_EXTRACTION_MODEL = "openrouter/owl-alpha"
+_EXTRACTION_PROVIDER = "openrouter"
+_EXTRACTION_BASE_URL = "https://openrouter.ai/api/v1"
+_EXTRACTION_CHUNK_LIMIT = 10000
+
+
+def _upload_extraction_form(api_key: str) -> dict[str, str]:
+    return {
+        "extraction_api_key": api_key,
+        "extraction_model": _EXTRACTION_MODEL,
+        "extraction_provider": _EXTRACTION_PROVIDER,
+        "extraction_base_url": _EXTRACTION_BASE_URL,
+        "extraction_chunk_limit": str(_EXTRACTION_CHUNK_LIMIT),
+    }
+
+
+def _request_extraction_config(api_key: str) -> dict[str, str | int]:
+    return {
+        "api_key": api_key,
+        "model": _EXTRACTION_MODEL,
+        "provider": _EXTRACTION_PROVIDER,
+        "base_url": _EXTRACTION_BASE_URL,
+        "chunk_limit": _EXTRACTION_CHUNK_LIMIT,
+    }
+
+
 @pytest.mark.parametrize(
     "rect",
     [
@@ -148,14 +174,7 @@ async def test_upload_persists_document_and_artifact(
         f"/api/v1/projects/{project['id']}/documents/upload",
         headers={REQUEST_ID_HEADER: "req_upload_parent"},
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={
-            "title": "Paper Title",
-            "extraction_api_key": "test-key",
-            "extraction_model": "openrouter/owl-alpha",
-            "extraction_provider": "openrouter",
-            "extraction_base_url": "https://openrouter.ai/api/v1",
-            "extraction_chunk_limit": "10000",
-        },
+        data={"title": "Paper Title", **_upload_extraction_form("test-key")},
     )
     assert response.status_code == 201
     document = response.json()
@@ -172,10 +191,10 @@ async def test_upload_persists_document_and_artifact(
         document_id=document["id"],
         source="request",
         api_key="test-key",
-        model="openrouter/owl-alpha",
-        provider="openrouter",
-        base_url="https://openrouter.ai/api/v1",
-        chunk_limit=10000,
+        model=_EXTRACTION_MODEL,
+        provider=_EXTRACTION_PROVIDER,
+        base_url=_EXTRACTION_BASE_URL,
+        chunk_limit=_EXTRACTION_CHUNK_LIMIT,
     )
 
     async with session_factory() as session:
@@ -193,34 +212,17 @@ async def test_upload_persists_document_and_artifact(
 
 async def test_project_document_listing_does_not_load_large_artifact_fields(
     session_factory,
+    app_factory,
 ) -> None:
-    async with session_factory() as session:
-        project = Project(name=f"Project {uuid4()}")
-        document = Document(
-            title="Large Artifact",
-            original_filename="large.pdf",
-            content_type="application/pdf",
-            file_size=8,
-            checksum_sha256="a" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add_all([project, document])
-        await session.flush()
-        artifact = DocumentArtifact(
-            document_id=document.id,
-            source_pdf=b"%PDF-large",
-            ocr_markdown="line 1\nline 2",
-            ocr_blocks_json=canonical_ocr_payload("line 1"),
-        )
-        set_artifact_source_hashes(artifact)
-        session.add_all(
-            [
-                artifact,
-                ProjectDocument(project_id=project.id, document_id=document.id),
-            ]
-        )
-        await session.commit()
-        project_id = project.id
+    project_id = await app_factory.create_project()
+    document_id = await app_factory.create_ocr_ready_document(
+        title="Large Artifact",
+        original_filename="large.pdf",
+        source_pdf=b"%PDF-large",
+        ocr_markdown="line 1\nline 2",
+        ocr_blocks_json=canonical_ocr_payload("line 1"),
+    )
+    await app_factory.link_document(project_id, document_id)
 
     async with session_factory() as session:
         documents = await ProjectsRepository(session).list_documents(project_id)
@@ -281,12 +283,7 @@ async def test_upload_ocr_enqueue_failure_deletes_new_extraction_config(
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={
-            "extraction_api_key": "test-key",
-            "extraction_model": "openrouter/owl-alpha",
-            "extraction_provider": "openrouter",
-            "extraction_base_url": "https://openrouter.ai/api/v1",
-        },
+        data=_upload_extraction_form("test-key"),
     )
 
     assert response.status_code == 201
@@ -354,13 +351,7 @@ async def test_retry_document_ocr_requeues_failed_document(
         stored.status = DocumentStatus.failed
         await session.commit()
 
-    extraction_config = {
-        "api_key": "retry-key",
-        "model": "openrouter/owl-alpha",
-        "provider": "openrouter",
-        "base_url": "https://openrouter.ai/api/v1",
-        "chunk_limit": 10000,
-    }
+    extraction_config = _request_extraction_config("retry-key")
     response = await client.post(
         f"/api/v1/documents/{document['id']}/ocr/retry",
         headers={REQUEST_ID_HEADER: "req_retry_parent"},
@@ -411,13 +402,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
         artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
         await session.commit()
 
-    extraction_config = {
-        "api_key": "resume-key",
-        "model": "openrouter/owl-alpha",
-        "provider": "openrouter",
-        "base_url": "https://openrouter.ai/api/v1",
-        "chunk_limit": 10000,
-    }
+    extraction_config = _request_extraction_config("resume-key")
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
         headers={REQUEST_ID_HEADER: "req_statement_parent"},
@@ -477,13 +462,7 @@ async def test_resume_document_statements_rejects_whitespace_only_ocr_markdown(
 
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
-        json={
-            "api_key": "resume-key",
-            "model": "openrouter/owl-alpha",
-            "provider": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "chunk_limit": 10000,
-        },
+        json=_request_extraction_config("resume-key"),
     )
 
     assert response.status_code == 409
@@ -527,13 +506,7 @@ async def test_resume_document_statements_reports_enqueue_failure(
 
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
-        json={
-            "api_key": "resume-key",
-            "model": "openrouter/owl-alpha",
-            "provider": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "chunk_limit": 10000,
-        },
+        json=_request_extraction_config("resume-key"),
     )
 
     assert response.status_code == 503
@@ -580,13 +553,7 @@ async def test_resume_document_statements_is_idempotent_when_already_pending(
 
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
-        json={
-            "api_key": "resume-key",
-            "model": "openrouter/owl-alpha",
-            "provider": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "chunk_limit": 10000,
-        },
+        json=_request_extraction_config("resume-key"),
     )
 
     assert response.status_code == 200
@@ -622,13 +589,7 @@ async def test_resume_document_statements_rejects_non_resumable_status(
 
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
-        json={
-            "api_key": "resume-key",
-            "model": "openrouter/owl-alpha",
-            "provider": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "chunk_limit": 10000,
-        },
+        json=_request_extraction_config("resume-key"),
     )
 
     assert response.status_code == 409
@@ -664,13 +625,7 @@ async def test_resume_document_statements_passes_force_refresh(
         artifact.ocr_blocks_json = canonical_ocr_payload("Statement text.", index=1)
         await session.commit()
 
-    extraction_config = {
-        "api_key": "resume-key",
-        "model": "openrouter/owl-alpha",
-        "provider": "openrouter",
-        "base_url": "https://openrouter.ai/api/v1",
-        "chunk_limit": 10000,
-    }
+    extraction_config = _request_extraction_config("resume-key")
     response = await client.post(
         f"/api/v1/documents/{document['id']}/statements/resume",
         params={"force_refresh": "true"},
@@ -733,21 +688,13 @@ async def test_retry_document_ocr_enqueues_off_event_loop_thread(
 
 async def test_retry_document_ocr_returns_404_when_pdf_is_missing(
     client,
-    session_factory,
+    app_factory,
 ) -> None:
-    async with session_factory() as session:
-        document = Document(
-            title="Broken Document",
-            original_filename="broken.pdf",
-            content_type="application/pdf",
-            file_size=0,
-            checksum_sha256="0" * 64,
-            status=DocumentStatus.failed,
-        )
-        session.add(document)
-        await session.commit()
-        await session.refresh(document)
-        document_id = document.id
+    document_id = await app_factory.create_document(
+        title="Broken Document",
+        original_filename="broken.pdf",
+        status=DocumentStatus.failed,
+    )
 
     response = await client.post(f"/api/v1/documents/{document_id}/ocr/retry")
     assert response.status_code == 404
@@ -849,20 +796,13 @@ async def test_list_document_statement_catalog_returns_lightweight_items(
 
 async def test_list_document_statement_catalog_returns_empty_list_without_index(
     client,
-    session_factory,
+    app_factory,
 ) -> None:
-    async with session_factory() as session:
-        document = Document(
-            title="No Statements",
-            original_filename="empty.pdf",
-            content_type="application/pdf",
-            file_size=8,
-            checksum_sha256="2" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.commit()
-        document_id = document.id
+    document_id = await app_factory.create_document(
+        title="No Statements",
+        original_filename="empty.pdf",
+        status=DocumentStatus.ocr_ready,
+    )
 
     response = await client.get(f"/api/v1/documents/{document_id}/statement-catalog")
 
@@ -1003,20 +943,13 @@ async def test_get_document_statement_detail_returns_rich_context(
 
 async def test_get_document_statement_detail_returns_404_for_missing_statement(
     client,
-    session_factory,
+    app_factory,
 ) -> None:
-    async with session_factory() as session:
-        document = Document(
-            title="No Detail",
-            original_filename="missing-detail.pdf",
-            content_type="application/pdf",
-            file_size=8,
-            checksum_sha256="5" * 64,
-            status=DocumentStatus.statements_ready,
-        )
-        session.add(document)
-        await session.commit()
-        document_id = document.id
+    document_id = await app_factory.create_document(
+        title="No Detail",
+        original_filename="missing-detail.pdf",
+        status=DocumentStatus.statements_ready,
+    )
 
     response = await client.get(f"/api/v1/documents/{document_id}/statements/99")
 
@@ -1645,21 +1578,12 @@ async def test_annotated_pdf_save_rejects_non_pdf(client, pdf_bytes: bytes) -> N
 
 async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     client,
-    session_factory,
+    app_factory,
 ) -> None:
-    async with session_factory() as session:
-        document = Document(
-            title="Broken Document",
-            original_filename="broken.pdf",
-            content_type="application/pdf",
-            file_size=0,
-            checksum_sha256="0" * 64,
-            status=DocumentStatus.uploaded,
-        )
-        session.add(document)
-        await session.commit()
-        await session.refresh(document)
-        document_id = document.id
+    document_id = await app_factory.create_document(
+        title="Broken Document",
+        original_filename="broken.pdf",
+    )
 
     response = await client.get(f"/api/v1/documents/{document_id}/pdf")
     assert response.status_code == 404
@@ -1669,27 +1593,17 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
 async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
     client,
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        title="Ready Document",
+        original_filename="ready.pdf",
+        source_pdf=b"pdf",
+        ocr_markdown="Mapped markdown.",
+        ocr_blocks_json=[],
+    )
     async with session_factory() as session:
-        document = Document(
-            title="Ready Document",
-            original_filename="ready.pdf",
-            content_type="application/pdf",
-            file_size=8,
-            checksum_sha256="1" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        artifact = DocumentArtifact(
-            document_id=document.id,
-            source_pdf=b"pdf",
-            ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
-        )
-        set_artifact_source_hashes(artifact)
-        session.add(artifact)
         stale_source_hashes = {
             "ocr_markdown_sha256": "0" * 64,
             "ocr_blocks_sha256": "2" * 64,
@@ -1698,7 +1612,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         stale_alignment_json = {
             "version": SELECTION_ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
-            "document_id": str(document.id),
+            "document_id": str(document_id),
             "page_index": 0,
             "source_hashes": stale_source_hashes,
             "lines": [
@@ -1721,7 +1635,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         }
         session.add(
             DocumentAlignmentPage(
-                document_id=document.id,
+                document_id=document_id,
                 page_index=0,
                 alignment_version=SELECTION_ALIGNMENT_VERSION,
                 source_ocr_markdown_sha256=stale_source_hashes["ocr_markdown_sha256"],
@@ -1738,7 +1652,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
             )
         )
         await session.commit()
-        document_id = document.id
 
     async def fail_rebuild(*args, **kwargs):
         del args, kwargs

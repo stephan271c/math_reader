@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import ProjectDocument
+from app.statement_index.models import DocumentStatement
 from tests.app.factories import AppTestFactory
 
 
@@ -145,3 +149,172 @@ async def test_app_factory_add_project_document_creates_link_and_optional_artifa
     assert artifact.ocr_blocks_json == []
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None
+
+
+async def test_app_factory_create_ocr_pending_document_creates_source_artifact(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(
+        source_pdf=b"%PDF-source",
+        annotated_pdf=b"%PDF-annotated",
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+
+    assert document is not None
+    assert document.status == DocumentStatus.ocr_pending
+    assert artifact is not None
+    assert artifact.source_pdf == b"%PDF-source"
+    assert artifact.source_pdf_sha256 is not None
+    assert artifact.annotated_pdf == b"%PDF-annotated"
+    assert artifact.annotated_pdf_sha256 is not None
+
+
+async def test_app_factory_create_ocr_ready_document_creates_hashed_ocr_artifact(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="OCR text",
+        ocr_blocks_json=[{"page": 1, "lines": ["OCR text"]}],
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+
+    assert document is not None
+    assert document.status == DocumentStatus.ocr_ready
+    assert artifact is not None
+    assert artifact.ocr_markdown == "OCR text"
+    assert artifact.ocr_blocks_json == [{"page": 1, "lines": ["OCR text"]}]
+    assert artifact.source_pdf_sha256 is not None
+    assert artifact.ocr_markdown_sha256 is not None
+    assert artifact.ocr_blocks_sha256 is not None
+
+
+async def test_app_factory_create_statement_ready_document_can_seed_index(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_statement_ready_document(
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "4.5",
+                    "statement": "Lemma 4.5.",
+                }
+            ]
+        }
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        statement = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+
+    assert document is not None
+    assert document.status == DocumentStatus.statements_ready
+    assert statement is not None
+    assert statement.statement_text == "Lemma 4.5."
+
+
+async def test_app_factory_extraction_config_helpers_preserve_handoff_fields(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_document()
+    expires_at = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+
+    config_id = await app_factory.create_extraction_config_record(
+        document_id=document_id,
+        api_key="frontend-key",
+        model="openrouter/owl-alpha",
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        chunk_limit=12345,
+        reasoning_effort="medium",
+        expires_at=expires_at,
+    )
+
+    async with session_factory() as session:
+        record = await session.get(ExtractionPipelineConfigRecord, config_id)
+
+    assert record is not None
+    assert record.document_id == document_id
+    assert record.source == "request"
+    assert record.api_key == "frontend-key"
+    assert record.model == "openrouter/owl-alpha"
+    assert record.provider == "openrouter"
+    assert record.base_url == "https://openrouter.ai/api/v1"
+    assert record.chunk_limit == 12345
+    assert record.reasoning_effort == "medium"
+    assert _as_utc(record.expires_at) == expires_at
+    assert record.consumed_at is None
+    assert app_factory.database_extraction_config_reference(config_id) == {
+        "kind": "database",
+        "config_id": str(config_id),
+    }
+
+
+async def test_app_factory_environment_config_does_not_store_api_key(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_document()
+
+    config_id = await app_factory.create_extraction_config_record(
+        document_id=document_id,
+        source="environment",
+        api_key="env-secret",
+        model="env-model",
+    )
+
+    async with session_factory() as session:
+        record = await session.get(ExtractionPipelineConfigRecord, config_id)
+
+    assert record is not None
+    assert record.source == "environment"
+    assert record.api_key is None
+    assert record.model == "env-model"
+
+
+async def test_app_factory_expired_and_consumed_extraction_config_helpers(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_document()
+    consumed_at = datetime(2026, 6, 15, 13, 0, tzinfo=UTC)
+
+    expired_id = await app_factory.create_expired_extraction_config_record(
+        document_id=document_id
+    )
+    consumed_id = await app_factory.create_consumed_extraction_config_record(
+        document_id=document_id,
+        consumed_at=consumed_at,
+    )
+
+    async with session_factory() as session:
+        expired = await session.get(ExtractionPipelineConfigRecord, expired_id)
+        consumed = await session.get(ExtractionPipelineConfigRecord, consumed_id)
+
+    assert expired is not None
+    assert _as_utc(expired.expires_at) < datetime.now(UTC)
+    assert expired.consumed_at is None
+    assert consumed is not None
+    assert consumed.consumed_at is not None
+    assert _as_utc(consumed.consumed_at) == consumed_at
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
