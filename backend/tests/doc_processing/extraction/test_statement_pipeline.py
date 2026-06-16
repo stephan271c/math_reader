@@ -1140,7 +1140,7 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["mismatch"] == 1
+    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
     assert statement["pdf_regions"] == []
     assert statement["line_regions"] == []
     assert [
@@ -1194,6 +1194,66 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drif
     assert statement["markdown_end_offset"] == len(markdown_line)
     assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+
+
+async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_drift() -> (
+    None
+):
+    prefix_line = (
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega be "
+        "fixed."
+    )
+    middle_line = (
+        "Assume that every admissible object satisfies the bounded filtration "
+        "condition and the comparison map is injective."
+    )
+    extracted_suffix = (
+        "The projective dimension pdim closes this final condition with many "
+        "stable trailing words."
+    )
+    markdown_suffix = (
+        "The projective dimension p dim closes this final condition with many "
+        "stable trailing words."
+    )
+    proof_text = "Proof. The proof starts here."
+    statement_text = "\n".join([prefix_line, middle_line, extracted_suffix])
+    markdown_lines = [prefix_line, middle_line, markdown_suffix, proof_text]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
+    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+    ]
 
 
 async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift() -> (
@@ -1318,6 +1378,66 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
+    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
+
+
+async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> None:
+    prefix_line = (
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega be "
+        "fixed."
+    )
+    extracted_suffix = (
+        "The projective dimension pdim closes this final condition with many "
+        "stable trailing words."
+    )
+    markdown_suffix = (
+        "The projective dimension p dim closes this final condition with many "
+        "stable trailing words."
+    )
+    statement_text = "\n".join(
+        [
+            prefix_line,
+            "A short middle condition belongs to the extracted statement.",
+            extracted_suffix,
+        ]
+    )
+    far_filler = [
+        f"Unrelated paragraph {idx} keeps the attractive suffix far away."
+        for idx in range(1, 35)
+    ]
+    markdown_lines = [prefix_line, *far_filler, markdown_suffix]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines], page_height=900.0)
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=None,
                         statement_type="Lemma",
                     )
                 ]
