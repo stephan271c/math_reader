@@ -472,11 +472,15 @@ async def test_document_ocr_service_records_storage_failure(
     document_id = uuid4()
     await _seed_document(session_factory, document_id)
 
-    async def fail_store_success(self, *args, **kwargs):
+    async def fail_store_ocr_success_and_rebuild_alignment(self, *args, **kwargs):
         raise RuntimeError("storage failed")
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
-    monkeypatch.setattr(DocumentOcrService, "_store_success", fail_store_success)
+    monkeypatch.setattr(
+        DocumentOcrService,
+        "_store_ocr_success_and_rebuild_alignment",
+        fail_store_ocr_success_and_rebuild_alignment,
+    )
     service = DocumentOcrService(
         session_factory,
         runtime_manager=_FakeRuntimeManager(),

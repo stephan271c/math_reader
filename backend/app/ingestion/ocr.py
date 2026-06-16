@@ -114,7 +114,7 @@ class DocumentOcrService:
                 message="OCR storage started.",
                 payload_json=parse_payload,
             )
-            alignment_rebuilt = await self._store_success(
+            alignment_rebuilt = await self._store_ocr_success_and_rebuild_alignment(
                 document_id, markdown, blocks, source_pdf, recorder
             )
             await recorder.record(
@@ -185,7 +185,7 @@ class DocumentOcrService:
 
         return markdown, blocks
 
-    async def _store_success(
+    async def _store_ocr_success_and_rebuild_alignment(
         self,
         document_id: UUID,
         markdown: str,
