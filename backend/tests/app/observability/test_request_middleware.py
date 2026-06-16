@@ -186,6 +186,21 @@ async def test_slow_request_requires_observability_service(app, client) -> None:
         )
 
 
+async def test_slow_request_requires_valid_observability_service(app, client) -> None:
+    app.state.settings.slow_request_threshold_ms = 0
+    app.state.observability_service = object()
+
+    @app.get("/observability-slow-invalid-service")
+    async def observability_slow_invalid_service() -> Response:
+        return Response(status_code=204)
+
+    with pytest.raises(RuntimeError, match="observability_service"):
+        await client.get(
+            "/observability-slow-invalid-service",
+            headers={"X-Request-ID": "req_slow_invalid_service"},
+        )
+
+
 async def test_failed_request_requires_observability_service(app) -> None:
     app.state.settings.slow_request_threshold_ms = 60_000
     delattr(app.state, "observability_service")

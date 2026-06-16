@@ -420,6 +420,51 @@ async def test_run_observed_stage_uses_first_matching_exception_policy() -> None
     assert "error_message" not in policy_event
 
 
+async def test_run_observed_stage_policy_invalid_level_propagates_before_callbacks(
+    caplog,
+) -> None:
+    class _OriginalError(Exception):
+        pass
+
+    recorder = _StageCallRecorder()
+    message_called = False
+    payload_called = False
+
+    def message_callback(_exc: Exception) -> str:
+        nonlocal message_called
+        message_called = True
+        return "Should not be called."
+
+    def payload_callback(_exc: Exception) -> dict[str, bool]:
+        nonlocal payload_called
+        payload_called = True
+        return {"called": True}
+
+    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
+        with pytest.raises(ValueError, match="Unsupported stage log level 'warn'"):
+            await run_observed_stage(
+                recorder=recorder,
+                stage="input_load",
+                started_message="Input load started.",
+                completed_message="Input load completed.",
+                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+                exception_statuses=(
+                    ObservedStageExceptionStatus(
+                        exception_type=_OriginalError,
+                        status="skipped",
+                        message=message_callback,
+                        level="warn",
+                        payload=payload_callback,
+                    ),
+                ),
+            )
+
+    assert [call["status"] for call in recorder.calls] == ["started"]
+    assert message_called is False
+    assert payload_called is False
+    assert "Failed to record observed stage exception policy event." not in caplog.text
+
+
 async def test_run_observed_stage_policy_payload_callback_is_copied() -> None:
     class _MissingDocument(Exception):
         pass

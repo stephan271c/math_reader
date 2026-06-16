@@ -17,6 +17,13 @@ from app.observability.contracts import CORRELATION_FIELDS
 _HANDLER_MARKER = "_math_reader_observability_handler"
 _FILTER_MARKER = "_math_reader_observability_filter"
 _FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
+_CONFIGURED_LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
 
 
 class FirstPartyLoggerFilter(logging.Filter):
@@ -153,10 +160,9 @@ def _record_correlation_context(record: logging.LogRecord) -> dict[str, Any]:
 
 def _coerce_log_level(raw_level: str) -> int:
     level_name = raw_level.upper()
-    levels = logging.getLevelNamesMapping()
-    if level_name in levels:
-        return levels[level_name]
-    supported_levels = ", ".join(sorted(levels))
+    if level_name in _CONFIGURED_LOG_LEVELS:
+        return _CONFIGURED_LOG_LEVELS[level_name]
+    supported_levels = ", ".join(sorted(_CONFIGURED_LOG_LEVELS))
     raise ValueError(
         f"Unsupported configured log level {raw_level!r}; "
         f"expected one of: {supported_levels}."

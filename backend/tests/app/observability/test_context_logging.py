@@ -84,6 +84,16 @@ def test_configure_logging_rejects_unknown_log_level(log_level: str) -> None:
         configure_logging(Settings(_env_file=None, log_level=log_level))
 
 
+def test_configure_logging_rejects_custom_registered_log_level() -> None:
+    logging.addLevelName(15, "VERBOSE")
+
+    with pytest.raises(
+        ValueError,
+        match="Unsupported configured log level 'VERBOSE'",
+    ):
+        configure_logging(Settings(_env_file=None, log_level="VERBOSE"))
+
+
 @pytest.mark.parametrize("log_level", ["DEBUG", "debug"])
 def test_configure_logging_accepts_debug_case_insensitively(log_level: str) -> None:
     app_logger = logging.getLogger("app")

@@ -9,8 +9,8 @@ from fastapi import Request, Response
 
 from app.core.config import Settings
 from app.core.request_id import get_request_id
+from app.observability.app_state import require_observability_service
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.service import ObservabilityService
 
 
 PROCESS_TIME_HEADER = "X-Process-Time-Ms"
@@ -67,7 +67,7 @@ async def request_timing_middleware(
         )
 
         if failed or slow:
-            service = _observability_service(request)
+            service = require_observability_service(request)
             await service.record_request_timing(
                 method=request.method,
                 path=request.url.path,
@@ -89,10 +89,3 @@ def _route_path(request: Request) -> str | None:
     if isinstance(path, str):
         return path
     return None
-
-
-def _observability_service(request: Request) -> ObservabilityService:
-    service = getattr(request.app.state, "observability_service", None)
-    if not isinstance(service, ObservabilityService):
-        raise RuntimeError("FastAPI app state is missing observability_service.")
-    return service

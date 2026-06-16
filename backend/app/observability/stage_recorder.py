@@ -170,6 +170,7 @@ async def run_observed_stage(
     except Exception as exc:
         policy = _exception_status(exception_statuses, exc)
         if policy is not None:
+            _log_level(policy.level)
             message = _policy_message(policy, exc)
             payload_json = _policy_payload(policy, exc)
             elapsed_ms = duration_ms(started_at)

@@ -31,8 +31,8 @@ from app.chat.streaming.protocol import (
 )
 from app.chat.runs.turn_locks import ThreadTurnLock
 from app.core.request_id import require_request_id
+from app.observability.app_state import require_observability_service
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.service import ObservabilityService
 
 __all__ = [
     "stream_chat_response",
@@ -103,7 +103,7 @@ async def stream_chat_response(
             await asyncio.shield(turn_lock.release())
         if correlation is not None:
             await record_chat_stream_timing(
-                service=_observability_service(request),
+                service=require_observability_service(request),
                 correlation=correlation,
                 status=status or "failed",
                 duration_ms=duration_ms(started_at),
@@ -192,13 +192,6 @@ def _stream_correlation(
         chat_message_id=assistant_message_id,
         chat_turn_id=prepared.turn_id,
     )
-
-
-def _observability_service(request: Request) -> ObservabilityService:
-    service = getattr(request.app.state, "observability_service", None)
-    if not isinstance(service, ObservabilityService):
-        raise RuntimeError("FastAPI app state is missing observability_service.")
-    return service
 
 
 def _agent_context_with_observability(
