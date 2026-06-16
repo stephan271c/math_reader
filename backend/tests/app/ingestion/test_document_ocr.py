@@ -7,11 +7,12 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, select
 
+from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.alignment import AlignmentBuildOrReplaceResult
 from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
-from app.ingestion.ocr import DocumentOcrService
+from app.ingestion.ocr import DocumentOcrService, OcrSourcePdfMissingError
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -360,7 +361,7 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     assert failure.payload_json["stage"] == "parse"
 
 
-async def test_document_ocr_service_records_load_failure_for_missing_source_pdf(
+async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
     session_factory,
     app_factory,
     monkeypatch,
@@ -371,18 +372,73 @@ async def test_document_ocr_service_records_load_failure_for_missing_source_pdf(
     runtime_manager = _FakeRuntimeManager()
     service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
 
-    with pytest.raises(ValueError, match="does not have source PDF bytes"):
+    with pytest.raises(
+        OcrSourcePdfMissingError, match="does not have source PDF bytes"
+    ):
         await service.process_document(document_id)
 
     assert runtime_manager.calls == 0
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.failed
+
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.load_source_pdf.failed" not in by_type
+    assert "document_pipeline.ocr.precondition.failed" in by_type
+    assert "document_pipeline.ocr.runtime_ensure.started" not in by_type
+    assert "document_pipeline.ocr.parse.started" not in by_type
+    failure = by_type["document_pipeline.ocr.precondition.failed"]
+    assert failure.level == "error"
+    assert failure.error_type == "OcrSourcePdfMissingError"
+    assert failure.error_message is not None
+    assert "does not have source PDF bytes" in failure.error_message
+    assert failure.payload_json["reason"] == "missing_source_pdf"
+    assert failure.payload_json["stage"] == "precondition"
+    assert failure.payload_json["status"] == "failed"
+
+
+async def test_document_ocr_service_records_load_failure_for_unexpected_source_pdf_error(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    runtime_manager = _FakeRuntimeManager()
+
+    async def fail_load_source_pdf(self, loaded_document_id: UUID) -> bytes:
+        assert loaded_document_id == document_id
+        raise RuntimeError("load failed")
+
+    monkeypatch.setattr(
+        DocumentOcrService,
+        "_load_source_pdf",
+        fail_load_source_pdf,
+    )
+    service = DocumentOcrService(session_factory, runtime_manager=runtime_manager)
+
+    with pytest.raises(RuntimeError, match="load failed"):
+        await service.process_document(document_id)
+
+    assert runtime_manager.calls == 0
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.failed
+
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.precondition.failed" not in by_type
     assert "document_pipeline.ocr.load_source_pdf.failed" in by_type
     assert "document_pipeline.ocr.runtime_ensure.started" not in by_type
     assert "document_pipeline.ocr.parse.started" not in by_type
     failure = by_type["document_pipeline.ocr.load_source_pdf.failed"]
-    assert failure.error_type == "ValueError"
+    assert failure.level == "error"
+    assert failure.error_type == "RuntimeError"
+    assert failure.error_message == "load failed"
     assert failure.payload_json["stage"] == "load_source_pdf"
+    assert failure.payload_json["status"] == "failed"
 
 
 async def test_document_ocr_service_skips_missing_document_without_events(
@@ -467,6 +523,50 @@ async def test_document_ocr_service_records_storage_failure(
     assert failure.error_type == "RuntimeError"
     assert failure.error_message == "storage failed"
     assert failure.payload_json["stage"] == "storage"
+
+
+async def test_document_ocr_service_skips_when_document_disappears_during_storage(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+
+    async def missing_store_ocr_success_and_build_or_replace_alignment_pages(
+        self, *args, **kwargs
+    ):
+        raise DocumentPipelineDocumentMissing(f"Document {document_id} was not found.")
+
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
+    monkeypatch.setattr(
+        DocumentOcrService,
+        "_store_ocr_success_and_build_or_replace_alignment_pages",
+        missing_store_ocr_success_and_build_or_replace_alignment_pages,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        runtime_manager=_FakeRuntimeManager(),
+    )
+
+    outcome = await service.process_document(document_id)
+
+    assert outcome == PipelineTaskOutcome.SKIPPED
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.ocr_pending
+
+    events = await _events_for_document(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.ocr.storage.started" in by_type
+    assert "document_pipeline.ocr.storage.skipped" in by_type
+    assert "document_pipeline.ocr.storage.failed" not in by_type
+    skipped = by_type["document_pipeline.ocr.storage.skipped"]
+    assert skipped.level == "info"
+    assert skipped.error_type is None
+    assert skipped.payload_json["missing_document"] is True
+    assert skipped.payload_json["stage"] == "storage"
+    assert skipped.payload_json["status"] == "skipped"
 
 
 async def test_document_ocr_service_records_alignment_warning_without_failing_ocr(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,7 +29,11 @@ from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
-from app.observability.stage_recorder import PipelineStageRecorder
+from app.observability.stage_recorder import (
+    ObservedStageExceptionStatus,
+    PipelineStageRecorder,
+    run_observed_stage,
+)
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     parse_glm_ocr_blocks_payload,
@@ -36,6 +41,16 @@ from doc_processing.layout.bbox_index import (
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 logger = logging.getLogger(__name__)
+
+
+class OcrSourcePdfMissingError(ValueError):
+    """Raised when OCR cannot start because the source PDF artifact is missing."""
+
+
+@dataclass(frozen=True, slots=True)
+class _OcrParseResult:
+    markdown: str
+    blocks: OcrBlocksPayload
 
 
 class DocumentOcrService:
@@ -56,7 +71,65 @@ class DocumentOcrService:
         *,
         correlation: CorrelationSnapshot | None = None,
     ) -> PipelineTaskOutcome:
-        recorder = ocr_stage_recorder(
+        recorder = self._stage_recorder(document_id, correlation)
+        try:
+            source_pdf = await self._load_source_pdf_preflight(document_id, recorder)
+            await self._ensure_runtime_observed(recorder)
+            parse_result = await self._parse_document_observed(source_pdf, recorder)
+            await self._store_ocr_success_observed(
+                document_id=document_id,
+                parse_result=parse_result,
+                source_pdf=source_pdf,
+                recorder=recorder,
+            )
+        except DocumentPipelineDocumentMissing:
+            return PipelineTaskOutcome.SKIPPED
+        except Exception:
+            await self._mark_failed(document_id)
+            raise
+        return PipelineTaskOutcome.COMPLETED
+
+    async def _load_source_pdf_preflight(
+        self,
+        document_id: UUID,
+        recorder: PipelineStageRecorder,
+    ) -> bytes:
+        # Loading the source PDF is a pipeline precondition, not an OCR stage.
+        # Only failures are recorded here; successful loads should not appear in
+        # the user-visible stage timeline.
+        try:
+            return await self._load_source_pdf(document_id)
+        except DocumentPipelineDocumentMissing:
+            raise
+        except OcrSourcePdfMissingError as exc:
+            await recorder.record(
+                stage="precondition",
+                status="failed",
+                message="OCR precondition failed.",
+                level="error",
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                payload_json={"reason": "missing_source_pdf"},
+            )
+            raise
+        except Exception as exc:
+            await recorder.record(
+                stage="load_source_pdf",
+                status="failed",
+                message="OCR source PDF load failed.",
+                level="error",
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                payload_json={"stage": "load_source_pdf"},
+            )
+            raise
+
+    def _stage_recorder(
+        self,
+        document_id: UUID,
+        correlation: CorrelationSnapshot | None,
+    ) -> PipelineStageRecorder:
+        return ocr_stage_recorder(
             self.session_factory,
             self.settings,
             document_id=document_id,
@@ -64,87 +137,93 @@ class DocumentOcrService:
             logger=logger,
             logger_name=__name__,
         )
-        current_stage = "load_source_pdf"
-        stage_start = perf_counter()
-        try:
-            source_pdf = await self._load_source_pdf(document_id)
 
-            current_stage = "runtime_ensure"
-            stage_start = perf_counter()
-            await recorder.record(
-                stage=current_stage,
-                status="started",
-                message="OCR runtime ensure started.",
-                payload_json=self._runtime_payload(verify_generation=True),
-            )
-            await self.runtime_manager.ensure_runtime_async()
+    async def _ensure_runtime_observed(
+        self,
+        recorder: PipelineStageRecorder,
+    ) -> None:
+        stage = "runtime_ensure"
+        payload = self._runtime_payload(verify_generation=True)
+        await run_observed_stage(
+            recorder=recorder,
+            stage=stage,
+            started_message="OCR runtime ensure started.",
+            completed_status="ready",
+            completed_message="OCR runtime ready.",
+            operation=self.runtime_manager.ensure_runtime_async,
+            started_payload=payload,
+            completed_payload=payload,
+            failed_message=f"OCR {stage} failed.",
+            failed_payload={"stage": stage},
+        )
 
-            await recorder.record(
-                stage=current_stage,
-                status="ready",
-                message="OCR runtime ready.",
-                duration_ms=_duration_ms(stage_start),
-                payload_json=self._runtime_payload(verify_generation=True),
-            )
+    async def _parse_document_observed(
+        self,
+        source_pdf: bytes,
+        recorder: PipelineStageRecorder,
+    ) -> _OcrParseResult:
+        stage = "parse"
+        return await run_observed_stage(
+            recorder=recorder,
+            stage=stage,
+            started_message="OCR parse started.",
+            completed_status="succeeded",
+            completed_message="OCR parse succeeded.",
+            operation=lambda: asyncio.to_thread(
+                self._run_ocr_with_tempfile,
+                source_pdf,
+            ),
+            completed_payload=lambda result: _parse_summary_payload(
+                result.markdown,
+                result.blocks,
+            ),
+            failed_message=f"OCR {stage} failed.",
+            failed_payload={"stage": stage},
+        )
 
-            current_stage = "parse"
-            stage_start = perf_counter()
-            await recorder.record(
-                stage=current_stage,
-                status="started",
-                message="OCR parse started.",
-            )
-            markdown, blocks = await asyncio.to_thread(
-                self._run_ocr_with_tempfile, source_pdf
-            )
-            parse_payload = _parse_summary_payload(markdown, blocks)
-            await recorder.record(
-                stage=current_stage,
-                status="succeeded",
-                message="OCR parse succeeded.",
-                duration_ms=_duration_ms(stage_start),
-                payload_json=parse_payload,
-            )
-
-            current_stage = "storage"
-            stage_start = perf_counter()
-            await recorder.record(
-                stage=current_stage,
-                status="started",
-                message="OCR storage started.",
-                payload_json=parse_payload,
-            )
-            alignment_pages_available = (
-                await self._store_ocr_success_and_build_or_replace_alignment_pages(
-                    document_id, markdown, blocks, source_pdf, recorder
+    async def _store_ocr_success_observed(
+        self,
+        *,
+        document_id: UUID,
+        parse_result: _OcrParseResult,
+        source_pdf: bytes,
+        recorder: PipelineStageRecorder,
+    ) -> None:
+        stage = "storage"
+        parse_payload = _parse_summary_payload(
+            parse_result.markdown,
+            parse_result.blocks,
+        )
+        await run_observed_stage(
+            recorder=recorder,
+            stage=stage,
+            started_message="OCR storage started.",
+            completed_message="OCR storage completed.",
+            operation=lambda: (
+                self._store_ocr_success_and_build_or_replace_alignment_pages(
+                    document_id,
+                    parse_result.markdown,
+                    parse_result.blocks,
+                    source_pdf,
+                    recorder,
                 )
-            )
-            await recorder.record(
-                stage=current_stage,
-                status="completed",
-                message="OCR storage completed.",
-                duration_ms=_duration_ms(stage_start),
-                payload_json={
-                    **parse_payload,
-                    "alignment_pages_built_or_replaced": alignment_pages_available,
-                },
-            )
-        except DocumentPipelineDocumentMissing:
-            return PipelineTaskOutcome.SKIPPED
-        except Exception as exc:
-            await recorder.record(
-                stage=current_stage,
-                status="failed",
-                message=f"OCR {current_stage} failed.",
-                level="error",
-                duration_ms=_duration_ms(stage_start),
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json={"stage": current_stage},
-            )
-            await self._mark_failed(document_id)
-            raise
-        return PipelineTaskOutcome.COMPLETED
+            ),
+            started_payload=parse_payload,
+            completed_payload=lambda alignment_pages_available: {
+                **parse_payload,
+                "alignment_pages_built_or_replaced": alignment_pages_available,
+            },
+            failed_message=f"OCR {stage} failed.",
+            failed_payload={"stage": stage},
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=DocumentPipelineDocumentMissing,
+                    status="skipped",
+                    message="OCR storage skipped because the document is missing.",
+                    payload={"missing_document": True},
+                ),
+            ),
+        )
 
     async def _load_source_pdf(self, document_id: UUID) -> bytes:
         async with self.session_factory() as session:
@@ -155,16 +234,20 @@ class DocumentOcrService:
                     f"Document {document_id} was not found."
                 )
             if document.artifact is None or document.artifact.source_pdf is None:
-                raise ValueError(
+                raise OcrSourcePdfMissingError(
                     f"Document {document_id} does not have source PDF bytes."
                 )
             return document.artifact.source_pdf
 
-    def _run_ocr_with_tempfile(self, source_pdf: bytes) -> tuple[str, OcrBlocksPayload]:
+    def _run_ocr_with_tempfile(self, source_pdf: bytes) -> _OcrParseResult:
         with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
             input_pdf_path = Path(temp_dir) / "source.pdf"
             input_pdf_path.write_bytes(source_pdf)
-            return self._run_ocr(input_pdf_path)
+            markdown, blocks = self._run_ocr(input_pdf_path)
+            return _OcrParseResult(
+                markdown=markdown,
+                blocks=blocks,
+            )
 
     def _run_ocr(self, input_pdf_path: Path) -> tuple[str, OcrBlocksPayload]:
         with GlmOcr(
