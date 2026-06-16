@@ -136,8 +136,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Observability retention timestamps must be timezone-aware.")
     return value.astimezone(UTC)
 
 

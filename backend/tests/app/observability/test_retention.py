@@ -120,6 +120,28 @@ async def test_prune_observability_logs_runs_when_db_logging_disabled(
     assert await _count_events(session_factory) == (0, 0)
 
 
+async def test_prune_observability_logs_rejects_naive_now_without_pruning(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _event("old_event", datetime(2026, 1, 1, 12, 0, tzinfo=UTC)),
+                _usage("old_usage", datetime(2026, 1, 1, 12, 0, tzinfo=UTC)),
+            ]
+        )
+        await session.commit()
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await prune_observability_logs(
+            session_factory,
+            Settings(_env_file=None, observability_log_retention_days=30),
+            now=datetime(2026, 2, 1, 12, 0, 0),
+        )
+
+    assert await _count_events(session_factory) == (1, 1)
+
+
 async def test_best_effort_prune_logs_and_swallows_failure(caplog) -> None:
     class BrokenSessionFactory:
         def __call__(self):
@@ -141,6 +163,43 @@ async def test_best_effort_prune_logs_and_swallows_failure(caplog) -> None:
         if record.name == "app.observability.maintenance"
     ] == ["Failed to prune observability logs."]
     reset_startup_prune_guard_for_tests()
+
+
+async def test_best_effort_prune_rejects_naive_now_without_pruning_or_logging(
+    session_factory,
+    caplog,
+) -> None:
+    reset_startup_prune_guard_for_tests()
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _event("old_event", datetime(2026, 1, 1, 12, 0, tzinfo=UTC)),
+                _usage("old_usage", datetime(2026, 1, 1, 12, 0, tzinfo=UTC)),
+            ]
+        )
+        await session.commit()
+
+    try:
+        with capture_app_logger(
+            caplog,
+            logging.WARNING,
+            "app.observability.maintenance",
+        ):
+            with pytest.raises(ValueError, match="timezone-aware"):
+                await best_effort_prune_observability_logs_once_per_day(
+                    session_factory,
+                    Settings(_env_file=None, observability_log_retention_days=30),
+                    now=datetime(2026, 2, 1, 12, 0, 0),
+                )
+
+        assert [
+            record.message
+            for record in caplog.records
+            if record.name == "app.observability.maintenance"
+        ] == []
+        assert await _count_events(session_factory) == (1, 1)
+    finally:
+        reset_startup_prune_guard_for_tests()
 
 
 async def test_best_effort_prune_runs_once_per_day_per_process(
