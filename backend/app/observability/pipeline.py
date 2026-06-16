@@ -27,6 +27,7 @@ from app.observability.timing import duration_ms_since
 logger = logging.getLogger(__name__)
 
 PARENT_REQUEST_ID_HEADER = "parent_request_id"
+_MISSING = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +90,15 @@ def celery_task_id(celery_request: object | None) -> str | None:
     return task_id
 
 
+def require_celery_task_id(celery_result: object) -> str:
+    task_id = getattr(celery_result, "id", _MISSING)
+    if task_id is _MISSING or task_id is None or task_id == "":
+        raise ValueError("Celery dispatch result id must be a non-empty string.")
+    if not isinstance(task_id, str):
+        raise TypeError("Celery dispatch result id must be a string.")
+    return task_id
+
+
 class PipelineTaskDispatcher:
     def dispatch(
         self,
@@ -107,7 +117,7 @@ class PipelineTaskDispatcher:
         return EnqueuedPipelineTask(
             pipeline_phase=spec.pipeline_phase,
             document_id=parsed_document_id,
-            celery_task_id=celery_task_id(result),
+            celery_task_id=require_celery_task_id(result),
             parent_request_id=parent_request_id,
         )
 
@@ -151,10 +161,14 @@ class PipelineTaskDispatcher:
 
 
 def celery_retry_attempt(celery_request: object | None) -> int | None:
-    retries = getattr(celery_request, "retries", None)
+    retries = getattr(celery_request, "retries", _MISSING)
+    if retries is _MISSING:
+        return None
+    if isinstance(retries, bool):
+        raise TypeError("Celery retry attempt must be an int when present.")
     if isinstance(retries, int):
         return retries
-    return None
+    raise TypeError("Celery retry attempt must be an int when present.")
 
 
 def celery_parent_request_id(celery_request: object | None) -> str | None:

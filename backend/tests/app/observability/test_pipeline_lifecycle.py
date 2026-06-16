@@ -60,6 +60,59 @@ def test_celery_task_id_rejects_malformed_values() -> None:
         pipeline.celery_task_id(SimpleNamespace(id=123))
 
 
+def test_celery_retry_attempt_returns_none_for_missing_retries() -> None:
+    assert pipeline.celery_retry_attempt(SimpleNamespace()) is None
+
+
+def test_celery_retry_attempt_returns_present_integer() -> None:
+    assert pipeline.celery_retry_attempt(SimpleNamespace(retries=0)) == 0
+
+
+@pytest.mark.parametrize("retries", ["1", None, True])
+def test_celery_retry_attempt_rejects_malformed_present_values(retries) -> None:
+    with pytest.raises(TypeError, match="retry attempt"):
+        pipeline.celery_retry_attempt(SimpleNamespace(retries=retries))
+
+
+def _dispatch_result(celery_result: object) -> EnqueuedPipelineTask:
+    def apply_async(*, args, queue, headers):
+        return celery_result
+
+    return pipeline.PipelineTaskDispatcher().dispatch(
+        spec=pipeline.PipelineTaskDispatchSpec(
+            pipeline_phase="ocr",
+            task=SimpleNamespace(apply_async=apply_async),
+            queue="document-pipeline",
+        ),
+        document_id=uuid4(),
+        args=["document-id"],
+        parent_request_id=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("celery_result", "error_type"),
+    [
+        (SimpleNamespace(), ValueError),
+        (SimpleNamespace(id=None), ValueError),
+        (SimpleNamespace(id=""), ValueError),
+        (SimpleNamespace(id=123), TypeError),
+    ],
+)
+def test_dispatch_rejects_malformed_apply_async_result_id(
+    celery_result,
+    error_type,
+) -> None:
+    with pytest.raises(error_type, match="dispatch result id"):
+        _dispatch_result(celery_result)
+
+
+def test_dispatch_returns_apply_async_result_id() -> None:
+    dispatch = _dispatch_result(SimpleNamespace(id="celery-result-id"))
+
+    assert dispatch.celery_task_id == "celery-result-id"
+
+
 @pytest.mark.parametrize("headers", [None, {}])
 def test_celery_parent_request_id_returns_none_for_absent_headers(headers) -> None:
     assert pipeline.celery_parent_request_id(SimpleNamespace(headers=headers)) is None
