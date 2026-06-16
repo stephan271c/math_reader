@@ -96,6 +96,7 @@ def _dispatch_result(celery_result: object) -> EnqueuedPipelineTask:
         (SimpleNamespace(), ValueError),
         (SimpleNamespace(id=None), ValueError),
         (SimpleNamespace(id=""), ValueError),
+        (SimpleNamespace(id="   "), ValueError),
         (SimpleNamespace(id=123), TypeError),
     ],
 )
@@ -107,10 +108,11 @@ def test_dispatch_rejects_malformed_apply_async_result_id(
         _dispatch_result(celery_result)
 
 
-def test_dispatch_returns_apply_async_result_id() -> None:
-    dispatch = _dispatch_result(SimpleNamespace(id="celery-result-id"))
+@pytest.mark.parametrize("task_id", ["celery-result-id", " celery-result-id "])
+def test_dispatch_returns_apply_async_result_id(task_id) -> None:
+    dispatch = _dispatch_result(SimpleNamespace(id=task_id))
 
-    assert dispatch.celery_task_id == "celery-result-id"
+    assert dispatch.celery_task_id == task_id
 
 
 @pytest.mark.parametrize("headers", [None, {}])

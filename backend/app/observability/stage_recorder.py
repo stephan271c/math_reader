@@ -25,6 +25,14 @@ from app.observability.service import ObservabilityService
 from app.observability.timing import duration_ms_since
 
 
+_STAGE_LOG_LEVELS = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class StageRecorderConfig:
     pipeline_phase: str
@@ -89,6 +97,7 @@ class PipelineStageRecorder:
         payload_json: dict[str, Any] | None = None,
         session: AsyncSession | None = None,
     ) -> None:
+        python_log_level = _log_level(level)
         correlation = self._correlation()
         record = self.event_factory.record(
             stage=stage,
@@ -109,7 +118,7 @@ class PipelineStageRecorder:
             "error_type": error_type,
             "error_message": error_message,
         }
-        self.logger.log(_log_level(level), message, extra=log_extra)
+        self.logger.log(python_log_level, message, extra=log_extra)
 
         service = ObservabilityService(self.session_factory, self.settings)
         try:
@@ -255,10 +264,9 @@ def _payload_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any] | Non
 
 
 def _log_level(level: str) -> int:
-    if level == "error":
-        return logging.ERROR
-    if level == "warning":
-        return logging.WARNING
-    if level == "debug":
-        return logging.DEBUG
-    return logging.INFO
+    if level in _STAGE_LOG_LEVELS:
+        return _STAGE_LOG_LEVELS[level]
+    supported_levels = ", ".join(sorted(_STAGE_LOG_LEVELS))
+    raise ValueError(
+        f"Unsupported stage log level {level!r}; expected one of: {supported_levels}."
+    )

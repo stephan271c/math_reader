@@ -25,6 +25,24 @@ class _StageCallRecorder:
         self.calls.append(kwargs)
 
 
+def _make_pipeline_stage_recorder(session_factory, *, logger: logging.Logger):
+    document_id = uuid4()
+    return PipelineStageRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        document_id=document_id,
+        correlation=CorrelationSnapshot(document_id=document_id),
+        logger=logger,
+        logger_name=logger.name,
+        config=StageRecorderConfig(
+            pipeline_phase="ocr",
+            event_type_prefix="document_pipeline.ocr",
+            stage_log_extra_key="ocr_stage",
+            db_failure_message="Failed to record OCR observability event.",
+        ),
+    )
+
+
 async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
     session_factory,
     monkeypatch,
@@ -80,6 +98,85 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
     assert caplog.records[0].rag_stage == "chunking"
     assert caplog.records[0].pipeline_status == "completed"
     assert caplog.records[0].duration_ms == 12
+
+
+async def test_stage_recorder_rejects_unknown_level_before_persistence(
+    session_factory,
+    monkeypatch,
+) -> None:
+    calls: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    recorder = _make_pipeline_stage_recorder(
+        session_factory,
+        logger=logging.getLogger("tests.stage_recorder.invalid_level"),
+    )
+
+    with pytest.raises(ValueError, match="Unsupported stage log level 'warn'"):
+        await recorder.record(
+            stage="source_ocr",
+            status="loaded",
+            message="Statement extraction source OCR loaded.",
+            level="warn",
+        )
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("level", "expected_log_level"),
+    [
+        ("debug", logging.DEBUG),
+        ("info", logging.INFO),
+        ("warning", logging.WARNING),
+        ("error", logging.ERROR),
+    ],
+)
+async def test_stage_recorder_valid_levels_emit_matching_python_log_level(
+    session_factory,
+    monkeypatch,
+    caplog,
+    level: str,
+    expected_log_level: int,
+) -> None:
+    calls: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    logger = logging.getLogger(f"tests.stage_recorder.valid_level.{level}")
+    recorder = _make_pipeline_stage_recorder(session_factory, logger=logger)
+    message = f"{level} stage event"
+
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        await recorder.record(
+            stage="source_ocr",
+            status="loaded",
+            message=message,
+            level=level,
+        )
+
+    record = next(record for record in caplog.records if record.message == message)
+    assert record.levelno == expected_log_level
+    assert calls[0].level == level
 
 
 async def test_stage_recorder_uses_supplied_session(

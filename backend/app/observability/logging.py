@@ -153,7 +153,11 @@ def _record_correlation_context(record: logging.LogRecord) -> dict[str, Any]:
 
 def _coerce_log_level(raw_level: str) -> int:
     level_name = raw_level.upper()
-    level = logging.getLevelName(level_name)
-    if isinstance(level, int):
-        return level
-    return logging.INFO
+    levels = logging.getLevelNamesMapping()
+    if level_name in levels:
+        return levels[level_name]
+    supported_levels = ", ".join(sorted(levels))
+    raise ValueError(
+        f"Unsupported configured log level {raw_level!r}; "
+        f"expected one of: {supported_levels}."
+    )

@@ -4,6 +4,8 @@ import logging
 from io import StringIO
 from uuid import uuid4
 
+import pytest
+
 from app.core.config import Settings
 from app.observability.logging import _HANDLER_MARKER, configure_logging
 
@@ -71,6 +73,64 @@ def test_configure_logging_allows_external_request_id_extra(caplog) -> None:
         record for record in caplog.records if record.message == "external warning"
     )
     assert record.request_id == "req_external"
+
+
+@pytest.mark.parametrize("log_level", ["VERBOSE", "10"])
+def test_configure_logging_rejects_unknown_log_level(log_level: str) -> None:
+    with pytest.raises(
+        ValueError,
+        match=f"Unsupported configured log level {log_level!r}",
+    ):
+        configure_logging(Settings(_env_file=None, log_level=log_level))
+
+
+@pytest.mark.parametrize("log_level", ["DEBUG", "debug"])
+def test_configure_logging_accepts_debug_case_insensitively(log_level: str) -> None:
+    app_logger = logging.getLogger("app")
+    doc_processing_logger = logging.getLogger("doc_processing")
+    original_app_level = app_logger.level
+    original_doc_processing_level = doc_processing_logger.level
+    original_app_propagate = app_logger.propagate
+    original_doc_processing_propagate = doc_processing_logger.propagate
+    original_app_handlers = list(app_logger.handlers)
+    original_doc_processing_handlers = list(doc_processing_logger.handlers)
+
+    try:
+        configure_logging(Settings(_env_file=None, log_level=log_level))
+
+        app_owned_handlers = [
+            handler
+            for handler in app_logger.handlers
+            if getattr(handler, _HANDLER_MARKER, False)
+        ]
+        doc_processing_owned_handlers = [
+            handler
+            for handler in doc_processing_logger.handlers
+            if getattr(handler, _HANDLER_MARKER, False)
+        ]
+        assert app_logger.level == logging.DEBUG
+        assert doc_processing_logger.level == logging.DEBUG
+        assert len(app_owned_handlers) == 1
+        assert len(doc_processing_owned_handlers) == 1
+        assert app_owned_handlers[0] is doc_processing_owned_handlers[0]
+        assert app_owned_handlers[0].level == logging.DEBUG
+    finally:
+        closed_handlers: set[logging.Handler] = set()
+        for logger, original_handlers in (
+            (app_logger, original_app_handlers),
+            (doc_processing_logger, original_doc_processing_handlers),
+        ):
+            for handler in list(logger.handlers):
+                if handler not in original_handlers:
+                    logger.removeHandler(handler)
+                    if handler not in closed_handlers:
+                        handler.close()
+                        closed_handlers.add(handler)
+            logger.handlers[:] = original_handlers
+        app_logger.setLevel(original_app_level)
+        doc_processing_logger.setLevel(original_doc_processing_level)
+        app_logger.propagate = original_app_propagate
+        doc_processing_logger.propagate = original_doc_processing_propagate
 
 
 def test_configure_logging_formats_app_logs_with_existing_root_handler() -> None:

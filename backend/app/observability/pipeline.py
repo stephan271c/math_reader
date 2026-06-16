@@ -92,10 +92,12 @@ def celery_task_id(celery_request: object | None) -> str | None:
 
 def require_celery_task_id(celery_result: object) -> str:
     task_id = getattr(celery_result, "id", _MISSING)
-    if task_id is _MISSING or task_id is None or task_id == "":
+    if task_id is _MISSING or task_id is None:
         raise ValueError("Celery dispatch result id must be a non-empty string.")
     if not isinstance(task_id, str):
         raise TypeError("Celery dispatch result id must be a string.")
+    if task_id.strip() == "":
+        raise ValueError("Celery dispatch result id must be a non-empty string.")
     return task_id
 
 
