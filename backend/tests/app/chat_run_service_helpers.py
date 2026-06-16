@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -9,8 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.service import ChatRunService, PreparedChatRun
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from app.documents.alignment import AlignmentIndexService
 from app.documents.alignment_read_source import AlignmentRebuildSource
 from app.documents.models import DocumentAlignmentPage
@@ -143,56 +140,6 @@ async def _fail_list_messages(
 ) -> list[ChatMessage]:
     del self, thread_id
     raise AssertionError("list_messages should not be used")
-
-
-@dataclass(frozen=True)
-class _EditReplayOperation:
-    name: Literal["edit"] = "edit"
-
-    async def prepare(
-        self,
-        session: AsyncSession,
-        *,
-        checkpoint_history: _FakeCheckpointHistory,
-        thread_id: UUID,
-        human_message_id: UUID,
-        payload: ChatEditRequest,
-    ) -> PreparedChatRun:
-        service = ChatRunService(session, _service_request(checkpoint_history))
-        return await service.prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            payload=payload,
-        )
-
-
-@dataclass(frozen=True)
-class _RerunReplayOperation:
-    name: Literal["rerun"] = "rerun"
-
-    async def prepare(
-        self,
-        session: AsyncSession,
-        *,
-        checkpoint_history: _FakeCheckpointHistory,
-        thread_id: UUID,
-        assistant_message_id: UUID,
-        payload: ChatRerunRequest,
-    ) -> PreparedChatRun:
-        service = ChatRunService(session, _service_request(checkpoint_history))
-        return await service.prepare_rerun_for_streaming(
-            thread_id=thread_id,
-            assistant_message_id=assistant_message_id,
-            payload=payload,
-        )
-
-
-_ReplayOperation = _EditReplayOperation | _RerunReplayOperation
-
-_REPLAY_OPERATIONS = (
-    _EditReplayOperation(),
-    _RerunReplayOperation(),
-)
 
 
 def _selection() -> dict:
