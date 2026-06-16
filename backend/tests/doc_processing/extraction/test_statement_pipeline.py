@@ -942,11 +942,10 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
     )
 
     statement = result["resolved_statements"]["statements"][0]
-    suffix_start = markdown.index(suffix_text)
 
-    assert statement["markdown_start_offset"] == markdown.index(prefix_text)
-    assert statement["markdown_end_offset"] <= chunks[0].end
-    assert statement["markdown_end_offset"] < suffix_start
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
+    assert result["enrichment"]["statement_span_counts"]["prefix_only"] == 1
     assert {
         region["global_line_index"] for region in statement["line_regions"]
     }.isdisjoint({3})
@@ -1154,6 +1153,101 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
     ] == [5]
 
 
+async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drift() -> (
+    None
+):
+    common_prefix = (
+        "Definition 1.2. Let alpha beta gamma delta epsilon zeta eta theta iota "
+        "kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi"
+    )
+    extracted_line = (
+        common_prefix + r" and let \underline {{a}}^\prime define the filtered datum."
+    )
+    markdown_line = (
+        common_prefix + r" and let \underline {{a}}^{\prime} define the filtered datum."
+    )
+    proof_text = "Proof. The proof starts here."
+    markdown_lines = [markdown_line, proof_text]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=extracted_line,
+                        proof=proof_text,
+                        statement_type="Definition",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == len(markdown_line)
+    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+
+
+async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift() -> (
+    None
+):
+    statement_text = (
+        "Lemma 1. Let alpha be nonzero. \\[ x = y \\] Then alpha equals beta."
+    )
+    markdown_lines = [
+        "Lemma 1. Let alpha be nonzero.",
+        r"\[",
+        "x = y",
+        r"\]",
+        "Then alpha equals beta.",
+        "Proof. The proof starts here.",
+    ]
+    proof_text = markdown_lines[-1]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
+    assert result["enrichment"]["statement_span_counts"]["compact_whitespace"] == 1
+
+
 async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_overlap() -> (
     None
 ):
@@ -1198,6 +1292,99 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [1]
+
+
+async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anchor() -> (
+    None
+):
+    prefix_line = (
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau upsilon phi be fixed."
+    )
+    missing_suffix = "Final suffix anchor is absent from OCR markdown."
+    statement_text = "\n".join([prefix_line, missing_suffix])
+    markdown_lines = [prefix_line, "Proof. The proof starts here."]
+    proof_text = markdown_lines[1]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
+    assert result["enrichment"]["statement_span_counts"]["prefix_only"] == 1
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+
+
+async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement() -> (
+    None
+):
+    prefix_line = "Definition 1.2. Let mathcal E be a rank r bundle on X."
+    long_tail = " ".join(f"condition{idx}" for idx in range(1, 230))
+    statement_text = "\n\n".join(
+        [
+            prefix_line,
+            "The following paragraphs are part of the definition.",
+            long_tail,
+        ]
+    )
+    markdown_lines = [prefix_line, "Proof. The proof starts here."]
+    proof_text = markdown_lines[1]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Definition",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert len(statement_text) > 1600
+    assert len(prefix_line) < 80
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
+    assert result["enrichment"]["statement_span_counts"]["prefix_only"] == 1
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
 def test_suffix_anchor_span_skips_non_extending_overlap_match() -> None:
@@ -1264,7 +1451,8 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["markdown_end_offset"] < markdown.index(markdown_lines[-2])
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1369,7 +1557,8 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["markdown_end_offset"] < markdown.index(next_statement_text)
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1420,7 +1609,8 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["markdown_end_offset"] < markdown.index(markdown_lines[1])
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1531,5 +1721,6 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["markdown_end_offset"] < markdown.index(third_page_lines[0])
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]

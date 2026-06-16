@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from difflib import SequenceMatcher
+from typing import Literal
 
 from doc_processing.layout.document_layout import DocumentLayoutContext
 from doc_processing.layout.geometry import line_regions_within_page_ratio
@@ -15,8 +17,20 @@ from .extraction_runner import ExtractionPart
 from .statement_offsets import find_text_span, find_text_span_match
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
+_FUZZY_FULL_SPAN_TOKEN_COVERAGE = 0.82
+_FUZZY_FULL_SPAN_LENGTH_RATIO = 0.70
+_MIN_FUZZY_FULL_SPAN_TOKENS = 8
 _SUFFIX_ANCHOR_TOKEN_COUNTS = (16, 12, 8)
 _MAX_STATEMENT_INFILL_PAGE_RATIO = 0.50
+
+StatementSpanValidation = Literal[
+    "exact",
+    "compact_whitespace",
+    "fuzzy",
+    "prefix_only",
+    "invalid",
+    "unlocated",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -142,6 +156,77 @@ def _normalized_token_values(text: str) -> list[str]:
     return token_values(
         normalize_tokens_with_spans(text, normalize_geometry_match_text)
     )
+
+
+def _compact_whitespace(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _token_match_coverage(
+    statement_tokens: list[str],
+    document_tokens: list[str],
+) -> float:
+    if not statement_tokens or not document_tokens:
+        return 0.0
+
+    matcher = SequenceMatcher(None, statement_tokens, document_tokens, autojunk=False)
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    return matched / len(statement_tokens)
+
+
+def _is_guarded_fuzzy_full_span(
+    *,
+    statement_text: str,
+    document_slice: str,
+) -> bool:
+    statement_tokens = _normalized_token_values(statement_text)
+    document_tokens = _normalized_token_values(document_slice)
+    longer = max(len(statement_tokens), len(document_tokens))
+    shorter = min(len(statement_tokens), len(document_tokens))
+    if longer < _MIN_FUZZY_FULL_SPAN_TOKENS or shorter == 0:
+        return False
+
+    length_ratio = shorter / longer
+    if length_ratio < _FUZZY_FULL_SPAN_LENGTH_RATIO:
+        return False
+
+    coverage = _token_match_coverage(statement_tokens, document_tokens)
+    return coverage >= _FUZZY_FULL_SPAN_TOKEN_COVERAGE
+
+
+def validate_statement_span(
+    *,
+    document_markdown: str,
+    statement_text: str,
+    statement_span: LocatedSpan,
+) -> StatementSpanValidation:
+    document_span = statement_span.document_span
+    if document_span is None:
+        return "unlocated"
+
+    start, end = document_span
+    if not (0 <= start < end <= len(document_markdown)):
+        return "invalid"
+
+    document_slice = document_markdown[start:end]
+    if statement_text == document_slice:
+        return "exact"
+    if _compact_whitespace(statement_text) == _compact_whitespace(document_slice):
+        return "compact_whitespace"
+    if _is_guarded_fuzzy_full_span(
+        statement_text=statement_text,
+        document_slice=document_slice,
+    ):
+        return "fuzzy"
+    if statement_span.is_prefix_fallback:
+        return "prefix_only"
+    return "invalid"
+
+
+def statement_span_has_canonical_offsets(
+    validation: StatementSpanValidation,
+) -> bool:
+    return validation in {"exact", "compact_whitespace", "fuzzy"}
 
 
 def _is_partial_statement_span(

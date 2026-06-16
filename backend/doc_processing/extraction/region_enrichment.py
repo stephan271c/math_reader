@@ -22,9 +22,23 @@ from .statement_spans import (
     locate_statement_span,
     next_statement_boundary_after,
     recover_partial_statement_span,
+    statement_span_has_canonical_offsets,
+    validate_statement_span,
 )
 
 RegionEnrichmentStatement = MutableMapping[str, Any]
+StatementSpanCounts = dict[str, int]
+
+
+def _empty_span_counts() -> StatementSpanCounts:
+    return {
+        "exact": 0,
+        "compact_whitespace": 0,
+        "fuzzy": 0,
+        "prefix_only": 0,
+        "invalid": 0,
+        "unlocated": 0,
+    }
 
 
 def _flatten_extraction_parts(
@@ -138,8 +152,9 @@ def _attach_statement_regions(
     statement_part_contexts: dict[int, ExtractionPart],
     layout_context: DocumentLayoutContext,
     config: EnrichmentConfig,
-) -> int:
+) -> tuple[int, StatementSpanCounts]:
     highlighted_count = 0
+    span_counts = _empty_span_counts()
 
     for statement_index, statement in enumerate(statements):
         source_index = statement.get("index")
@@ -189,6 +204,17 @@ def _attach_statement_regions(
             next_statement_boundary=next_statement_boundary,
             layout_context=layout_context,
         )
+        span_validation = validate_statement_span(
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            statement_span=statement_span,
+        )
+        span_counts[span_validation] += 1
+        canonical_statement_span = (
+            statement_span
+            if statement_span_has_canonical_offsets(span_validation)
+            else LocatedSpan(source_span=None, document_span=None)
+        )
 
         if isinstance(proof_text, str) and proof_text.strip():
             proof_span = locate_proof_span(
@@ -208,7 +234,7 @@ def _attach_statement_regions(
 
         attach_statement_location(
             statement,
-            statement_span=statement_span,
+            statement_span=canonical_statement_span,
             pdf_regions=pdf_regions,
             line_regions=line_regions,
         )
@@ -235,7 +261,7 @@ def _attach_statement_regions(
         if pdf_regions or line_regions:
             highlighted_count += 1
 
-    return highlighted_count
+    return highlighted_count, span_counts
 
 
 def run_enrichment(
@@ -266,7 +292,7 @@ def run_enrichment(
         bbox_anchor_topk=config.bbox_anchor_topk,
     )
     resolved_statements = resolution_result.statements
-    highlighted_statements = _attach_statement_regions(
+    highlighted_statements, statement_span_counts = _attach_statement_regions(
         resolved_statements,
         document_markdown=markdown_text,
         statement_part_contexts=statement_part_contexts,
@@ -283,11 +309,13 @@ def run_enrichment(
                 "document_id": document_id,
                 "parts_processed": len(parts) - parts_skipped,
                 "parts_skipped": parts_skipped,
+                "statement_span_counts": statement_span_counts,
             },
         ),
     }
     details = {
         "statements_total": len(result.get("statements", [])),
         "highlighted_statements": highlighted_statements,
+        "statement_span_counts": statement_span_counts,
     }
     return result, details
