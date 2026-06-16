@@ -67,25 +67,20 @@ async def request_timing_middleware(
         )
 
         if failed or slow:
-            service: ObservabilityService | None = getattr(
-                request.app.state,
-                "observability_service",
-                None,
+            service = _observability_service(request)
+            await service.record_request_timing(
+                method=request.method,
+                path=request.url.path,
+                route_path=route_path,
+                status_code=status_code,
+                duration_ms=duration_ms,
+                failed=failed,
+                slow=slow,
+                correlation=CorrelationSnapshot(request_id=get_request_id(request)),
+                client_host=request.client.host if request.client else None,
+                error_type=error_type,
+                error_message=error_message,
             )
-            if service is not None:
-                await service.record_request_timing(
-                    method=request.method,
-                    path=request.url.path,
-                    route_path=route_path,
-                    status_code=status_code,
-                    duration_ms=duration_ms,
-                    failed=failed,
-                    slow=slow,
-                    correlation=CorrelationSnapshot(request_id=get_request_id(request)),
-                    client_host=request.client.host if request.client else None,
-                    error_type=error_type,
-                    error_message=error_message,
-                )
 
 
 def _route_path(request: Request) -> str | None:
@@ -94,3 +89,10 @@ def _route_path(request: Request) -> str | None:
     if isinstance(path, str):
         return path
     return None
+
+
+def _observability_service(request: Request) -> ObservabilityService:
+    service = getattr(request.app.state, "observability_service", None)
+    if not isinstance(service, ObservabilityService):
+        raise RuntimeError("FastAPI app state is missing observability_service.")
+    return service

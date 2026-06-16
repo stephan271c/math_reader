@@ -5,6 +5,7 @@ import logging
 
 from fastapi import Response
 from httpx import ASGITransport, AsyncClient
+import pytest
 from sqlalchemy import select
 
 from app.observability.models import ObservabilityEvent
@@ -168,3 +169,57 @@ async def test_failed_slow_request_uses_error_severity(
     assert event.status == "500"
     assert event.payload_json["failed"] is True
     assert event.payload_json["slow"] is True
+
+
+async def test_slow_request_requires_observability_service(app, client) -> None:
+    app.state.settings.slow_request_threshold_ms = 0
+    delattr(app.state, "observability_service")
+
+    @app.get("/observability-slow-missing-service")
+    async def observability_slow_missing_service() -> Response:
+        return Response(status_code=204)
+
+    with pytest.raises(RuntimeError, match="observability_service"):
+        await client.get(
+            "/observability-slow-missing-service",
+            headers={"X-Request-ID": "req_slow_missing_service"},
+        )
+
+
+async def test_failed_request_requires_observability_service(app) -> None:
+    app.state.settings.slow_request_threshold_ms = 60_000
+    delattr(app.state, "observability_service")
+
+    @app.get("/observability-failed-missing-service")
+    async def observability_failed_missing_service() -> None:
+        raise RuntimeError("route failure")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=True),
+        base_url="http://testserver",
+    ) as client:
+        with pytest.raises(RuntimeError, match="observability_service"):
+            await client.get(
+                "/observability-failed-missing-service",
+                headers={"X-Request-ID": "req_failed_missing_service"},
+            )
+
+
+async def test_normal_request_does_not_require_observability_service(
+    app,
+    client,
+) -> None:
+    app.state.settings.slow_request_threshold_ms = 60_000
+    delattr(app.state, "observability_service")
+
+    @app.get("/observability-fast-missing-service")
+    async def observability_fast_missing_service() -> Response:
+        return Response(status_code=204)
+
+    response = await client.get(
+        "/observability-fast-missing-service",
+        headers={"X-Request-ID": "req_fast_missing_service"},
+    )
+
+    assert response.status_code == 204
+    assert int(response.headers["x-process-time-ms"]) >= 0
