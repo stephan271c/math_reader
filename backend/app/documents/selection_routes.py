@@ -9,7 +9,7 @@ from app.api.dependencies import get_session
 from app.documents.alignment import SelectionAlignmentUnavailableError
 from app.documents.exceptions import DocumentSelectionAlignmentUnavailableError
 from app.documents.repository import DocumentsRepository
-from app.documents.route_helpers import require_selection_alignment_read_source
+from app.documents.route_helpers import require_selection_alignment_source
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolveRequest
 from app.documents.selection_resolution import SelectionResolutionService
 
@@ -29,7 +29,7 @@ async def resolve_document_selection(
 ) -> ResolvedSelectionResponse:
     """Resolve an EmbedPDF selection to OCR markdown sentence text."""
     repository = DocumentsRepository(session)
-    source = await require_selection_alignment_read_source(repository, document_id)
+    source = await require_selection_alignment_source(repository, document_id)
 
     service = SelectionResolutionService()
     try:

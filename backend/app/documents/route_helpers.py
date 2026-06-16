@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
+from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
 from app.documents.exceptions import (
     ChatAnchorNotFoundError,
     DocumentNotFoundError,
@@ -66,13 +66,13 @@ async def require_source_pdf_document(
     return document, content
 
 
-async def require_selection_alignment_read_source(
+async def require_selection_alignment_source(
     repository: DocumentsRepository,
     document_id: UUID,
 ):
     try:
-        source = await repository.get_selection_alignment_read_source(document_id)
-    except AlignmentReadSourceOcrNotReadyError as exc:
+        source = await repository.get_selection_alignment_source(document_id)
+    except AlignmentSourceOcrNotReadyError as exc:
         raise DocumentOcrNotReadyError() from exc
     if source is None:
         raise DocumentNotFoundError()

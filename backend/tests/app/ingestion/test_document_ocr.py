@@ -8,7 +8,8 @@ import pytest
 from sqlalchemy import event, select
 
 from app.documents.enums import DocumentStatus
-from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
+from app.documents.alignment import AlignmentBuildOrReplaceResult
+from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
 from app.observability.models import ObservabilityEvent
@@ -69,29 +70,35 @@ class _FailingParser(_SuccessfulParser):
 
 
 class _SuccessfulAlignmentIndexService:
-    async def rebuild_all_alignment_pages_from_source(self, **kwargs) -> bool:
+    async def build_or_replace_all_alignment_pages_from_source(
+        self, **kwargs
+    ) -> AlignmentBuildOrReplaceResult:
         source = kwargs["source"]
         assert source.markdown_text == "# Parsed OCR"
         assert source.ocr_blocks == canonical_ocr_payload("Parsed OCR", index=1)
         assert source.source_pdf == b"%PDF-1.4 fake"
-        assert kwargs["commit_on_rebuild"] is False
-        return True
+        assert kwargs["commit_on_success"] is False
+        return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 
 
 class _WarningAlignmentIndexService:
-    async def rebuild_all_alignment_pages_from_source(self, **kwargs) -> bool:
+    async def build_or_replace_all_alignment_pages_from_source(
+        self, **kwargs
+    ) -> AlignmentBuildOrReplaceResult:
         source = kwargs["source"]
         assert source.markdown_text == "# Parsed OCR"
         assert source.ocr_blocks == canonical_ocr_payload("Parsed OCR", index=1)
         assert source.source_pdf == b"%PDF-1.4 fake"
-        assert kwargs["commit_on_rebuild"] is False
-        return False
+        assert kwargs["commit_on_success"] is False
+        return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=0)
 
 
 class _SourceContractFailingAlignmentIndexService:
-    async def rebuild_all_alignment_pages_from_source(self, **kwargs) -> bool:
+    async def build_or_replace_all_alignment_pages_from_source(
+        self, **kwargs
+    ) -> AlignmentBuildOrReplaceResult:
         del kwargs
-        raise AlignmentReadSourceOcrNotReadyError("OCR source is not ready")
+        raise AlignmentSourceOcrNotReadyError("OCR source is not ready")
 
 
 def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser]:
@@ -227,8 +234,8 @@ async def test_document_ocr_service_records_success_stage_events(
         "document_pipeline.ocr.parse.succeeded",
         "document_pipeline.ocr.storage.started",
         "document_pipeline.ocr.storage.completed",
-        "document_pipeline.ocr.alignment_rebuild.started",
-        "document_pipeline.ocr.alignment_rebuild.completed",
+        "document_pipeline.ocr.alignment_build_or_replace.started",
+        "document_pipeline.ocr.alignment_build_or_replace.completed",
     }
     assert expected_types <= set(by_type)
 
@@ -248,11 +255,13 @@ async def test_document_ocr_service_records_success_stage_events(
 
     storage_completed = by_type["document_pipeline.ocr.storage.completed"]
     assert storage_completed.duration_ms is not None
-    assert storage_completed.payload_json["alignment_rebuilt"] is True
+    assert storage_completed.payload_json["alignment_pages_built_or_replaced"] is True
 
-    alignment_completed = by_type["document_pipeline.ocr.alignment_rebuild.completed"]
+    alignment_completed = by_type[
+        "document_pipeline.ocr.alignment_build_or_replace.completed"
+    ]
     assert alignment_completed.duration_ms is not None
-    assert alignment_completed.payload_json["alignment_rebuilt"] is True
+    assert alignment_completed.payload_json["alignment_pages_built_or_replaced"] is True
     for logged_event in events:
         assert logged_event.document_id == document_id
         assert logged_event.celery_task_id is None
@@ -426,14 +435,16 @@ async def test_document_ocr_service_records_storage_failure(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    async def fail_store_ocr_success_and_rebuild_alignment(self, *args, **kwargs):
+    async def fail_store_ocr_success_and_build_or_replace_alignment_pages(
+        self, *args, **kwargs
+    ):
         raise RuntimeError("storage failed")
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
         DocumentOcrService,
-        "_store_ocr_success_and_rebuild_alignment",
-        fail_store_ocr_success_and_rebuild_alignment,
+        "_store_ocr_success_and_build_or_replace_alignment_pages",
+        fail_store_ocr_success_and_build_or_replace_alignment_pages,
     )
     service = DocumentOcrService(
         session_factory,
@@ -502,16 +513,17 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
     warning = next(
         event
         for event in events
-        if event.event_type == "document_pipeline.ocr.alignment_rebuild.warning"
+        if event.event_type
+        == "document_pipeline.ocr.alignment_build_or_replace.warning"
     )
     assert warning.level == "warning"
     assert warning.error_type == "RuntimeError"
     assert warning.error_message == "alignment failed"
     assert warning.duration_ms is not None
-    assert warning.payload_json["alignment_rebuilt"] is False
+    assert warning.payload_json["alignment_pages_built_or_replaced"] is False
 
 
-async def test_document_ocr_service_records_alignment_warning_when_no_pages_rebuilt(
+async def test_document_ocr_service_records_alignment_warning_when_no_pages_built(
     session_factory,
     app_factory,
     monkeypatch,
@@ -534,11 +546,12 @@ async def test_document_ocr_service_records_alignment_warning_when_no_pages_rebu
     warning = next(
         event
         for event in events
-        if event.event_type == "document_pipeline.ocr.alignment_rebuild.warning"
+        if event.event_type
+        == "document_pipeline.ocr.alignment_build_or_replace.warning"
     )
     assert warning.level == "warning"
     assert warning.error_type is None
-    assert warning.payload_json["alignment_rebuilt"] is False
+    assert warning.payload_json["alignment_pages_built_or_replaced"] is False
 
 
 async def test_document_ocr_service_fails_on_alignment_source_contract_error(
@@ -558,7 +571,7 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
         runtime_manager=_FakeRuntimeManager(),
     )
 
-    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+    with pytest.raises(AlignmentSourceOcrNotReadyError):
         await service.process_document(document_id)
 
     async with session_factory() as session:
@@ -568,9 +581,9 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
 
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
-    assert "document_pipeline.ocr.alignment_rebuild.warning" not in by_type
+    assert "document_pipeline.ocr.alignment_build_or_replace.warning" not in by_type
     failure = by_type["document_pipeline.ocr.storage.failed"]
-    assert failure.error_type == "AlignmentReadSourceOcrNotReadyError"
+    assert failure.error_type == "AlignmentSourceOcrNotReadyError"
     assert failure.payload_json["stage"] == "storage"
 
 

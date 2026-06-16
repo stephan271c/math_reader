@@ -12,7 +12,7 @@ from app.documents.alignment import (
     AlignmentIndexService,
     SelectionAlignmentInvariantError,
 )
-from app.documents.alignment_read_source import (
+from app.documents.alignment_sources import (
     PageAlignmentSummaryReadSource,
     page_alignment_summary_read_source_from_document,
 )
@@ -37,23 +37,23 @@ def _summary_source(
     )
 
 
-async def test_get_current_page_summary_returns_none_without_rebuild(
+async def test_get_current_page_summary_returns_none_without_alignment_build_or_replace(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_rebuild(*args: Any, **kwargs: Any) -> None:
+    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> None:
         del args, kwargs
-        raise AssertionError("page summary reads should not rebuild alignment")
+        raise AssertionError("page summary reads should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
     document = Document(
         id=uuid4(),

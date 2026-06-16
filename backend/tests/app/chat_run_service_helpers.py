@@ -8,8 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_read_source import AlignmentRebuildSource
+from app.documents.alignment import (
+    AlignmentBuildOrReplaceResult,
+    AlignmentIndexService,
+)
+from app.documents.alignment_sources import AlignmentPageBuildSource
 from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
@@ -81,14 +84,14 @@ def _page_alignment_json(
     }
 
 
-async def _fake_rebuild_all_alignment_pages_from_source(
+async def _fake_build_or_replace_all_alignment_pages_from_source(
     self: AlignmentIndexService,
     *,
-    source: AlignmentRebuildSource,
+    source: AlignmentPageBuildSource,
     session: AsyncSession,
-    commit_on_rebuild: bool = True,
-) -> bool:
-    del self, commit_on_rebuild
+    commit_on_success: bool = True,
+) -> AlignmentBuildOrReplaceResult:
+    del self, commit_on_success
     document_id = source.document_id
     source_hashes = build_alignment_source_hashes(
         markdown_text="line 1\nline 2\nline 3\nline 4\n",
@@ -132,7 +135,7 @@ async def _fake_rebuild_all_alignment_pages_from_source(
         )
     )
     await session.flush()
-    return True
+    return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 
 
 async def _fail_list_messages(

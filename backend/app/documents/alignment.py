@@ -11,10 +11,10 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment_repository import DocumentAlignmentRepository
-from app.documents.alignment_read_source import (
-    AlignmentReadSourceInvariantError,
-    AlignmentReadSourceOcrNotReadyError,
-    AlignmentRebuildSource,
+from app.documents.alignment_sources import (
+    AlignmentSourceInvariantError,
+    AlignmentSourceOcrNotReadyError,
+    AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
 )
@@ -32,35 +32,42 @@ from doc_processing.selection.source_hashes import (
 )
 
 
-def _validated_source_for_rebuild(
-    rebuild_source: AlignmentRebuildSource,
+def _validated_source_for_alignment_page_build(
+    page_build_source: AlignmentPageBuildSource,
 ) -> AlignmentSourceSnapshot:
-    source = rebuild_source.source
+    source = page_build_source.source
     if not isinstance(source.markdown_text, str) or not source.markdown_text.strip():
-        raise AlignmentReadSourceOcrNotReadyError(
-            "alignment rebuild source requires non-empty OCR markdown"
+        raise AlignmentSourceOcrNotReadyError(
+            "alignment page build source requires non-empty OCR markdown"
         )
     if source.ocr_blocks is None:
-        raise AlignmentReadSourceOcrNotReadyError(
-            "alignment rebuild source requires OCR blocks"
+        raise AlignmentSourceOcrNotReadyError(
+            "alignment page build source requires OCR blocks"
         )
     if source.source_pdf is not None and not isinstance(source.source_pdf, bytes):
-        raise AlignmentReadSourceInvariantError(
-            "alignment rebuild source PDF must be bytes or None"
+        raise AlignmentSourceInvariantError(
+            "alignment page build source PDF must be bytes or None"
         )
     try:
-        source.source_hashes.require_ocr_currentness(context="alignment rebuild source")
+        source.source_hashes.require_ocr_currentness(
+            context="alignment page build source"
+        )
     except ValueError as exc:
-        raise AlignmentReadSourceOcrNotReadyError(str(exc)) from exc
+        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
     return source
 
 
 @dataclass(frozen=True)
-class AlignmentRebuildResult:
-    rebuilt: bool
+class AlignmentBuildOrReplaceResult:
+    cache_replaced: bool
+    page_count: int
+
+    @property
+    def has_pages(self) -> bool:
+        return self.page_count > 0
 
     def __bool__(self) -> bool:
-        return self.rebuilt
+        return self.has_pages
 
 
 class SelectionAlignmentUnavailableError(Exception):
@@ -99,55 +106,56 @@ class AlignmentIndexService:
     """Build and serve current page-sharded selection alignment indexes.
 
     Read methods only return stored shards whose alignment version and source
-    hashes match the document artifact. Source-based rebuilds are explicit
-    mutations; document-id rebuilds are reserved for repair callers.
+    hashes match the document artifact. Source-based builds/replacements are
+    explicit mutations; document-id builds/replacements are reserved for repair
+    callers.
     """
 
-    async def rebuild_all_alignment_pages_from_source(
+    async def build_or_replace_all_alignment_pages_from_source(
         self,
         *,
-        source: AlignmentRebuildSource,
+        source: AlignmentPageBuildSource,
         session: AsyncSession,
-        commit_on_rebuild: bool = True,
-    ) -> AlignmentRebuildResult:
-        _validated_source_for_rebuild(source)
-        return await self._rebuild_alignment_pages_with_optional_commit(
+        commit_on_success: bool = True,
+    ) -> AlignmentBuildOrReplaceResult:
+        _validated_source_for_alignment_page_build(source)
+        return await self._build_or_replace_alignment_pages_with_optional_commit(
             source=source,
             session=session,
-            commit_on_rebuild=commit_on_rebuild,
+            commit_on_success=commit_on_success,
         )
 
-    async def _rebuild_alignment_pages_with_optional_commit(
+    async def _build_or_replace_alignment_pages_with_optional_commit(
         self,
         *,
-        source: AlignmentRebuildSource,
+        source: AlignmentPageBuildSource,
         session: AsyncSession,
-        commit_on_rebuild: bool,
+        commit_on_success: bool,
         update_artifact_hashes: bool = False,
-    ) -> AlignmentRebuildResult:
+    ) -> AlignmentBuildOrReplaceResult:
         try:
             result = await self._replace_alignment_cache_pages_from_source(
                 source=source,
                 session=session,
                 update_artifact_hashes=update_artifact_hashes,
             )
-            if commit_on_rebuild:
+            if commit_on_success:
                 await session.commit()
             return result
         except Exception:
-            if commit_on_rebuild:
+            if commit_on_success:
                 await session.rollback()
             raise
 
     async def _replace_alignment_cache_pages_from_source(
         self,
         *,
-        source: AlignmentRebuildSource,
+        source: AlignmentPageBuildSource,
         session: AsyncSession,
         update_artifact_hashes: bool,
-    ) -> AlignmentRebuildResult:
+    ) -> AlignmentBuildOrReplaceResult:
         alignment_pages = DocumentAlignmentRepository(session)
-        produced_any = False
+        page_count = 0
         producer: _PageShardProducer | None = None
 
         try:
@@ -164,8 +172,8 @@ class AlignmentIndexService:
                         source_hashes=source.source_hashes,
                     )
                     if artifact is None:
-                        raise AlignmentReadSourceOcrNotReadyError(
-                            "alignment rebuild source requires a document artifact "
+                        raise AlignmentSourceOcrNotReadyError(
+                            "alignment page build source requires a document artifact "
                             f"for {source.document_id}"
                         )
 
@@ -182,7 +190,7 @@ class AlignmentIndexService:
                         document_id=source.document_id,
                         shard=item,
                     )
-                    produced_any = True
+                    page_count += 1
                     pending_pages += 1
                     if pending_pages >= 10:
                         await session.flush()
@@ -190,30 +198,33 @@ class AlignmentIndexService:
                 if pending_pages:
                     await session.flush()
 
-            return AlignmentRebuildResult(rebuilt=produced_any)
+            return AlignmentBuildOrReplaceResult(
+                cache_replaced=True,
+                page_count=page_count,
+            )
         finally:
             if producer is not None:
                 producer.stop()
                 await producer.join()
 
-    async def rebuild_all_alignment_pages_for_document(
+    async def build_or_replace_all_alignment_pages_for_document(
         self,
         *,
         document_id: UUID,
         session: AsyncSession,
-        commit_on_rebuild: bool = True,
-    ) -> AlignmentRebuildResult:
-        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+        commit_on_success: bool = True,
+    ) -> AlignmentBuildOrReplaceResult:
+        source = await DocumentsRepository(session).get_alignment_page_build_source(
             document_id
         )
         if source is None:
-            return AlignmentRebuildResult(rebuilt=False)
+            return AlignmentBuildOrReplaceResult(cache_replaced=False, page_count=0)
 
-        _validated_source_for_rebuild(source)
-        return await self._rebuild_alignment_pages_with_optional_commit(
+        _validated_source_for_alignment_page_build(source)
+        return await self._build_or_replace_alignment_pages_with_optional_commit(
             source=source,
             session=session,
-            commit_on_rebuild=commit_on_rebuild,
+            commit_on_success=commit_on_success,
             update_artifact_hashes=True,
         )
 
@@ -360,7 +371,7 @@ def _require_ocr_currentness(
     try:
         source_hashes.require_ocr_currentness(context=context)
     except ValueError as exc:
-        raise AlignmentReadSourceOcrNotReadyError(str(exc)) from exc
+        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
 
 
 def _validated_current_page_shards(pages: list[Any]) -> list[dict[str, Any]]:

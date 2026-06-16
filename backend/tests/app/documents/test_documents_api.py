@@ -1,7 +1,7 @@
 """Document API integration tests.
 
 Scenario map:
-- stale shard rebuild/fallback;
+- stale shard build-or-replace/fallback;
 - source hash validation gates current page-shard reuse;
 - missing shard fallback/raw resolution.
 """
@@ -1163,19 +1163,19 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         )
         await session.commit()
 
-    async def fail_rebuild(*args, **kwargs):
+    async def fail_alignment_build_or_replace(*args, **kwargs):
         del args, kwargs
-        raise AssertionError("selection resolve should not rebuild alignment")
+        raise AssertionError("selection resolve should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
     response = await client.post(
         f"/api/v1/documents/{document_id}/selection/resolve",
@@ -1244,19 +1244,19 @@ async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard
         document_id = document.id
         await session.commit()
 
-    async def fail_rebuild(*args, **kwargs):
+    async def fail_alignment_build_or_replace(*args, **kwargs):
         del args, kwargs
-        raise AssertionError("selection resolve should not rebuild alignment")
+        raise AssertionError("selection resolve should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
 
     response = await client.post(
@@ -1336,19 +1336,19 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
         document_id = document.id
         await session.commit()
 
-    async def fail_rebuild(*args, **kwargs):
+    async def fail_alignment_build_or_replace(*args, **kwargs):
         del args, kwargs
-        raise AssertionError("selection resolve should not rebuild alignment")
+        raise AssertionError("selection resolve should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
 
     response = await client.post(

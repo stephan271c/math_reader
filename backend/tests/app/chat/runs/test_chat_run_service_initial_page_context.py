@@ -13,7 +13,7 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest, CurrentPdfPageInput
 from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_read_source import AlignmentReadSourceOcrNotReadyError
+from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import DocumentAlignmentPage
 from app.documents.repository import DocumentsRepository
@@ -185,7 +185,7 @@ async def test_current_page_context_fails_fast_when_ocr_snapshot_has_no_artifact
     )
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+        with pytest.raises(AlignmentSourceOcrNotReadyError):
             await resolve_current_page_context(
                 session=session,
                 project_id=project_id,
@@ -202,19 +202,19 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
+    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
-        raise AssertionError("page summary reads should not rebuild alignment")
+        raise AssertionError("page summary reads should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -254,24 +254,24 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
     assert alignment_page is None
 
 
-async def test_prepare_new_run_uses_alignment_page_summary_without_rebuild(
+async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_build_or_replace(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
+    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
-        raise AssertionError("page summary should avoid alignment rebuild")
+        raise AssertionError("page summary should avoid alignment build-or-replace")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -339,19 +339,19 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_rebuild(*args: Any, **kwargs: Any) -> bool:
+    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
-        raise AssertionError("page summary reads should not rebuild alignment")
+        raise AssertionError("page summary reads should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_from_source",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_alignment_build_or_replace,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "rebuild_all_alignment_pages_for_document",
-        fail_rebuild,
+        "build_or_replace_all_alignment_pages_for_document",
+        fail_alignment_build_or_replace,
     )
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)

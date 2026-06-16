@@ -214,16 +214,16 @@ async def test_stage_recorder_uses_supplied_session(
     supplied_session = object()
 
     await recorder.record(
-        stage="alignment_rebuild",
+        stage="alignment_build_or_replace",
         status="completed",
-        message="OCR alignment rebuild completed.",
+        message="OCR alignment build-or-replace completed.",
         session=supplied_session,
     )
 
     assert calls[0]["session"] is supplied_session
     assert (
         calls[0]["record"].event_type
-        == "document_pipeline.ocr.alignment_rebuild.completed"
+        == "document_pipeline.ocr.alignment_build_or_replace.completed"
     )
 
 

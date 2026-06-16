@@ -26,7 +26,7 @@ from app.documents.alignment import (
     SelectionAlignmentInvariantError,
     SelectionAlignmentUnavailableError,
 )
-from app.documents.alignment_read_source import SelectionAlignmentReadSource
+from app.documents.alignment_sources import SelectionAlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import SelectionResolvePageRequest, SelectionStatementContext

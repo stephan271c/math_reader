@@ -22,12 +22,12 @@ _SOURCE_HASH_FIELDS = (
 )
 
 
-class AlignmentReadSourceOcrNotReadyError(ValueError):
-    """Required OCR read-source artifact data is not available yet."""
+class AlignmentSourceOcrNotReadyError(ValueError):
+    """Required OCR alignment source artifact data is not available yet."""
 
 
-class AlignmentReadSourceInvariantError(ValueError):
-    """Alignment read-source construction received a broken loaded shape."""
+class AlignmentSourceInvariantError(ValueError):
+    """Alignment source construction received a broken loaded shape."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,14 +58,14 @@ class PageAlignmentSummaryReadSource:
 
 
 @dataclass(frozen=True, slots=True)
-class AlignmentRebuildSource:
+class AlignmentPageBuildSource:
     document_id: UUID
     source: AlignmentSourceSnapshot
 
     def __post_init__(self) -> None:
         if not isinstance(self.source, AlignmentSourceSnapshot):
             raise TypeError(
-                "AlignmentRebuildSource.source must be AlignmentSourceSnapshot."
+                "AlignmentPageBuildSource.source must be AlignmentSourceSnapshot."
             )
 
     @property
@@ -85,7 +85,7 @@ class AlignmentRebuildSource:
         return self.source.source_hashes
 
 
-def selection_alignment_read_source_from_document(
+def selection_alignment_source_from_document(
     document: Document,
 ) -> SelectionAlignmentReadSource:
     context = "selection alignment read source"
@@ -102,7 +102,7 @@ def selection_alignment_read_source_from_document(
     try:
         require_ocr_markdown_artifact(artifact, document_id=document_id)
     except ValueError as exc:
-        raise AlignmentReadSourceOcrNotReadyError(
+        raise AlignmentSourceOcrNotReadyError(
             f"{context} requires available OCR markdown"
         ) from exc
     return SelectionAlignmentReadSource(
@@ -144,12 +144,12 @@ def _loaded_artifact(
 ) -> DocumentArtifact:
     state = inspect(document)
     if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
-        raise AlignmentReadSourceInvariantError(
+        raise AlignmentSourceInvariantError(
             f"{context} requires the artifact relationship to be loaded"
         )
     artifact = state.attrs.artifact.value
     if artifact is None:
-        raise AlignmentReadSourceOcrNotReadyError(
+        raise AlignmentSourceOcrNotReadyError(
             f"{context} requires a loaded document artifact"
         )
     return artifact
@@ -166,7 +166,7 @@ def _require_loaded_fields(
     missing = [field for field in fields if field in unloaded]
     if missing:
         joined = ", ".join(f"artifact.{field}" for field in missing)
-        raise AlignmentReadSourceInvariantError(
+        raise AlignmentSourceInvariantError(
             f"{context} requires loaded fields: {joined}"
         )
 
@@ -184,11 +184,11 @@ def _source_hashes_from_loaded_artifact(
     try:
         source_hashes.require_ocr_currentness(context=context)
     except ValueError as exc:
-        raise AlignmentReadSourceOcrNotReadyError(str(exc)) from exc
+        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
     return source_hashes
 
 
 def _document_id(document: Document, *, context: str) -> UUID:
     if document.id is None:
-        raise AlignmentReadSourceInvariantError(f"{context} requires a document id")
+        raise AlignmentSourceInvariantError(f"{context} requires a document id")
     return UUID(str(document.id))

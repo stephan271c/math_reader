@@ -2,7 +2,7 @@
 
 Scenario map:
 - page shard production lifecycle;
-- source-hash currentness/rebuild ownership remains in AlignmentIndexService.
+- source-hash currentness/build ownership remains in AlignmentIndexService.
 """
 
 from __future__ import annotations
@@ -15,14 +15,14 @@ from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_read_source import (
-    AlignmentRebuildSource,
-    AlignmentReadSourceInvariantError,
-    AlignmentReadSourceOcrNotReadyError,
+from app.documents.alignment_sources import (
+    AlignmentPageBuildSource,
+    AlignmentSourceInvariantError,
+    AlignmentSourceOcrNotReadyError,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
     page_alignment_summary_read_source_from_document,
-    selection_alignment_read_source_from_document,
+    selection_alignment_source_from_document,
 )
 from app.documents.artifact_repository import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
@@ -98,7 +98,7 @@ async def test_get_current_page_shards_requires_ocr_hashes_for_non_empty_read(
 
     async with session_factory() as session:
         with pytest.raises(
-            AlignmentReadSourceOcrNotReadyError,
+            AlignmentSourceOcrNotReadyError,
             match="selection alignment page shard read source requires OCR source hashes",
         ):
             await AlignmentIndexService().get_current_page_shards(
@@ -121,7 +121,7 @@ async def test_get_current_page_summary_requires_ocr_hashes(
     )
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+        with pytest.raises(AlignmentSourceOcrNotReadyError):
             await AlignmentIndexService().get_current_page_summary(
                 source=source,
                 page_index=0,
@@ -186,8 +186,8 @@ def test_selection_read_source_requires_loaded_artifact() -> None:
     )
     document.artifact = None
 
-    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-        selection_alignment_read_source_from_document(document)
+    with pytest.raises(AlignmentSourceOcrNotReadyError):
+        selection_alignment_source_from_document(document)
 
 
 @pytest.mark.parametrize("ocr_markdown", [None, 123, "", " \n\t"])
@@ -210,8 +210,8 @@ def test_selection_read_source_requires_ocr_markdown(ocr_markdown: object) -> No
         source_pdf_sha256="1" * 64,
     )
 
-    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-        selection_alignment_read_source_from_document(document)
+    with pytest.raises(AlignmentSourceOcrNotReadyError):
+        selection_alignment_source_from_document(document)
 
 
 def test_page_summary_read_source_requires_loaded_artifact() -> None:
@@ -226,7 +226,7 @@ def test_page_summary_read_source_requires_loaded_artifact() -> None:
     )
     document.artifact = None
 
-    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+    with pytest.raises(AlignmentSourceOcrNotReadyError):
         page_alignment_summary_read_source_from_document(document)
 
 
@@ -261,8 +261,8 @@ async def test_read_source_requires_artifact_relationship_loaded_without_lazy_lo
         assert document is not None
         assert "artifact" in inspect(document).unloaded
 
-        with pytest.raises(AlignmentReadSourceInvariantError):
-            selection_alignment_read_source_from_document(document)
+        with pytest.raises(AlignmentSourceInvariantError):
+            selection_alignment_source_from_document(document)
 
         assert "artifact" in inspect(document).unloaded
 
@@ -302,8 +302,8 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         session.expire(document.artifact, ["ocr_markdown_sha256"])
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
-        with pytest.raises(AlignmentReadSourceInvariantError):
-            selection_alignment_read_source_from_document(document)
+        with pytest.raises(AlignmentSourceInvariantError):
+            selection_alignment_source_from_document(document)
 
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
@@ -325,7 +325,7 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
         source_pdf_sha256=None,
     )
 
-    source = selection_alignment_read_source_from_document(document)
+    source = selection_alignment_source_from_document(document)
 
     assert source.document_id == document.id
     assert source.ocr_markdown == "Mapped markdown."
@@ -359,10 +359,10 @@ def test_read_sources_require_ocr_currentness_hashes(
     )
     setattr(document.artifact, missing_hash_field, None)
 
-    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-        selection_alignment_read_source_from_document(document)
+    with pytest.raises(AlignmentSourceOcrNotReadyError):
+        selection_alignment_source_from_document(document)
 
-    with pytest.raises(AlignmentReadSourceOcrNotReadyError):
+    with pytest.raises(AlignmentSourceOcrNotReadyError):
         page_alignment_summary_read_source_from_document(document)
 
 
@@ -370,7 +370,7 @@ async def test_repository_selection_read_source_returns_none_for_missing_documen
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_selection_alignment_read_source(
+        source = await DocumentsRepository(session).get_selection_alignment_source(
             uuid4()
         )
 
@@ -408,7 +408,7 @@ async def test_repository_selection_read_source_returns_loaded_dto(
         await session.commit()
 
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_selection_alignment_read_source(
+        source = await DocumentsRepository(session).get_selection_alignment_source(
             document_id
         )
 
@@ -436,8 +436,8 @@ async def test_repository_selection_read_source_raises_for_missing_artifact(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-            await DocumentsRepository(session).get_selection_alignment_read_source(
+        with pytest.raises(AlignmentSourceOcrNotReadyError):
+            await DocumentsRepository(session).get_selection_alignment_source(
                 document_id
             )
 
@@ -471,31 +471,31 @@ async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-            await DocumentsRepository(session).get_selection_alignment_read_source(
+        with pytest.raises(AlignmentSourceOcrNotReadyError):
+            await DocumentsRepository(session).get_selection_alignment_source(
                 document_id
             )
 
 
-async def test_repository_alignment_rebuild_source_returns_none_for_missing_document(
+async def test_repository_alignment_page_build_source_returns_none_for_missing_document(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+        source = await DocumentsRepository(session).get_alignment_page_build_source(
             uuid4()
         )
 
     assert source is None
 
 
-async def test_repository_alignment_rebuild_source_returns_loaded_dto(
+async def test_repository_alignment_page_build_source_returns_loaded_dto(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     blocks = []
     async with session_factory() as session:
         document = Document(
-            title="Rebuild Source",
-            original_filename="rebuild-source.pdf",
+            title="Build Source",
+            original_filename="build-source.pdf",
             content_type="application/pdf",
             file_size=3,
             checksum_sha256="d" * 64,
@@ -515,11 +515,11 @@ async def test_repository_alignment_rebuild_source_returns_loaded_dto(
         await session.commit()
 
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_alignment_rebuild_source(
+        source = await DocumentsRepository(session).get_alignment_page_build_source(
             document_id
         )
 
-    assert source == AlignmentRebuildSource(
+    assert source == AlignmentPageBuildSource(
         document_id=document_id,
         source=AlignmentSourceSnapshot(
             markdown_text="Mapped markdown.",
@@ -537,15 +537,15 @@ async def test_repository_alignment_rebuild_source_returns_loaded_dto(
         ("Mapped markdown.", None),
     ],
 )
-async def test_repository_alignment_rebuild_source_raises_without_ocr_source(
+async def test_repository_alignment_page_build_source_raises_without_ocr_source(
     session_factory: async_sessionmaker[AsyncSession],
     ocr_markdown: str | None,
     ocr_blocks_json: object | None,
 ) -> None:
     async with session_factory() as session:
         document = Document(
-            title="Incomplete Rebuild Source",
-            original_filename="incomplete-rebuild-source.pdf",
+            title="Incomplete Build Source",
+            original_filename="incomplete-build-source.pdf",
             content_type="application/pdf",
             file_size=3,
             checksum_sha256="1" * 64,
@@ -565,17 +565,19 @@ async def test_repository_alignment_rebuild_source_raises_without_ocr_source(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-            await DocumentsRepository(session).get_alignment_rebuild_source(document_id)
+        with pytest.raises(AlignmentSourceOcrNotReadyError):
+            await DocumentsRepository(session).get_alignment_page_build_source(
+                document_id
+            )
 
 
-async def test_repository_alignment_rebuild_source_raises_for_missing_artifact(
+async def test_repository_alignment_page_build_source_raises_for_missing_artifact(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
         document = Document(
-            title="No Rebuild Artifact",
-            original_filename="no-rebuild-artifact.pdf",
+            title="No Build Artifact",
+            original_filename="no-build-artifact.pdf",
             content_type="application/pdf",
             file_size=3,
             checksum_sha256="2" * 64,
@@ -587,8 +589,10 @@ async def test_repository_alignment_rebuild_source_raises_for_missing_artifact(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(AlignmentReadSourceOcrNotReadyError):
-            await DocumentsRepository(session).get_alignment_rebuild_source(document_id)
+        with pytest.raises(AlignmentSourceOcrNotReadyError):
+            await DocumentsRepository(session).get_alignment_page_build_source(
+                document_id
+            )
 
 
 async def test_repository_page_summary_read_source_returns_none_for_missing_document(

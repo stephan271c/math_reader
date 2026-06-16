@@ -73,7 +73,7 @@ def keep_token_list(value: Any) -> list[str] | object:
 
 
 SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
-    "alignment_rebuilt": keep_boolean,
+    "alignment_pages_built_or_replaced": keep_boolean,
     "block_count": keep_non_negative_number,
     "cached_chunk_count": keep_non_negative_number,
     "cached_chunk_ids": keep_token_list,

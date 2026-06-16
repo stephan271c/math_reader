@@ -18,10 +18,10 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
 )
 from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_read_source import (
-    AlignmentReadSourceInvariantError,
-    AlignmentReadSourceOcrNotReadyError,
-    AlignmentRebuildSource,
+from app.documents.alignment_sources import (
+    AlignmentSourceInvariantError,
+    AlignmentSourceOcrNotReadyError,
+    AlignmentPageBuildSource,
 )
 from app.documents.repository import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
@@ -114,8 +114,10 @@ class DocumentOcrService:
                 message="OCR storage started.",
                 payload_json=parse_payload,
             )
-            alignment_rebuilt = await self._store_ocr_success_and_rebuild_alignment(
-                document_id, markdown, blocks, source_pdf, recorder
+            alignment_pages_available = (
+                await self._store_ocr_success_and_build_or_replace_alignment_pages(
+                    document_id, markdown, blocks, source_pdf, recorder
+                )
             )
             await recorder.record(
                 stage=current_stage,
@@ -124,7 +126,7 @@ class DocumentOcrService:
                 duration_ms=_duration_ms(stage_start),
                 payload_json={
                     **parse_payload,
-                    "alignment_rebuilt": alignment_rebuilt,
+                    "alignment_pages_built_or_replaced": alignment_pages_available,
                 },
             )
         except DocumentPipelineDocumentMissing:
@@ -185,7 +187,7 @@ class DocumentOcrService:
 
         return markdown, blocks
 
-    async def _store_ocr_success_and_rebuild_alignment(
+    async def _store_ocr_success_and_build_or_replace_alignment_pages(
         self,
         document_id: UUID,
         markdown: str,
@@ -203,27 +205,27 @@ class DocumentOcrService:
                 document_id=document_id,
                 source=source,
             )
-            alignment_rebuilt = False
+            alignment_pages_available = False
             alignment_start = perf_counter()
             await recorder.record(
-                stage="alignment_rebuild",
+                stage="alignment_build_or_replace",
                 status="started",
-                message="OCR alignment rebuild started.",
+                message="OCR alignment build-or-replace started.",
                 session=session,
             )
             try:
-                alignment_result = await AlignmentIndexService().rebuild_all_alignment_pages_from_source(
-                    source=AlignmentRebuildSource(
+                alignment_result = await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+                    source=AlignmentPageBuildSource(
                         document_id=document_id,
                         source=source,
                     ),
                     session=session,
-                    commit_on_rebuild=False,
+                    commit_on_success=False,
                 )
-                alignment_rebuilt = bool(alignment_result)
+                alignment_pages_available = alignment_result.has_pages
             except (
-                AlignmentReadSourceInvariantError,
-                AlignmentReadSourceOcrNotReadyError,
+                AlignmentSourceInvariantError,
+                AlignmentSourceOcrNotReadyError,
             ):
                 raise
             except Exception as exc:
@@ -233,40 +235,44 @@ class DocumentOcrService:
                     exc_info=True,
                 )
                 await recorder.record(
-                    stage="alignment_rebuild",
+                    stage="alignment_build_or_replace",
                     status="warning",
-                    message="OCR alignment rebuild failed; storing OCR without alignment.",
+                    message=(
+                        "OCR alignment build-or-replace failed; "
+                        "storing OCR without alignment."
+                    ),
                     level="warning",
                     duration_ms=_duration_ms(alignment_start),
                     error_type=type(exc).__name__,
                     error_message=str(exc),
-                    payload_json={"alignment_rebuilt": False},
+                    payload_json={"alignment_pages_built_or_replaced": False},
                     session=session,
                 )
             else:
-                if alignment_rebuilt:
+                if alignment_pages_available:
                     await recorder.record(
-                        stage="alignment_rebuild",
+                        stage="alignment_build_or_replace",
                         status="completed",
-                        message="OCR alignment rebuild completed.",
+                        message="OCR alignment build-or-replace completed.",
                         duration_ms=_duration_ms(alignment_start),
-                        payload_json={"alignment_rebuilt": True},
+                        payload_json={"alignment_pages_built_or_replaced": True},
                         session=session,
                     )
                 else:
                     await recorder.record(
-                        stage="alignment_rebuild",
+                        stage="alignment_build_or_replace",
                         status="warning",
                         message=(
-                            "OCR alignment rebuild did not produce alignment pages."
+                            "OCR alignment build-or-replace did not produce "
+                            "alignment pages."
                         ),
                         level="warning",
                         duration_ms=_duration_ms(alignment_start),
-                        payload_json={"alignment_rebuilt": False},
+                        payload_json={"alignment_pages_built_or_replaced": False},
                         session=session,
                     )
             await session.commit()
-            return alignment_rebuilt
+            return alignment_pages_available
 
     async def _mark_failed(self, document_id: UUID) -> None:
         async with self.session_factory() as session:

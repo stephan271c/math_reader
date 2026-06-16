@@ -13,8 +13,8 @@ from app.documents.alignment import (
     SelectionAlignmentInvariantError,
     SelectionAlignmentUnavailableError,
 )
-from app.documents.alignment_read_source import (
-    AlignmentReadSourceOcrNotReadyError,
+from app.documents.alignment_sources import (
+    AlignmentSourceOcrNotReadyError,
     SelectionAlignmentReadSource,
 )
 from app.documents.enums import DocumentStatus
@@ -64,7 +64,7 @@ async def test_require_current_page_shards_requires_ocr_hashes_for_non_empty_rea
 
     async with session_factory() as session:
         with pytest.raises(
-            AlignmentReadSourceOcrNotReadyError,
+            AlignmentSourceOcrNotReadyError,
             match=(
                 "required selection alignment page shard read source "
                 "requires OCR source hashes"

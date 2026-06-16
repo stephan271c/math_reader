@@ -8,14 +8,14 @@ from sqlalchemy import delete, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
-from app.documents.alignment_read_source import (
-    AlignmentReadSourceInvariantError,
-    AlignmentReadSourceOcrNotReadyError,
-    AlignmentRebuildSource,
+from app.documents.alignment_sources import (
+    AlignmentSourceInvariantError,
+    AlignmentSourceOcrNotReadyError,
+    AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
     page_alignment_summary_read_source_from_document,
-    selection_alignment_read_source_from_document,
+    selection_alignment_source_from_document,
 )
 from app.documents.artifact_repository import require_ocr_source_artifact
 from app.documents.enums import DocumentStatus
@@ -93,7 +93,7 @@ class DocumentsRepository:
             select(Document).options(*options).where(Document.id == document_id)
         )
 
-    async def get_selection_alignment_read_source(
+    async def get_selection_alignment_source(
         self,
         document_id: UUID,
     ) -> SelectionAlignmentReadSource | None:
@@ -106,12 +106,12 @@ class DocumentsRepository:
         )
         if document is None:
             return None
-        return selection_alignment_read_source_from_document(document)
+        return selection_alignment_source_from_document(document)
 
-    async def get_alignment_rebuild_source(
+    async def get_alignment_page_build_source(
         self,
         document_id: UUID,
-    ) -> AlignmentRebuildSource | None:
+    ) -> AlignmentPageBuildSource | None:
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
@@ -120,7 +120,7 @@ class DocumentsRepository:
         )
         if document is None:
             return None
-        return _alignment_rebuild_source_from_loaded_document(document)
+        return _alignment_page_build_source_from_loaded_document(document)
 
     async def get_for_rag_indexing(self, document_id: UUID) -> Document | None:
         return await self.session.scalar(
@@ -260,18 +260,18 @@ class DocumentsRepository:
         return orphaned_document_ids
 
 
-def _alignment_rebuild_source_from_loaded_document(
+def _alignment_page_build_source_from_loaded_document(
     document: Document,
-) -> AlignmentRebuildSource:
-    context = "alignment rebuild source"
+) -> AlignmentPageBuildSource:
+    context = "alignment page build source"
     state = inspect(document)
     if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
-        raise AlignmentReadSourceInvariantError(
+        raise AlignmentSourceInvariantError(
             f"{context} requires the artifact relationship to be loaded"
         )
     artifact = state.attrs.artifact.value
     if artifact is None:
-        raise AlignmentReadSourceOcrNotReadyError(
+        raise AlignmentSourceOcrNotReadyError(
             f"{context} requires a loaded document artifact"
         )
 
@@ -281,24 +281,24 @@ def _alignment_rebuild_source_from_loaded_document(
     missing = [field for field in fields if field in unloaded]
     if missing:
         joined = ", ".join(f"artifact.{field}" for field in missing)
-        raise AlignmentReadSourceInvariantError(
+        raise AlignmentSourceInvariantError(
             f"{context} requires loaded fields: {joined}"
         )
 
     if document.id is None:
-        raise AlignmentReadSourceInvariantError(f"{context} requires a document id")
+        raise AlignmentSourceInvariantError(f"{context} requires a document id")
     document_id = UUID(str(document.id))
 
     try:
         require_ocr_source_artifact(artifact, document_id=document_id)
     except ValueError as exc:
-        raise AlignmentReadSourceOcrNotReadyError(
+        raise AlignmentSourceOcrNotReadyError(
             f"{context} requires available OCR markdown and blocks"
         ) from exc
 
     assert isinstance(artifact.ocr_markdown, str)
     assert artifact.ocr_blocks_json is not None
-    return AlignmentRebuildSource(
+    return AlignmentPageBuildSource(
         document_id=document_id,
         source=AlignmentSourceSnapshot(
             markdown_text=artifact.ocr_markdown,
