@@ -946,9 +946,8 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert result["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert {
-        region["global_line_index"] for region in statement["line_regions"]
-    }.isdisjoint({3})
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
 
 
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
@@ -1142,13 +1141,8 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert result["enrichment"]["statement_span_counts"]["mismatch"] == 1
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [
-        0,
-        1,
-        2,
-        3,
-        4,
-    ]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [5]
@@ -1336,7 +1330,8 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert result["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
 
 
 async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement() -> (
@@ -1385,7 +1380,8 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert result["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
 
 
 def test_suffix_anchor_span_skips_non_extending_overlap_match() -> None:
@@ -1454,7 +1450,8 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
 
 
 async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> None:
@@ -1560,7 +1557,8 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
 
 
 async def test_statement_pipeline_does_not_recover_when_next_statement_is_unlocated() -> (
@@ -1612,7 +1610,8 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []
 
 
 async def test_statement_pipeline_recovers_without_located_proof_before_next_statement() -> (
@@ -1724,4 +1723,5 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["pdf_regions"] == []
+    assert statement["line_regions"] == []

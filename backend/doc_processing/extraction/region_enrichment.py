@@ -224,13 +224,17 @@ def _attach_statement_regions(
                 statement_span=statement_span,
             )
 
-        pdf_regions, line_regions = _text_regions(
-            layout_context=layout_context,
-            span=statement_span.document_span,
-            text=statement_text,
-            config=config,
-            suppress_fallback=statement_span.suppress_region_fallback,
-        )
+        if statement_span_has_canonical_offsets(span_validation):
+            pdf_regions, line_regions = _text_regions(
+                layout_context=layout_context,
+                span=statement_span.document_span,
+                text=statement_text,
+                config=config,
+                suppress_fallback=statement_span.suppress_region_fallback,
+            )
+        else:
+            pdf_regions = []
+            line_regions = []
 
         attach_statement_location(
             statement,
